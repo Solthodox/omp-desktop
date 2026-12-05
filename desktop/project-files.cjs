@@ -15,30 +15,41 @@ function imageMime(bytes) {
   return null;
 }
 
-async function insideProject(root, relative) {
+async function withProjectEntry(root, relative, visit) {
   if (typeof relative !== 'string' || path.isAbsolute(relative) || relative.includes('\0')) {
     throw new Error('Select a file inside the project.');
   }
-  if (!relative) return { target: root, stat: await fs.lstat(root) };
-  const components = relative.split(process.platform === 'win32' ? /[\\/]/ : '/');
+  const components = relative === '' ? [] : relative.split(process.platform === 'win32' ? /[\\/]/ : '/');
   if (components.some(part => !part || part === '.' || part === '..' ||
       (process.platform === 'win32' && part.includes(':')))) {
     throw new Error('Select a file inside the project.');
   }
-  let target = root;
-  const boundary = root.endsWith(path.sep) ? root : root + path.sep;
-  let stat;
-  for (const part of components) {
-    target = path.join(target, part);
-    if (!target.startsWith(boundary)) throw new Error('Select a file inside the project.');
-    stat = await fs.lstat(target);
-    if (stat.isSymbolicLink()) throw new Error('Symlinks are not previewed; choose a file in this project.');
-  }
-  return { target, stat };
+  const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  const pin = process.platform === 'linux';
+  let directory = pin ? await fs.open(root, directoryFlags) : null;
+  try {
+    let target = directory ? `/proc/self/fd/${directory.fd}` : root;
+    let stat = directory ? await directory.stat() : await fs.lstat(root);
+    for (const part of components) {
+      if (!stat.isDirectory()) throw new Error('Choose a directory to browse.');
+      target = path.join(target, part);
+      stat = await fs.lstat(target);
+      if (stat.isSymbolicLink()) throw new Error('Symlinks are not previewed; choose a file in this project.');
+      if (pin && stat.isDirectory()) {
+        // Keep traversal anchored even if a directory name changes during
+        // listing/preview. Opening the next component cannot follow a symlink.
+        const child = await fs.open(target, directoryFlags);
+        await directory.close();
+        directory = child;
+        target = `/proc/self/fd/${directory.fd}`;
+      }
+    }
+    return await visit(target, stat);
+  } finally { await directory?.close(); }
 }
 
 async function readSnapshot(file, stat) {
-  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+  const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
   try {
     const opened = await handle.stat();
     if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
@@ -77,24 +88,22 @@ async function inspectProjectFiles(selection) {
     if (!(await fs.stat(root)).isDirectory()) throw new Error('Choose an existing project directory.');
     if (!['list', 'preview'].includes(selection.action)) throw new Error('Choose a file action.');
     const relative = selection.relative ?? '';
-    const { target, stat } = await insideProject(root, relative);
-    if (selection.action === 'list') {
-      if (!stat.isDirectory()) throw new Error('Choose a directory to browse.');
-      const entries = [];
-      const dir = await fs.opendir(target);
-      try {
-        for await (const item of dir) {
-          if (entries.length === MAX_ENTRIES) throw new Error('Directory has too many entries to preview.');
+    return await withProjectEntry(root, relative, async (target, stat) => {
+      if (selection.action === 'list') {
+        if (!stat.isDirectory()) throw new Error('Choose a directory to browse.');
+        const entries = [];
+        for await (const item of await fs.opendir(target)) {
           if (item.name === '.git') continue;
+          if (entries.length === MAX_ENTRIES) throw new Error('Directory has too many entries to preview.');
           entries.push({ name: item.name,
             kind: item.isDirectory() ? 'directory' : item.isFile() ? 'file' : item.isSymbolicLink() ? 'symlink' : 'unsupported' });
         }
-      } finally { await dir.close().catch(() => {}); }
-      entries.sort((a, b) => (a.kind === 'directory' ? 0 : 1) - (b.kind === 'directory' ? 0 : 1) || a.name.localeCompare(b.name));
-      return { status: 'ready', root, relative, entries };
-    }
-    if (!stat.isFile()) throw new Error('Choose a regular file to preview.');
-    return { root, relative, ...await readSnapshot(target, stat) };
+        entries.sort((a, b) => (a.kind === 'directory' ? 0 : 1) - (b.kind === 'directory' ? 0 : 1) || a.name.localeCompare(b.name));
+        return { status: 'ready', root, relative, entries };
+      }
+      if (!stat.isFile()) throw new Error('Choose a regular file to preview.');
+      return { root, relative, ...await readSnapshot(target, stat) };
+    });
   } catch (error) {
     const message = error.message;
     if (message === 'Choose an existing project directory.' || message === 'Select a file inside the project.' ||

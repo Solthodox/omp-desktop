@@ -38,7 +38,7 @@ The Sessions rail groups chats by the **full recorded project path**. Expanding 
 
 Before choosing a chat, **Git** inspects the selected project. After highlighting or opening a chat, it shows that chat’s worktree, including staged and unstaged changes outside a nested working directory. A missing project, stale handle or plain non-Git directory never falls back to the project picker. Git is read-only: it does not stage, commit or grant OMP permissions.
 
-**Files** still follows the project picker in this slice. It lists nested folders and previews UTF-8 text/code or PNG, JPEG, GIF and WebP images in-window. Symlinks, oversized or binary files and missing paths are refused; HTML and SVG are never executed.
+**Files** follows the same chat selection as Git but starts at the chat’s recorded directory, not the worktree root. Before a chat is selected it previews the Settings project. Switching clears the previous listing, text and picture before the next preview loads. Open nested folders, UTF-8 text/code or PNG, JPEG, GIF and WebP images. Symlinks, oversized or binary files and missing paths are refused; HTML and SVG are never executed.
 
 ## One installation, one history
 

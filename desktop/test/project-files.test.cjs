@@ -88,3 +88,28 @@ test('refuses escape, symlink, unsupported bytes, disappearance and oversized co
     fs.rmSync(extra, { recursive: true });
   });
 });
+
+test('empty directory, lost directory and permission denial remain distinct from successful previews', async () => {
+  await fixture(async root => {
+    const cwd = path.join(root, 'North project'), folder = path.join(cwd, 'empty');
+    const request = { cwd, relative: 'empty', action: 'list' };
+    fs.mkdirSync(folder);
+    assert.deepEqual(await inspectProjectFiles(request), { status: 'ready', root: fs.realpathSync(cwd), relative: 'empty', entries: [] });
+    if (process.getuid?.() !== 0 && process.platform === 'linux') {
+      fs.chmodSync(folder, 0);
+      try {
+        const denied = await inspectProjectFiles(request);
+        assert.equal(denied.status, 'error');
+        assert.match(denied.message, /permission denied/i);
+        assert.ok(!('entries' in denied));
+      } finally { fs.chmodSync(folder, 0o700); }
+    }
+    fs.rmdirSync(folder);
+    for (const gone of [request, { cwd: folder, relative: '', action: 'list' }]) {
+      const result = await inspectProjectFiles(gone);
+      assert.equal(result.status, 'error');
+      assert.match(result.message, /no longer exists/);
+      assert.ok(!('entries' in result));
+    }
+  });
+});

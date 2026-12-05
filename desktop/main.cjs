@@ -205,7 +205,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:project-files', async (event, selection) => {
     trusted(event);
-    return inspectProjectFiles(selection);
+    return panels.inspect(selection, { relative: selection?.relative, action: selection?.action }, inspectProjectFiles);
   });
   ipcMain.handle('omp:connect', async (event, selection) => {
     trusted(event);

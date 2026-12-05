@@ -137,7 +137,7 @@
     </section>
     <aside id="workspace-rail" class="rail git-panel" aria-labelledby="workspace-panel-heading">
       <h2 id="workspace-panel-heading">Workspace</h2>
-      <p class="scope-note">These previews are read-only. Git follows the selected chat, or the Settings project before a chat is selected. Files shows the Settings project.</p>
+      <p class="scope-note">Git and Files are read-only. They follow the selected chat’s recorded project, or the Settings project before a chat is selected.</p>
       <div class="panel-tabs" role="tablist" aria-label="Workspace views">
         <button id="tab-git" role="tab" type="button" aria-controls="git-panel" aria-selected="true">Git</button>
         <button id="tab-files" role="tab" type="button" aria-controls="files-panel" aria-selected="false" tabindex="-1">Files</button>
@@ -155,7 +155,7 @@
         </div>
       </section>
       <section id="files-panel" role="tabpanel" aria-labelledby="tab-files" tabindex="0" hidden>
-        <h3>Files · selected project</h3>
+        <h3 id="files-heading">Files · selected project</h3>
         <button id="refresh-files" type="button" disabled>Refresh files</button>
         <p id="files-status" role="status">Choose a project to browse its files.</p>
         <p id="files-location" class="scope-note" hidden></p>

@@ -25,16 +25,19 @@ const tabGit = document.getElementById('tab-git');
 const tabFiles = document.getElementById('tab-files');
 const gitPanel = document.getElementById('git-panel');
 const filesPanel = document.getElementById('files-panel');
+const filesHeading = document.getElementById('files-heading');
 const refreshFiles = document.getElementById('refresh-files');
 const filesStatus = document.getElementById('files-status');
 const filesLocation = document.getElementById('files-location');
 const filesList = document.getElementById('files-list');
 const filePreview = document.getElementById('file-preview');
+const fileName = document.getElementById('file-name');
 const fileText = document.getElementById('file-text');
 const fileImage = document.getElementById('file-image');
 const fileNote = document.getElementById('file-note');
 let filesBusy = false;
 let filesRevision = 0;
+let filesNeedsRefresh = true;
 let filesRelative = '';
 const connectOmp = document.getElementById('connect-omp');
 const disconnectOmp = document.getElementById('disconnect-omp');
@@ -122,7 +125,7 @@ function controls() {
   newChat.disabled = cannotSwitch() || catalogBusy || !cliReady || !projectPath.value.trim();
   inspectSessionFile.disabled = busy || !cliReady;
   refreshGit.disabled = gitBusy || !(panelScope.cwd || panelScope.handle);
-  refreshFiles.disabled = filesBusy || !projectPath.value.trim();
+  refreshFiles.disabled = filesBusy || !(panelScope.cwd || panelScope.handle);
   connectOmp.disabled = busy || connected || Boolean(selected) || !cliReady || !projectPath.value.trim();
   resumeSession.hidden = !selected;
   resumeSession.disabled = busy || catalogBusy || connected || !selected?.handle || Boolean(selectionProblem);
@@ -354,13 +357,6 @@ inspectSessionFile.addEventListener('click', async () => {
 function changedScope() {
   resetSelection();
   rememberScope();
-  filesRevision++;
-  filesBusy = false;
-  filesRelative = '';
-  filesList.replaceChildren();
-  filesLocation.hidden = filePreview.hidden = true;
-  fileImage.removeAttribute('src');
-  filesStatus.textContent = 'Selection changed. Refresh to browse this project’s files.';
   profileNameField.hidden = profileMode.value !== 'named';
   scopeDetails.hidden = true;
   scopeStatus.className = '';
@@ -494,19 +490,51 @@ function clearGitView() {
   gitFiles.replaceChildren();
 }
 
+function clearFilePreview() {
+  filePreview.hidden = fileText.hidden = fileImage.hidden = fileNote.hidden = true;
+  fileName.textContent = fileText.textContent = fileNote.textContent = '';
+  fileImage.removeAttribute('src');
+  fileImage.alt = '';
+  fileImage.classList.remove('pixel-preview');
+}
+
+function clearFilesView() {
+  clearFilePreview();
+  filesRelative = '';
+  filesList.replaceChildren();
+  filesLocation.hidden = true;
+  filesLocation.textContent = '';
+}
+
 function setPanelScope(scope) {
   panelScope = scope;
   ++gitRevision;
   gitBusy = false;
   gitNeedsRefresh = true;
   clearGitView();
+  ++filesRevision;
+  filesBusy = false;
+  filesNeedsRefresh = true;
+  clearFilesView();
   const chat = 'handle' in scope;
   gitHeading.textContent = chat ? 'Git changes · selected chat' : 'Git changes · selected project';
+  filesHeading.textContent = chat ? 'Files · selected chat' : 'Files · selected project';
   gitStatus.className = '';
   gitStatus.textContent = chat && !scope.handle ? 'Git unavailable until the selected chat’s project is verified.' :
     scope.handle || scope.cwd ? 'Refresh to inspect Git changes.' : 'Choose a project to inspect its Git changes.';
+  filesStatus.className = '';
+  filesStatus.textContent = chat && !scope.handle ? 'Files unavailable until the selected chat’s project is verified.' :
+    scope.handle || scope.cwd ? 'Refresh to browse files.' : 'Choose a project to browse its files.';
   if ((scope.handle || scope.cwd) && gitPanel.checkVisibility()) void loadGit();
+  else if ((scope.handle || scope.cwd) && filesPanel.checkVisibility()) void loadFiles('');
   else controls();
+}
+
+function unbindUnavailableChat(result) {
+  if (result.status !== 'unavailable' || !panelScope.handle) return false;
+  highlightedHandle = writerPanelHandle = undefined;
+  setPanelScope({ handle: undefined });
+  return true;
 }
 
 async function loadGit(file) {
@@ -528,10 +556,7 @@ async function loadGit(file) {
       return;
     }
     if (result.status !== 'ready') {
-      if (result.status === 'unavailable' && panelScope.handle) {
-        highlightedHandle = writerPanelHandle = undefined;
-        setPanelScope({ handle: undefined });
-      } else clearGitView();
+      if (!unbindUnavailableChat(result)) clearGitView();
       gitStatus.className = 'error';
       gitStatus.textContent = result.message;
       return;
@@ -584,9 +609,15 @@ refreshGit.addEventListener('click', () => {
 
 // The selected tab can also become visible by opening the narrow workspace
 // rail or widening the window, without a tab change.
-new ResizeObserver(([entry]) => {
-  if (gitNeedsRefresh && entry.contentRect.width > 0) void loadGit();
-}).observe(gitPanel);
+const panelVisibility = new ResizeObserver(entries => {
+  for (const { target, contentRect } of entries) {
+    if (!contentRect.width) continue;
+    if (target === gitPanel && gitNeedsRefresh) void loadGit();
+    if (target === filesPanel && filesNeedsRefresh) void loadFiles('');
+  }
+});
+panelVisibility.observe(gitPanel);
+panelVisibility.observe(filesPanel);
 
 function showWorkspaceTab(tab) {
   const files = tab === 'files';
@@ -596,7 +627,7 @@ function showWorkspaceTab(tab) {
   tabFiles.tabIndex = files ? 0 : -1;
   gitPanel.hidden = files;
   filesPanel.hidden = !files;
-  if (files && projectPath.value.trim() && !filesList.children.length) loadFiles('');
+  if (files && filesNeedsRefresh) void loadFiles('');
 }
 
 tabGit.addEventListener('click', () => showWorkspaceTab('git'));
@@ -624,23 +655,26 @@ function fileButton(label, action) {
   filesList.append(item);
 }
 
+function showFilesError(result) {
+  unbindUnavailableChat(result);
+  filesStatus.className = 'error';
+  filesStatus.textContent = result.message;
+}
+
 async function loadFiles(relative) {
+  if (!panelScope.handle && !panelScope.cwd) return;
   const revision = ++filesRevision;
   filesBusy = true;
+  filesNeedsRefresh = false;
   controls();
   filesStatus.className = '';
   filesStatus.textContent = 'Reading project files…';
-  filePreview.hidden = true;
+  clearFilesView();
   try {
-    const result = await window.ompDesktop.projectFiles({
-      cwd: projectPath.value.trim(), relative, action: 'list',
-    });
+    const result = await window.ompDesktop.projectFiles({ ...panelScope, relative, action: 'list' });
     if (revision !== filesRevision) return;
     if (result.status !== 'ready') {
-      filesStatus.className = 'error';
-      filesStatus.textContent = result.message;
-      filesLocation.hidden = true;
-      filesList.replaceChildren();
+      showFilesError(result);
       return;
     }
     filesRelative = result.relative;
@@ -648,7 +682,6 @@ async function loadFiles(relative) {
     filesLocation.textContent = `Project: ${result.root}${filesRelative ? ` / ${filesRelative}` : ''}`;
     filesStatus.textContent = result.entries.length ?
       `${result.entries.length} entries. Select a directory or file.` : 'This directory is empty.';
-    filesList.replaceChildren();
     if (filesRelative) {
       const parent = filesRelative.split('/').slice(0, -1).join('/');
       fileButton('↑ Parent directory', () => loadFiles(parent));
@@ -672,27 +705,22 @@ async function loadFiles(relative) {
 }
 
 async function previewFile(relative) {
+  if (!panelScope.handle && !panelScope.cwd) return;
   const revision = ++filesRevision;
   filesBusy = true;
   controls();
   filesStatus.className = '';
   filesStatus.textContent = 'Reading file preview…';
-  filePreview.hidden = true;
-  fileImage.onload = fileImage.onerror = null;
-  fileImage.removeAttribute('src');
+  clearFilePreview();
   try {
-    const result = await window.ompDesktop.projectFiles({
-      cwd: projectPath.value.trim(), relative, action: 'preview',
-    });
+    const result = await window.ompDesktop.projectFiles({ ...panelScope, relative, action: 'preview' });
     if (revision !== filesRevision) return;
-    if (result.status === 'error') {
-      filesStatus.className = 'error';
-      filesStatus.textContent = result.message;
+    if (result.status !== 'ready' && result.status !== 'unsupported') {
+      showFilesError(result);
       return;
     }
     filePreview.hidden = false;
-    document.getElementById('file-name').textContent = relative;
-    fileText.hidden = fileImage.hidden = fileNote.hidden = true;
+    fileName.textContent = relative;
     if (result.status === 'unsupported') {
       fileNote.hidden = false;
       fileNote.textContent = result.message;
@@ -702,24 +730,23 @@ async function previewFile(relative) {
       fileText.textContent = result.text;
       filesStatus.textContent = 'Read-only text preview.';
     } else {
-      fileImage.hidden = false;
       fileImage.alt = `Preview of ${relative}`;
-      fileImage.onload = () => {
-        if (revision === filesRevision) {
-          fileImage.classList.toggle('pixel-preview',
-            fileImage.naturalWidth <= 32 && fileImage.naturalHeight <= 32);
-          filesStatus.textContent =
-            `Read-only image preview: ${fileImage.naturalWidth} × ${fileImage.naturalHeight}.`;
-        }
-      };
-      fileImage.onerror = () => {
-        if (revision === filesRevision) {
-          fileImage.hidden = true;
-          filesStatus.className = 'error';
-          filesStatus.textContent = 'Could not decode this image.';
-        }
-      };
       fileImage.src = `data:${result.mime};base64,${result.data}`;
+      // decode() belongs to this image request, unlike an event handler on
+      // the reused element. Keep pixels hidden until that revision is ready.
+      try {
+        await fileImage.decode();
+      } catch {
+        if (revision !== filesRevision) return;
+        clearFilePreview();
+        filesStatus.className = 'error';
+        filesStatus.textContent = 'Could not decode this image.';
+        return;
+      }
+      if (revision !== filesRevision) return;
+      fileImage.classList.toggle('pixel-preview', fileImage.naturalWidth <= 32 && fileImage.naturalHeight <= 32);
+      fileImage.hidden = false;
+      filesStatus.textContent = `Read-only image preview: ${fileImage.naturalWidth} × ${fileImage.naturalHeight}.`;
     }
   } catch {
     if (revision === filesRevision) {
