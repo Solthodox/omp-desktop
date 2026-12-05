@@ -1,0 +1,61 @@
+const { listPackage } = require('@electron/asar');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+function checkListing(list) {
+  const helpers = list.split('\n').filter(line => /\/chrome-sandbox\s*$/.test(line));
+  assert.equal(helpers.length, 1, 'expected exactly one packaged chrome-sandbox');
+  const [mode, owner] = helpers[0].trim().split(/\s+/);
+  assert.equal(mode, '-rwsr-xr-x', 'chrome-sandbox must retain setuid mode 4755');
+  assert.ok(owner === 'root/root' || owner === '0/0',
+    'the installed helper must be owned by root');
+}
+
+function inspect(file) {
+  const pkg = path.resolve(file);
+  assert.ok(fs.statSync(pkg).isFile(), 'expected a Debian archive');
+  const field = execFileSync('dpkg-deb', ['--field', pkg, 'Package'], { encoding: 'utf8' }).trim();
+  assert.equal(field, 'omp-desktop');
+  const listing = execFileSync('dpkg-deb', ['--contents', pkg], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+  checkListing(listing);
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-deb-inspection-'));
+  try {
+    execFileSync('dpkg-deb', ['--extract', pkg, temp]);
+    const apps = path.join(temp, 'usr/share/applications');
+    const entry = fs.readdirSync(apps).find(name => name.endsWith('.desktop'));
+    assert.ok(entry, 'package must install an app-menu entry');
+    const launcher = fs.readFileSync(path.join(apps, entry), 'utf8');
+    assert.match(launcher, /^Exec=.*\/omp-desktop\"?(?:\s|$)/m,
+      'app-menu entry must launch the packaged binary');
+    assert.doesNotMatch(launcher, /--no-sandbox|--disable-setuid-sandbox/);
+    const asar = path.join(temp, 'opt', 'OMP Desktop', 'resources', 'app.asar');
+    const files = listPackage(asar);
+    assert.ok(files.includes('/desktop/main.cjs') && files.includes('/desktop/renderer/index.html'),
+      'the packaged window must contain its host and renderer');
+    assert.ok(!files.some(name => /^\/(?:references|node_modules|sessions|desktop\/test)(?:\/|$)/.test(name)),
+      'the package must not include OMP CLI checkout, test fixtures, or a second session store');
+    const policy = fs.readFileSync(path.join(temp, 'opt', 'OMP Desktop', 'resources',
+      'apparmor-profile'), 'utf8');
+    assert.match(policy, /profile "omp-desktop" "\/opt\/OMP Desktop\/omp-desktop"/);
+    assert.match(policy, /^\s+userns,/m, 'package must allow the app to create sandbox user namespaces');
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+if (require.main === module) {
+  try {
+    const files = process.argv.slice(2);
+    assert.equal(files.length, 1, 'pass the one Debian package to inspect');
+    inspect(files[0]);
+    console.log('Debian package: root-owned Chromium helper, AppArmor userns policy and sandboxed app-menu entry verified.');
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}
+
+module.exports = { checkListing, inspect };
