@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>OMP Desktop</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <main>
+    <p class="eyebrow">OMP Desktop · connection</p>
+    <h1>Your existing Oh My Pi</h1>
+    <p class="intro">This app uses the OMP CLI already installed on your computer. It does not install one or create a separate profile.</p>
+    <section class="card" aria-labelledby="connection-heading">
+      <h2 id="connection-heading">CLI installation</h2>
+      <p id="status" class="status" role="status" aria-live="polite">Looking for omp…</p>
+      <dl id="details" hidden>
+        <div><dt>Executable</dt><dd id="executable"></dd></div>
+        <div><dt>Version</dt><dd id="version"></dd></div>
+      </dl>
+      <div class="actions">
+        <button id="rescan" type="button">Detect again</button>
+        <button id="locate" type="button">Locate existing omp…</button>
+      </div>
+    </section>
+    <p class="next">Conversations are not available yet. The next contribution will connect this window to your installed CLI.</p>
+  </main>
+</body>
+</html>

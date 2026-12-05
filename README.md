@@ -1,10 +1,26 @@
 # OMP Desktop
 
-Unofficial desktop client for Oh My Pi — repository setup only; there is no runnable desktop app yet.
+Unofficial desktop client for Oh My Pi. The first runnable contribution detects an existing CLI; conversations and the rest of the desktop app are not built yet.
 
 The target is the experience of using **your** `omp`, in a desktop window on Linux, macOS or Windows. If you signed in yesterday, installed a skill, changed a shortcut or branched a conversation in the CLI, those choices must be there when you open the app. Launching a second harness with similar features would not meet that goal.
 
 [Desktop workspace](#essential-desktop-workspace) · [Pick a first issue](#pick-a-first-issue) · [Feature ledger](#feature-ledger) · [Named catalogs](#named-catalogs) · [Docs coverage](#docs-coverage) · [Contributing](CONTRIBUTE.md) · [Agent guide](AGENTS.md)
+
+## Run the desktop detection window
+
+Requires Node.js 22.12+. The unpackaged `npm start` build needs a working Chromium OS sandbox; Ubuntu's AppArmor policy can prevent that, causing the *development* app-menu entry to exit without a window. **For Linux systems with that restriction, use the Debian package** rather than disabling the sandbox:
+
+```sh
+npm ci
+npm run package:linux
+npm run test:package-linux
+npm run launcher:remove-linux  # remove the previous unpackaged menu entry, if present
+sudo apt install ./dist/omp-desktop-0.1.0-*.deb
+```
+
+The package includes a root-owned Chromium sandbox helper and an AppArmor user-namespace policy; its install hooks choose setuid mode when namespaces are unavailable, otherwise enable the namespace path. The app-menu entry does **not** disable the sandbox. The package does **not** bundle or install the OMP CLI. Inspect the local package and its source before granting the package manager access. Removal with `sudo apt remove omp-desktop` must not remove your existing `omp` or its sessions. On Linux with an already functioning sandbox, `npm start` and the explicit `npm run launcher:install-linux` development menu entry remain available. Other platforms can run `npm start` until packaged launchers exist.
+
+The window reports the resolved path and version of your existing `omp`; **Detect again** repeats discovery and **Locate existing omp…** opens a file picker. It never installs, copies or imports an OMP profile, session, skill or credential. `npm test` checks executable probing and package metadata; on Linux with a display, `OMP_DESKTOP_UI_TEST=1 npm test` exercises the development Electron window in a disposable home. **Only that automated UI test uses `--no-sandbox`** and never claims a secure app launch. The contributor checks are `python3 -B -m unittest discover -s scripts -p 'test_*.py'` and `python3 -B scripts/check_parity.py`. There are no conversations yet; `host-detect` remains **Not working** until a named human signs off from a sandboxed OS app-menu launch on each claimed platform.
 
 ## One installation, one history
 
