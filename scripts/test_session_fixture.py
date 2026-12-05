@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -7,9 +8,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
-from make_session_fixture import make_fixture
+from make_session_fixture import make_fixture, omp_command
 
 
 SCRIPT = Path(__file__).with_name("make_session_fixture.py")
@@ -125,6 +127,27 @@ class SessionFixture(unittest.TestCase):
         with self.assertRaises(ValueError):
             make_fixture(self.root / 'new')
         self.assertEqual(list(external.iterdir()), [])
+
+    @unittest.skipIf(os.name == "nt", "POSIX package launcher")
+    def test_package_launcher_can_run_with_an_isolated_child_path(self):
+        tools = self.parent / "custom bin"
+        tools.mkdir()
+        entry = tools / "omp"
+        entry.write_text("#!/usr/bin/env bun\nimport sys\nprint(sys.argv[1])\n", encoding="utf-8")
+        entry.chmod(0o700)
+        # Use a real interpreter under the expected name; this tests launching, not OMP semantics.
+        (tools / "bun").symlink_to(sys.executable)
+        with patch.dict(os.environ, {"PATH": str(tools)}):
+            command = omp_command()
+        result = subprocess.check_output([*command, "argument with spaces"], cwd=self.parent,
+                                         env={"PATH": "", "HOME": str(self.parent)}, text=True)
+        self.assertEqual(result.strip(), "argument with spaces")
+        (tools / "bun").unlink()
+        error = subprocess.run([sys.executable, "-B", SCRIPT, "--check-omp", self.root],
+                               env={**os.environ, "PATH": str(tools)}, capture_output=True, text=True)
+        self.assertNotEqual(error.returncode, 0)
+        self.assertIn("requires bun on PATH", error.stderr)
+        self.assertFalse(self.root.exists())
 
     @unittest.skipUnless(shutil.which('omp'), 'installed omp required for export check')
     def test_installed_omp_exports_tree_and_hydrates_images(self):

@@ -100,6 +100,22 @@ def make_fixture(root):
     return manifest
 
 
+def omp_command():
+    binary = shutil.which("omp")
+    if not binary or (os.name == "nt" and Path(binary).suffix.lower() != ".exe"):
+        raise ValueError("--check-omp requires an installed omp executable on PATH")
+    entry = Path(binary).resolve(strict=True)
+    if os.name != "nt":
+        # OMP's package entry point uses env bun; the export child must not inherit shell PATH.
+        with entry.open("rb") as stream:
+            if stream.readline(64).rstrip(b"\r\n") == b"#!/usr/bin/env bun":
+                bun = shutil.which("bun")
+                if not bun:
+                    raise ValueError("the installed omp launcher requires bun on PATH")
+                return (Path(bun).resolve(strict=True), entry)
+    return (entry,)
+
+
 def check_cli(root, manifest, omp):
     # --export uses SessionManager.open, NOT a passive preview. Open disposable copies.
     with tempfile.TemporaryDirectory(dir=root) as tmp:
@@ -119,7 +135,7 @@ def check_cli(root, manifest, omp):
             env["SystemRoot"] = os.environ["SystemRoot"]
 
         def run(*args):
-            result = subprocess.run([omp, *args], cwd=scratch, env=env, stdin=subprocess.DEVNULL,
+            result = subprocess.run([*omp, *args], cwd=scratch, env=env, stdin=subprocess.DEVNULL,
                                     capture_output=True, text=True, timeout=30)
             if result.returncode:
                 raise ValueError(f"omp {args[0]} exited {result.returncode}: {result.stderr.strip()}")
@@ -161,10 +177,7 @@ def main():
     try:
         root = args.directory.absolute()
         if args.check_omp:
-            binary = shutil.which("omp")
-            if not binary or (os.name == "nt" and Path(binary).suffix.lower() != ".exe"):
-                raise ValueError("--check-omp requires an installed omp executable on PATH")
-            omp = str(Path(binary).resolve(strict=True))
+            omp = omp_command()
         manifest = make_fixture(root)
         print(f"Created {root / 'manifest.json'}")
         if args.check_omp:
