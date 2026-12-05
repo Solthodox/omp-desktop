@@ -173,7 +173,7 @@ test('grouped keyboard navigation, unseen page and stale catalog results stay re
   await ui.see('#chat-state', 'unavailable');
   assert.equal(await ui.enabled('#send-prompt'), false);
   assert.equal(ui.writers().size, 0);
-  const fallback = await ui.evaluate(`window.ompDesktop.connect(${q({ cwd: north.cwd, profile: f.profile, textOnly: true })})`);
+  const fallback = await ui.evaluate(`window.ompDesktop.connect(${q({ cwd: north.cwd, profile: f.profile, mode: 'text' })})`);
   assert.equal(fallback.status, 'unavailable', 'failed revalidation may not start another writer in the picker cwd');
   await ui.key('#toggle-sessions');
   await ui.click('#refresh-sessions');

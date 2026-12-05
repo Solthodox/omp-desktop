@@ -1,3 +1,5 @@
+const { crc32 } = require('node:zlib');
+
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -26,4 +28,29 @@ function validatePngImages(images) {
   });
 }
 
-module.exports = { validatePngImages, MAX_IMAGES, MAX_IMAGE_BYTES };
+// Saved attachments can be blob references, partial payloads or omitted data.
+// Check chunk boundaries and checksums before advertising IHDR dimensions.
+function savedPng({ data, mimeType }) {
+  if (mimeType !== 'image/png' || typeof data !== 'string' || data.length < 60 ||
+      data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 || data.length % 4 !== 0) return;
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.length < 45 || bytes.length > MAX_IMAGE_BYTES || !bytes.subarray(0, 8).equals(PNG) ||
+      bytes.readUInt32BE(8) !== 13 || bytes.readUInt32BE(12) !== 0x49484452 ||
+      bytes.toString('base64') !== data) return;
+  const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
+  if (!width || !height || width * height > 16 * 1024 * 1024) return;
+  let hasData = false;
+  for (let pos = 8; pos + 12 <= bytes.length;) {
+    const size = bytes.readUInt32BE(pos), end = pos + 8 + size;
+    if (end + 4 > bytes.length || crc32(bytes.subarray(pos + 4, end)) !== bytes.readUInt32BE(end)) return;
+    const type = bytes.readUInt32BE(pos + 4);
+    pos = end + 4;
+    if (type === 0x49444154 && size) hasData = true; // IDAT
+    if (type === 0x49454e44) { // IEND
+      if (hasData && size === 0 && pos === bytes.length) return { mimeType, data, width, height };
+      return;
+    }
+  }
+}
+
+module.exports = { validatePngImages, savedPng, MAX_IMAGES, MAX_IMAGE_BYTES };

@@ -65,7 +65,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
   async function addFiles(files) {
     if (!enabled()) {
       status.className = 'error';
-      status.textContent = 'Connect in text-only preview before attaching an image.';
+      status.textContent = 'Connect to a chat before attaching an image.';
       return;
     }
     if (!files.length) return;

@@ -10,13 +10,14 @@ async function port() {
   return number;
 }
 
-async function connect(url) {
+async function connect(url, observeEvent) {
   const ws = new WebSocket(url);
   const pending = new Map();
   let next = 0;
   ws.onmessage = event => {
     const msg = JSON.parse(event.data);
-    if (!msg.id || !pending.has(msg.id)) return;
+    if (!msg.id) { observeEvent?.(msg); return; }
+    if (!pending.has(msg.id)) return;
     const { resolve, reject } = pending.get(msg.id);
     pending.delete(msg.id);
     msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
@@ -41,20 +42,31 @@ async function until(action, timeout = 10000) {
     await new Promise(resolve => setTimeout(resolve, 75));
   }
 }
-async function fixtureWindow(env) {
+async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = process.env.XAUTHORITY || '' } = {}, observeLog) {
   const root = path.resolve(__dirname, '../../..');
   const number = await port();
   const child = spawn(require('electron'), [`--remote-debugging-port=${number}`,
     `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', root], {
-    cwd: root, env: { ...env, DISPLAY: process.env.DISPLAY, XAUTHORITY: process.env.XAUTHORITY || '' }, stdio: 'ignore',
+    cwd: root, env: { ...env, DISPLAY, XAUTHORITY }, stdio: observeLog ? ['ignore', 'pipe', 'pipe'] : 'ignore',
   });
+  if (observeLog) {
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding('utf8');
+      stream.on('data', text => observeLog(text));
+    }
+  }
   const exited = new Promise(resolve => child.once('close', resolve));
   let cdp;
   async function close() { cdp?.close(); child.kill(); await exited; }
   try {
     const target = await until(async () => (await (await fetch(`http://127.0.0.1:${number}/json/list`)).json())
       .find(item => item.type === 'page' && item.url.endsWith('/desktop/renderer/index.html')));
-    cdp = await connect(target.webSocketDebuggerUrl);
+    cdp = await connect(target.webSocketDebuggerUrl, observeLog && (msg => {
+      if (msg.method === 'Log.entryAdded' || msg.method === 'Runtime.consoleAPICalled' || msg.method === 'Runtime.exceptionThrown') {
+        observeLog(JSON.stringify(msg.params));
+      }
+    }));
+    if (observeLog) await Promise.all([cdp.send('Runtime.enable'), cdp.send('Log.enable')]);
     const evaluate = async expression => {
       const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
       if (exceptionDetails) throw new Error(exceptionDetails.text);

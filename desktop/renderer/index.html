@@ -63,11 +63,14 @@
         </section>
         <section aria-labelledby="rpc-heading">
           <h2 id="rpc-heading">OMP connection</h2>
-          <p class="scope-note">Check startup in the selected project and profile, or enable no-tools replies. OMP may initialize its normal journal and migrate legacy settings.</p>
-          <label class="checkbox-field" for="text-only-mode">
-            <input id="text-only-mode" type="checkbox">
-            No-tools preview: disable tools, extensions and memory for this child
-          </label>
+          <p class="scope-note">OMP may initialize its normal journal and migrate legacy settings.</p>
+          <label for="chat-mode">Mode for the next connection</label>
+          <select id="chat-mode" aria-describedby="chat-mode-help">
+            <option value="startup">Check startup only</option>
+            <option value="text">Chat without tools</option>
+            <option value="tools">Chat with configured tools</option>
+          </select>
+          <p class="scope-note" id="chat-mode-help">New and resumed chats disable tools, extensions and memory unless you choose configured tools. OMP’s configured policy may allow operations without asking.</p>
           <button id="connect-omp" type="button" disabled>Connect to OMP</button>
           <dl id="connection-details" hidden>
             <div><dt>Project</dt><dd id="connection-project"></dd></div>
@@ -106,6 +109,7 @@
         </dl>
         <p id="connection-status" role="status">Choose a project in Settings, then start a new chat or select a saved session.</p>
         <p id="identity-status" role="status"></p>
+        <p id="ui-limitation" role="status"></p>
         <div class="actions">
           <button id="resume-session" class="primary" type="button" disabled hidden>Resume this chat</button>
           <button id="accept-continuation" type="button" hidden>Continue in the new session</button>
@@ -127,7 +131,7 @@
             <button id="jump-reply" type="button" disabled>View reply end</button>
           </div>
           <p id="image-status" class="scope-note" role="status">Choose, paste or drop a PNG into this composer.</p>
-          <p id="turn-status" role="status">Connect in no-tools mode to send a message.</p>
+          <p id="turn-status" role="status">Start or resume a chat to send a message.</p>
         </div>
       </section>
     </section>

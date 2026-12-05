@@ -38,11 +38,11 @@ test('real OMP streams text into its original session, reports errors and aborts
       XDG_CACHE_HOME: path.join(root, 'cache'), XDG_STATE_HOME: path.join(root, 'state'),
       TMPDIR: root, PI_TEST_RUNTIME: '1', CI: 'true' };
     const connection = new RpcConnection(omp,
-      { cwd: project, profile: { mode: 'named', name: 'qa' }, textOnly: true }, { env });
+      { cwd: project, profile: { mode: 'named', name: 'qa' }, mode: 'text' }, { env });
     try {
       const ready = await connection.start();
       assert.equal(ready.protocolVersion, 2);
-      assert.equal(ready.textOnly, true);
+      assert.equal(ready.mode, 'text');
       assert.equal(ready.model, 'localfixture/test-local');
       assert.equal(connection.toolCount, 0);
       const events = [];

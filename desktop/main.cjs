@@ -19,9 +19,33 @@ let catalog;
 let connection;
 let generation = 0;
 let highlightedHandle;
+let launchWarning;
+
+function nextGeneration() {
+  launchWarning?.abort();
+  return ++generation;
+}
+
+async function confirmToolMode(event, owner, mode) {
+  if (mode !== 'tools') return true;
+  trusted(event);
+  const warning = new AbortController();
+  launchWarning = warning;
+  try {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'warning', title: 'Chat with configured tools',
+      message: 'Start OMP with your configured tools?',
+      detail: 'Your OMP profile governs execution. It may allow commands and file changes without asking you first.',
+      buttons: ['Cancel', 'Start tool-enabled chat'], defaultId: 0, cancelId: 0, noLink: true, signal: warning.signal,
+    });
+    return !warning.signal.aborted && owner === generation && response === 1;
+  } finally { if (launchWarning === warning) launchWarning = undefined; }
+}
+
+const declined = () => ({ status: 'canceled', message: 'Tool-enabled chat was not started.' });
 
 function invalidateScope() {
-  generation++;
+  nextGeneration();
   highlightedHandle = undefined;
   catalog.clear();
 }
@@ -31,7 +55,13 @@ const stale = () => ({ status: 'unavailable', message: 'This selection changed. 
 async function startWriter(event, owner, selection, options) {
   if (owner !== generation || connection) return stale();
   trusted(event);
-  const candidate = new RpcConnection(selectedExecutable, selection, options);
+  const candidate = new RpcConnection(selectedExecutable, selection, {
+    ...options, isOwner: () => current() && !candidate.stopping,
+    showDialog: options => {
+      if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
+      return dialog.showMessageBox(mainWindow, options);
+    },
+  });
   connection = candidate;
   const current = () => connection === candidate && owner === generation &&
     mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.mainFrame.url === pageUrl;
@@ -140,7 +170,7 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:select-session', async (event, request) => {
     trusted(event);
     if (connection || typeof request?.handle !== 'string' || Object.keys(request).length !== 1) return stale();
-    const owner = ++generation;
+    const owner = nextGeneration();
     highlightedHandle = request.handle;
     const result = await catalog.resolve(highlightedHandle);
     if (owner !== generation) return stale();
@@ -167,23 +197,28 @@ app.whenReady().then(() => {
     if (highlightedHandle && selection?.newChat !== true) {
       return { status: 'unavailable', message: 'Choose Resume this chat or New chat explicitly.' };
     }
+    const owner = nextGeneration();
+    if (!await confirmToolMode(event, owner, selection?.mode)) return declined();
+    if (owner !== generation) return stale();
     highlightedHandle = undefined;
-    return startWriter(event, ++generation, {
-      cwd: selection?.cwd, profile: selection?.profile, textOnly: selection?.textOnly,
-    }, { newSession: selection?.newChat === true, version: selectedVersion });
+    return startWriter(event, owner, {
+      cwd: selection?.cwd, profile: selection?.profile, mode: selection?.mode,
+    }, { newSession: selection?.newChat === true || selection?.mode === 'tools', version: selectedVersion });
   });
   ipcMain.handle('omp:resume-session', async (event, request) => {
     trusted(event);
     if (connection) return { status: 'unavailable', message: 'Disconnect the active OMP session first.' };
-    if (!request || request.mode !== 'text' || typeof request.handle !== 'string' ||
+    if (!request || !['text', 'tools'].includes(request.mode) || typeof request.handle !== 'string' ||
         Object.keys(request).some(key => key !== 'handle' && key !== 'mode')) return stale();
     if (request.handle !== highlightedHandle) return stale();
-    const owner = ++generation;
+    const owner = nextGeneration();
+    if (!await confirmToolMode(event, owner, request.mode)) return declined();
+    if (owner !== generation) return stale();
     const checked = await prepareResume(catalog, request.handle, selectedExecutable, { version: selectedVersion });
     if (owner !== generation) return stale();
     if (checked.status !== 'ready') return checked;
     const { resume } = checked;
-    return startWriter(event, owner, { cwd: resume.cwd, profile: resume.profile, textOnly: true }, { resume });
+    return startWriter(event, owner, { cwd: resume.cwd, profile: resume.profile, mode: request.mode }, { resume });
   });
   ipcMain.handle('omp:inspect-session-file', async event => {
     trusted(event);

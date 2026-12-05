@@ -216,7 +216,7 @@ test('actual CLI writer remains owner while passive metadata matches its journal
     const agent = writeModelFixture(root, server.address().port);
     const found = await probe(omp);
     assert.equal(found.status, 'ready');
-    const connection = new RpcConnection(omp, { profile: qa, cwd: project, textOnly: true }, { env: opts.env });
+    const connection = new RpcConnection(omp, { profile: qa, cwd: project, mode: 'text' }, { env: opts.env });
     try {
       const ready = await connection.start();
       const settled = new Promise(resolve => { connection.onTurn = event => {

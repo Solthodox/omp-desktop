@@ -182,7 +182,7 @@ test('actual Electron window discovers and inspects selected CLI scope',
       await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Connected to the installed OMP');
       await evaluate('document.querySelector("#disconnect-omp").click()');
       await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
-      await evaluate('document.querySelector("#text-only-mode").click()');
+      await evaluate('document.querySelector("#chat-mode").value = "text"; document.querySelector("#chat-mode").dispatchEvent(new Event("change"))');
       await evaluate('document.querySelector("#connect-omp").click()');
       await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Connected to the installed OMP');
       assert.equal(await evaluate('document.querySelector("#turn-preview").hidden'), false);

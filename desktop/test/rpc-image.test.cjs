@@ -31,7 +31,7 @@ test('real installed OMP sends distinct PNG input through its own persisted sess
     const originals = paths.map(file => fs.readFileSync(file));
     const images = originals.map(bytes => ({ type: 'image', mimeType: 'image/png', data: bytes.toString('base64') }));
     const connection = new RpcConnection(omp,
-      { cwd: project, profile: { mode: 'named', name: 'qa' }, textOnly: true }, { env });
+      { cwd: project, profile: { mode: 'named', name: 'qa' }, mode: 'text' }, { env });
     try {
       const ready = await connection.start();
       assert.equal(ready.protocolVersion, 2);

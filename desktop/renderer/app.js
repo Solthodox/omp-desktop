@@ -36,7 +36,8 @@ const connectOmp = document.getElementById('connect-omp');
 const disconnectOmp = document.getElementById('disconnect-omp');
 const connectionStatus = document.getElementById('connection-status');
 const connectionDetails = document.getElementById('connection-details');
-const textOnlyMode = document.getElementById('text-only-mode');
+const chatMode = document.getElementById('chat-mode');
+const uiLimitation = document.getElementById('ui-limitation');
 const turnPreview = document.getElementById('turn-preview');
 const turns = document.getElementById('turns');
 const promptText = document.getElementById('prompt-text');
@@ -45,9 +46,10 @@ const stopPrompt = document.getElementById('stop-prompt');
 const turnStatus = document.getElementById('turn-status');
 const jumpReply = document.getElementById('jump-reply');
 const turnMessages = new Map();
+const toolCards = new Map();
 let turnBusy = false;
 let aborting = false;
-let previewMode = false;
+let writerMode;
 let connected = false;
 let gitBusy = false;
 let gitRevision = 0;
@@ -103,7 +105,8 @@ function showSummary() {
 
 function controls() {
   rescan.disabled = locate.disabled = chooseProject.disabled = busy || connected;
-  projectPath.disabled = profileMode.disabled = profileName.disabled = textOnlyMode.disabled = busy || connected;
+  projectPath.disabled = profileMode.disabled = profileName.disabled = busy || connected;
+  chatMode.disabled = cannotSwitch();
   inspect.disabled = busy || connected || !cliReady || !projectPath.value.trim();
   refreshSessions.disabled = busy || catalogBusy || !cliReady || !projectPath.value.trim();
   moreSessions.disabled = refreshSessions.disabled || !nextCursor;
@@ -115,11 +118,11 @@ function controls() {
   resumeSession.hidden = !selected;
   resumeSession.disabled = busy || catalogBusy || connected || !selected?.handle || Boolean(selectionProblem);
   disconnectOmp.disabled = busy || !connected;
-  promptText.disabled = !connected || !previewMode || cannotSwitch() || Boolean(selectionProblem);
+  promptText.disabled = !connected || writerMode === 'startup' || cannotSwitch() || Boolean(selectionProblem);
   sendPrompt.disabled = promptText.disabled || imageComposer.busy() ||
     (!promptText.value.trim() && !imageComposer.count());
-  stopPrompt.disabled = !connected || !previewMode || !turnBusy || aborting;
-  jumpReply.disabled = turnMessages.size === 0;
+  stopPrompt.disabled = !connected || writerMode === 'startup' || !turnBusy || aborting;
+  jumpReply.disabled = !turns.lastElementChild?.hasAttribute('data-reply');
   imageComposer.setEnabled(!promptText.disabled);
   acceptContinuation.disabled = busy || accepting || turnBusy || admitting;
   const locked = cannotSwitch() || catalogBusy;
@@ -130,7 +133,7 @@ function controls() {
   const state = connected ? identityBlocked ? 'Writer · waiting for verified identity'
     : turnBusy ? 'Writer · waiting for the reply to settle'
     : selectionProblem ? 'Writer · catalog selection unavailable'
-    : previewMode ? 'Writer · connected' : 'Connected · startup only'
+    : writerMode === 'startup' ? 'Connected · startup only' : writerMode === 'tools' ? 'Writer · configured tools' : 'Writer · connected'
     : selected ? selectionProblem ? 'Read-only · unavailable' : 'Read-only · no writer' : 'No writer';
   if (chatState.textContent !== state) chatState.textContent = state;
 }
@@ -283,12 +286,14 @@ function clearConversation() {
   identityBlocked = false;
   identityStatus.textContent = '';
   acceptContinuation.hidden = true;
-  previewMode = false;
+  writerMode = undefined;
+  uiLimitation.textContent = '';
   connectionDetails.hidden = true;
   for (const value of connectionDetails.querySelectorAll('dd')) value.textContent = '';
   turnBusy = admitting = aborting = false;
   turns.replaceChildren();
   turnMessages.clear();
+  toolCards.clear();
   promptText.value = '';
   imageComposer.reset();
 }
@@ -677,6 +682,7 @@ refreshFiles.addEventListener('click', () => {
 function addTurnMessage(label, text) {
   const item = document.createElement('li');
   item.tabIndex = 0;
+  if (label === 'OMP') item.dataset.reply = '';
   const title = document.createElement('strong');
   title.textContent = label;
   const content = document.createElement('span');
@@ -686,17 +692,64 @@ function addTurnMessage(label, text) {
   return content;
 }
 
+function renderAttachments(container, entry, name) {
+  if (entry.images?.length) imageComposer.renderSent(container, entry.images.map(image => ({
+    uri: `data:image/png;base64,${image.data}`, name, width: image.width, height: image.height,
+  })));
+  if (entry.unavailableAttachments) container.append(document.createTextNode('Attachment unavailable.'));
+}
+
+function toolSection(details, title, className) {
+  const label = document.createElement('h4');
+  label.textContent = title;
+  const text = document.createElement('pre');
+  text.className = className;
+  details.append(label, text);
+  return text;
+}
+
+function setToolState(card, state) {
+  card.item.dataset.toolState = state;
+  card.summary.textContent = `${card.item.dataset.toolName} · ${state}`;
+}
+
+function putTool(update) {
+  let card = toolCards.get(update.toolCallId);
+  if (!card) {
+    const item = document.createElement('li');
+    item.tabIndex = -1;
+    item.dataset.reply = '';
+    item.dataset.toolCallId = update.toolCallId;
+    item.dataset.toolName = update.name;
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    details.append(summary);
+    const args = toolSection(details, 'Arguments / preview', 'tool-arguments');
+    const result = toolSection(details, 'Result', 'tool-result');
+    item.append(details);
+    turns.append(item);
+    toolCards.set(update.toolCallId, card = { item, summary, details, args, result });
+  }
+  setToolState(card, update.state);
+  card.args.textContent = update.argumentsText || 'No displayable arguments.';
+  card.result.textContent = update.resultText || (update.images?.length || update.unavailableAttachments ? '' : 'No result received.');
+  card.media?.remove();
+  card.media = undefined;
+  if (update.images?.length || update.unavailableAttachments) {
+    card.media = document.createElement('div');
+    renderAttachments(card.media, update, 'Tool result PNG');
+    card.details.append(card.media);
+  }
+}
+
 function installHistory(history) {
   turns.replaceChildren();
   turnMessages.clear();
+  toolCards.clear();
   for (const entry of history) {
+    if (entry.role === 'tool') { putTool(entry); continue; }
     const content = addTurnMessage(entry.role === 'user' ? 'You' : 'OMP', entry.text);
-    if (entry.images?.length) {
-      imageComposer.renderSent(content.parentElement, entry.images.map(image => ({
-        uri: `data:image/png;base64,${image.data}`, name: 'Saved PNG', width: image.width, height: image.height,
-      })));
-    }
-    if (entry.unavailableAttachments) content.parentElement.append(document.createTextNode('Attachment unavailable.'));
+    renderAttachments(content.parentElement, entry, 'Saved PNG');
   }
 }
 
@@ -732,17 +785,20 @@ acceptContinuation.addEventListener('click', async () => {
 });
 
 jumpReply.addEventListener('click', () => {
-  let content;
-  for (const item of turnMessages.values()) content = item;
-  if (!content) return;
-  const card = content.parentElement;
+  const card = turns.lastElementChild;
+  if (!card?.hasAttribute('data-reply')) return;
   card.focus();
   card.scrollTop = card.scrollHeight;
 });
 
 promptText.addEventListener('input', controls);
 function applyTurn(update) {
-  if (update.generation !== owner || !previewMode) return;
+  if (owner === undefined || update.generation !== owner) return;
+  if (update.kind === 'limitation') {
+    uiLimitation.textContent = update.message;
+    return;
+  }
+  if (writerMode === 'startup') return;
   if (update.kind === 'identity-check' || update.kind === 'identity-error') {
     identityBlocked = true;
     acceptContinuation.hidden = true;
@@ -750,13 +806,19 @@ function applyTurn(update) {
   } else if (update.kind === 'identity') {
     showIdentity(update);
     if (selected && !accepting) void loadSessions();
+  } else if (update.kind === 'tool') {
+    putTool(update);
   } else if (update.kind === 'delta' || update.kind === 'message') {
     let content = turnMessages.get(update.messageId);
-    if (!content) {
-      content = addTurnMessage('OMP', '');
+    if (!update.text || (update.kind === 'message' || !content) && !/\S/u.test(update.text)) {
+      if (content && update.kind === 'message') {
+        content.parentElement.remove();
+        turnMessages.delete(update.messageId);
+      }
+    } else if (!content) {
+      content = addTurnMessage('OMP', update.text);
       turnMessages.set(update.messageId, content);
-    }
-    if (update.kind === 'delta') content.append(document.createTextNode(update.text));
+    } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
     else content.textContent = update.text;
   } else if (update.kind === 'result') {
     turnBusy = !update.settled;
@@ -842,6 +904,9 @@ stopPrompt.addEventListener('click', async () => {
 function connectionClosed({ generation, message }) {
   if (generation !== owner) return;
   owner = undefined;
+  for (const card of toolCards.values()) {
+    if (['requested', 'running'].includes(card.item.dataset.toolState)) setToolState(card, 'interrupted');
+  }
   identityBlocked = accepting = admitting = aborting = false;
   acceptContinuation.hidden = true;
   if (turnBusy) {
@@ -896,10 +961,11 @@ async function startWriter(row, fresh) {
   if (fresh) highlightedHandle = undefined;
   openingEvents = [];
   try {
-    const result = row ? await window.ompDesktop.resumeSession({ handle: row.handle, mode: 'text' }) : await window.ompDesktop.connect({
+    const mode = (fresh || row) && chatMode.value === 'startup' ? 'text' : chatMode.value;
+    const result = row ? await window.ompDesktop.resumeSession({ handle: row.handle, mode }) : await window.ompDesktop.connect({
       cwd: projectPath.value.trim(),
       profile: { mode: profileMode.value, name: profileName.value.trim() },
-      textOnly: fresh || textOnlyMode.checked, newChat: fresh,
+      mode, newChat: fresh,
     });
     if (result.status !== 'ready') {
       connectionStatus.className = 'error';
@@ -921,20 +987,22 @@ async function startWriter(row, fresh) {
     writerModel = result.model;
     writerProject = result.cwd;
     connected = true;
-    previewMode = result.textOnly === true;
+    writerMode = result.mode;
     showIdentity(result);
     showSummary();
-    turnPreview.hidden = !previewMode;
+    turnPreview.hidden = writerMode === 'startup';
     installHistory(result.history || []);
     turnStatus.className = '';
-    turnStatus.textContent = result.protocolVersion === 2 ?
+    turnStatus.textContent = writerMode === 'startup' ? 'Connected for startup inspection only. Sending is disabled.' : writerMode === 'tools' ?
+      'Connected with lossless RPC v2. OMP’s configured tools and approval policy are active.' : result.protocolVersion === 2 ?
       'Connected with lossless RPC v2. Send text or attach PNGs; tools and extensions are off for this child.' :
       'Connected with RPC v1: large replies may be elided. Tools and extensions are off for this child.';
     document.getElementById('connection-project').textContent = result.cwd;
     document.getElementById('connection-profile').textContent = profileMode.value === 'named' ?
       profileName.value.trim() : profileMode.value === 'default' ? 'default' : 'inherited';
     document.getElementById('connection-model').textContent = result.model ?? 'No model selected';
-    document.getElementById('connection-protocol').textContent = `v${result.protocolVersion} (${previewMode ? 'text-only preview' : 'startup only'})`;
+    const modeLabel = writerMode === 'tools' ? 'configured tools' : writerMode === 'text' ? 'text-only preview' : 'startup only';
+    document.getElementById('connection-protocol').textContent = `v${result.protocolVersion} (${modeLabel})`;
     connectionDetails.hidden = false;
     connectionStatus.className = 'ready';
     connectionStatus.textContent = 'Connected to the installed OMP';
@@ -1010,6 +1078,9 @@ disconnectOmp.addEventListener('click', async () => {
     if (!await confirmDiscard() || !await closeWriter(false)) return;
     promptText.value = '';
     imageComposer.reset();
+    // OMP may atomically rewrite its journal while flushing on EOF. Refresh
+    // before offering Resume again; a changed inode requires a new row choice.
+    if (selected) await loadSessions();
   } catch {
     connectionStatus.className = 'error';
     connectionStatus.textContent = 'Could not close the OMP connection.';

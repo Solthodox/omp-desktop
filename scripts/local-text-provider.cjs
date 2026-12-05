@@ -2,10 +2,22 @@ const { createHash } = require('node:crypto');
 const http = require('node:http');
 const LONG_LINE_COUNT = 17000;
 const LONG_BODY_LENGTH = LONG_LINE_COUNT * 65;
+const toolPrompts = new Map([
+  ['fixture read', [['read', { path: 'marker.txt' }]]],
+  ['fixture write', [['write', { path: 'approved.txt', content: 'APPROVED\n' }]]],
+  ['fixture missing', [['read', { path: 'missing-marker.txt' }]]],
+  ['fixture pair', [['read', { path: 'marker.txt' }], ['read', { path: 'missing-marker.txt' }]]],
+]);
+
+function userText(message) {
+  if (typeof message?.content === 'string') return message.content;
+  return Array.isArray(message?.content) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('') : '';
+}
 
 function createServer() {
   let calls = 0;
   let lastImageHashes = [];
+  const issued = new Map(), receipts = [];
   const server = http.createServer((request, response) => {
     if (request.method === 'GET' && request.url === '/v1/models') {
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -26,8 +38,9 @@ function createServer() {
     request.on('end', () => {
       let input;
       let messages;
+      let tools;
       try {
-        messages = JSON.parse(Buffer.concat(chunks, size).toString('utf8')).messages;
+        ({ messages, tools } = JSON.parse(Buffer.concat(chunks, size).toString('utf8')));
         input = JSON.stringify(messages.at(-1));
       } catch { response.writeHead(400).end(); return; }
       calls++;
@@ -40,6 +53,41 @@ function createServer() {
       const base = { id: `chatcmpl-${calls}`, object: 'chat.completion.chunk', created: 0, model: 'test-local' };
       const chunk = (delta, finish_reason = null) =>
         response.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+      const lastUser = messages.findLastIndex(message => message.role === 'user');
+      const prompt = userText(messages[lastUser]);
+      const specs = toolPrompts.get(prompt);
+      if (specs) {
+        const end = () => response.end('data: [DONE]\n\n');
+        const tail = messages.slice(lastUser + 1);
+        if (!tail.length) {
+          const definitions = specs.map(([name]) => tools?.find(tool => tool.function?.name === name)?.function);
+          if (definitions.some(def => !def)) {
+            chunk({ role: 'assistant', content: 'Fixture tool not advertised.' }, 'stop');
+            return end();
+          }
+          const ids = specs.map((_, index) => `call_${calls}_${index}`);
+          issued.set(ids[0], { prompt, ids });
+          chunk({ role: 'assistant', tool_calls: specs.map(([name, args], index) => ({
+            index, id: ids[index], type: 'function', function: { name, arguments: JSON.stringify(
+              definitions[index].parameters?.required?.includes('i') ? { i: `Checking fixture ${name}`, ...args } : args) },
+          })) });
+          chunk({}, 'tool_calls');
+        } else {
+          const requested = tail.find(message => message.role === 'assistant')?.tool_calls;
+          const batch = issued.get(requested?.[0]?.id);
+          const results = tail.filter(message => message.role === 'tool');
+          if (!batch || batch.prompt !== prompt || results.length !== batch.ids.length ||
+              !batch.ids.every((id, index) => requested[index]?.id === id && results.some(result => result.tool_call_id === id))) {
+            chunk({ role: 'assistant', content: 'Fixture result correlation failed.' }, 'stop');
+          } else {
+            for (const result of results) receipts.push({ prompt, id: result.tool_call_id, content: userText(result) });
+            issued.delete(batch.ids[0]);
+            chunk({ role: 'assistant', content: `Fixture received: ${batch.ids.join(', ')}` });
+            chunk({}, 'stop');
+          }
+        }
+        return end();
+      }
       if (input.includes('image check')) {
         const urls = messages.flatMap(message => Array.isArray(message.content) ?
           message.content.filter(part => part.type === 'image_url')
@@ -77,6 +125,7 @@ function createServer() {
   });
   Object.defineProperty(server, 'completionCalls', { get: () => calls });
   Object.defineProperty(server, 'lastImageHashes', { get: () => lastImageHashes });
+  Object.defineProperty(server, 'toolReceipts', { get: () => receipts.slice() });
   return server;
 }
 
