@@ -22,6 +22,13 @@
       </div>
       <p class="scope-note">Shared by the CLI inspector and read-only Git/Files previews.</p>
     </section>
+    <nav class="card" aria-labelledby="sessions-heading">
+      <h2 id="sessions-heading">Saved sessions</h2>
+      <button id="refresh-sessions" type="button" disabled>Refresh sessions</button>
+      <p id="session-list-status" role="status">Choose a project and profile to list saved sessions without connecting.</p>
+      <ul id="sessions"></ul>
+      <button id="more-sessions" type="button" hidden>Load more</button>
+    </nav>
     <section id="turn-preview" class="card turn-preview" aria-labelledby="turn-heading" hidden>
       <h2 id="turn-heading">Conversation preview · tools off</h2>
       <p class="scope-note">This OMP child has tools, extensions and memory disabled. Replies still use its installed model and normal CLI session journal. This view is not a session browser or full chat.</p>

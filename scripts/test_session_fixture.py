@@ -148,6 +148,15 @@ class SessionFixture(unittest.TestCase):
         self.assertIn("requires bun on PATH", error.stderr)
         self.assertFalse(self.root.exists())
 
+    def test_explicit_oracle_never_substitutes_path_candidate(self):
+        selected = Path(sys.executable).resolve()
+        with patch("shutil.which", side_effect=AssertionError("unexpected PATH search")):
+            self.assertEqual(omp_command(selected), (selected,))
+            with self.assertRaisesRegex(ValueError, "absolute"):
+                omp_command("omp")
+            with self.assertRaises(FileNotFoundError):
+                omp_command(self.parent / "missing")
+
     def test_unsupported_launcher_skips_only_the_optional_integration(self):
         tools = self.parent / "shim-only"
         tools.mkdir()
