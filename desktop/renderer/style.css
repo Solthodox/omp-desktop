@@ -20,3 +20,11 @@ button:hover { filter: brightness(1.14); }
 button:focus-visible { outline: 2px solid #6c91ea; outline-offset: 2px; }
 button:disabled { opacity: .5; cursor: default; }
 .next { font-size: 13px; }
+label { display: block; margin: 14px 0 5px; font-size: 13px; font-weight: 600; }
+input, select { box-sizing: border-box; width: 100%; padding: 9px 10px; border: 1px solid color-mix(in srgb, CanvasText 30%, transparent); border-radius: 6px; background: Canvas; color: CanvasText; font: inherit; }
+.path-picker { display: flex; gap: 8px; }
+.path-picker input { flex: 1; min-width: 0; }
+.path-picker button { flex: none; }
+.scope-note { color: GrayText; font-size: 12px; }
+#scope-status { margin: 14px 0; }
+[hidden] { display: none !important; }
