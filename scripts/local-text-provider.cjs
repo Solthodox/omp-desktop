@@ -5,6 +5,7 @@ const LONG_BODY_LENGTH = LONG_LINE_COUNT * 65;
 
 function createServer() {
   let calls = 0;
+  let lastImageHashes = [];
   const server = http.createServer((request, response) => {
     if (request.method === 'GET' && request.url === '/v1/models') {
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -15,15 +16,20 @@ function createServer() {
       response.writeHead(404).end();
       return;
     }
-    let body = '';
+    const chunks = [];
+    let size = 0;
     request.on('data', chunk => {
-      body += chunk;
-      if (Buffer.byteLength(body) > 2 * 1024 * 1024) request.destroy();
+      size += chunk.length;
+      if (size > 48 * 1024 * 1024) request.destroy();
+      else chunks.push(chunk);
     });
     request.on('end', () => {
       let input;
-      try { input = JSON.stringify(JSON.parse(body).messages.at(-1)); }
-      catch { response.writeHead(400).end(); return; }
+      let messages;
+      try {
+        messages = JSON.parse(Buffer.concat(chunks, size).toString('utf8')).messages;
+        input = JSON.stringify(messages.at(-1));
+      } catch { response.writeHead(400).end(); return; }
       calls++;
       if (input.includes('provider failure')) {
         response.writeHead(400, { 'content-type': 'application/json' });
@@ -34,6 +40,19 @@ function createServer() {
       const base = { id: `chatcmpl-${calls}`, object: 'chat.completion.chunk', created: 0, model: 'test-local' };
       const chunk = (delta, finish_reason = null) =>
         response.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+      if (input.includes('image check')) {
+        const urls = messages.flatMap(message => Array.isArray(message.content) ?
+          message.content.filter(part => part.type === 'image_url')
+            .map(part => part.image_url?.url).filter(url => typeof url === 'string') : []);
+        lastImageHashes = urls.map(url => {
+          const match = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(url);
+          return match ? createHash('sha256').update(Buffer.from(match[2], 'base64')).digest('hex') : null;
+        });
+        chunk({ role: 'assistant', content: `RECEIVED_IMAGES:${urls.length}` });
+        chunk({}, 'stop');
+        response.end('data: [DONE]\n\n');
+        return;
+      }
       if (input.includes('large reply')) {
         chunk({ role: 'assistant', content: 'BEGIN-LARGE:' });
         for (let offset = 0; offset < LONG_LINE_COUNT; offset += 1000) {
@@ -57,6 +76,7 @@ function createServer() {
     });
   });
   Object.defineProperty(server, 'completionCalls', { get: () => calls });
+  Object.defineProperty(server, 'lastImageHashes', { get: () => lastImageHashes });
   return server;
 }
 

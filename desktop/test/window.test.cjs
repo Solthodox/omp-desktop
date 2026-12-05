@@ -110,6 +110,7 @@ test('actual Electron window discovers and inspects selected CLI scope',
         '        printf \'{"type":"prompt_result","id":"desktop-prompt-2","agentInvoked":true,"status":"error","sessionSettled":true,"error":{"httpStatus":404,"message":"PRIVATE_PROVIDER_SENTINEL"}}\\n\'',
         '        ;;',
         '      *desktop-prompt-*)',
+        '        printf "%s\\n" "$command" > "$HOME/rpc-last-prompt.json"',
         '        printf \'{"type":"response","id":"desktop-prompt-1","command":"prompt","success":true,"data":{"agentInvoked":true}}\\n\'',
         '        printf \'{"type":"message_update","messageId":"assistant-1","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","delta":"Hello "}}\\n\'',
         '        printf \'{"type":"message_update","messageId":"assistant-1","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","delta":"from OMP."}}\\n\'',
@@ -251,6 +252,46 @@ test('actual Electron window discovers and inspects selected CLI scope',
       await evaluate('document.querySelector("#send-prompt").click()');
       await until(async () => (await evaluate('document.querySelector("#turn-status").textContent')).includes('HTTP 404'));
       assert.equal(await evaluate('document.body.innerText.includes("PRIVATE_PROVIDER_SENTINEL")'), false);
+      await evaluate('document.querySelector("#disconnect-omp").click()');
+      await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
+      await evaluate('document.querySelector("#connect-omp").click()');
+      await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Connected to the installed OMP');
+      const northPng = path.join(north, 'nested', 'tile.png');
+      const southPng = path.join(south, 'nested', 'tile.png');
+      const rootNode = (await cdp.send('DOM.getDocument')).root.nodeId;
+      const inputNode = (await cdp.send('DOM.querySelector', { nodeId: rootNode, selector: '#png-picker' })).nodeId;
+      await cdp.send('DOM.setFileInputFiles', { nodeId: inputNode, files: [northPng, southPng] });
+      await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 2'));
+      assert.equal(await evaluate('document.querySelector("#draft-images img").naturalWidth'), 2);
+      assert.equal(await evaluate('Array.from(document.querySelectorAll("#draft-images .image-tile button[aria-label^=Open]")).map(button => button.getAttribute("aria-label")).join(" | ")'),
+        'Open image 1: tile.png at full size | Open image 2: tile.png at full size');
+      await evaluate('document.querySelector("#draft-images .image-tile button").click()');
+      assert.equal(await evaluate('document.querySelector("#image-dialog").open'), true);
+      assert.equal(await evaluate('document.querySelector("#image-full").naturalHeight'), 1);
+      assert.equal(await evaluate('document.querySelector("#image-full").clientWidth > 100'), true);
+      assert.equal(await evaluate('(() => { const image = document.querySelector("#image-full"); const canvas = document.createElement("canvas"); canvas.width=2; canvas.height=1; const context=canvas.getContext("2d"); context.drawImage(image,0,0); const pixels=context.getImageData(0,0,2,1).data; return [pixels[0],pixels[1],pixels[2],pixels[3],pixels[7]].join(","); })()'), '255,0,0,255,0');
+      await evaluate('document.querySelector("#close-image").click()');
+      await evaluate('document.querySelectorAll("#draft-images .image-tile")[1].querySelector("button").click()');
+      assert.equal(await evaluate('(() => { const image = document.querySelector("#image-full"); const canvas = document.createElement("canvas"); canvas.width=2; canvas.height=1; const context=canvas.getContext("2d"); context.drawImage(image,0,0); return Array.from(context.getImageData(0,0,2,1).data).join(","); })()'), '0,0,255,255,255,255,0,255');
+      await evaluate('document.querySelector("#close-image").click()');
+      await evaluate('document.querySelectorAll("#draft-images .image-tile")[1].querySelector("button[aria-label^=Remove]").click()');
+      assert.equal(await evaluate('document.querySelectorAll("#draft-images .image-tile").length'), 1);
+      await evaluate('document.querySelector("#prompt-text").focus()');
+      await cdp.send('Input.insertText', { text: 'image check' });
+      await evaluate('document.querySelector("#send-prompt").click()');
+      await until(async () => (await evaluate('document.querySelector("#turn-status").textContent')).includes('session settled'));
+      const sent = JSON.parse(fs.readFileSync(path.join(home, 'rpc-last-prompt.json'), 'utf8'));
+      assert.equal(sent.images.length, 1);
+      assert.equal(sent.images[0].data, fs.readFileSync(northPng).toString('base64'));
+      assert.equal(await evaluate('document.querySelectorAll("#turns .image-tile").length'), 1);
+      assert.equal(await evaluate('document.querySelectorAll("#draft-images .image-tile").length'), 0);
+      const imageData = JSON.stringify(fs.readFileSync(northPng).toString('base64'));
+      const dragFile = `(() => { const bytes = Uint8Array.from(atob(${imageData}), char => char.charCodeAt(0)); const file = new File([bytes], "dropped.png", { type: "image/png" }); const data = new DataTransfer(); data.items.add(file); document.querySelector("#turn-preview").dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true })); })()`;
+      await evaluate(dragFile);
+      await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 1'));
+      const pasteFile = `(() => { const bytes = Uint8Array.from(atob(${imageData}), char => char.charCodeAt(0)); const file = new File([bytes], "pasted.png", { type: "image/png" }); const data = new DataTransfer(); data.items.add(file); document.querySelector("#prompt-text").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })); })()`;
+      await evaluate(pasteFile);
+      await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 2'));
       await evaluate('document.querySelector("#disconnect-omp").click()');
       await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
     } finally {

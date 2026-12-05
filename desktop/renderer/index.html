@@ -6,6 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>OMP Desktop</title>
   <link rel="stylesheet" href="style.css">
+  <script defer src="image-attachments.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -22,17 +23,26 @@
       <p class="scope-note">Shared by the CLI inspector and read-only Git/Files previews.</p>
     </section>
     <section id="turn-preview" class="card turn-preview" aria-labelledby="turn-heading" hidden>
-      <h2 id="turn-heading">Text-only conversation preview</h2>
+      <h2 id="turn-heading">Conversation preview · tools off</h2>
       <p class="scope-note">This OMP child has tools, extensions and memory disabled. Replies still use its installed model and normal CLI session journal. This view is not a session browser or full chat.</p>
       <ol id="turns" aria-label="Current session messages"></ol>
       <label for="prompt-text">Message</label>
       <textarea id="prompt-text" rows="3" placeholder="Ask the selected model a plain-text question"></textarea>
+      <input id="png-picker" type="file" accept="image/png" multiple hidden>
+      <div class="actions"><button id="attach-png" type="button" disabled>Attach PNG…</button></div>
+      <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
+      <p id="image-status" class="scope-note" role="status" aria-live="polite">Choose, paste or drop a PNG into this composer.</p>
       <div class="actions">
-        <button id="send-prompt" type="button" disabled>Send text prompt</button>
+        <button id="send-prompt" type="button" disabled>Send to OMP</button>
         <button id="stop-prompt" type="button" disabled>Stop reply</button>
         <button id="jump-reply" type="button" disabled>View reply end</button>
       </div>
       <p id="turn-status" role="status" aria-live="polite">Connect in text-only mode to send a prompt.</p>
+    <dialog id="image-dialog" aria-labelledby="image-full-label">
+      <p id="image-full-label"></p>
+      <img id="image-full" alt="">
+      <button id="close-image" type="button">Close image</button>
+    </dialog>
     </section>
     <div class="workspace-layout">
       <div>
@@ -77,7 +87,7 @@
       <p class="scope-note">Explicitly start the installed CLI in this project/profile. OMP may initialize its normal session and migrate old settings. Use a disposable profile for testing. Full chat and dialogs are not connected yet.</p>
       <label class="checkbox-field" for="text-only-mode">
         <input id="text-only-mode" type="checkbox">
-        Text-only preview: disable tools, extensions and memory for this OMP child
+        No-tools preview: disable tools, extensions and memory for this OMP child
       </label>
       <div class="actions">
         <button id="connect-omp" type="button" disabled>Connect to OMP</button>

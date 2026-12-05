@@ -53,6 +53,10 @@ let gitBusy = false;
 let gitRevision = 0;
 let busy = false;
 let cliReady = false;
+const imageComposer = window.createImageComposer({
+  onChange: controls,
+  enabled: () => connected && previewMode && !turnBusy && !busy,
+});
 
 function controls() {
   rescan.disabled = locate.disabled = chooseProject.disabled = busy || connected;
@@ -63,9 +67,11 @@ function controls() {
   connectOmp.disabled = busy || connected || !cliReady || !projectPath.value.trim();
   disconnectOmp.disabled = busy || !connected;
   promptText.disabled = !connected || !previewMode || turnBusy;
-  sendPrompt.disabled = !connected || !previewMode || turnBusy || !promptText.value.trim();
+  sendPrompt.disabled = !connected || !previewMode || turnBusy || imageComposer.busy() ||
+    (!promptText.value.trim() && !imageComposer.count());
   stopPrompt.disabled = !connected || !previewMode || !turnBusy || aborting;
   jumpReply.disabled = turnMessages.size === 0;
+  imageComposer.setEnabled(connected && previewMode && !turnBusy && !busy);
 }
 
 function changedScope() {
@@ -75,6 +81,7 @@ function changedScope() {
   turnBusy = false;
   turns.replaceChildren();
   turnMessages.clear();
+  imageComposer.reset();
   gitBusy = false;
   gitFiles.replaceChildren();
   gitRoot.hidden = gitPreview.hidden = true;
@@ -447,22 +454,26 @@ sendPrompt.addEventListener('click', async () => {
   if (sendPrompt.disabled) return;
   const message = promptText.value;
   const content = addTurnMessage('You', message);
+  const sentImages = imageComposer.snapshot();
+  if (sentImages.length) imageComposer.renderSent(content.parentElement, sentImages);
   turnMessages.clear();
   turnBusy = true;
   controls();
   turnStatus.className = '';
   turnStatus.textContent = 'Submitting prompt to OMP…';
   try {
-    const result = await window.ompDesktop.prompt(message);
+    const result = await window.ompDesktop.prompt(message, imageComposer.payload());
     if (result.status === 'admitted') {
       promptText.value = '';
+      imageComposer.reset();
     } else {
-      content.textContent = `Not sent: ${message}`;
+      content.parentElement.remove();
       turnBusy = false;
       turnStatus.className = 'error';
       turnStatus.textContent = result.message;
     }
   } catch {
+    content.parentElement.remove();
     turnBusy = false;
     turnStatus.className = 'error';
     turnStatus.textContent = 'Could not submit to OMP.';
@@ -522,11 +533,12 @@ connectOmp.addEventListener('click', async () => {
     turnPreview.hidden = !previewMode;
     turns.replaceChildren();
     turnMessages.clear();
+    imageComposer.reset();
     turnBusy = false;
     promptText.value = '';
     turnStatus.className = '';
     turnStatus.textContent = result.protocolVersion === 2 ?
-      'Connected with lossless RPC v2. Send a plain-text prompt; tools and extensions are off for this child.' :
+      'Connected with lossless RPC v2. Send text or attach PNGs; tools and extensions are off for this child.' :
       'Connected with RPC v1: large replies may be elided. Tools and extensions are off for this child.';
     if (previewMode) turnPreview.scrollIntoView({ block: 'start' });
     document.getElementById('connection-project').textContent = result.cwd;
