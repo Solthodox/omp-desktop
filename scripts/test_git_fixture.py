@@ -155,6 +155,37 @@ class GitPanelFixtureTest(unittest.TestCase):
         shutil.copytree(original, self.root)
         self.assertIn("does not belong to this fixture", self.fixture("--baseline", ok=False).stderr)
 
+    def test_moved_worktree_restored_at_old_path_is_not_live(self):
+        self.fixture()
+        moved = self.tmp / "moved worktree"
+        self.run_git(self.main, "worktree", "move", str(self.side), str(moved))
+        shutil.copytree(moved, self.side)
+        (self.side / "linked-only.txt").write_bytes(b"stale copy\n")
+        admin = Path(os.fsdecode(self.run_git(moved, "rev-parse", "--absolute-git-dir").rstrip(b"\r\n")))
+        files = (admin / "gitdir", admin / "index", self.main / ".git/index", moved / "linked-only.txt",
+                 self.side / ".git", self.side / "linked-only.txt")
+        before = [path.read_bytes() for path in files]
+        result = self.fixture("--baseline", ok=False)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("does not belong to this fixture", result.stderr)
+        self.assertEqual([path.read_bytes() for path in files], before)
+
+    def test_repository_initialized_at_fixture_root(self):
+        for mode in ("normal", "bare"):
+            with self.subTest(mode=mode):
+                self.root = self.tmp / mode
+                self.fixture()
+                args = ("--bare",) if mode == "bare" else ()
+                self.run_git(self.root, "init", "--template=", *args)
+                repo = self.root if mode == "bare" else self.root / ".git"
+                files = (repo / "HEAD", repo / "config", self.root / "Primary project/.git/index",
+                         self.root / "Plain project/plain-only.txt")
+                before = [path.read_bytes() for path in files]
+                result = self.fixture("--baseline", ok=False)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("outside Git repositories", result.stderr)
+                self.assertEqual([path.read_bytes() for path in files], before)
+
     def test_missing_git_fails_without_creating_destination(self):
         self.assertIn("Git was not found", self.fixture(ok=False, PATH=str(self.tmp)).stderr)
         self.assertFalse(self.root.exists())

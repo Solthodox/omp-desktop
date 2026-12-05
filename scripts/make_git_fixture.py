@@ -85,9 +85,13 @@ def baseline(root: Path, git: Git) -> None:
         raise ValueError("expected the fixture's linked worktree")
     prefix = b"gitdir: "
     target = pointer.read_bytes().rstrip(b"\r\n")
-    if not target.startswith(prefix) or (
-        pointer.parent / os.fsdecode(target[len(prefix):])
-    ).resolve(strict=True).parent != root / PRIMARY / ".git" / "worktrees":
+    if not target.startswith(prefix):
+        raise ValueError("expected a gitdir pointer for the fixture's linked worktree")
+    admin = (pointer.parent / os.fsdecode(target[len(prefix):])).resolve(strict=True)
+    if admin.parent != root / PRIMARY / ".git" / "worktrees":
+        raise ValueError("linked worktree does not belong to this fixture; inspect it in place")
+    backlink = (admin / "gitdir").read_bytes().rstrip(b"\r\n")
+    if (admin / os.fsdecode(backlink)).resolve(strict=True) != pointer:
         raise ValueError("linked worktree does not belong to this fixture; inspect it in place")
     if os.path.lexists(root / PLAIN / ".git"):
         raise ValueError("Plain project is no longer a non-repository")
@@ -110,7 +114,7 @@ def main() -> int:
         parser.exit(1, "error: Git was not found on PATH\n")
     try:
         root = args.destination.parent.resolve(strict=True) / args.destination.name
-        for parent in root.parents:
+        for parent in (root, *root.parents) if args.baseline else root.parents:
             if (os.path.lexists(parent / ".git") or
                     ((parent / "HEAD").is_file() and (parent / "objects").is_dir() and (parent / "refs").is_dir())):
                 raise ValueError("choose a destination outside Git repositories so Plain project is not in a worktree")
