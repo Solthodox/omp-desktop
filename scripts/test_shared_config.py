@@ -39,6 +39,14 @@ class SharedConfigTests(unittest.TestCase):
                 with self.subTest(args=args), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(check.main(args), 1)
 
+    def test_removed_shape_is_not_a_persisted_write(self):
+        # CLI JSON with only the unrelated marker left in the global config.
+        effective = b'{"key":"composer.shape","value":"band","type":"string","description":"Visual layout of the input editor and status line"}'
+        layer = b'{"theme.light":{"value":"light-arctic","type":"string","description":"Theme used when the terminal has a light background"}}'
+        check.compare(effective, 'composer.shape', 'band', 'effective')
+        with self.assertRaisesRegex(check.CheckError, 'persisted global layer: expected composer.shape'):
+            check.check_global_write(layer, 'band')
+
     def test_bad_executable_and_unexpected_output_do_not_leak(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
