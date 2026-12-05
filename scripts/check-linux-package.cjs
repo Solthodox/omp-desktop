@@ -14,6 +14,13 @@ function checkListing(list) {
     'the installed helper must be owned by root');
 }
 
+function currentPackage({ root = path.resolve(__dirname, '..'),
+  version = require('../package.json').version, arch = process.arch } = {}) {
+  const debArch = { x64: 'amd64', arm64: 'arm64' }[arch];
+  assert.ok(debArch, `unsupported Debian architecture: ${arch}`);
+  return path.join(root, 'dist', `omp-desktop-${version}-${debArch}.deb`);
+}
+
 function inspect(file) {
   const pkg = path.resolve(file);
   assert.ok(fs.statSync(pkg).isFile(), 'expected a Debian archive');
@@ -49,8 +56,12 @@ function inspect(file) {
 if (require.main === module) {
   try {
     const files = process.argv.slice(2);
-    assert.equal(files.length, 1, 'pass the one Debian package to inspect');
-    inspect(files[0]);
+    assert.ok(files.length <= 1, 'pass at most one explicit Debian package');
+    const target = files[0] || currentPackage();
+    if (!fs.existsSync(target)) {
+      throw new Error(`Missing ${path.basename(target)}. Run npm run package:linux first.`);
+    }
+    inspect(target);
     console.log('Debian package: root-owned Chromium helper, AppArmor userns policy and sandboxed app-menu entry verified.');
   } catch (error) {
     console.error(error.message);
@@ -58,4 +69,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { checkListing, inspect };
+module.exports = { checkListing, currentPackage, inspect };

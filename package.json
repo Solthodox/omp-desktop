@@ -10,7 +10,7 @@
     "start": "electron .",
     "test": "node --test desktop/test/*.test.cjs",
     "package:linux": "electron-builder --config electron-builder.config.cjs --linux deb --publish never",
-    "test:package-linux": "node scripts/check-linux-package.cjs dist/*.deb",
+    "test:package-linux": "node scripts/check-linux-package.cjs",
     "launcher:install-linux": "node scripts/linux-launcher.cjs --install",
     "launcher:remove-linux": "node scripts/linux-launcher.cjs --remove"
   },
