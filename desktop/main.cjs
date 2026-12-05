@@ -4,11 +4,13 @@ const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { detect, probe } = require('./discovery.cjs');
 const { inspectWorkspace } = require('./workspace.cjs');
 const { inspectGit } = require('./git-panel.cjs');
+const { RpcConnection } = require('./rpc-connection.cjs');
 
 const page = path.join(__dirname, 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
 let mainWindow;
 let selectedExecutable;
+let connection;
 
 function trusted(event) {
   if (!mainWindow || mainWindow.isDestroyed() ||
@@ -31,7 +33,12 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
-  mainWindow.on('closed', () => { mainWindow = undefined; });
+  mainWindow.webContents.on('did-start-navigation', () => { void connection?.stop(); });
+  mainWindow.webContents.on('render-process-gone', () => { void connection?.stop(); });
+  mainWindow.on('closed', () => {
+    void connection?.stop();
+    mainWindow = undefined;
+  });
   mainWindow.loadFile(page);
 }
 
@@ -67,6 +74,27 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:inspect-git', async (event, selection) => {
     trusted(event);
     return inspectGit(selection);
+  });
+  ipcMain.handle('omp:connect', async (event, selection) => {
+    trusted(event);
+    if (connection) return { status: 'error', message: 'Disconnect the active OMP session first.' };
+    const candidate = new RpcConnection(selectedExecutable, selection);
+    connection = candidate;
+    candidate.onClose = message => {
+      if (connection === candidate) connection = undefined;
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('omp:connection-closed', message);
+    };
+    try {
+      return await candidate.start();
+    } catch (error) {
+      if (connection === candidate) connection = undefined;
+      return { status: 'error', message: error.message };
+    }
+  });
+  ipcMain.handle('omp:disconnect', async event => {
+    trusted(event);
+    await connection?.stop();
+    return { status: 'disconnected' };
   });
   createWindow();
 });

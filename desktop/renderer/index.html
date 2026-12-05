@@ -59,6 +59,22 @@
       </dl>
       <p class="scope-note">Inspection uses the installed <code>omp config</code> commands in this directory. OMP may migrate legacy settings on an explicit inspection; this app does not write them. Credential values never enter this window.</p>
     </section>
+    <section class="card" aria-labelledby="rpc-heading">
+      <h2 id="rpc-heading">OMP connection</h2>
+      <p class="scope-note">Explicitly start the installed CLI in this project/profile. OMP may initialize its normal session and migrate old settings. Use a disposable profile for testing. Chat and dialogs are not connected yet.</p>
+      <div class="actions">
+        <button id="connect-omp" type="button" disabled>Connect to OMP</button>
+        <button id="disconnect-omp" type="button" disabled>Disconnect</button>
+      </div>
+      <p id="connection-status" role="status" aria-live="polite">Choose a project and locate OMP to connect.</p>
+      <dl id="connection-details" hidden>
+        <div><dt>Project</dt><dd id="connection-project"></dd></div>
+        <div><dt>Profile</dt><dd id="connection-profile"></dd></div>
+        <div><dt>Session ID</dt><dd id="connection-session"></dd></div>
+        <div><dt>Model</dt><dd id="connection-model"></dd></div>
+        <div><dt>RPC protocol</dt><dd id="connection-protocol"></dd></div>
+      </dl>
+    </section>
       </div>
       <aside class="card git-panel" aria-labelledby="git-heading">
         <h2 id="git-heading">Git changes · selected project</h2>

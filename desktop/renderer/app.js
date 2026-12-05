@@ -17,16 +17,23 @@ const gitStatus = document.getElementById('git-status');
 const gitRoot = document.getElementById('git-root');
 const gitFiles = document.getElementById('git-files');
 const gitPreview = document.getElementById('git-preview');
+const connectOmp = document.getElementById('connect-omp');
+const disconnectOmp = document.getElementById('disconnect-omp');
+const connectionStatus = document.getElementById('connection-status');
+const connectionDetails = document.getElementById('connection-details');
+let connected = false;
 let gitBusy = false;
 let gitRevision = 0;
 let busy = false;
 let cliReady = false;
 
 function controls() {
-  rescan.disabled = locate.disabled = chooseProject.disabled = busy;
-  projectPath.disabled = profileMode.disabled = profileName.disabled = busy;
-  inspect.disabled = busy || !cliReady || !projectPath.value.trim();
+  rescan.disabled = locate.disabled = chooseProject.disabled = busy || connected;
+  projectPath.disabled = profileMode.disabled = profileName.disabled = busy || connected;
+  inspect.disabled = busy || connected || !cliReady || !projectPath.value.trim();
   refreshGit.disabled = gitBusy || !projectPath.value.trim();
+  connectOmp.disabled = busy || connected || !cliReady || !projectPath.value.trim();
+  disconnectOmp.disabled = busy || !connected;
 }
 
 function changedScope() {
@@ -201,6 +208,63 @@ async function loadGit(file) {
 
 refreshGit.addEventListener('click', () => {
   if (!refreshGit.disabled) loadGit();
+});
+window.ompDesktop.onConnectionClosed(message => {
+  connected = false;
+  connectionDetails.hidden = true;
+  connectionStatus.className = message === 'Disconnected from OMP.' ? '' : 'error';
+  connectionStatus.textContent = message;
+  controls();
+});
+
+connectOmp.addEventListener('click', async () => {
+  if (connectOmp.disabled) return;
+  busy = true;
+  controls();
+  connectionDetails.hidden = true;
+  connectionStatus.className = '';
+  connectionStatus.textContent = 'Starting the installed OMP in this project…';
+  try {
+    const result = await window.ompDesktop.connect({
+      cwd: projectPath.value.trim(),
+      profile: { mode: profileMode.value, name: profileName.value.trim() },
+    });
+    if (result.status !== 'ready') {
+      connectionStatus.className = 'error';
+      connectionStatus.textContent = result.message;
+      return;
+    }
+    connected = true;
+    document.getElementById('connection-project').textContent = result.cwd;
+    document.getElementById('connection-profile').textContent = profileMode.value === 'named' ?
+      profileName.value.trim() : profileMode.value === 'default' ? 'default' : 'inherited';
+    document.getElementById('connection-session').textContent = result.sessionId;
+    document.getElementById('connection-model').textContent = result.model ?? 'No model selected';
+    document.getElementById('connection-protocol').textContent = `v${result.protocolVersion} (startup only)`;
+    connectionDetails.hidden = false;
+    connectionStatus.className = 'ready';
+    connectionStatus.textContent = 'Connected to the installed OMP';
+  } catch {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = 'Could not connect to OMP. Try again.';
+  } finally {
+    busy = false;
+    controls();
+  }
+});
+
+disconnectOmp.addEventListener('click', async () => {
+  if (disconnectOmp.disabled) return;
+  busy = true;
+  controls();
+  try { await window.ompDesktop.disconnect(); }
+  catch {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = 'Could not close the OMP connection.';
+  } finally {
+    busy = false;
+    controls();
+  }
 });
 controls();
 runCli(() => window.ompDesktop.detect());
