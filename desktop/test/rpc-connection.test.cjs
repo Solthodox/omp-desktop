@@ -18,9 +18,10 @@ fs.writeFileSync(process.env.RPC_ARGV_FILE, JSON.stringify({ argv: process.argv.
 process.stderr.write('PRIVATE_STDERR_SENTINEL\\n');
 if (process.env.RPC_MODE === 'early') process.exit(1);
 if (process.env.RPC_MODE === 'no-model') { process.stderr.write('No default model selected\\n'); process.exit(1); }
-process.stdout.write(JSON.stringify({ type: 'ready', protocolVersion: 1, supportedProtocolVersions: [1, 2] }) + '\\n');
+process.stdout.write(JSON.stringify({ type: 'ready', protocolVersion: 1, supportedProtocolVersions: [1] }) + '\\n');
 process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setWidget', id: 'widget-1' }) + '\\n');
 if (process.env.RPC_MODE === 'dialog') process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id: 'dialog-1' }) + '\\n');
+if (process.env.RPC_MODE === 'overflow') process.stdout.write(JSON.stringify({ type: 'rpc_frame_error', error: 'PRIVATE_STDERR_SENTINEL' }) + '\\n');
 let buffer = '';
 process.stdin.on('data', chunk => {
   buffer += chunk;
@@ -64,7 +65,7 @@ test('invalid scope never starts the child; early exit and startup dialog fail c
     const missing = new RpcConnection(executable, { cwd: path.join(project, 'absent') }, { env });
     await assert.rejects(missing.start(), /existing project/);
     assert.equal(fs.existsSync(env.RPC_ARGV_FILE), false);
-    for (const mode of ['early', 'no-model', 'dialog', 'failure']) {
+    for (const mode of ['early', 'no-model', 'dialog', 'failure', 'overflow']) {
       fs.rmSync(env.RPC_CLOSED, { force: true });
       const connection = new RpcConnection(executable, { cwd: project }, { env: { ...env, RPC_MODE: mode } });
       await assert.rejects(connection.start(), error => {
@@ -94,7 +95,7 @@ test('real installed OMP answers get_state in a disposable profile and exits on 
         assert.equal(result.status, 'ready');
         assert.equal(result.cwd, project);
         assert.match(result.sessionId, /^[0-9a-f-]{36}$/);
-        assert.equal(result.protocolVersion, 1);
+        assert.equal(result.protocolVersion, 2);
       } finally { await connection.stop(); }
       assert.equal(connection.closed, true);
     });

@@ -1,4 +1,7 @@
+const { createHash } = require('node:crypto');
 const http = require('node:http');
+const LONG_LINE_COUNT = 17000;
+const LONG_BODY_LENGTH = LONG_LINE_COUNT * 65;
 
 function createServer() {
   let calls = 0;
@@ -31,6 +34,18 @@ function createServer() {
       const base = { id: `chatcmpl-${calls}`, object: 'chat.completion.chunk', created: 0, model: 'test-local' };
       const chunk = (delta, finish_reason = null) =>
         response.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+      if (input.includes('large reply')) {
+        chunk({ role: 'assistant', content: 'BEGIN-LARGE:' });
+        for (let offset = 0; offset < LONG_LINE_COUNT; offset += 1000) {
+          const lines = Array.from({ length: 1000 }, (_, index) =>
+            createHash('sha256').update(String(offset + index)).digest('hex') + '\n');
+          chunk({ content: lines.join('') });
+        }
+        chunk({ content: ':END-LARGE' });
+        chunk({}, 'stop');
+        response.end('data: [DONE]\n\n');
+        return;
+      }
       chunk({ role: 'assistant', content: 'Hello ' });
       if (input.includes('slow reply')) return; // Stays open until the caller aborts.
       setTimeout(() => {
@@ -66,4 +81,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { createServer };
+module.exports = { createServer, LONG_BODY_LENGTH };

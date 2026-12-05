@@ -239,6 +239,9 @@ test('actual Electron window discovers and inspects selected CLI scope',
       assert.equal(await evaluate('document.querySelector("#turns").textContent.includes("Hello from OMP.")'), true);
       assert.equal(await evaluate('document.querySelector("#turns").textContent.match(/Hello from OMP\\./g).length'), 1);
       assert.equal(await evaluate('document.querySelector("#send-prompt").disabled'), true);
+      assert.equal(await evaluate('document.querySelector("#jump-reply").disabled'), false);
+      await evaluate('document.querySelector("#jump-reply").click()');
+      assert.equal(await evaluate('document.activeElement === document.querySelector("#turns li:last-child")'), true);
       await evaluate('document.querySelector("#disconnect-omp").click()');
       await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
     } finally {
