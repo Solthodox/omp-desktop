@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
-const { createServer } = require('../../scripts/local-text-provider.cjs');
+const { createServer, LONG_BODY_LENGTH } = require('../../scripts/local-text-provider.cjs');
 const os = require('node:os');
 const path = require('node:path');
 const { RpcConnection } = require('../rpc-connection.cjs');
@@ -41,6 +41,7 @@ test('real OMP streams text into its original session, reports errors and aborts
       { cwd: project, profile: { mode: 'named', name: 'qa' }, textOnly: true }, { env });
     try {
       const ready = await connection.start();
+      assert.equal(ready.protocolVersion, 2);
       assert.equal(ready.textOnly, true);
       assert.equal(ready.model, 'localfixture/test-local');
       assert.equal(connection.toolCount, 0);
@@ -56,7 +57,9 @@ test('real OMP streams text into its original session, reports errors and aborts
       const next = [];
       const failed = outcome(connection, next);
       await connection.prompt('provider failure');
-      assert.equal((await failed).status, 'error');
+      const failure = await failed;
+      assert.equal(failure.status, 'error');
+      assert.equal(failure.errorHint, 'Model request failed (HTTP 400). Check the selected model and provider endpoint.');
       assert.equal(JSON.stringify(next).includes('LOCAL_TEST_PRIVATE'), false);
       assert.equal(server.completionCalls, 2);
       const stopped = [];
@@ -78,10 +81,23 @@ test('real OMP streams text into its original session, reports errors and aborts
       await connection.prompt('Say again');
       assert.equal((await finished).status, 'completed');
       assert.equal(server.completionCalls, 4);
+      const longEvents = [];
+      const longFinished = outcome(connection, longEvents);
+      await connection.prompt('large reply');
+      assert.equal((await longFinished).status, 'completed');
+      const text = longEvents.find(event => event.kind === 'message')?.text;
+      assert.ok(text?.startsWith('BEGIN-LARGE:'));
+      assert.ok(text.endsWith(':END-LARGE'));
+      assert.equal(text.length, LONG_BODY_LENGTH + 'BEGIN-LARGE::END-LARGE'.length);
+      assert.equal(longEvents.filter(event => event.kind === 'message').length, 1);
       await connection.stop();
       const transcript = fs.readFileSync(connection.sessionFile, 'utf8');
       assert.equal(transcript.match(/Say the fixture greeting/g)?.length, 1);
       assert.ok(transcript.includes('Hello from OMP.'));
+      // OMP itself persists ordinary strings above 500k chars with its truncation notice.
+      // Live v2 output is lossless; a resumed CLI sees OMP's same documented journal limit.
+      assert.ok(transcript.includes('[Session persistence truncated large content]'));
+      assert.equal(transcript.includes('END-LARGE'), false);
       const archive = path.join(root, 'cli-session.tar');
       execFileSync(omp, ['--profile', 'qa', 'session', 'pack', ready.sessionId, archive],
         { cwd: project, env, timeout: 12000 });

@@ -11,7 +11,7 @@ main { max-width: 1050px; margin: 40px auto; padding: 0 26px; }
 #file-image.pixel-preview { image-rendering: pixelated; }
 .turn-preview { margin-top: 22px; }
 .turn-preview ol { list-style: none; padding: 0; }
-.turn-preview li { margin: 12px 0; padding: 12px; border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.turn-preview li { margin: 12px 0; padding: 12px; max-height: 480px; overflow: auto; border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .turn-preview li strong { display: block; margin-bottom: 5px; }
 .turn-preview textarea { min-height: 70px; resize: vertical; margin-bottom: 12px; }
 .checkbox-field { display: flex; align-items: start; gap: 9px; margin: 15px 0; }

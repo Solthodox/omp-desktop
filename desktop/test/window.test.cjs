@@ -105,6 +105,10 @@ test('actual Electron window discovers and inspects selected CLI scope',
         '  printf \'{"type":"ready","protocolVersion":1}\\n\'',
         '  while IFS= read -r command; do',
         '    case "$command" in',
+        '      *desktop-prompt-2*)',
+        '        printf \'{"type":"response","id":"desktop-prompt-2","command":"prompt","success":true,"data":{"agentInvoked":true}}\\n\'',
+        '        printf \'{"type":"prompt_result","id":"desktop-prompt-2","agentInvoked":true,"status":"error","sessionSettled":true,"error":{"httpStatus":404,"message":"PRIVATE_PROVIDER_SENTINEL"}}\\n\'',
+        '        ;;',
         '      *desktop-prompt-*)',
         '        printf \'{"type":"response","id":"desktop-prompt-1","command":"prompt","success":true,"data":{"agentInvoked":true}}\\n\'',
         '        printf \'{"type":"message_update","messageId":"assistant-1","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","delta":"Hello "}}\\n\'',
@@ -239,6 +243,14 @@ test('actual Electron window discovers and inspects selected CLI scope',
       assert.equal(await evaluate('document.querySelector("#turns").textContent.includes("Hello from OMP.")'), true);
       assert.equal(await evaluate('document.querySelector("#turns").textContent.match(/Hello from OMP\\./g).length'), 1);
       assert.equal(await evaluate('document.querySelector("#send-prompt").disabled'), true);
+      assert.equal(await evaluate('document.querySelector("#jump-reply").disabled'), false);
+      await evaluate('document.querySelector("#jump-reply").click()');
+      assert.equal(await evaluate('document.activeElement === document.querySelector("#turns li:last-child")'), true);
+      await evaluate('document.querySelector("#prompt-text").focus()');
+      await cdp.send('Input.insertText', { text: 'provider failure' });
+      await evaluate('document.querySelector("#send-prompt").click()');
+      await until(async () => (await evaluate('document.querySelector("#turn-status").textContent')).includes('HTTP 404'));
+      assert.equal(await evaluate('document.body.innerText.includes("PRIVATE_PROVIDER_SENTINEL")'), false);
       await evaluate('document.querySelector("#disconnect-omp").click()');
       await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
     } finally {

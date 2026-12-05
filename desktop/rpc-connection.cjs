@@ -2,8 +2,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { profileArgs } = require('./workspace.cjs');
-
-const FRAME_LIMIT = 1024 * 1024;
+const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
 
 class RpcConnection {
   constructor(executable, selection, { env = process.env, launch = spawn } = {}) {
@@ -12,6 +11,8 @@ class RpcConnection {
     this.env = env;
     this.launch = launch;
     this.waiters = [];
+    this.decoder = new RpcFrameDecoder();
+    this.maxPhysical = MAX_PHYSICAL;
     this.buffer = '';
     this.closed = false;
     this.stopping = false;
@@ -52,14 +53,21 @@ class RpcConnection {
       void this.stop();
       return;
     }
-    if (frame.type === 'rpc_chunk' ||
-        (frame.type === 'extension_ui_request' &&
-        !['notify', 'setStatus', 'setWidget', 'setTitle', 'set_editor_text', 'cancel'].includes(frame.method))) {
+    if (frame.type === 'rpc_frame_error') {
+      this.fail('OMP could not deliver a complete RPC frame. The connection was closed.');
+      void this.stop();
+      return;
+    }
+    if (frame.type === 'extension_ui_request' &&
+        !['notify', 'setStatus', 'setWidget', 'setTitle', 'set_editor_text', 'cancel'].includes(frame.method)) {
       this.fail('OMP requested a dialog this preview cannot render. The connection was closed.');
       void this.stop();
       return;
     }
     if (frame.type === 'extension_ui_request') return; // Nonblocking presentation or cancelled dialog.
+    if (frame.type === 'response' && frame.command === 'negotiate_protocol' &&
+        frame.id === 'desktop-protocol-1' && frame.success === true &&
+        frame.data?.protocolVersion === 2) this.decoder.version = 2;
     for (const waiter of this.waiters) {
       if (!waiter.matches(frame)) continue;
       this.waiters = this.waiters.filter(item => item !== waiter);
@@ -86,18 +94,25 @@ class RpcConnection {
     }
     if (frame.type === 'prompt_result' && frame.id === turn.id) {
       turn.status = frame.status;
-      this.onTurn({ kind: 'result', status: frame.status, settled: frame.sessionSettled === true });
+      turn.errorHint = frame.status === 'error' ?
+        frame.error?.code === 'cost_cap' ? 'OMP session cost cap reached.' :
+          Number.isInteger(frame.error?.httpStatus) && frame.error.httpStatus >= 100 &&
+          frame.error.httpStatus <= 599 ?
+            `Model request failed (HTTP ${frame.error.httpStatus}). Check the selected model and provider endpoint.` :
+            'OMP model request failed. Check the selected model and provider endpoint.' : null;
+      this.onTurn({ kind: 'result', status: frame.status, settled: frame.sessionSettled === true,
+        errorHint: turn.errorHint });
       if (frame.sessionSettled === true || frame.agentInvoked === false) this.activeTurn = null;
     }
     if (frame.type === 'session_settled' && turn.status) {
       this.activeTurn = null;
-      this.onTurn({ kind: 'settled', status: turn.status });
+      this.onTurn({ kind: 'settled', status: turn.status, errorHint: turn.errorHint });
     }
   }
 
   output(chunk) {
     this.buffer += chunk;
-    if (Buffer.byteLength(this.buffer) > FRAME_LIMIT && !this.buffer.includes('\n')) {
+    if (Buffer.byteLength(this.buffer) > this.maxPhysical && !this.buffer.includes('\n')) {
       this.fail('OMP returned an oversized protocol frame.');
       void this.stop();
       return;
@@ -106,12 +121,15 @@ class RpcConnection {
     while ((line = this.buffer.indexOf('\n')) !== -1) {
       const record = this.buffer.slice(0, line);
       this.buffer = this.buffer.slice(line + 1);
-      if (Buffer.byteLength(record) > FRAME_LIMIT) {
+      if (Buffer.byteLength(record) + 1 > this.maxPhysical) {
         this.fail('OMP returned an oversized protocol frame.');
         void this.stop();
         return;
       }
-      try { this.frame(JSON.parse(record)); }
+      try {
+        const frame = this.decoder.push(JSON.parse(record));
+        if (frame) this.frame(frame);
+      }
       catch {
         this.fail('OMP returned an invalid protocol frame.');
         void this.stop();
@@ -163,6 +181,25 @@ class RpcConnection {
       const ready = await this.waitFor(frame => frame.type === 'ready');
       if (ready.protocolVersion !== 1) throw new Error('Unsupported OMP RPC protocol version.');
       if (this.stopping || this.closed) throw new Error(this.failure || 'OMP connection closed before it became ready.');
+      if (Array.isArray(ready.supportedProtocolVersions) && ready.supportedProtocolVersions.includes(2)) {
+        if (!Number.isSafeInteger(ready.maxFrameBytes) || ready.maxFrameBytes > MAX_PHYSICAL ||
+            ready.maxFrameBytes < 1024 || !Number.isSafeInteger(ready.maxReassembledFrameBytes) ||
+            ready.maxReassembledFrameBytes > MAX_LOGICAL ||
+            ready.maxReassembledFrameBytes < ready.maxFrameBytes) {
+          throw new Error('OMP advertised unsupported RPC transport limits.');
+        }
+        this.maxPhysical = ready.maxFrameBytes;
+        this.decoder.frameLimit = ready.maxFrameBytes;
+        this.decoder.maxLogical = ready.maxReassembledFrameBytes;
+        const response = this.waitFor(frame => frame.type === 'response' && frame.id === 'desktop-protocol-1');
+        this.child.stdin.write(JSON.stringify({
+          id: 'desktop-protocol-1', type: 'negotiate_protocol', protocolVersion: 2,
+        }) + '\n');
+        const result = await response;
+        if (!result.success || result.command !== 'negotiate_protocol' || this.decoder.version !== 2) {
+          throw new Error('OMP advertised RPC v2 but did not negotiate it.');
+        }
+      }
       const response = this.waitFor(frame => frame.type === 'response' && frame.id === 'desktop-state-1');
       this.child.stdin.write(JSON.stringify({ id: 'desktop-state-1', type: 'get_state' }) + '\n');
       const state = await response;
@@ -173,7 +210,7 @@ class RpcConnection {
       this.sessionFile = typeof state.data.sessionFile === 'string' ? state.data.sessionFile : null;
       this.toolCount = Array.isArray(state.data.dumpTools) ? state.data.dumpTools.length : null;
       return {
-        status: 'ready', cwd, protocolVersion: ready.protocolVersion,
+        status: 'ready', cwd, protocolVersion: this.decoder.version,
         textOnly: this.textOnly,
         sessionId: state.data.sessionId,
         model: typeof state.data.model?.provider === 'string' && typeof state.data.model?.id === 'string' ?

@@ -43,6 +43,7 @@ const promptText = document.getElementById('prompt-text');
 const sendPrompt = document.getElementById('send-prompt');
 const stopPrompt = document.getElementById('stop-prompt');
 const turnStatus = document.getElementById('turn-status');
+const jumpReply = document.getElementById('jump-reply');
 const turnMessages = new Map();
 let turnBusy = false;
 let aborting = false;
@@ -64,6 +65,7 @@ function controls() {
   promptText.disabled = !connected || !previewMode || turnBusy;
   sendPrompt.disabled = !connected || !previewMode || turnBusy || !promptText.value.trim();
   stopPrompt.disabled = !connected || !previewMode || !turnBusy || aborting;
+  jumpReply.disabled = turnMessages.size === 0;
 }
 
 function changedScope() {
@@ -390,6 +392,7 @@ refreshFiles.addEventListener('click', () => {
 
 function addTurnMessage(label, text) {
   const item = document.createElement('li');
+  item.tabIndex = 0;
   const title = document.createElement('strong');
   title.textContent = label;
   const content = document.createElement('span');
@@ -398,6 +401,15 @@ function addTurnMessage(label, text) {
   turns.append(item);
   return content;
 }
+
+jumpReply.addEventListener('click', () => {
+  let content;
+  for (const item of turnMessages.values()) content = item;
+  if (!content) return;
+  const card = content.parentElement;
+  card.focus();
+  card.scrollTop = card.scrollHeight;
+});
 
 promptText.addEventListener('input', controls);
 window.ompDesktop.onTurn(update => {
@@ -413,12 +425,14 @@ window.ompDesktop.onTurn(update => {
   } else if (update.kind === 'result') {
     turnBusy = !update.settled;
     turnStatus.className = update.status === 'completed' ? '' : 'error';
-    turnStatus.textContent = update.settled ?
+    const hint = update.status === 'error' && update.errorHint ? ` ${update.errorHint}` : '';
+    turnStatus.textContent = (update.settled ?
       `OMP reply ${update.status}; session settled.` :
-      `OMP reply ${update.status}; waiting for background work to settle.`;
+      `OMP reply ${update.status}; waiting for background work to settle.`) + hint;
   } else if (update.kind === 'settled') {
     turnBusy = false;
-    turnStatus.textContent = `OMP reply ${update.status}; session settled.`;
+    turnStatus.textContent = `OMP reply ${update.status}; session settled.` +
+      (update.status === 'error' && update.errorHint ? ` ${update.errorHint}` : '');
   } else if (update.kind === 'error') {
     turnBusy = false;
     turnStatus.className = 'error';
@@ -511,7 +525,9 @@ connectOmp.addEventListener('click', async () => {
     turnBusy = false;
     promptText.value = '';
     turnStatus.className = '';
-    turnStatus.textContent = 'Connected. Send a plain-text prompt; tools and extensions are off for this child.';
+    turnStatus.textContent = result.protocolVersion === 2 ?
+      'Connected with lossless RPC v2. Send a plain-text prompt; tools and extensions are off for this child.' :
+      'Connected with RPC v1: large replies may be elided. Tools and extensions are off for this child.';
     if (previewMode) turnPreview.scrollIntoView({ block: 'start' });
     document.getElementById('connection-project').textContent = result.cwd;
     document.getElementById('connection-profile').textContent = profileMode.value === 'named' ?
