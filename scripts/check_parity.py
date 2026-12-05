@@ -15,6 +15,7 @@ HEADER = ('ID', 'Capability and scope', 'Source', 'Desktop status',
 ID = r'[a-z0-9]+(?:-[a-z0-9]+)*'
 PAGE = r'https://omp\.sh/docs(?:/[a-z0-9]+(?:-[a-z0-9]+)*)?'
 MAPPING = re.compile(rf'- \[([^\[\]]+)\]\(({PAGE})\) — (`{ID}`(?:, `{ID}`)*)')
+BASELINE = re.compile(r'https://github\.com/can1357/oh-my-pi/blob/([0-9a-f]{40})/packages/coding-agent/package\.json')
 MARKERS = {f'<!-- {section}:{edge} -->': (section, edge)
            for section in ('parity', 'docs') for edge in ('start', 'end')}
 # Ignore literal examples. Match a closing code-span delimiter of the same length.
@@ -73,7 +74,31 @@ def sitemap_pages(stream):
     return pages
 
 
-def check(document, sitemap=None):
+def issue_body(row, baseline):
+    key, capability, source, status, script, human, _ = row
+    return f"""**Parity ID:** `{key}` · **Current desktop status:** {status}
+**OMP baseline:** {baseline}
+
+## Behavior and scope
+{capability}
+
+**Source:** {source}
+
+## Scripted acceptance
+{script}
+
+## Human acceptance
+{human}
+
+## Before claiming
+- [ ] Identify the contributor, dependencies, applicable platforms and permissions.
+- [ ] Describe the disposable fixture and the same-version CLI result to compare.
+- [ ] Specify the in-app control and applicable decline/error case.
+
+This is an acceptance recipe, not evidence that either test has run."""
+
+
+def check(document, sitemap=None, *, issue=None):
     root = ROOT if document.is_relative_to(ROOT) else document.parent
     errors = []
     markers = set()
@@ -83,6 +108,7 @@ def check(document, sitemap=None):
     mappings = []
     section = fence = None
     table = None
+    selected = baseline = None
 
     def error(number, message):
         errors.append(f'{document}:{number}: {message}')
@@ -114,7 +140,9 @@ def check(document, sitemap=None):
             continue
         if not section and (line.startswith(('    ', '\t')) or text.startswith('<!--')):
             continue
-        for _, target in links(line):
+        for label, target in links(line):
+            if issue is not None and not section and label.startswith('Oh My Pi ') and BASELINE.fullmatch(target):
+                baseline = f'[{label}]({target})'
             problem = link_error(target, document, root)
             if problem:
                 error(number, problem)
@@ -151,6 +179,8 @@ def check(document, sitemap=None):
             table = 'body'
             continue
         key, capability, source, status, script, human, evidence = cells
+        if key == issue:
+            selected = cells
         if table != 'body':
             error(number, 'expected the seven-column header and separator before data')
         if not re.fullmatch(ID, key):
@@ -186,9 +216,17 @@ def check(document, sitemap=None):
             error('EOF', f'missing docs page from sitemap: {missing}')
         for extra in sorted(pages.keys() - sitemap):
             error(pages[extra], f'extra docs page not in sitemap: {extra}')
+    if issue is not None:
+        if selected is None:
+            error('EOF', f'unknown parity ID {issue!r}')
+        if baseline is None:
+            error('EOF', 'issue draft needs a pinned Oh My Pi package link in the baseline')
     if errors:
         print('\n'.join(errors), file=sys.stderr)
         return 1
+    if issue is not None:
+        print(issue_body(selected, baseline))
+        return 0
     print(f'{len(features)} distinct features; {counts["Working"]} Working; '
           f'{counts["Not working"]} Not working; {len(pages)} docs pages')
     return 0
@@ -198,6 +236,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('readme', type=Path, nargs='?', default=ROOT / 'README.md')
     parser.add_argument('--sitemap', metavar='FILE', help='compare docs URLs with sitemap XML (- for stdin)')
+    parser.add_argument('--issue', metavar='ID', help='print a Markdown issue draft for one validated roadmap ID')
     args = parser.parse_args()
     try:
         pages = None
@@ -206,7 +245,7 @@ def main():
         elif args.sitemap is not None:
             with open(args.sitemap, 'rb') as stream:
                 pages = sitemap_pages(stream)
-        return check(args.readme.resolve(), pages)
+        return check(args.readme.resolve(), pages, issue=args.issue)
     except (OSError, UnicodeError, ET.ParseError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
 
