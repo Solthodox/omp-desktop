@@ -8,6 +8,8 @@ Start with the [feature ledger](README.md#feature-ledger) and [architecture boun
 2. Record the pinned OMP version/commit and source, fixture, CLI oracle, equivalent **in-app** action and applicable OS, engine, permissions or account. Describe observable success and decline/error, and note dependencies on earlier IDs. Specify structured desktop UI, embedded interactive OMP or platform integration. A feature that only works in an external terminal isn't delivered by this desktop.
 3. From your clone, create a branch such as `git switch -c parity/host-detect`. Keep one parity issue per PR, including the smallest end-to-end implementation, tests and README entry. Don't vendor the references or mix in unrelated cleanup. If blocked, report the observed limitation and leave the row `Not working`.
 
+To draft an issue without copying from the table, run `python3 -B scripts/check_parity.py --issue host-detect`. Replace `host-detect` with any exact README ID. It validates the ledger and prints Markdown with the current baseline, scope, source and both acceptance recipes. Review the text, add the disposable fixture and ownership details, then paste it into the issue. The command does not contact GitHub or open an issue.
+
 ## Gate 1: scripted comparison
 
 - Use a throwaway OS user, VM or temporary `HOME`, profile, applicable `XDG_*`/`APPDATA`, isolated keychain/backend, temporary cwd and controlled local test provider. Never point fixtures at a developer's normal OMP home, credential agent or real transcripts. Installer, updater and uninstall tests need disposable machines. Use local services and synthetic markers; explicitly document anything requiring real hardware or an authorized test account.
@@ -33,7 +35,7 @@ Don't post real credentials, callback URLs, full environment dumps, private path
 From the repository root:
 
 ```sh
-python3 -B scripts/test_check_parity.py
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
 python3 -B scripts/check_parity.py
 ```
 
