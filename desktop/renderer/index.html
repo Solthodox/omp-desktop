@@ -13,6 +13,8 @@
     <p class="eyebrow">OMP Desktop · workspace</p>
     <h1>Use your existing Oh My Pi</h1>
     <p class="intro">Choose a project and CLI profile. This desktop uses your installed OMP without copying its configuration or conversations.</p>
+    <div class="workspace-layout">
+      <div>
     <section class="card" aria-labelledby="connection-heading">
       <h2 id="connection-heading">CLI installation</h2>
       <p id="status" class="status" role="status" aria-live="polite">Looking for omp…</p>
@@ -54,6 +56,23 @@
       </dl>
       <p class="scope-note">Inspection uses the installed <code>omp config</code> commands in this directory. OMP may migrate legacy settings on an explicit inspection; this app does not write them. Credential values never enter this window.</p>
     </section>
+      </div>
+      <aside class="card git-panel" aria-labelledby="git-heading">
+        <h2 id="git-heading">Git changes · selected project</h2>
+        <p class="scope-note">Read-only preview for the selected directory. Chat-specific panels will follow session navigation.</p>
+        <button id="refresh-git" type="button" disabled>Refresh Git changes</button>
+        <p id="git-status" role="status" aria-live="polite">Choose a project to inspect its Git changes.</p>
+        <p id="git-root" class="scope-note" hidden></p>
+        <ul id="git-files" aria-label="Changed files"></ul>
+        <div id="git-preview" hidden>
+          <h3 id="git-file"></h3>
+          <h4>Staged</h4>
+          <pre id="git-staged"></pre>
+          <h4>Unstaged</h4>
+          <pre id="git-unstaged"></pre>
+        </div>
+      </aside>
+    </div>
     <p class="next">Conversations and extra workspace directories are not connected yet. They remain separate issues.</p>
   </main>
 </body>

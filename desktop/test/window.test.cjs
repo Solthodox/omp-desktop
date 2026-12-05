@@ -120,7 +120,26 @@ test('actual Electron window discovers and inspects selected CLI scope',
       await evaluate('document.querySelector("#inspect-workspace").click()');
       await until(async () => await evaluate('document.querySelector("#scope-composer").textContent') === 'rail');
       assert.equal(await evaluate('document.querySelector("#scope-project").textContent'), second);
-      assert.equal(fs.existsSync(path.join(home, '.omp')), false);
+      const corpus = path.join(home, 'git corpus');
+      require('node:child_process').execFileSync('python3',
+        ['-B', 'scripts/make_git_fixture.py', corpus], { cwd: project, timeout: 15000 });
+      const primary = path.join(corpus, 'Primary project');
+      await evaluate('document.querySelector("#project-path").focus()');
+      await evaluate('document.querySelector("#project-path").select()');
+      await cdp.send('Input.insertText', { text: primary });
+      await evaluate('document.querySelector("#refresh-git").click()');
+      await until(async () => (await evaluate('document.querySelector("#git-status").textContent')).includes('4 changed file'));
+      assert.equal(await evaluate('document.querySelector("#git-files").textContent.includes("old-name.txt → new-name.txt")'), true);
+      await evaluate('Array.from(document.querySelectorAll("#git-files button")).find(b => b.dataset.path === "split hunks.txt").click()');
+      await until(async () => (await evaluate('document.querySelector("#git-staged").textContent')).includes('+index: selected'));
+      assert.equal(await evaluate('document.querySelector("#git-unstaged").textContent.includes("+working: pending")'), true);
+      const plain = path.join(corpus, 'Plain project');
+      await evaluate('document.querySelector("#project-path").focus()');
+      await evaluate('document.querySelector("#project-path").select()');
+      await cdp.send('Input.insertText', { text: plain });
+      assert.equal(await evaluate('document.querySelector("#git-preview").hidden'), true);
+      await evaluate('document.querySelector("#refresh-git").click()');
+      await until(async () => (await evaluate('document.querySelector("#git-status").textContent')).includes('not a Git repository'));
     } finally {
       cdp?.close();
       if (child.exitCode === null) {

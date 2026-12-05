@@ -1,6 +1,16 @@
 :root { color-scheme: dark light; font: 15px/1.5 system-ui, sans-serif; }
 body { margin: 0; background: Canvas; color: CanvasText; }
-main { max-width: 570px; margin: 40px auto; padding: 0 26px; }
+main { max-width: 1050px; margin: 40px auto; padding: 0 26px; }
+.workspace-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 1fr); gap: 18px; align-items: start; }
+.workspace-layout .card { min-width: 0; }
+.git-panel { overflow: hidden; }
+.git-panel ul { padding: 0; list-style: none; max-height: 260px; overflow: auto; }
+.git-panel li { margin: 5px 0; }
+.git-panel li button { width: 100%; text-align: left; overflow-wrap: anywhere; }
+.git-panel li button[aria-pressed="true"] { outline: 2px solid #6c91ea; }
+.git-panel pre { overflow: auto; max-height: 320px; padding: 10px; background: color-mix(in srgb, CanvasText 8%, Canvas); white-space: pre; font-size: 12px; }
+.git-panel h3 { overflow-wrap: anywhere; }
+@media (max-width: 850px) { .workspace-layout { grid-template-columns: 1fr; } }
 .eyebrow { color: #6485d6; font-size: 12px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; }
 h1 { margin: 4px 0 12px; font-size: 28px; line-height: 1.2; }
 .intro, .next { color: GrayText; }
