@@ -8,7 +8,8 @@ const { RpcConnection } = require('./rpc-connection.cjs');
 const { inspectProjectFiles } = require('./project-files.cjs');
 const { SessionCatalog } = require('./session-catalog.cjs');
 const { prepareResume } = require('./session-resume.cjs');
-const { readChosenJournal } = require('./catalog/omp-metadata.cjs');
+const { readChosenJournal, supportsAdapter } = require('./catalog/omp-metadata.cjs');
+const { PanelScope } = require('./panel-scope.cjs');
 
 const page = path.join(__dirname, 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
@@ -16,6 +17,7 @@ let mainWindow;
 let selectedExecutable;
 let selectedVersion;
 let catalog;
+let panels;
 let connection;
 let generation = 0;
 let highlightedHandle;
@@ -48,6 +50,7 @@ function invalidateScope() {
   nextGeneration();
   highlightedHandle = undefined;
   catalog.clear();
+  panels.project();
 }
 
 const stale = () => ({ status: 'unavailable', message: 'This selection changed. Refresh sessions and retry.' });
@@ -66,15 +69,26 @@ async function startWriter(event, owner, selection, options) {
   const current = () => connection === candidate && owner === generation &&
     mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.mainFrame.url === pageUrl;
   candidate.onClose = message => {
-    if (current()) mainWindow.webContents.send('omp:connection-closed', { generation: owner, message });
+    if (current()) {
+      if (candidate.mode !== 'startup') panels.block();
+      mainWindow.webContents.send('omp:connection-closed', { generation: owner, message });
+    }
     if (connection === candidate) connection = undefined;
   };
   candidate.onTurn = update => {
-    if (current()) mainWindow.webContents.send('omp:turn-event', { ...update, generation: owner });
+    if (!current()) return;
+    if (update.kind === 'identity-check' || update.kind === 'identity-error') panels.block();
+    if (update.kind === 'identity') {
+      update = { ...update, panelHandle: panels.writer(candidate, update, selectedVersion) };
+    }
+    mainWindow.webContents.send('omp:turn-event', { ...update, generation: owner });
   };
   try {
     const result = await candidate.start();
-    if (current()) return { ...result, generation: owner };
+    if (current()) {
+      const panelHandle = result.mode === 'startup' ? null : panels.writer(candidate, result, selectedVersion);
+      return { ...result, generation: owner, panelHandle };
+    }
     await candidate.stop();
     return stale();
   } catch (error) {
@@ -94,6 +108,7 @@ function trusted(event) {
 
 function createWindow() {
   catalog = new SessionCatalog();
+  panels = new PanelScope(catalog);
   mainWindow = new BrowserWindow({
     width: 1080, height: 750, minWidth: 520, minHeight: 510,
     title: 'OMP Desktop',
@@ -172,6 +187,7 @@ app.whenReady().then(() => {
     if (connection || typeof request?.handle !== 'string' || Object.keys(request).length !== 1) return stale();
     const owner = nextGeneration();
     highlightedHandle = request.handle;
+    panels.select(highlightedHandle);
     const result = await catalog.resolve(highlightedHandle);
     if (owner !== generation) return stale();
     return result.status === 'ready' ? { status: 'selected', handle: highlightedHandle } : result;
@@ -185,7 +201,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:inspect-git', async (event, selection) => {
     trusted(event);
-    return inspectGit(selection);
+    return panels.inspect(selection, { file: selection?.file }, inspectGit);
   });
   ipcMain.handle('omp:project-files', async (event, selection) => {
     trusted(event);
@@ -198,12 +214,15 @@ app.whenReady().then(() => {
       return { status: 'unavailable', message: 'Choose Resume this chat or New chat explicitly.' };
     }
     const owner = nextGeneration();
+    if (selection?.mode === 'text' || selection?.mode === 'tools') panels.block();
+    else panels.project();
     if (!await confirmToolMode(event, owner, selection?.mode)) return declined();
     if (owner !== generation) return stale();
     highlightedHandle = undefined;
     return startWriter(event, owner, {
       cwd: selection?.cwd, profile: selection?.profile, mode: selection?.mode,
-    }, { newSession: selection?.newChat === true || selection?.mode === 'tools', version: selectedVersion });
+    }, { newSession: selection?.newChat === true || selection?.mode === 'tools' ||
+      (selection?.mode === 'text' && supportsAdapter(selectedVersion)), version: selectedVersion });
   });
   ipcMain.handle('omp:resume-session', async (event, request) => {
     trusted(event);
@@ -236,7 +255,12 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:accept-continuation', async (event, owner) => {
     trusted(event);
     if (!connection || owner !== generation) return stale();
-    try { return await connection.acceptContinuation(); }
+    const candidate = connection;
+    try {
+      const result = await candidate.acceptContinuation();
+      return owner === generation && connection === candidate ?
+        { ...result, panelHandle: panels.handle } : stale();
+    }
     catch (error) { return { status: 'error', message: error.message }; }
   });
   ipcMain.handle('omp:disconnect', async (event, owner, forSwitch = false) => {

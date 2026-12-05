@@ -33,26 +33,36 @@ async function inspectGit(selection, { run = exec, env = process.env } = {}) {
     const cwd = await fs.realpath(selection.cwd);
     if (!(await fs.stat(cwd)).isDirectory()) throw new Error('Invalid directory');
     const gitEnv = { ...env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' };
-    const git = async (...args) => (await run('git', [...base, ...args], { ...options, cwd, env: gitEnv })).stdout;
+    // A GUI launched from git itself may inherit another repository's index or
+    // worktree. Discover from the supplied directory, never that ambient repo.
+    for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_PREFIX',
+      'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete gitEnv[key];
+    const git = async (dir, ...args) => (await run('git', [...base, '--literal-pathspecs', ...args],
+      { ...options, cwd: dir, env: gitEnv })).stdout;
     let root;
-    try { root = (await git('rev-parse', '--show-toplevel')).trim(); }
+    try { root = (await git(cwd, 'rev-parse', '--show-toplevel')).replace(/\n$/, ''); }
     catch (error) {
       if (error.code === 128 && /not a git repository/i.test(error.stderr || '')) {
         return { status: 'not-repository', cwd };
       }
       throw error;
     }
-    const files = parseStatus(await git('status', '--porcelain=v1', '-z', '--untracked-files=all'));
+    if (!path.isAbsolute(root)) throw new Error('Invalid worktree root');
+    const files = parseStatus(await git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all'));
     const selected = selection.file;
-    if (selected !== undefined && (typeof selected !== 'string' || !files.some(item => item.path === selected))) {
+    const entry = typeof selected === 'string' && files.find(item => item.path === selected);
+    if (selected !== undefined && !entry) {
       return { status: 'error', message: 'This file is no longer in the Git changes. Refresh the list.' };
     }
     let staged = '';
     let unstaged = '';
     if (selected !== undefined) {
       const flags = ['--no-ext-diff', '--no-textconv', '--no-color', '--find-renames'];
-      staged = await git('diff', '--cached', ...flags, '--', selected);
-      unstaged = await git('diff', ...flags, '--', selected);
+      const paths = status => status === 'R' || status === 'C' ? [entry.previousPath, selected] : [selected];
+      [staged, unstaged] = await Promise.all([
+        git(root, 'diff', '--cached', ...flags, '--', ...paths(entry.index)),
+        git(root, 'diff', ...flags, '--', ...paths(entry.worktree)),
+      ]);
     }
     return { status: 'ready', cwd, root, files, staged, unstaged };
   } catch {

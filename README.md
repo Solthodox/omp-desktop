@@ -36,7 +36,9 @@ If a text turn fails, the window shows a safe HTTP status when OMP supplies one,
 
 The Sessions rail groups chats by the **full recorded project path**. Expanding a group or highlighting a row does not open a writer. To change chats during a turn, stop and wait for settlement; if an unsent draft is present, cancel the switch to keep it, or discard it explicitly. New chat uses the project selected in Settings, not the last highlighted chat’s directory.
 
-The right-hand **Project workspace** has **Git** and **Files** tabs for the explicitly selected project directory. Files lists nested folders and previews UTF-8 text/code or actual PNG, JPEG, GIF and WebP bytes; images are decoded and shown in-window. It refuses symlinks, binary/oversized files and missing paths rather than executing HTML/SVG or reading outside the project. This is a read-only host preview, **not** a tool permission or an OMP session browser. The tab follows the project selector, **not yet an individual chat**; full per-chat file support and other document formats remain `Not working`.
+Before choosing a chat, **Git** inspects the selected project. After highlighting or opening a chat, it shows that chat’s worktree, including staged and unstaged changes outside a nested working directory. A missing project, stale handle or plain non-Git directory never falls back to the project picker. Git is read-only: it does not stage, commit or grant OMP permissions.
+
+**Files** still follows the project picker in this slice. It lists nested folders and previews UTF-8 text/code or PNG, JPEG, GIF and WebP images in-window. Symlinks, oversized or binary files and missing paths are refused; HTML and SVG are never executed.
 
 ## One installation, one history
 

@@ -29,11 +29,14 @@ test('read-only panel compares staged and unstaged changes in independent worktr
     const primary = path.join(corpus, 'Primary project');
     const linked = path.join(corpus, 'Linked project');
     const plain = path.join(corpus, 'Plain project');
+    const nested = path.join(primary, 'empty subdirectory');
+    fs.mkdirSync(nested);
     const before = [
       execFileSync('git', ['--no-optional-locks', 'status', '--porcelain=v1', '-z'], { cwd: primary }),
       execFileSync('git', ['--no-optional-locks', 'status', '--porcelain=v1', '-z'], { cwd: linked }),
     ];
-    const first = await inspectGit({ cwd: primary });
+    const first = await inspectGit({ cwd: nested });
+    assert.equal(first.cwd, nested, 'the selected chat cwd is not the worktree root');
     assert.equal(first.status, 'ready');
     assert.equal(first.root, primary);
     assert.deepEqual(new Set(first.files.map(file => file.path)),
@@ -41,13 +44,14 @@ test('read-only panel compares staged and unstaged changes in independent worktr
     assert.equal(first.files.find(file => file.path === 'new-name.txt').previousPath, 'old-name.txt');
     assert.deepEqual(first.files.find(file => file.path === 'split hunks.txt'),
       { path: 'split hunks.txt', index: 'M', worktree: 'M' });
-    const diff = await inspectGit({ cwd: primary, file: 'split hunks.txt' });
+    const diff = await inspectGit({ cwd: nested, file: 'split hunks.txt' });
     assert.match(diff.staged, /\+index: selected/);
     assert.doesNotMatch(diff.staged, /\+working: pending/);
     assert.match(diff.unstaged, /\+working: pending/);
     assert.doesNotMatch(diff.unstaged, /\+index: selected/);
-    const renamed = await inspectGit({ cwd: primary, file: 'new-name.txt' });
-    assert.match(renamed.staged, /new-name\.txt/);
+    const renamed = await inspectGit({ cwd: nested, file: 'new-name.txt' });
+    assert.match(renamed.staged, /^rename from old-name\.txt\nrename to new-name\.txt$/m);
+    assert.equal(renamed.unstaged, '');
     const other = await inspectGit({ cwd: linked });
     assert.deepEqual(other.files.map(file => file.path), ['linked-only.txt']);
     assert.equal(other.root, linked);
@@ -60,5 +64,22 @@ test('read-only panel compares staged and unstaged changes in independent worktr
     assert.deepEqual(
       execFileSync('git', ['--no-optional-locks', 'status', '--porcelain=v1', '-z'], { cwd: linked }), before[1]);
     assert.equal(fs.existsSync(path.join(plain, '.git')), false);
+  });
+});
+
+test('a filename containing Git pathspec magic selects only its own diff', async () => {
+  await fixture(async (_root, corpus) => {
+    const cwd = path.join(corpus, 'Primary project');
+    const name = '[ab].panel', decoy = 'a.panel';
+    fs.writeFileSync(path.join(cwd, name), 'staged literal path\n');
+    fs.writeFileSync(path.join(cwd, decoy), 'unrelated staged content\n');
+    execFileSync('git', ['--literal-pathspecs', 'add', '--', name, decoy], { cwd });
+    fs.appendFileSync(path.join(cwd, name), 'unstaged literal path\n');
+    fs.appendFileSync(path.join(cwd, decoy), 'unrelated unstaged content\n');
+    const diff = await inspectGit({ cwd, file: name });
+    assert.equal(diff.status, 'ready', diff.message);
+    assert.match(diff.staged, /^\+staged literal path$/m);
+    assert.match(diff.unstaged, /^\+unstaged literal path$/m);
+    for (const patch of [diff.staged, diff.unstaged]) assert.doesNotMatch(patch, /unrelated/);
   });
 });
