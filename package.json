@@ -1,0 +1,19 @@
+{
+  "name": "omp-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unofficial desktop client for the user's existing Oh My Pi installation",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test desktop/test/*.test.cjs",
+    "launcher:install-linux": "node scripts/linux-launcher.cjs --install",
+    "launcher:remove-linux": "node scripts/linux-launcher.cjs --remove"
+  },
+  "devDependencies": {
+    "electron": "45.6.1"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

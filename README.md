@@ -1,10 +1,14 @@
 # OMP Desktop
 
-Unofficial desktop client for Oh My Pi — repository setup only; there is no runnable desktop app yet.
+Unofficial desktop client for Oh My Pi. The first runnable contribution detects an existing CLI; conversations and the rest of the desktop app are not built yet.
 
 The target is the experience of using **your** `omp`, in a desktop window on Linux, macOS or Windows. If you signed in yesterday, installed a skill, changed a shortcut or branched a conversation in the CLI, those choices must be there when you open the app. Launching a second harness with similar features would not meet that goal.
 
 [Desktop workspace](#essential-desktop-workspace) · [Pick a first issue](#pick-a-first-issue) · [Feature ledger](#feature-ledger) · [Named catalogs](#named-catalogs) · [Docs coverage](#docs-coverage) · [Contributing](CONTRIBUTE.md) · [Agent guide](AGENTS.md)
+
+## Run the desktop detection window
+
+Requires Node.js 22.12+ and a display. Run `npm ci` and `npm start`. The window reports the resolved path and version of the user's existing `omp`; **Detect again** repeats discovery, and **Locate existing omp…** opens a file picker. A Linux app-menu entry can be installed explicitly with `npm run launcher:install-linux` and removed with `npm run launcher:remove-linux`; no CLI, skills, plugins, sessions, or credentials are installed, copied, or imported. Other platforms can run `npm start` until packaged launchers exist. The unpackaged Electron binary requires a working OS Chromium sandbox on Linux; this prototype does not turn it off for normal use or change the system sandbox. `npm test` checks host probing and menu-entry lifecycle; on Linux with a display, run `OMP_DESKTOP_UI_TEST=1 npm test` to exercise the actual Electron window in a disposable home. **The automated UI test alone uses `--no-sandbox`**, with no external pages or user data: it is not evidence of a sandboxed production build. Contributor checks are `python3 -B -m unittest discover -s scripts -p 'test_*.py'` and `python3 -B scripts/check_parity.py`. The desktop still has no conversations; `host-detect` remains **Not working** until a named human signs off from a sandboxed OS app-menu launch on each claimed platform. This is a development launch, not a packaged release.
 
 ## One installation, one history
 
