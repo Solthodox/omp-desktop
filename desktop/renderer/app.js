@@ -12,6 +12,13 @@ const profileName = document.getElementById('profile-name');
 const inspect = document.getElementById('inspect-workspace');
 const scopeStatus = document.getElementById('scope-status');
 const scopeDetails = document.getElementById('scope-details');
+const refreshGit = document.getElementById('refresh-git');
+const gitStatus = document.getElementById('git-status');
+const gitRoot = document.getElementById('git-root');
+const gitFiles = document.getElementById('git-files');
+const gitPreview = document.getElementById('git-preview');
+let gitBusy = false;
+let gitRevision = 0;
 let busy = false;
 let cliReady = false;
 
@@ -19,9 +26,15 @@ function controls() {
   rescan.disabled = locate.disabled = chooseProject.disabled = busy;
   projectPath.disabled = profileMode.disabled = profileName.disabled = busy;
   inspect.disabled = busy || !cliReady || !projectPath.value.trim();
+  refreshGit.disabled = gitBusy || !projectPath.value.trim();
 }
 
 function changedScope() {
+  gitRevision++;
+  gitBusy = false;
+  gitFiles.replaceChildren();
+  gitRoot.hidden = gitPreview.hidden = true;
+  gitStatus.textContent = 'Selection changed. Refresh to inspect this project’s Git changes.';
   profileNameField.hidden = profileMode.value !== 'named';
   scopeDetails.hidden = true;
   scopeStatus.className = '';
@@ -120,6 +133,74 @@ inspect.addEventListener('click', async () => {
     busy = false;
     controls();
   }
+});
+
+async function loadGit(file) {
+  const revision = ++gitRevision;
+  gitBusy = true;
+  controls();
+  gitStatus.className = '';
+  gitStatus.textContent = 'Reading Git changes…';
+  if (file === undefined) {
+    gitFiles.replaceChildren();
+    gitRoot.hidden = gitPreview.hidden = true;
+  }
+  try {
+    const result = await window.ompDesktop.inspectGit({ cwd: projectPath.value.trim(), file });
+    if (revision !== gitRevision) return;
+    if (result.status === 'not-repository') {
+      gitStatus.textContent = 'This directory is not a Git repository.';
+      return;
+    }
+    if (result.status !== 'ready') {
+      gitStatus.className = 'error';
+      gitStatus.textContent = result.message;
+      gitPreview.hidden = true;
+      return;
+    }
+    gitRoot.hidden = false;
+    gitRoot.textContent = `Worktree: ${result.root}`;
+    gitStatus.textContent = result.files.length ?
+      `${result.files.length} changed file(s). Select one to preview its diff.` : 'No Git changes in this worktree.';
+    if (file !== undefined) {
+      gitPreview.hidden = false;
+      document.getElementById('git-file').textContent = file;
+      document.getElementById('git-staged').textContent = result.staged || 'No staged diff for this file.';
+      document.getElementById('git-unstaged').textContent = result.unstaged ||
+        (result.files.find(item => item.path === file)?.index === '?' ?
+          'Untracked file (no tracked diff).' : 'No unstaged diff for this file.');
+      for (const button of gitFiles.querySelectorAll('button')) {
+        button.setAttribute('aria-pressed', String(button.dataset.path === file));
+      }
+    } else {
+      for (const item of result.files) {
+        const li = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.path = item.path;
+        button.textContent = `${item.index}${item.worktree} ${item.previousPath ?
+          `${item.previousPath} → ` : ''}${item.path}`;
+        button.setAttribute('aria-pressed', 'false');
+        button.addEventListener('click', () => loadGit(item.path));
+        li.append(button);
+        gitFiles.append(li);
+      }
+    }
+  } catch {
+    if (revision === gitRevision) {
+      gitStatus.className = 'error';
+      gitStatus.textContent = 'Could not read Git changes. Try again.';
+    }
+  } finally {
+    if (revision === gitRevision) {
+      gitBusy = false;
+      controls();
+    }
+  }
+}
+
+refreshGit.addEventListener('click', () => {
+  if (!refreshGit.disabled) loadGit();
 });
 controls();
 runCli(() => window.ompDesktop.detect());

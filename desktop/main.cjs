@@ -3,6 +3,7 @@ const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { detect, probe } = require('./discovery.cjs');
 const { inspectWorkspace } = require('./workspace.cjs');
+const { inspectGit } = require('./git-panel.cjs');
 
 const page = path.join(__dirname, 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
@@ -20,7 +21,7 @@ function trusted(event) {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 760, height: 650, minWidth: 520, minHeight: 510,
+    width: 1080, height: 750, minWidth: 520, minHeight: 510,
     title: 'OMP Desktop',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -62,6 +63,10 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:inspect-workspace', async (event, selection) => {
     trusted(event);
     return inspectWorkspace(selectedExecutable, selection);
+  });
+  ipcMain.handle('omp:inspect-git', async (event, selection) => {
+    trusted(event);
+    return inspectGit(selection);
   });
   createWindow();
 });
