@@ -100,6 +100,13 @@ test('actual Electron window discovers and inspects selected CLI scope',
         'if [ "$1" = "--version" ]; then printf "omp/20.1.0\\n"; exit 0; fi',
         'profile=inherited',
         'if [ "$1" = "--profile" ]; then profile="$2"; shift 2; fi',
+        'if [ "$1" = "--mode" ] && [ "$2" = "rpc-ui" ]; then',
+        '  printf "%s\\n" "$$" > "$HOME/omp-rpc-pid"',
+        '  printf \'{"type":"ready","protocolVersion":1}\\n\'',
+        '  while IFS= read -r command; do printf \'{"type":"response","id":"desktop-state-1","command":"get_state","success":true,"data":{"sessionId":"test-session","model":{"provider":"test","id":"small"},"systemPrompt":"SENTINEL_PRIVATE"}}\\n\'; done',
+        '  printf "closed\\n" > "$HOME/omp-rpc-closed"',
+        '  exit 0',
+        'fi',
         'if [ "$1" = "config" ] && [ "$2" = "path" ]; then printf "%s/.omp/%s/agent\\n" "$HOME" "$profile"; exit 0; fi',
         'shape=box',
         'case "$(pwd)" in *"second project"*) shape=rail;; esac',
@@ -142,6 +149,31 @@ test('actual Electron window discovers and inspects selected CLI scope',
       assert.equal(await evaluate('document.querySelector("#git-preview").hidden'), true);
       await evaluate('document.querySelector("#refresh-git").click()');
       await until(async () => (await evaluate('document.querySelector("#git-status").textContent')).includes('not a Git repository'));
+      await evaluate('document.querySelector("#project-path").focus()');
+      await evaluate('document.querySelector("#project-path").select()');
+      await cdp.send('Input.insertText', { text: first });
+      await evaluate('document.querySelector("#connect-omp").click()');
+      await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Connected to the installed OMP');
+      assert.equal(await evaluate('document.querySelector("#connection-session").textContent'), 'test-session');
+      assert.equal(await evaluate('document.querySelector("#connection-model").textContent'), 'test/small');
+      assert.equal(await evaluate('document.querySelector("#project-path").disabled'), true);
+      assert.equal(await evaluate('document.body.innerText.includes("SENTINEL_PRIVATE")'), false);
+      await evaluate('document.querySelector("#disconnect-omp").click()');
+      await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
+      assert.equal(await evaluate('document.querySelector("#project-path").disabled'), false);
+      assert.equal(fs.readFileSync(path.join(home, 'omp-rpc-closed'), 'utf8').trim(), 'closed');
+      fs.rmSync(path.join(home, 'omp-rpc-closed'));
+      await evaluate('document.querySelector("#connect-omp").click()');
+      await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Connected to the installed OMP');
+      await cdp.send('Page.reload');
+      await until(async () => fs.existsSync(path.join(home, 'omp-rpc-closed')));
+      await until(async () => (await evaluate('document.querySelector("#status").textContent')) === 'OMP is available');
+      await evaluate('document.querySelector("#project-path").focus()');
+      await cdp.send('Input.insertText', { text: first });
+      await evaluate('document.querySelector("#connect-omp").click()');
+      await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Connected to the installed OMP');
+      await evaluate('document.querySelector("#disconnect-omp").click()');
+      await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
     } finally {
       cdp?.close();
       if (child.exitCode === null) {
