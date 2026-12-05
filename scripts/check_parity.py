@@ -15,6 +15,9 @@ HEADER = ('ID', 'Capability and scope', 'Source', 'Desktop status',
 ID = r'[a-z0-9]+(?:-[a-z0-9]+)*'
 PAGE = r'https://omp\.sh/docs(?:/[a-z0-9]+(?:-[a-z0-9]+)*)?'
 MAPPING = re.compile(rf'- \[([^\[\]]+)\]\(({PAGE})\) — (`{ID}`(?:, `{ID}`)*)')
+BASELINE_PREFIX = 'The feature baseline is '
+BASELINE = re.compile(r'\[Oh My Pi [^\[\]\n]+\]\(https://github\.com/can1357/oh-my-pi/blob/'
+                      r'(?P<pin>[0-9a-f]{40})/packages/coding-agent/package\.json\)')
 MARKERS = {f'<!-- {section}:{edge} -->': (section, edge)
            for section in ('parity', 'docs') for edge in ('start', 'end')}
 # Ignore literal examples. Match a closing code-span delimiter of the same length.
@@ -24,6 +27,59 @@ HEADING = re.compile(r'^#{1,6}\s+\S')
 # Inline links (including image destinations); allow parentheses in ordinary paths
 # and <angle-delimited paths> with spaces. Reference-link definitions aren't inline.
 LINK = re.compile(r'''(?<!\\)\[([^\[\]]+)\]\(\s*(?:<([^<>]+)>|((?:\\.|[^\s()\\]|\((?:\\.|[^()\\])*\))+))(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)''')
+
+
+def markdown_lines(lines):
+    """Visible lines with source numbers; retain the ledger's standalone marker comments."""
+    fence = None
+    in_comment = False
+    for number, line in enumerate(lines, 1):
+        if fence:
+            if re.fullmatch(r' {0,3}' + fence[0] + '{' + str(len(fence)) + r',}\s*', line):
+                fence = None
+            continue
+        if not in_comment:
+            opening = FENCE.match(line)
+            if opening:
+                fence = opening[1]
+                continue
+            if '<!--' not in line or line.strip() in MARKERS:
+                yield number, line
+                continue
+        parts = []
+        while line:
+            if in_comment:
+                _, end, line = line.partition('-->')
+                if not end:
+                    break
+                in_comment = False
+            else:
+                # A literal `<!--` inside a code span does not start a comment.
+                start = CODE.sub(lambda m: ' ' * len(m[0]), line).find('<!--')
+                if start < 0:
+                    parts.append(line)
+                    break
+                parts.append(line[:start])
+                line = line[start + 4:]
+                in_comment = True
+        yield number, ''.join(parts)
+
+
+def read_baseline(lines):
+    """Return the single declared package link and revision, not historical references."""
+    found = None
+    for number, line in lines:
+        if not line.startswith(BASELINE_PREFIX):
+            continue
+        if found:
+            raise ValueError(f'line {number}: duplicate feature baseline declaration')
+        match = BASELINE.match(line, len(BASELINE_PREFIX))
+        if not match:
+            raise ValueError(f'line {number}: expected a pinned Oh My Pi package link in the feature baseline')
+        found = match[0], match['pin']
+    if not found:
+        raise ValueError('missing feature baseline declaration with a pinned Oh My Pi package link')
+    return found
 
 
 def links(line):
@@ -73,7 +129,31 @@ def sitemap_pages(stream):
     return pages
 
 
-def check(document, sitemap=None):
+def issue_body(row, baseline):
+    key, capability, source, status, script, human, _ = row
+    return f"""**Parity ID:** `{key}` · **Current desktop status:** {status}
+**OMP baseline:** {baseline}
+
+## Behavior and scope
+{capability}
+
+**Source:** {source}
+
+## Scripted acceptance
+{script}
+
+## Human acceptance
+{human}
+
+## Before claiming
+- [ ] Identify the contributor, dependencies, applicable platforms and permissions.
+- [ ] Describe the disposable fixture and the same-version CLI result to compare.
+- [ ] Specify the in-app control and applicable decline/error case.
+
+This is an acceptance recipe, not evidence that either test has run."""
+
+
+def check(document, sitemap=None, *, issue=None):
     root = ROOT if document.is_relative_to(ROOT) else document.parent
     errors = []
     markers = set()
@@ -81,22 +161,16 @@ def check(document, sitemap=None):
     counts = Counter()
     pages = {}
     mappings = []
-    section = fence = None
+    section = None
     table = None
+    selected = None
+    declarations = []
 
     def error(number, message):
         errors.append(f'{document}:{number}: {message}')
 
-    for number, line in enumerate(document.read_text(encoding='utf-8').splitlines(), 1):
+    for number, line in markdown_lines(document.read_text(encoding='utf-8').splitlines()):
         text = line.strip()
-        if fence:
-            if re.fullmatch(r' {0,3}' + fence[0] + '{' + str(len(fence)) + r',}\s*', line):
-                fence = None
-            continue
-        opening = FENCE.match(line)
-        if opening:
-            fence = opening[1]
-            continue
         if text in MARKERS:
             name, edge = MARKERS[text]
             if text in markers:
@@ -112,8 +186,10 @@ def check(document, sitemap=None):
                     error(number, f'unmatched {text}')
                 section = None
             continue
-        if not section and (line.startswith(('    ', '\t')) or text.startswith('<!--')):
+        if not section and line.startswith(('    ', '\t')):
             continue
+        if issue is not None and not section and line.startswith(BASELINE_PREFIX):
+            declarations.append((number, line))
         for _, target in links(line):
             problem = link_error(target, document, root)
             if problem:
@@ -151,6 +227,8 @@ def check(document, sitemap=None):
             table = 'body'
             continue
         key, capability, source, status, script, human, evidence = cells
+        if key == issue:
+            selected = cells
         if table != 'body':
             error(number, 'expected the seven-column header and separator before data')
         if not re.fullmatch(ID, key):
@@ -186,9 +264,19 @@ def check(document, sitemap=None):
             error('EOF', f'missing docs page from sitemap: {missing}')
         for extra in sorted(pages.keys() - sitemap):
             error(pages[extra], f'extra docs page not in sitemap: {extra}')
+    if issue is not None:
+        if selected is None:
+            error('EOF', f'unknown parity ID {issue!r}')
+        try:
+            baseline, _ = read_baseline(declarations)
+        except ValueError as exc:
+            error('EOF', str(exc))
     if errors:
         print('\n'.join(errors), file=sys.stderr)
         return 1
+    if issue is not None:
+        print(issue_body(selected, baseline))
+        return 0
     print(f'{len(features)} distinct features; {counts["Working"]} Working; '
           f'{counts["Not working"]} Not working; {len(pages)} docs pages')
     return 0
@@ -198,6 +286,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('readme', type=Path, nargs='?', default=ROOT / 'README.md')
     parser.add_argument('--sitemap', metavar='FILE', help='compare docs URLs with sitemap XML (- for stdin)')
+    parser.add_argument('--issue', metavar='ID', help='print a Markdown issue draft for one validated roadmap ID')
     args = parser.parse_args()
     try:
         pages = None
@@ -206,7 +295,7 @@ def main():
         elif args.sitemap is not None:
             with open(args.sitemap, 'rb') as stream:
                 pages = sitemap_pages(stream)
-        return check(args.readme.resolve(), pages)
+        return check(args.readme.resolve(), pages, issue=args.issue)
     except (OSError, UnicodeError, ET.ParseError, ValueError) as error:
         parser.exit(1, f'{parser.prog}: {error}\n')
 

@@ -8,9 +8,12 @@ Start with the [feature ledger](README.md#feature-ledger) and [architecture boun
 2. Record the pinned OMP version/commit and source, fixture, CLI oracle, equivalent **in-app** action and applicable OS, engine, permissions or account. Describe observable success and decline/error, and note dependencies on earlier IDs. Specify structured desktop UI, embedded interactive OMP or platform integration. A feature that only works in an external terminal isn't delivered by this desktop.
 3. From your clone, create a branch such as `git switch -c parity/host-detect`. Keep one parity issue per PR, including the smallest end-to-end implementation, tests and README entry. Don't vendor the references or mix in unrelated cleanup. If blocked, report the observed limitation and leave the row `Not working`.
 
+To draft an issue without copying from the table, run `python3 -B scripts/check_parity.py --issue host-detect`. Replace `host-detect` with any exact README ID. It validates the ledger and prints Markdown with the current baseline, scope, source and both acceptance recipes. Review the text, add the disposable fixture and ownership details, then paste it into the issue. The command does not contact GitHub or open an issue.
+
 ## Gate 1: scripted comparison
 
 - Use a throwaway OS user, VM or temporary `HOME`, profile, applicable `XDG_*`/`APPDATA`, isolated keychain/backend, temporary cwd and controlled local test provider. Never point fixtures at a developer's normal OMP home, credential agent or real transcripts. Installer, updater and uninstall tests need disposable machines. Use local services and synthetic markers; explicitly document anything requiring real hardware or an authorized test account.
+- For the `shared-config` CLI reference, run `python3 -B scripts/check_shared_config.py --omp /absolute/path/to/omp` with a trusted standalone executable (omit `--omp` to resolve `omp` on PATH). The oracle uses disposable projects and profiles, verifies config roots and project/environment/ordered flag overlays, then checks a global write and unchanged controls. Run `python3 -B scripts/test_shared_config.py` for offline isolation/error tests without OMP. Neither command tests desktop behavior, resource discovery, or human acceptance.
 - Establish the outcome with the **same OMP version** as the desktop fixture. Exercise a real OMP child and actual desktop integration, or a real packaged artifact/OS control for a host issue. Upstream unit tests, a mock controller, `--help`, or a screenshot alone cannot prove desktop parity. Cover success plus relevant refusal, cancellation, disconnect, unavailable dependency and restart. Run a case per named catalog member for a catalog-scoped issue. Conditional absence isn't proof that the enabled path works.
 - Compare actual output, files and state. Parallel control runs may use equivalent disposable fixtures and normalize incidental timestamps or generated IDs. **For shared state, use the same store**, not two copies: seed from CLI, inspect from desktop, make an authorized change, quit, resume from CLI; also find a desktop-created session from CLI. Check exact ID, path, branches and attachments. Keep another profile as a negative control. During passive preview record bytes, names and leases before/after, including an active writer and legacy records. Do not normalize away an identity change, waive a lease, copy a transcript, switch providers or permit extra writes to get green tests.
 - Link the test source and a run at the reviewed revision. State exact command, exit code, build, fixture, expected vs actual results. An inconclusive/unsupported case is not a success. State which OS gates remain open.
@@ -32,7 +35,7 @@ Don't post real credentials, callback URLs, full environment dumps, private path
 From the repository root:
 
 ```sh
-python3 -B scripts/test_check_parity.py
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
 python3 -B scripts/check_parity.py
 ```
 
