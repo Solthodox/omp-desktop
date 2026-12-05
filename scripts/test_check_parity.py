@@ -73,10 +73,15 @@ class ParityGate(unittest.TestCase):
         pin = 'https://github.com/can1357/oh-my-pi/blob/' + 'a' * 40 + '/packages/coding-agent/package.json'
         baseline = f'[Oh My Pi 20.1.0]({pin})'
         other = ROW.replace('shared-config', 'other-feature').replace('Project settings', 'Unrelated behavior')
-        result = self.run_gate(baseline + '\n' + README.replace(ROW, other + '\n' + ROW),
-                               '--issue', 'shared-config')
+        old = baseline.replace('20.1.0', '19.0.0').replace('a' * 40, 'b' * 40)
+        declared = 'The feature baseline is '
+        history = f'\nFormer baseline: {old}\n<!-- Historical note:\n{declared}{old}\n-->\n'
+        example = f'~~~markdown\n{declared}{old}\n~~~~\n'
+        result = self.run_gate(declared + baseline + '\n' + README.replace(ROW, other + '\n' + ROW)
+                               + history + example, '--issue', 'shared-config')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(baseline, result.stdout)
+        self.assertNotIn(old, result.stdout)
         self.assertIn('## Behavior and scope\nProject settings', result.stdout)
         self.assertIn('[source](https://example.org/source)', result.stdout)
         self.assertIn('## Scripted acceptance\nChange a setting and read the new value.', result.stdout)
@@ -86,10 +91,13 @@ class ParityGate(unittest.TestCase):
 
     def test_issue_mode_never_emits_an_invalid_or_partial_draft(self):
         pin = 'https://github.com/can1357/oh-my-pi/blob/' + 'b' * 40 + '/packages/coding-agent/package.json'
-        document = f'[Oh My Pi 20.2.0]({pin})\n' + README
+        declaration = f'The feature baseline is [Oh My Pi 20.2.0]({pin})\n'
+        document = declaration + README
         for doc, key, expected in (
             (document, 'absent', 'unknown parity ID'),
             (README, 'shared-config', 'pinned Oh My Pi'),
+            (document + declaration, 'shared-config', 'duplicate feature baseline declaration'),
+            (document.replace('package.json)', 'package.json.old)'), 'shared-config', 'pinned Oh My Pi'),
             (document.replace(MAPPING, MAPPING + '\n' + MAPPING), 'shared-config', 'duplicate docs page'),
         ):
             with self.subTest(expected=expected):
