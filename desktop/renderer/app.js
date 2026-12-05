@@ -425,12 +425,14 @@ window.ompDesktop.onTurn(update => {
   } else if (update.kind === 'result') {
     turnBusy = !update.settled;
     turnStatus.className = update.status === 'completed' ? '' : 'error';
-    turnStatus.textContent = update.settled ?
+    const hint = update.status === 'error' && update.errorHint ? ` ${update.errorHint}` : '';
+    turnStatus.textContent = (update.settled ?
       `OMP reply ${update.status}; session settled.` :
-      `OMP reply ${update.status}; waiting for background work to settle.`;
+      `OMP reply ${update.status}; waiting for background work to settle.`) + hint;
   } else if (update.kind === 'settled') {
     turnBusy = false;
-    turnStatus.textContent = `OMP reply ${update.status}; session settled.`;
+    turnStatus.textContent = `OMP reply ${update.status}; session settled.` +
+      (update.status === 'error' && update.errorHint ? ` ${update.errorHint}` : '');
   } else if (update.kind === 'error') {
     turnBusy = false;
     turnStatus.className = 'error';

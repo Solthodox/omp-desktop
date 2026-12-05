@@ -94,12 +94,19 @@ class RpcConnection {
     }
     if (frame.type === 'prompt_result' && frame.id === turn.id) {
       turn.status = frame.status;
-      this.onTurn({ kind: 'result', status: frame.status, settled: frame.sessionSettled === true });
+      turn.errorHint = frame.status === 'error' ?
+        frame.error?.code === 'cost_cap' ? 'OMP session cost cap reached.' :
+          Number.isInteger(frame.error?.httpStatus) && frame.error.httpStatus >= 100 &&
+          frame.error.httpStatus <= 599 ?
+            `Model request failed (HTTP ${frame.error.httpStatus}). Check the selected model and provider endpoint.` :
+            'OMP model request failed. Check the selected model and provider endpoint.' : null;
+      this.onTurn({ kind: 'result', status: frame.status, settled: frame.sessionSettled === true,
+        errorHint: turn.errorHint });
       if (frame.sessionSettled === true || frame.agentInvoked === false) this.activeTurn = null;
     }
     if (frame.type === 'session_settled' && turn.status) {
       this.activeTurn = null;
-      this.onTurn({ kind: 'settled', status: turn.status });
+      this.onTurn({ kind: 'settled', status: turn.status, errorHint: turn.errorHint });
     }
   }
 

@@ -57,7 +57,9 @@ test('real OMP streams text into its original session, reports errors and aborts
       const next = [];
       const failed = outcome(connection, next);
       await connection.prompt('provider failure');
-      assert.equal((await failed).status, 'error');
+      const failure = await failed;
+      assert.equal(failure.status, 'error');
+      assert.equal(failure.errorHint, 'Model request failed (HTTP 400). Check the selected model and provider endpoint.');
       assert.equal(JSON.stringify(next).includes('LOCAL_TEST_PRIVATE'), false);
       assert.equal(server.completionCalls, 2);
       const stopped = [];

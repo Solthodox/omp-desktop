@@ -79,6 +79,22 @@ test('invalid scope never starts the child; early exit and startup dialog fail c
   });
 });
 
+test('provider error projection shows safe status but never raw provider text', () => {
+  const connection = new RpcConnection('/unused/omp', {});
+  const events = [];
+  connection.onTurn = event => events.push(event);
+  connection.activeTurn = { id: 'req-1', status: null };
+  connection.turnFrame({ type: 'prompt_result', id: 'req-1', status: 'error', agentInvoked: true,
+    sessionSettled: false, error: { httpStatus: 404, message: 'PRIVATE_SERVER_SENTINEL' } });
+  connection.turnFrame({ type: 'session_settled' });
+  assert.deepEqual(events.map(event => [event.kind, event.status, event.errorHint]), [
+    ['result', 'error', 'Model request failed (HTTP 404). Check the selected model and provider endpoint.'],
+    ['settled', 'error', 'Model request failed (HTTP 404). Check the selected model and provider endpoint.'],
+  ]);
+  assert.equal(connection.activeTurn, null);
+  assert.equal(JSON.stringify(events).includes('PRIVATE_SERVER_SENTINEL'), false);
+});
+
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 test('real installed OMP answers get_state in a disposable profile and exits on EOF',
   { skip: !omp, timeout: 60000 }, async () => {
