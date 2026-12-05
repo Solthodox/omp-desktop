@@ -84,6 +84,12 @@ app.whenReady().then(() => {
       if (connection === candidate) connection = undefined;
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('omp:connection-closed', message);
     };
+    candidate.onTurn = update => {
+      if (connection === candidate && mainWindow && !mainWindow.isDestroyed() &&
+          mainWindow.webContents.mainFrame.url === pageUrl) {
+        mainWindow.webContents.send('omp:turn-event', update);
+      }
+    };
     try {
       return await candidate.start();
     } catch (error) {
@@ -95,6 +101,18 @@ app.whenReady().then(() => {
     trusted(event);
     await connection?.stop();
     return { status: 'disconnected' };
+  });
+  ipcMain.handle('omp:prompt', async (event, message) => {
+    trusted(event);
+    if (!connection) return { status: 'error', message: 'Connect to OMP before sending a prompt.' };
+    try { return await connection.prompt(message); }
+    catch (error) { return { status: 'error', message: error.message }; }
+  });
+  ipcMain.handle('omp:abort-turn', async event => {
+    trusted(event);
+    if (!connection) return { status: 'idle' };
+    try { return await connection.abortTurn(); }
+    catch (error) { return { status: 'error', message: error.message }; }
   });
   createWindow();
 });

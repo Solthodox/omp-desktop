@@ -16,6 +16,9 @@ class RpcConnection {
     this.closed = false;
     this.stopping = false;
     this.onClose = () => {};
+    this.onTurn = () => {};
+    this.nextRequest = 0;
+    this.activeTurn = null;
   }
 
   waitFor(matches, timeout = 12000) {
@@ -32,6 +35,10 @@ class RpcConnection {
   }
 
   fail(message) {
+    if (this.activeTurn) {
+      this.onTurn({ kind: 'error', message });
+      this.activeTurn = null;
+    }
     this.failure ??= message;
     for (const waiter of this.waiters.splice(0)) {
       clearTimeout(waiter.timer);
@@ -48,7 +55,7 @@ class RpcConnection {
     if (frame.type === 'rpc_chunk' ||
         (frame.type === 'extension_ui_request' &&
         !['notify', 'setStatus', 'setWidget', 'setTitle', 'set_editor_text', 'cancel'].includes(frame.method))) {
-      this.fail('This OMP startup needs an interactive feature not connected yet. Disconnect and use the CLI.');
+      this.fail('OMP requested a dialog this preview cannot render. The connection was closed.');
       void this.stop();
       return;
     }
@@ -59,6 +66,32 @@ class RpcConnection {
       clearTimeout(waiter.timer);
       waiter.resolve(frame);
       break;
+    }
+    this.turnFrame(frame);
+  }
+
+  turnFrame(frame) {
+    const turn = this.activeTurn;
+    if (!turn) return;
+    if (frame.type === 'message_update' && frame.message?.role === 'assistant' &&
+        frame.assistantMessageEvent?.type === 'text_delta' &&
+        typeof frame.assistantMessageEvent.delta === 'string' && typeof frame.messageId === 'string') {
+      this.onTurn({ kind: 'delta', messageId: frame.messageId, text: frame.assistantMessageEvent.delta });
+    }
+    if (frame.type === 'message_end' && frame.message?.role === 'assistant' &&
+        typeof frame.messageId === 'string' && Array.isArray(frame.message.content)) {
+      const text = frame.message.content.filter(block => block.type === 'text' && typeof block.text === 'string')
+        .map(block => block.text).join('');
+      this.onTurn({ kind: 'message', messageId: frame.messageId, text });
+    }
+    if (frame.type === 'prompt_result' && frame.id === turn.id) {
+      turn.status = frame.status;
+      this.onTurn({ kind: 'result', status: frame.status, settled: frame.sessionSettled === true });
+      if (frame.sessionSettled === true || frame.agentInvoked === false) this.activeTurn = null;
+    }
+    if (frame.type === 'session_settled' && turn.status) {
+      this.activeTurn = null;
+      this.onTurn({ kind: 'settled', status: turn.status });
     }
   }
 
@@ -95,12 +128,16 @@ class RpcConnection {
       throw new Error('Choose an existing project directory.');
     }
     const profile = profileArgs(this.selection.profile);
+    if (this.selection.textOnly !== undefined && typeof this.selection.textOnly !== 'boolean') {
+      throw new Error('Choose a valid connection mode.');
+    }
+    this.textOnly = this.selection.textOnly === true;
     let cwd;
     try { cwd = await fs.realpath(this.selection.cwd); }
     catch { throw new Error('Choose an existing project directory.'); }
     try { if (!(await fs.stat(cwd)).isDirectory()) throw new Error(); }
     catch { throw new Error('Choose an existing project directory.'); }
-    this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui'], {
+    this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui', ...(this.textOnly ? ['--no-tools'] : [])], {
       cwd, env: this.env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.cwd = cwd;
@@ -133,8 +170,11 @@ class RpcConnection {
         throw new Error('OMP could not report its session state.');
       }
       if (this.failure || this.closed) throw new Error(this.failure || 'OMP connection closed before it became ready.');
+      this.sessionFile = typeof state.data.sessionFile === 'string' ? state.data.sessionFile : null;
+      this.toolCount = Array.isArray(state.data.dumpTools) ? state.data.dumpTools.length : null;
       return {
         status: 'ready', cwd, protocolVersion: ready.protocolVersion,
+        textOnly: this.textOnly,
         sessionId: state.data.sessionId,
         model: typeof state.data.model?.provider === 'string' && typeof state.data.model?.id === 'string' ?
           `${state.data.model.provider}/${state.data.model.id}` : null,
@@ -143,6 +183,46 @@ class RpcConnection {
       await this.stop();
       throw error;
     }
+  }
+
+  async prompt(message) {
+    if (!this.textOnly) throw new Error('Enable text-only preview before connecting to send a prompt.');
+    if (this.closed || this.failure || this.stopping) throw new Error('Connect to OMP before sending a prompt.');
+    if (this.activeTurn) throw new Error('Wait for this reply to settle before sending another prompt.');
+    if (typeof message !== 'string' || !message.trim() || message.length > 10000 ||
+        /^[\/!$^@]/.test(message.trimStart()) || /(^|\s)@\S/.test(message)) {
+      throw new Error('Enter plain text (no slash commands, shell shortcuts or file mentions; max 10000 characters).');
+    }
+    const id = `desktop-prompt-${++this.nextRequest}`;
+    this.activeTurn = { id, status: null };
+    const response = this.waitFor(frame => frame.type === 'response' && frame.id === id, 30000);
+    this.child.stdin.write(JSON.stringify({ id, type: 'prompt', message }) + '\n');
+    try {
+      const admitted = await response;
+      if (!admitted.success || admitted.command !== 'prompt') {
+        this.activeTurn = null;
+        throw new Error('OMP did not accept that prompt.');
+      }
+      if (admitted.data?.agentInvoked === false) {
+        this.activeTurn = null;
+        throw new Error('OMP handled the input locally; no model turn started.');
+      }
+      if (this.activeTurn?.id === id && !this.activeTurn.status) this.onTurn({ kind: 'admitted' });
+      return { status: 'admitted' };
+    } catch (error) {
+      if (this.activeTurn?.id === id) this.activeTurn = null;
+      throw error;
+    }
+  }
+
+  async abortTurn() {
+    if (!this.activeTurn || this.closed || this.stopping) return { status: 'idle' };
+    const id = `desktop-abort-${++this.nextRequest}`;
+    const response = this.waitFor(frame => frame.type === 'response' && frame.id === id);
+    this.child.stdin.write(JSON.stringify({ id, type: 'abort' }) + '\n');
+    const result = await response;
+    if (!result.success || result.command !== 'abort') throw new Error('OMP could not abort this reply.');
+    return { status: 'aborting' };
   }
 
   async stop() {

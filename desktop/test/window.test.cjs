@@ -103,7 +103,18 @@ test('actual Electron window discovers and inspects selected CLI scope',
         'if [ "$1" = "--mode" ] && [ "$2" = "rpc-ui" ]; then',
         '  printf "%s\\n" "$$" > "$HOME/omp-rpc-pid"',
         '  printf \'{"type":"ready","protocolVersion":1}\\n\'',
-        '  while IFS= read -r command; do printf \'{"type":"response","id":"desktop-state-1","command":"get_state","success":true,"data":{"sessionId":"test-session","model":{"provider":"test","id":"small"},"systemPrompt":"SENTINEL_PRIVATE"}}\\n\'; done',
+        '  while IFS= read -r command; do',
+        '    case "$command" in',
+        '      *desktop-prompt-*)',
+        '        printf \'{"type":"response","id":"desktop-prompt-1","command":"prompt","success":true,"data":{"agentInvoked":true}}\\n\'',
+        '        printf \'{"type":"message_update","messageId":"assistant-1","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","delta":"Hello "}}\\n\'',
+        '        printf \'{"type":"message_update","messageId":"assistant-1","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_delta","delta":"from OMP."}}\\n\'',
+        '        printf \'{"type":"message_end","messageId":"assistant-1","message":{"role":"assistant","content":[{"type":"text","text":"Hello from OMP."}]}}\\n\'',
+        '        printf \'{"type":"prompt_result","id":"desktop-prompt-1","agentInvoked":true,"status":"completed","sessionSettled":true}\\n\'',
+        '        ;;',
+        '      *) printf \'{"type":"response","id":"desktop-state-1","command":"get_state","success":true,"data":{"sessionId":"test-session","model":{"provider":"test","id":"small"},"systemPrompt":"SENTINEL_PRIVATE"}}\\n\' ;;',
+        '    esac',
+        '  done',
         '  printf "closed\\n" > "$HOME/omp-rpc-closed"',
         '  exit 0',
         'fi',
@@ -172,6 +183,20 @@ test('actual Electron window discovers and inspects selected CLI scope',
       await cdp.send('Input.insertText', { text: first });
       await evaluate('document.querySelector("#connect-omp").click()');
       await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Connected to the installed OMP');
+      await evaluate('document.querySelector("#disconnect-omp").click()');
+      await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
+      await evaluate('document.querySelector("#text-only-mode").click()');
+      await evaluate('document.querySelector("#connect-omp").click()');
+      await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Connected to the installed OMP');
+      assert.equal(await evaluate('document.querySelector("#turn-preview").hidden'), false);
+      await evaluate('document.querySelector("#prompt-text").focus()');
+      await cdp.send('Input.insertText', { text: 'Say fixture greeting' });
+      await evaluate('document.querySelector("#send-prompt").click()');
+      await until(async () => (await evaluate('document.querySelector("#turn-status").textContent')).includes('session settled'))
+        .catch(async error => { throw new Error(`${error.message}: ${await evaluate('document.querySelector("#turn-status").textContent')}`); });
+      assert.equal(await evaluate('document.querySelector("#turns").textContent.includes("Hello from OMP.")'), true);
+      assert.equal(await evaluate('document.querySelector("#turns").textContent.match(/Hello from OMP\\./g).length'), 1);
+      assert.equal(await evaluate('document.querySelector("#send-prompt").disabled'), true);
       await evaluate('document.querySelector("#disconnect-omp").click()');
       await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
     } finally {
