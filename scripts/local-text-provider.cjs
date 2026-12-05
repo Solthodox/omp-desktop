@@ -51,7 +51,16 @@ if (require.main === module) {
     console.error('Usage: node scripts/local-text-provider.cjs [loopback-port]');
     process.exitCode = 2;
   } else {
-    createServer().listen(port, '127.0.0.1', () => {
+    const server = createServer();
+    server.on('error', error => {
+      if (error.code === 'EADDRINUSE') {
+        console.error(`Port ${port} is already in use. Leave that service running; choose another port and set the same port in your disposable models.yml baseUrl.`);
+      } else {
+        console.error(`Could not start the loopback text fixture on port ${port} (${error.code || 'unknown error'}).`);
+      }
+      process.exitCode = 1;
+    });
+    server.listen(port, '127.0.0.1', () => {
       console.log(`Local text fixture listening on http://127.0.0.1:${port}/v1`);
     });
   }
