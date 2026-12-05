@@ -9,7 +9,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   projectFiles: (selection) => ipcRenderer.invoke('omp:project-files', selection),
   connect: (selection) => ipcRenderer.invoke('omp:connect', selection),
   disconnect: () => ipcRenderer.invoke('omp:disconnect'),
-  prompt: (message) => ipcRenderer.invoke('omp:prompt', message),
+  prompt: (message, images) => ipcRenderer.invoke('omp:prompt', message, images),
   abortTurn: () => ipcRenderer.invoke('omp:abort-turn'),
   onTurn: (callback) => {
     ipcRenderer.on('omp:turn-event', (_event, update) => callback(update));

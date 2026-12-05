@@ -107,10 +107,10 @@ app.whenReady().then(() => {
     await connection?.stop();
     return { status: 'disconnected' };
   });
-  ipcMain.handle('omp:prompt', async (event, message) => {
+  ipcMain.handle('omp:prompt', async (event, message, images) => {
     trusted(event);
     if (!connection) return { status: 'error', message: 'Connect to OMP before sending a prompt.' };
-    try { return await connection.prompt(message); }
+    try { return await connection.prompt(message, images); }
     catch (error) { return { status: 'error', message: error.message }; }
   });
   ipcMain.handle('omp:abort-turn', async event => {

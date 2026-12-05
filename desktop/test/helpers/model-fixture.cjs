@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-function writeModelFixture(root, port) {
+function writeModelFixture(root, port, { vision = false } = {}) {
   const agent = path.join(root, 'home', '.omp', 'profiles', 'qa', 'agent');
   fs.mkdirSync(agent, { recursive: true });
   fs.writeFileSync(path.join(agent, 'config.yml'),
@@ -17,7 +17,7 @@ function writeModelFixture(root, port) {
     '      - id: test-local',
     '        name: Test Local',
     '        reasoning: false',
-    '        input: [text]',
+    vision ? '        input: [text, image]' : '        input: [text]',
     '        contextWindow: 8192',
     '        maxTokens: 1024',
   ].join('\n') + '\n');

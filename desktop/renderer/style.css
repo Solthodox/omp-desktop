@@ -14,6 +14,15 @@ main { max-width: 1050px; margin: 40px auto; padding: 0 26px; }
 .turn-preview li { margin: 12px 0; padding: 12px; max-height: 480px; overflow: auto; border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .turn-preview li strong { display: block; margin-bottom: 5px; }
 .turn-preview textarea { min-height: 70px; resize: vertical; margin-bottom: 12px; }
+.image-gallery { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0; }
+.image-tile { max-width: 150px; display: grid; gap: 5px; padding: 8px; border: 1px solid color-mix(in srgb, CanvasText 24%, transparent); border-radius: 7px; overflow-wrap: anywhere; }
+.image-tile button { padding: 5px; }
+.image-tile img { display: block; max-width: 100%; width: 110px; height: 85px; object-fit: contain; background: repeating-conic-gradient(color-mix(in srgb, CanvasText 16%, Canvas) 0 25%, Canvas 0 50%) 50% / 16px 16px; }
+.image-tile img.pixel-preview { image-rendering: pixelated; }
+#image-dialog { max-width: 90vw; max-height: 90vh; border: 1px solid color-mix(in srgb, CanvasText 35%, transparent); border-radius: 10px; background: Canvas; color: CanvasText; }
+#image-full { display: block; width: min(80vw, 900px); height: auto; max-height: 75vh; margin: 12px 0; object-fit: contain; background: repeating-conic-gradient(color-mix(in srgb, CanvasText 16%, Canvas) 0 25%, Canvas 0 50%) 50% / 20px 20px; }
+#image-full.pixel-preview { image-rendering: pixelated; }
+#image-dialog::backdrop { background: color-mix(in srgb, CanvasText 70%, transparent); }
 .checkbox-field { display: flex; align-items: start; gap: 9px; margin: 15px 0; }
 .checkbox-field input { width: auto; margin-top: 4px; flex: none; }
 .git-panel { overflow: hidden; }

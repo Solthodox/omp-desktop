@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { profileArgs } = require('./workspace.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
+const { validatePngImages } = require('./image-input.cjs');
 
 class RpcConnection {
   constructor(executable, selection, { env = process.env, launch = spawn } = {}) {
@@ -222,18 +223,21 @@ class RpcConnection {
     }
   }
 
-  async prompt(message) {
+  async prompt(message, images) {
     if (!this.textOnly) throw new Error('Enable text-only preview before connecting to send a prompt.');
     if (this.closed || this.failure || this.stopping) throw new Error('Connect to OMP before sending a prompt.');
     if (this.activeTurn) throw new Error('Wait for this reply to settle before sending another prompt.');
-    if (typeof message !== 'string' || !message.trim() || message.length > 10000 ||
+    const validatedImages = validatePngImages(images);
+    if (typeof message !== 'string' || (!message.trim() && !validatedImages?.length) || message.length > 10000 ||
         /^[\/!$^@]/.test(message.trimStart()) || /(^|\s)@\S/.test(message)) {
       throw new Error('Enter plain text (no slash commands, shell shortcuts or file mentions; max 10000 characters).');
     }
     const id = `desktop-prompt-${++this.nextRequest}`;
     this.activeTurn = { id, status: null };
     const response = this.waitFor(frame => frame.type === 'response' && frame.id === id, 30000);
-    this.child.stdin.write(JSON.stringify({ id, type: 'prompt', message }) + '\n');
+    const command = { id, type: 'prompt', message };
+    if (validatedImages?.length) command.images = validatedImages;
+    this.child.stdin.write(JSON.stringify(command) + '\n');
     try {
       const admitted = await response;
       if (!admitted.success || admitted.command !== 'prompt') {
