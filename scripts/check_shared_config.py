@@ -51,13 +51,25 @@ def invoke(binary, cwd, env, args, label):
     return proc.stdout.strip()
 
 
-def compare(raw, key, expected, label):
+def parse_json(raw, label):
     try:
-        result = json.loads(raw)
+        return json.loads(raw)
     except (ValueError, UnicodeError):
         raise CheckError(f'{label}: invalid CLI JSON') from None
+
+
+def compare(raw, key, expected, label):
+    result = parse_json(raw, label)
     if not isinstance(result, dict) or result.get('key') != key or result.get('value') != expected:
         raise CheckError(f'{label}: expected {key} = {expected}')
+
+
+def check_global_write(raw, shape):
+    layer = parse_json(raw, 'persisted global layer')
+    for key, expected in [('composer.shape', shape), ('theme.light', 'light-arctic')]:
+        entry = layer.get(key) if isinstance(layer, dict) else None
+        if not isinstance(entry, dict) or entry.get('value') != expected:
+            raise CheckError(f'persisted global layer: expected {key} = {expected}')
 
 
 def exercise(binary, root):
@@ -83,7 +95,7 @@ def exercise(binary, root):
         seed(directory / 'config.yml', shapes[profile], profile == 'alpha', profile != 'alpha')
     seed(project / '.omp' / 'config.yml', 'pi')
     overlays = [root / f'overlay {n}.yml' for n in range(3)]
-    for path, shape in zip(overlays, ('rule', 'claude', 'borderless')):
+    for path, shape in zip(overlays, ('rule', 'claude', 'field')):
         seed(path, shape)
 
     raw = invoke(binary, clean, env, ['--version'], 'version')
@@ -110,13 +122,15 @@ def exercise(binary, root):
         get(f'{profile} global', shapes[profile], profile=profile)
     get('project', 'pi', cwd=project)
     get('environment overlay', 'rule', cwd=project, overlay=True)
-    for first, last, expected in [(1, 2, 'borderless'), (2, 1, 'claude')]:
+    for first, last, expected in [(1, 2, 'field'), (2, 1, 'claude')]:
         get('ordered flag overlays', expected, cwd=project, overlay=True,
             flags=['--config', str(overlays[first]), '--config', str(overlays[last])])
     get('marker before write', 'light-arctic', key='theme.light')
-    compare(config('global write', ['set', 'composer.shape', 'band', '--json'],
-                   cwd=project, overlay=True), 'composer.shape', 'band', 'global write')
-    get('persisted global write', 'band')
+    written = 'borderless'  # Neither the CLI default nor a value seeded in any layer.
+    compare(config('global write', ['set', 'composer.shape', written, '--json'],
+                   cwd=project, overlay=True), 'composer.shape', written, 'global write')
+    check_global_write(config('persisted global layer', ['list', '--scope', 'global', '--json']), written)
+    get('effective global write', written)
     get('project after write', 'pi', cwd=project)
     get('overlay after write', 'rule', cwd=project, overlay=True)
     get('marker after write', 'light-arctic', key='theme.light')
