@@ -21,6 +21,18 @@
       </div>
       <p class="scope-note">Shared by the CLI inspector and the read-only Git preview.</p>
     </section>
+    <section id="turn-preview" class="card turn-preview" aria-labelledby="turn-heading" hidden>
+      <h2 id="turn-heading">Text-only conversation preview</h2>
+      <p class="scope-note">This OMP child has tools, extensions and memory disabled. Replies still use its installed model and normal CLI session journal. This view is not a session browser or full chat.</p>
+      <ol id="turns" aria-label="Current session messages"></ol>
+      <label for="prompt-text">Message</label>
+      <textarea id="prompt-text" rows="3" placeholder="Ask the selected model a plain-text question"></textarea>
+      <div class="actions">
+        <button id="send-prompt" type="button" disabled>Send text prompt</button>
+        <button id="stop-prompt" type="button" disabled>Stop reply</button>
+      </div>
+      <p id="turn-status" role="status" aria-live="polite">Connect in text-only mode to send a prompt.</p>
+    </section>
     <div class="workspace-layout">
       <div>
     <section class="card" aria-labelledby="connection-heading">
@@ -61,7 +73,11 @@
     </section>
     <section class="card" aria-labelledby="rpc-heading">
       <h2 id="rpc-heading">OMP connection</h2>
-      <p class="scope-note">Explicitly start the installed CLI in this project/profile. OMP may initialize its normal session and migrate old settings. Use a disposable profile for testing. Chat and dialogs are not connected yet.</p>
+      <p class="scope-note">Explicitly start the installed CLI in this project/profile. OMP may initialize its normal session and migrate old settings. Use a disposable profile for testing. Full chat and dialogs are not connected yet.</p>
+      <label class="checkbox-field" for="text-only-mode">
+        <input id="text-only-mode" type="checkbox">
+        Text-only preview: disable tools, extensions and memory for this OMP child
+      </label>
       <div class="actions">
         <button id="connect-omp" type="button" disabled>Connect to OMP</button>
         <button id="disconnect-omp" type="button" disabled>Disconnect</button>

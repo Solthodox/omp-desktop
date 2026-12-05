@@ -21,6 +21,17 @@ const connectOmp = document.getElementById('connect-omp');
 const disconnectOmp = document.getElementById('disconnect-omp');
 const connectionStatus = document.getElementById('connection-status');
 const connectionDetails = document.getElementById('connection-details');
+const textOnlyMode = document.getElementById('text-only-mode');
+const turnPreview = document.getElementById('turn-preview');
+const turns = document.getElementById('turns');
+const promptText = document.getElementById('prompt-text');
+const sendPrompt = document.getElementById('send-prompt');
+const stopPrompt = document.getElementById('stop-prompt');
+const turnStatus = document.getElementById('turn-status');
+const turnMessages = new Map();
+let turnBusy = false;
+let aborting = false;
+let previewMode = false;
 let connected = false;
 let gitBusy = false;
 let gitRevision = 0;
@@ -29,15 +40,23 @@ let cliReady = false;
 
 function controls() {
   rescan.disabled = locate.disabled = chooseProject.disabled = busy || connected;
-  projectPath.disabled = profileMode.disabled = profileName.disabled = busy || connected;
+  projectPath.disabled = profileMode.disabled = profileName.disabled = textOnlyMode.disabled = busy || connected;
   inspect.disabled = busy || connected || !cliReady || !projectPath.value.trim();
   refreshGit.disabled = gitBusy || !projectPath.value.trim();
   connectOmp.disabled = busy || connected || !cliReady || !projectPath.value.trim();
   disconnectOmp.disabled = busy || !connected;
+  promptText.disabled = !connected || !previewMode || turnBusy;
+  sendPrompt.disabled = !connected || !previewMode || turnBusy || !promptText.value.trim();
+  stopPrompt.disabled = !connected || !previewMode || !turnBusy || aborting;
 }
 
 function changedScope() {
   gitRevision++;
+  turnPreview.hidden = true;
+  previewMode = false;
+  turnBusy = false;
+  turns.replaceChildren();
+  turnMessages.clear();
   gitBusy = false;
   gitFiles.replaceChildren();
   gitRoot.hidden = gitPreview.hidden = true;
@@ -209,7 +228,97 @@ async function loadGit(file) {
 refreshGit.addEventListener('click', () => {
   if (!refreshGit.disabled) loadGit();
 });
+
+function addTurnMessage(label, text) {
+  const item = document.createElement('li');
+  const title = document.createElement('strong');
+  title.textContent = label;
+  const content = document.createElement('span');
+  content.textContent = text;
+  item.append(title, content);
+  turns.append(item);
+  return content;
+}
+
+promptText.addEventListener('input', controls);
+window.ompDesktop.onTurn(update => {
+  if (!previewMode) return;
+  if (update.kind === 'delta' || update.kind === 'message') {
+    let content = turnMessages.get(update.messageId);
+    if (!content) {
+      content = addTurnMessage('OMP', '');
+      turnMessages.set(update.messageId, content);
+    }
+    if (update.kind === 'delta') content.append(document.createTextNode(update.text));
+    else content.textContent = update.text;
+  } else if (update.kind === 'result') {
+    turnBusy = !update.settled;
+    turnStatus.className = update.status === 'completed' ? '' : 'error';
+    turnStatus.textContent = update.settled ?
+      `OMP reply ${update.status}; session settled.` :
+      `OMP reply ${update.status}; waiting for background work to settle.`;
+  } else if (update.kind === 'settled') {
+    turnBusy = false;
+    turnStatus.textContent = `OMP reply ${update.status}; session settled.`;
+  } else if (update.kind === 'error') {
+    turnBusy = false;
+    turnStatus.className = 'error';
+    turnStatus.textContent = update.message;
+  } else if (update.kind === 'admitted' && turnBusy) {
+    turnStatus.textContent = 'Prompt admitted; waiting for OMP reply…';
+  }
+  controls();
+});
+
+sendPrompt.addEventListener('click', async () => {
+  if (sendPrompt.disabled) return;
+  const message = promptText.value;
+  const content = addTurnMessage('You', message);
+  turnMessages.clear();
+  turnBusy = true;
+  controls();
+  turnStatus.className = '';
+  turnStatus.textContent = 'Submitting prompt to OMP…';
+  try {
+    const result = await window.ompDesktop.prompt(message);
+    if (result.status === 'admitted') {
+      promptText.value = '';
+    } else {
+      content.textContent = `Not sent: ${message}`;
+      turnBusy = false;
+      turnStatus.className = 'error';
+      turnStatus.textContent = result.message;
+    }
+  } catch {
+    turnBusy = false;
+    turnStatus.className = 'error';
+    turnStatus.textContent = 'Could not submit to OMP.';
+  } finally { controls(); }
+});
+
+stopPrompt.addEventListener('click', async () => {
+  if (stopPrompt.disabled) return;
+  aborting = true;
+  controls();
+  turnStatus.textContent = 'Asking OMP to stop the reply…';
+  try {
+    const result = await window.ompDesktop.abortTurn();
+    if (result.status === 'error') throw new Error(result.message);
+  } catch {
+    turnStatus.className = 'error';
+    turnStatus.textContent = 'Could not stop the reply; disconnect if necessary.';
+  } finally {
+    aborting = false;
+    controls();
+  }
+});
+
 window.ompDesktop.onConnectionClosed(message => {
+  if (turnBusy) {
+    turnBusy = false;
+    turnStatus.className = 'error';
+    turnStatus.textContent = 'Connection closed before the reply settled. Check the CLI session.';
+  }
   connected = false;
   connectionDetails.hidden = true;
   connectionStatus.className = message === 'Disconnected from OMP.' ? '' : 'error';
@@ -228,6 +337,7 @@ connectOmp.addEventListener('click', async () => {
     const result = await window.ompDesktop.connect({
       cwd: projectPath.value.trim(),
       profile: { mode: profileMode.value, name: profileName.value.trim() },
+      textOnly: textOnlyMode.checked,
     });
     if (result.status !== 'ready') {
       connectionStatus.className = 'error';
@@ -235,12 +345,21 @@ connectOmp.addEventListener('click', async () => {
       return;
     }
     connected = true;
+    previewMode = result.textOnly === true;
+    turnPreview.hidden = !previewMode;
+    turns.replaceChildren();
+    turnMessages.clear();
+    turnBusy = false;
+    promptText.value = '';
+    turnStatus.className = '';
+    turnStatus.textContent = 'Connected. Send a plain-text prompt; tools and extensions are off for this child.';
+    if (previewMode) turnPreview.scrollIntoView({ block: 'start' });
     document.getElementById('connection-project').textContent = result.cwd;
     document.getElementById('connection-profile').textContent = profileMode.value === 'named' ?
       profileName.value.trim() : profileMode.value === 'default' ? 'default' : 'inherited';
     document.getElementById('connection-session').textContent = result.sessionId;
     document.getElementById('connection-model').textContent = result.model ?? 'No model selected';
-    document.getElementById('connection-protocol').textContent = `v${result.protocolVersion} (startup only)`;
+    document.getElementById('connection-protocol').textContent = `v${result.protocolVersion} (${previewMode ? 'text-only preview' : 'startup only'})`;
     connectionDetails.hidden = false;
     connectionStatus.className = 'ready';
     connectionStatus.textContent = 'Connected to the installed OMP';

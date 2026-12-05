@@ -8,6 +8,11 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   inspectGit: (selection) => ipcRenderer.invoke('omp:inspect-git', selection),
   connect: (selection) => ipcRenderer.invoke('omp:connect', selection),
   disconnect: () => ipcRenderer.invoke('omp:disconnect'),
+  prompt: (message) => ipcRenderer.invoke('omp:prompt', message),
+  abortTurn: () => ipcRenderer.invoke('omp:abort-turn'),
+  onTurn: (callback) => {
+    ipcRenderer.on('omp:turn-event', (_event, update) => callback(update));
+  },
   onConnectionClosed: (callback) => {
     ipcRenderer.on('omp:connection-closed', (_event, message) => callback(message));
   },

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { RpcConnection } = require('../rpc-connection.cjs');
+const { writeModelFixture } = require('./helpers/model-fixture.cjs');
 
 async function fixture(fn) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp rpc connection '));
@@ -43,7 +44,7 @@ test('installed executable starts in the selected profile/cwd and closes by EOF'
   await fixture(async ({ project, executable, env }) => {
     const connection = new RpcConnection(executable, { cwd: project, profile: { mode: 'named', name: 'work' } }, { env });
     const result = await connection.start();
-    assert.deepEqual(result, { status: 'ready', cwd: project, protocolVersion: 1,
+    assert.deepEqual(result, { status: 'ready', cwd: project, protocolVersion: 1, textOnly: false,
       sessionId: 'fixture-session', model: 'fixture/local' });
     assert.deepEqual(JSON.parse(fs.readFileSync(env.RPC_ARGV_FILE)), {
       argv: ['--profile', 'work', '--mode', 'rpc-ui'], cwd: project,
@@ -82,24 +83,7 @@ test('real installed OMP answers get_state in a disposable profile and exits on 
   { skip: !omp, timeout: 60000 }, async () => {
     assert.ok(path.isAbsolute(omp));
     await fixture(async ({ root, project }) => {
-      const agent = path.join(root, 'home', '.omp', 'profiles', 'qa', 'agent');
-      fs.mkdirSync(agent, { recursive: true });
-      fs.writeFileSync(path.join(agent, 'config.yml'), 'modelRoles:\n  default: localfixture/test-local\n');
-      fs.writeFileSync(path.join(agent, 'models.yml'), [
-        'providers:',
-        '  localfixture:',
-        '    type: ollama',
-        '    api: openai-completions',
-        '    baseUrl: http://127.0.0.1:1/v1',
-        '    apiKey: fixture-only',
-        '    models:',
-        '      - id: test-local',
-        '        name: Test Local',
-        '        reasoning: false',
-        '        input: [text]',
-        '        contextWindow: 8192',
-        '        maxTokens: 1024',
-      ].join('\n') + '\n');
+      writeModelFixture(root, 1);
       const env = { PATH: '/usr/bin:/bin', HOME: path.join(root, 'home'),
         USERPROFILE: path.join(root, 'home'), XDG_CONFIG_HOME: path.join(root, 'config'),
         XDG_DATA_HOME: path.join(root, 'data'), XDG_CACHE_HOME: path.join(root, 'cache'),

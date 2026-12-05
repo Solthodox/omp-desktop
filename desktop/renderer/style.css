@@ -5,6 +5,13 @@ main { max-width: 1050px; margin: 40px auto; padding: 0 26px; }
 .project-picker .scope-note { margin-bottom: 0; }
 .workspace-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 1fr); gap: 18px; align-items: start; }
 .workspace-layout .card { min-width: 0; }
+.turn-preview { margin-top: 22px; }
+.turn-preview ol { list-style: none; padding: 0; }
+.turn-preview li { margin: 12px 0; padding: 12px; border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.turn-preview li strong { display: block; margin-bottom: 5px; }
+.turn-preview textarea { min-height: 70px; resize: vertical; margin-bottom: 12px; }
+.checkbox-field { display: flex; align-items: start; gap: 9px; margin: 15px 0; }
+.checkbox-field input { width: auto; margin-top: 4px; flex: none; }
 .git-panel { overflow: hidden; }
 .git-panel ul { padding: 0; list-style: none; max-height: 260px; overflow: auto; }
 .git-panel li { margin: 5px 0; }
@@ -33,7 +40,7 @@ button:focus-visible { outline: 2px solid #6c91ea; outline-offset: 2px; }
 button:disabled { opacity: .5; cursor: default; }
 .next { font-size: 13px; }
 label { display: block; margin: 14px 0 5px; font-size: 13px; font-weight: 600; }
-input, select { box-sizing: border-box; width: 100%; padding: 9px 10px; border: 1px solid color-mix(in srgb, CanvasText 30%, transparent); border-radius: 6px; background: Canvas; color: CanvasText; font: inherit; }
+input, select, textarea { box-sizing: border-box; width: 100%; padding: 9px 10px; border: 1px solid color-mix(in srgb, CanvasText 30%, transparent); border-radius: 6px; background: Canvas; color: CanvasText; font: inherit; }
 .path-picker { display: flex; gap: 8px; }
 .path-picker input { flex: 1; min-width: 0; }
 .path-picker button { flex: none; }

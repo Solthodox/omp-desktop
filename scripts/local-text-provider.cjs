@@ -1,0 +1,60 @@
+const http = require('node:http');
+
+function createServer() {
+  let calls = 0;
+  const server = http.createServer((request, response) => {
+    if (request.method === 'GET' && request.url === '/v1/models') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ object: 'list', data: [{ id: 'test-local', object: 'model', owned_by: 'fixture' }] }));
+      return;
+    }
+    if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
+      response.writeHead(404).end();
+      return;
+    }
+    let body = '';
+    request.on('data', chunk => {
+      body += chunk;
+      if (Buffer.byteLength(body) > 2 * 1024 * 1024) request.destroy();
+    });
+    request.on('end', () => {
+      let input;
+      try { input = JSON.stringify(JSON.parse(body).messages.at(-1)); }
+      catch { response.writeHead(400).end(); return; }
+      calls++;
+      if (input.includes('provider failure')) {
+        response.writeHead(400, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { message: 'LOCAL_TEST_PRIVATE' } }));
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const base = { id: `chatcmpl-${calls}`, object: 'chat.completion.chunk', created: 0, model: 'test-local' };
+      const chunk = (delta, finish_reason = null) =>
+        response.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
+      chunk({ role: 'assistant', content: 'Hello ' });
+      if (input.includes('slow reply')) return; // Stays open until the caller aborts.
+      setTimeout(() => {
+        if (response.destroyed) return;
+        chunk({ content: 'from OMP.' });
+        chunk({}, 'stop');
+        response.end('data: [DONE]\n\n');
+      }, 75);
+    });
+  });
+  Object.defineProperty(server, 'completionCalls', { get: () => calls });
+  return server;
+}
+
+if (require.main === module) {
+  const port = Number(process.argv[2] || 8765);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error('Usage: node scripts/local-text-provider.cjs [loopback-port]');
+    process.exitCode = 2;
+  } else {
+    createServer().listen(port, '127.0.0.1', () => {
+      console.log(`Local text fixture listening on http://127.0.0.1:${port}/v1`);
+    });
+  }
+}
+
+module.exports = { createServer };
