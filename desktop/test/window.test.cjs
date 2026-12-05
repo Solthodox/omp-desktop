@@ -48,7 +48,7 @@ async function until(action, timeout = 10000) {
 
 const runUi = process.platform === 'linux' && Boolean(process.env.DISPLAY) &&
   process.env.OMP_DESKTOP_UI_TEST === '1';
-test('actual Electron window discovers after GUI PATH changes and updates on rescan',
+test('actual Electron window discovers and inspects selected CLI scope',
   { skip: !runUi, timeout: 30000 }, async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'omp desktop window '));
     const electron = require('electron');
@@ -77,6 +77,7 @@ test('actual Electron window discovers after GUI PATH changes and updates on res
       })).result.value;
       await until(async () => (await evaluate('document.querySelector("#status").textContent')).includes('No OMP CLI found'));
       assert.equal(await evaluate('document.querySelector("#details").hidden'), true);
+      assert.equal(await evaluate('document.querySelector("#inspect-workspace").disabled'), true);
       const cli = path.join(home, '.local', 'bin', 'omp');
       fs.mkdirSync(path.dirname(cli), { recursive: true });
       fs.writeFileSync(cli, '#!/bin/sh\nprintf "omp/19.4.4\\n"\n', { mode: 0o700 });
@@ -88,6 +89,37 @@ test('actual Electron window discovers after GUI PATH changes and updates on res
       fs.writeFileSync(cli, '#!/bin/sh\nprintf "omp/20.1.0\\n"\n', { mode: 0o700 });
       await evaluate('document.querySelector("#rescan").click()');
       await until(async () => (await evaluate('document.querySelector("#version").textContent')) === '20.1.0');
+      const first = path.join(home, 'first project');
+      const second = path.join(home, 'second project');
+      fs.mkdirSync(first);
+      fs.mkdirSync(second);
+      fs.writeFileSync(cli, [
+        '#!/bin/sh',
+        'if [ "$1" = "--version" ]; then printf "omp/20.1.0\\n"; exit 0; fi',
+        'profile=inherited',
+        'if [ "$1" = "--profile" ]; then profile="$2"; shift 2; fi',
+        'if [ "$1" = "config" ] && [ "$2" = "path" ]; then printf "%s/.omp/%s/agent\\n" "$HOME" "$profile"; exit 0; fi',
+        'shape=box',
+        'case "$(pwd)" in *"second project"*) shape=rail;; esac',
+        'if [ "$profile" = "beta" ]; then shape=field; fi',
+        `if [ "$1" = "config" ] && [ "$2" = "list" ]; then printf '{"composer.shape":{"value":"%s"},"theme.dark":{"value":"titanium"},"auth.secret":{"value":"SENTINEL_PRIVATE"}}\\n' "$shape"; exit 0; fi`,
+        'exit 2',
+      ].join('\n') + '\n', { mode: 0o700 });
+      await evaluate('document.querySelector("#project-path").focus()');
+      await cdp.send('Input.insertText', { text: first });
+      await until(async () => await evaluate('!document.querySelector("#inspect-workspace").disabled'));
+      await evaluate('document.querySelector("#inspect-workspace").click()');
+      await until(async () => await evaluate('document.querySelector("#scope-composer").textContent') === 'box');
+      assert.equal(await evaluate('document.querySelector("#scope-project").textContent'), first);
+      assert.equal(await evaluate('document.body.innerText.includes("SENTINEL_PRIVATE")'), false);
+      await evaluate('document.querySelector("#project-path").focus()');
+      await evaluate('document.querySelector("#project-path").select()');
+      await cdp.send('Input.insertText', { text: second });
+      assert.equal(await evaluate('document.querySelector("#project-path").value'), second);
+      await until(async () => await evaluate('document.querySelector("#scope-details").hidden'));
+      await evaluate('document.querySelector("#inspect-workspace").click()');
+      await until(async () => await evaluate('document.querySelector("#scope-composer").textContent') === 'rail');
+      assert.equal(await evaluate('document.querySelector("#scope-project").textContent'), second);
       assert.equal(fs.existsSync(path.join(home, '.omp')), false);
     } finally {
       cdp?.close();

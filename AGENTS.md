@@ -1,6 +1,6 @@
 # Contributing as an agent
 
-Read [the roadmap and named catalogs](README.md) and [the contribution and evidence contract](CONTRIBUTE.md) first. This repo has an initial CLI-detection window, contributor checks and disposable fixtures—not a conversation UI, installer or package. A passing fixture is not evidence that a desktop feature works.
+Read [the roadmap and named catalogs](README.md) and [the contribution and evidence contract](CONTRIBUTE.md) first. This repo has an installed-CLI detection window and a Linux project/profile inspector, contributor checks and a Debian package—not conversations, an OMP installer or broad app parity. A passing fixture is not evidence that a desktop feature works.
 
 ## Take one issue
 

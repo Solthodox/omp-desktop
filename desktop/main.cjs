@@ -2,10 +2,12 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { detect, probe } = require('./discovery.cjs');
+const { inspectWorkspace } = require('./workspace.cjs');
 
 const page = path.join(__dirname, 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
 let mainWindow;
+let selectedExecutable;
 
 function trusted(event) {
   if (!mainWindow || mainWindow.isDestroyed() ||
@@ -18,7 +20,7 @@ function trusted(event) {
 
 function createWindow() {
   mainWindow = new BrowserWindow({
-    width: 680, height: 480, minWidth: 480, minHeight: 370,
+    width: 760, height: 650, minWidth: 520, minHeight: 510,
     title: 'OMP Desktop',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -35,7 +37,9 @@ function createWindow() {
 app.whenReady().then(() => {
   ipcMain.handle('omp:detect', async (event) => {
     trusted(event);
-    return detect();
+    const result = await detect();
+    selectedExecutable = result.status === 'ready' ? result.path : undefined;
+    return result;
   });
   ipcMain.handle('omp:locate', async (event) => {
     trusted(event);
@@ -43,7 +47,21 @@ app.whenReady().then(() => {
       title: 'Select the installed omp executable', properties: ['openFile'],
     });
     if (canceled || !filePaths.length) return { status: 'canceled' };
-    return probe(filePaths[0]);
+    const result = await probe(filePaths[0]);
+    if (result.status === 'ready') selectedExecutable = result.path;
+    return result;
+  });
+  ipcMain.handle('omp:choose-project', async (event) => {
+    trusted(event);
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Choose a project directory', properties: ['openDirectory'],
+    });
+    return canceled || !filePaths.length ? { status: 'canceled' } :
+      { status: 'selected', path: filePaths[0] };
+  });
+  ipcMain.handle('omp:inspect-workspace', async (event, selection) => {
+    trusted(event);
+    return inspectWorkspace(selectedExecutable, selection);
   });
   createWindow();
 });

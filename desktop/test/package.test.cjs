@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const builder = require('../../electron-builder.config.cjs');
-const { checkListing } = require('../../scripts/check-linux-package.cjs');
+const { checkListing, currentPackage } = require('../../scripts/check-linux-package.cjs');
 
 test('Debian build marks only its copied sandbox helper setuid', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp packaging '));
@@ -30,5 +30,25 @@ test('Debian smoke rejects an unprivileged or duplicated sandbox helper', () => 
   for (const bad of [good.replace('rws', 'rwx'), good.replace('root/root', 'user/user'),
     good + good, '']) {
     assert.throws(() => checkListing(bad));
+  }
+});
+
+test('selects only the current package even when an older build remains in dist', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp old and new deb '));
+  try {
+    const dist = path.join(root, 'dist');
+    fs.mkdirSync(dist);
+    const old = path.join(dist, 'omp-desktop-0.1.0-amd64.deb');
+    const current = path.join(dist, 'omp-desktop-0.2.0-amd64.deb');
+    fs.writeFileSync(old, 'old package');
+    fs.writeFileSync(current, 'current package');
+    assert.equal(currentPackage({ root, version: '0.2.0', arch: 'x64' }), current);
+    assert.equal(currentPackage({ root, version: '0.2.0', arch: 'arm64' }),
+      path.join(dist, 'omp-desktop-0.2.0-arm64.deb'));
+    fs.unlinkSync(current);
+    assert.equal(fs.existsSync(currentPackage({ root, version: '0.2.0', arch: 'x64' })), false);
+    assert.throws(() => currentPackage({ root, arch: 'unsupported' }), /unsupported Debian architecture/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
