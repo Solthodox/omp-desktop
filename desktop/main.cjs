@@ -18,9 +18,11 @@ let selectedVersion;
 let catalog;
 let connection;
 let generation = 0;
+let highlightedHandle;
 
 function invalidateScope() {
   generation++;
+  highlightedHandle = undefined;
   catalog.clear();
 }
 
@@ -135,6 +137,15 @@ app.whenReady().then(() => {
     trusted(event);
     if (!connection) invalidateScope();
   });
+  ipcMain.handle('omp:select-session', async (event, request) => {
+    trusted(event);
+    if (connection || typeof request?.handle !== 'string' || Object.keys(request).length !== 1) return stale();
+    const owner = ++generation;
+    highlightedHandle = request.handle;
+    const result = await catalog.resolve(highlightedHandle);
+    if (owner !== generation) return stale();
+    return result.status === 'ready' ? { status: 'selected', handle: highlightedHandle } : result;
+  });
   ipcMain.handle('omp:list-sessions', (event, selection) => {
     trusted(event);
     return catalog.list({
@@ -153,6 +164,10 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:connect', async (event, selection) => {
     trusted(event);
     if (connection) return { status: 'error', message: 'Disconnect the active OMP session first.' };
+    if (highlightedHandle && selection?.newChat !== true) {
+      return { status: 'unavailable', message: 'Choose Resume this chat or New chat explicitly.' };
+    }
+    highlightedHandle = undefined;
     return startWriter(event, ++generation, {
       cwd: selection?.cwd, profile: selection?.profile, textOnly: selection?.textOnly,
     }, { newSession: selection?.newChat === true, version: selectedVersion });
@@ -162,6 +177,7 @@ app.whenReady().then(() => {
     if (connection) return { status: 'unavailable', message: 'Disconnect the active OMP session first.' };
     if (!request || request.mode !== 'text' || typeof request.handle !== 'string' ||
         Object.keys(request).some(key => key !== 'handle' && key !== 'mode')) return stale();
+    if (request.handle !== highlightedHandle) return stale();
     const owner = ++generation;
     const checked = await prepareResume(catalog, request.handle, selectedExecutable, { version: selectedVersion });
     if (owner !== generation) return stale();
@@ -188,9 +204,12 @@ app.whenReady().then(() => {
     try { return await connection.acceptContinuation(); }
     catch (error) { return { status: 'error', message: error.message }; }
   });
-  ipcMain.handle('omp:disconnect', async (event, owner) => {
+  ipcMain.handle('omp:disconnect', async (event, owner, forSwitch = false) => {
     trusted(event);
     if (owner !== generation) return stale();
+    if (forSwitch && (connection?.activeTurn || connection?.checking)) {
+      return { status: 'unavailable', message: 'Stop the current turn and wait for OMP to settle before switching chats.' };
+    }
     await connection?.stop();
     return { status: 'disconnected' };
   });
