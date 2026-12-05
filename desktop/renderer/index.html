@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>OMP Desktop</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="app.js"></script>
@@ -19,7 +19,7 @@
         <input id="project-path" type="text" aria-label="Project directory" placeholder="Absolute path to an existing project" autocomplete="off" spellcheck="false">
         <button id="choose-project" type="button">Browse…</button>
       </div>
-      <p class="scope-note">Shared by the CLI inspector and the read-only Git preview.</p>
+      <p class="scope-note">Shared by the CLI inspector and read-only Git/Files previews.</p>
     </section>
     <section id="turn-preview" class="card turn-preview" aria-labelledby="turn-heading" hidden>
       <h2 id="turn-heading">Text-only conversation preview</h2>
@@ -92,20 +92,41 @@
       </dl>
     </section>
       </div>
-      <aside class="card git-panel" aria-labelledby="git-heading">
-        <h2 id="git-heading">Git changes · selected project</h2>
-        <p class="scope-note">Read-only preview for the selected directory. Chat-specific panels will follow session navigation.</p>
-        <button id="refresh-git" type="button" disabled>Refresh Git changes</button>
-        <p id="git-status" role="status" aria-live="polite">Choose a project to inspect its Git changes.</p>
-        <p id="git-root" class="scope-note" hidden></p>
-        <ul id="git-files" aria-label="Changed files"></ul>
-        <div id="git-preview" hidden>
-          <h3 id="git-file"></h3>
-          <h4>Staged</h4>
-          <pre id="git-staged"></pre>
-          <h4>Unstaged</h4>
-          <pre id="git-unstaged"></pre>
+      <aside class="card git-panel" aria-labelledby="workspace-panel-heading">
+        <h2 id="workspace-panel-heading">Project workspace</h2>
+        <div class="panel-tabs" role="tablist" aria-label="Project workspace views">
+          <button id="tab-git" role="tab" type="button" aria-controls="git-panel" aria-selected="true">Git</button>
+          <button id="tab-files" role="tab" type="button" aria-controls="files-panel" aria-selected="false">Files</button>
         </div>
+        <section id="git-panel" role="tabpanel" aria-labelledby="tab-git">
+          <h3 id="git-heading">Git changes · selected project</h3>
+          <p class="scope-note">Read-only preview for the selected directory. Chat-specific panels will follow session navigation.</p>
+          <button id="refresh-git" type="button" disabled>Refresh Git changes</button>
+          <p id="git-status" role="status" aria-live="polite">Choose a project to inspect its Git changes.</p>
+          <p id="git-root" class="scope-note" hidden></p>
+          <ul id="git-files" aria-label="Changed files"></ul>
+          <div id="git-preview" hidden>
+            <h3 id="git-file"></h3>
+            <h4>Staged</h4>
+            <pre id="git-staged"></pre>
+            <h4>Unstaged</h4>
+            <pre id="git-unstaged"></pre>
+          </div>
+        </section>
+        <section id="files-panel" role="tabpanel" aria-labelledby="tab-files" hidden>
+          <h3>Files · selected project</h3>
+          <p class="scope-note">Read-only text/code and raster image previews. Symlinks and executable previews are unavailable.</p>
+          <button id="refresh-files" type="button" disabled>Refresh files</button>
+          <p id="files-status" role="status" aria-live="polite">Choose a project to browse its files.</p>
+          <p id="files-location" class="scope-note" hidden></p>
+          <ul id="files-list" aria-label="Project files"></ul>
+          <div id="file-preview" hidden>
+            <h4 id="file-name"></h4>
+            <pre id="file-text" hidden></pre>
+            <img id="file-image" alt="" hidden>
+            <p id="file-note" class="scope-note" hidden></p>
+          </div>
+        </section>
       </aside>
     </div>
     <p class="next">Conversations and extra workspace directories are not connected yet. They remain separate issues.</p>

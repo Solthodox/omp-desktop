@@ -5,6 +5,7 @@ const { detect, probe } = require('./discovery.cjs');
 const { inspectWorkspace } = require('./workspace.cjs');
 const { inspectGit } = require('./git-panel.cjs');
 const { RpcConnection } = require('./rpc-connection.cjs');
+const { inspectProjectFiles } = require('./project-files.cjs');
 
 const page = path.join(__dirname, 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
@@ -74,6 +75,10 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:inspect-git', async (event, selection) => {
     trusted(event);
     return inspectGit(selection);
+  });
+  ipcMain.handle('omp:project-files', async (event, selection) => {
+    trusted(event);
+    return inspectProjectFiles(selection);
   });
   ipcMain.handle('omp:connect', async (event, selection) => {
     trusted(event);

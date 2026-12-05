@@ -5,6 +5,10 @@ main { max-width: 1050px; margin: 40px auto; padding: 0 26px; }
 .project-picker .scope-note { margin-bottom: 0; }
 .workspace-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 1fr); gap: 18px; align-items: start; }
 .workspace-layout .card { min-width: 0; }
+.panel-tabs { display: flex; gap: 8px; margin: 12px 0; }
+.panel-tabs button[aria-selected="true"] { outline: 2px solid #6c91ea; }
+#file-image { display: block; width: min(100%, 320px); height: auto; max-height: 420px; object-fit: contain; margin-top: 12px; background: repeating-conic-gradient(color-mix(in srgb, CanvasText 16%, Canvas) 0 25%, Canvas 0 50%) 50% / 20px 20px; }
+#file-image.pixel-preview { image-rendering: pixelated; }
 .turn-preview { margin-top: 22px; }
 .turn-preview ol { list-style: none; padding: 0; }
 .turn-preview li { margin: 12px 0; padding: 12px; border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }

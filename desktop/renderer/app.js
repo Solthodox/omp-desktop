@@ -17,6 +17,21 @@ const gitStatus = document.getElementById('git-status');
 const gitRoot = document.getElementById('git-root');
 const gitFiles = document.getElementById('git-files');
 const gitPreview = document.getElementById('git-preview');
+const tabGit = document.getElementById('tab-git');
+const tabFiles = document.getElementById('tab-files');
+const gitPanel = document.getElementById('git-panel');
+const filesPanel = document.getElementById('files-panel');
+const refreshFiles = document.getElementById('refresh-files');
+const filesStatus = document.getElementById('files-status');
+const filesLocation = document.getElementById('files-location');
+const filesList = document.getElementById('files-list');
+const filePreview = document.getElementById('file-preview');
+const fileText = document.getElementById('file-text');
+const fileImage = document.getElementById('file-image');
+const fileNote = document.getElementById('file-note');
+let filesBusy = false;
+let filesRevision = 0;
+let filesRelative = '';
 const connectOmp = document.getElementById('connect-omp');
 const disconnectOmp = document.getElementById('disconnect-omp');
 const connectionStatus = document.getElementById('connection-status');
@@ -43,6 +58,7 @@ function controls() {
   projectPath.disabled = profileMode.disabled = profileName.disabled = textOnlyMode.disabled = busy || connected;
   inspect.disabled = busy || connected || !cliReady || !projectPath.value.trim();
   refreshGit.disabled = gitBusy || !projectPath.value.trim();
+  refreshFiles.disabled = filesBusy || !projectPath.value.trim();
   connectOmp.disabled = busy || connected || !cliReady || !projectPath.value.trim();
   disconnectOmp.disabled = busy || !connected;
   promptText.disabled = !connected || !previewMode || turnBusy;
@@ -61,6 +77,13 @@ function changedScope() {
   gitFiles.replaceChildren();
   gitRoot.hidden = gitPreview.hidden = true;
   gitStatus.textContent = 'Selection changed. Refresh to inspect this project’s Git changes.';
+  filesRevision++;
+  filesBusy = false;
+  filesRelative = '';
+  filesList.replaceChildren();
+  filesLocation.hidden = filePreview.hidden = true;
+  fileImage.removeAttribute('src');
+  filesStatus.textContent = 'Selection changed. Refresh to browse this project’s files.';
   profileNameField.hidden = profileMode.value !== 'named';
   scopeDetails.hidden = true;
   scopeStatus.className = '';
@@ -227,6 +250,142 @@ async function loadGit(file) {
 
 refreshGit.addEventListener('click', () => {
   if (!refreshGit.disabled) loadGit();
+});
+
+function showWorkspaceTab(tab) {
+  const files = tab === 'files';
+  tabGit.setAttribute('aria-selected', String(!files));
+  tabFiles.setAttribute('aria-selected', String(files));
+  gitPanel.hidden = files;
+  filesPanel.hidden = !files;
+  if (files && projectPath.value.trim() && !filesList.children.length) loadFiles('');
+}
+
+tabGit.addEventListener('click', () => showWorkspaceTab('git'));
+tabFiles.addEventListener('click', () => showWorkspaceTab('files'));
+
+function fileButton(label, action) {
+  const item = document.createElement('li');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.addEventListener('click', action);
+  item.append(button);
+  filesList.append(item);
+}
+
+async function loadFiles(relative) {
+  const revision = ++filesRevision;
+  filesBusy = true;
+  controls();
+  filesStatus.className = '';
+  filesStatus.textContent = 'Reading project files…';
+  filePreview.hidden = true;
+  try {
+    const result = await window.ompDesktop.projectFiles({
+      cwd: projectPath.value.trim(), relative, action: 'list',
+    });
+    if (revision !== filesRevision) return;
+    if (result.status !== 'ready') {
+      filesStatus.className = 'error';
+      filesStatus.textContent = result.message;
+      filesLocation.hidden = true;
+      filesList.replaceChildren();
+      return;
+    }
+    filesRelative = result.relative;
+    filesLocation.hidden = false;
+    filesLocation.textContent = `Project: ${result.root}${filesRelative ? ` / ${filesRelative}` : ''}`;
+    filesStatus.textContent = result.entries.length ?
+      `${result.entries.length} entries. Select a directory or file.` : 'This directory is empty.';
+    filesList.replaceChildren();
+    if (filesRelative) {
+      const parent = filesRelative.split('/').slice(0, -1).join('/');
+      fileButton('↑ Parent directory', () => loadFiles(parent));
+    }
+    for (const entry of result.entries) {
+      const itemPath = filesRelative ? `${filesRelative}/${entry.name}` : entry.name;
+      fileButton(`${entry.kind === 'directory' ? '▸ ' : ''}${entry.name}${entry.kind === 'symlink' ? ' (symlink)' : ''}`,
+        () => entry.kind === 'directory' ? loadFiles(itemPath) : previewFile(itemPath));
+    }
+  } catch {
+    if (revision === filesRevision) {
+      filesStatus.className = 'error';
+      filesStatus.textContent = 'Could not browse this project. Try again.';
+    }
+  } finally {
+    if (revision === filesRevision) {
+      filesBusy = false;
+      controls();
+    }
+  }
+}
+
+async function previewFile(relative) {
+  const revision = ++filesRevision;
+  filesBusy = true;
+  controls();
+  filesStatus.className = '';
+  filesStatus.textContent = 'Reading file preview…';
+  filePreview.hidden = true;
+  fileImage.onload = fileImage.onerror = null;
+  fileImage.removeAttribute('src');
+  try {
+    const result = await window.ompDesktop.projectFiles({
+      cwd: projectPath.value.trim(), relative, action: 'preview',
+    });
+    if (revision !== filesRevision) return;
+    if (result.status === 'error') {
+      filesStatus.className = 'error';
+      filesStatus.textContent = result.message;
+      return;
+    }
+    filePreview.hidden = false;
+    document.getElementById('file-name').textContent = relative;
+    fileText.hidden = fileImage.hidden = fileNote.hidden = true;
+    if (result.status === 'unsupported') {
+      fileNote.hidden = false;
+      fileNote.textContent = result.message;
+      filesStatus.textContent = 'Preview unavailable for this file.';
+    } else if (result.kind === 'text') {
+      fileText.hidden = false;
+      fileText.textContent = result.text;
+      filesStatus.textContent = 'Read-only text preview.';
+    } else {
+      fileImage.hidden = false;
+      fileImage.alt = `Preview of ${relative}`;
+      fileImage.onload = () => {
+        if (revision === filesRevision) {
+          fileImage.classList.toggle('pixel-preview',
+            fileImage.naturalWidth <= 32 && fileImage.naturalHeight <= 32);
+          filesStatus.textContent =
+            `Read-only image preview: ${fileImage.naturalWidth} × ${fileImage.naturalHeight}.`;
+        }
+      };
+      fileImage.onerror = () => {
+        if (revision === filesRevision) {
+          fileImage.hidden = true;
+          filesStatus.className = 'error';
+          filesStatus.textContent = 'Could not decode this image.';
+        }
+      };
+      fileImage.src = `data:${result.mime};base64,${result.data}`;
+    }
+  } catch {
+    if (revision === filesRevision) {
+      filesStatus.className = 'error';
+      filesStatus.textContent = 'Could not preview this file. Try again.';
+    }
+  } finally {
+    if (revision === filesRevision) {
+      filesBusy = false;
+      controls();
+    }
+  }
+}
+
+refreshFiles.addEventListener('click', () => {
+  if (!refreshFiles.disabled) loadFiles(filesRelative);
 });
 
 function addTurnMessage(label, text) {
