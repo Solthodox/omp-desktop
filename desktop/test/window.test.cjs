@@ -76,6 +76,8 @@ test('actual Electron window discovers and inspects selected CLI scope',
         expression, returnByValue: true,
       })).result.value;
       await until(async () => (await evaluate('document.querySelector("#status").textContent')).includes('No OMP CLI found'));
+      assert.equal(await evaluate('document.querySelector("#choose-project").getBoundingClientRect().bottom < 540'), true);
+      assert.equal(await evaluate('document.querySelector("#project-path").getBoundingClientRect().bottom < 540'), true);
       assert.equal(await evaluate('document.querySelector("#details").hidden'), true);
       assert.equal(await evaluate('document.querySelector("#inspect-workspace").disabled'), true);
       const cli = path.join(home, '.local', 'bin', 'omp');

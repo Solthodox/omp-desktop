@@ -1,6 +1,8 @@
 :root { color-scheme: dark light; font: 15px/1.5 system-ui, sans-serif; }
 body { margin: 0; background: Canvas; color: CanvasText; }
 main { max-width: 1050px; margin: 40px auto; padding: 0 26px; }
+.project-picker { margin: 18px 0 0; }
+.project-picker .scope-note { margin-bottom: 0; }
 .workspace-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(270px, 1fr); gap: 18px; align-items: start; }
 .workspace-layout .card { min-width: 0; }
 .git-panel { overflow: hidden; }
