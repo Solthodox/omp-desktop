@@ -2,7 +2,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
@@ -11,7 +10,7 @@ import unittest
 from unittest.mock import patch
 import zlib
 
-from make_session_fixture import make_fixture, omp_command
+from make_session_fixture import check_cli, make_fixture, omp_command
 
 
 SCRIPT = Path(__file__).with_name("make_session_fixture.py")
@@ -149,10 +148,28 @@ class SessionFixture(unittest.TestCase):
         self.assertIn("requires bun on PATH", error.stderr)
         self.assertFalse(self.root.exists())
 
-    @unittest.skipUnless(shutil.which('omp'), 'installed omp required for export check')
+    def test_unsupported_launcher_skips_only_the_optional_integration(self):
+        tools = self.parent / "shim-only"
+        tools.mkdir()
+        (tools / "omp.cmd").write_text("@exit /b 99\n", encoding="ascii")
+        p = subprocess.run([sys.executable, "-B", __file__, "-v",
+                            "SessionFixture.test_installed_omp_exports_tree_and_hydrates_images"],
+                           env={**os.environ, "PATH": str(tools), "PATHEXT": ".EXE;.CMD"},
+                           capture_output=True, text=True, timeout=15)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("skipped=1", p.stderr)
+
     def test_installed_omp_exports_tree_and_hydrates_images(self):
-        subprocess.run([sys.executable, '-B', SCRIPT, '--check-omp', self.root], check=True,
-                       stdin=subprocess.DEVNULL, timeout=120)
+        try:
+            command = omp_command()
+        except ValueError as error:
+            self.skipTest(str(error))
+        root = self.parent / "mā session corpus"
+        manifest = make_fixture(root)
+        # The CLI emits UTF-8 even on a host using a different text code page.
+        with patch("locale.getpreferredencoding", return_value="cp1252"), \
+             patch("locale.getencoding", return_value="cp1252", create=True):
+            check_cli(root, manifest, command)
 
 
 if __name__ == '__main__':

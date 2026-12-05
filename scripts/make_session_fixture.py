@@ -136,7 +136,7 @@ def check_cli(root, manifest, omp):
 
         def run(*args):
             result = subprocess.run([*omp, *args], cwd=scratch, env=env, stdin=subprocess.DEVNULL,
-                                    capture_output=True, text=True, timeout=30)
+                                    capture_output=True, encoding="utf-8", timeout=30)
             if result.returncode:
                 raise ValueError(f"omp {args[0]} exited {result.returncode}: {result.stderr.strip()}")
             return result.stdout.strip()
@@ -179,7 +179,7 @@ def main():
         if args.check_omp:
             omp = omp_command()
         manifest = make_fixture(root)
-        print(f"Created {root / 'manifest.json'}")
+        print("Created manifest.json in the requested fixture directory.")
         if args.check_omp:
             check_cli(root, manifest, omp)
     except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
