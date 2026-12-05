@@ -6,22 +6,22 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from check_parity import markdown_lines, read_baseline
 
 
 SRC = 'packages/coding-agent/src/'
 NAME = r'[A-Za-z0-9_-]+'
-BASELINE = r'https://github\.com/can1357/oh-my-pi/blob/([0-9a-f]{40})/packages/coding-agent/package\.json'
 
 
-def entries(read, path, symbol, item):
+def entries(read, path, symbol, item, member=None):
     """Consume the entire pinned array. An unfamiliar entry is not an empty set."""
     source = read(SRC + path)
-    match = re.search(rf'^(?:export )?const {symbol}(?:: [^\n=]+)? = \[\n(.*?)^\](?: as const)?;',
+    match = re.search(rf'^(?:export )?const {symbol}(?:: [^\n=]+)? = \[\n((?:[ \t][^\n]*\n|\n)*)^\](?: as const)?;',
                       source, re.M | re.S)
     if not match:
         raise ValueError(f'{path}: cannot find array {symbol}')
     body = match[1]
-    pattern = re.compile(rf'(?:{item}|\t//[^\n]*|[ \t]*)\n', re.M | re.S)
+    pattern = re.compile(rf'(?:(?:{item})(?:[ \t]+//[^\n]*)?|\t//[^\n]*|[ \t]*)\n', re.M)
     pos = 0
     result = set()
     while pos < len(body):
@@ -30,6 +30,8 @@ def entries(read, path, symbol, item):
             raise ValueError(f'{path}: unsupported entry in {symbol}: {body[pos:].splitlines()[0][:80]}')
         pos = entry.end()
         name = next((value for value in entry.groups() if value is not None), None)
+        if name and member:
+            name = member(entry)
         if name in result:
             raise ValueError(f'{path}: duplicate {name} in {symbol}')
         if name:
@@ -37,6 +39,35 @@ def entries(read, path, symbol, item):
     if not result:
         raise ValueError(f'{path}: empty {symbol}')
     return result
+
+
+def agent_names(read):
+    path = 'task/agents.ts'
+    source = read(SRC + path)
+    imports = dict(re.findall(
+        rf'^import (\w+) from "\.\./prompts/agents/({NAME}\.md)" with \{{ type: "text" \}};$',
+        source, re.M))
+    # In the pinned definitions an explicit frontmatter object replaces the
+    # template header. Only accept simple fields; a spread could override name.
+    field = r'\t\t\t(?://[^\n]*|(?!name:)\w+: (?:"[^"\n]*"|\w+(?:\.\w+)*),)\n'
+    inline = (rf'\t\{{\n\t\tfileName: "{NAME}\.md",\n\t\tfrontmatter: \{{\n'
+              rf'\t\t\tname: "(?P<inline>{NAME})",\n(?:{field})*\t\t\}},\n\t\ttemplate: \w+,\n\t\}},')
+    imported = rf'\t\{{ fileName: "{NAME}\.md", template: (?P<template>\w+) \}},'
+
+    def member(entry):
+        if entry['inline']:
+            return entry['inline']
+        template = entry['template']
+        if template not in imports:
+            raise ValueError(f'{path}: unsupported agent template: {template}')
+        md = SRC + 'prompts/agents/' + imports[template]
+        header = re.match(r'\A---\n(.*?)^---$', read(md), re.M | re.S)
+        names = re.findall(r'^name:([^\n]*)$', header[1], re.M) if header else []
+        if len(names) != 1 or not re.fullmatch(rf' {NAME}', names[0]):
+            raise ValueError(f'{md}: expected one literal frontmatter name')
+        return names[0].strip()
+
+    return entries(lambda _: source, path, 'EMBEDDED_AGENT_DEFS', imported + '|' + inline, member)
 
 
 def source_catalogs(read):
@@ -48,7 +79,7 @@ def source_catalogs(read):
             raise ValueError(f'{path}: expected a nonempty object of named recipes or palettes')
         return set(value)
 
-    obj = rf'\t\{{\n\t\tname: "({NAME})",\n.*?^\t\}},'
+    obj = rf'\t\{{\n\t\tname: "({NAME})",\n(?:\t\t[^\n]*\n|\n)*\t\}},'
     cli = entries(read, 'cli-commands.ts', 'commands', obj)
     groups = entries(read, 'slash-commands/builtin-registry.ts', 'BUILTIN_SLASH_COMMAND_REGISTRY',
                      r'\t\.\.\.BUILTIN_([A-Z]+)_SLASH_COMMANDS,')
@@ -63,17 +94,12 @@ def source_catalogs(read):
     return {
         'CLI': {'omp ' + n for n in cli}, 'slash': {'/' + n for n in slash},
         'tools': entries(read, 'tools/builtin-names.ts', 'BUILTIN_TOOL_NAMES', rf'\t"({NAME})",'),
-        'agents': entries(read, 'task/agents.ts', 'EMBEDDED_AGENT_DEFS',
-                          rf'\t\{{ fileName: "({NAME})\.md", [^\n]+ \}},|\t\{{\n\t\tfileName: "({NAME})\.md",\n.*?^\t\}},'),
+        'agents': agent_names(read),
         'rules': entries(read, 'discovery/builtin-rules/index.ts', 'BUILTIN_RULE_SOURCES',
                          rf'\t\{{ name: "({NAME})", content: \w+ \}},'),
         'palettes': records('packages/tui/src/theme/data/defaults.json') | {'dark', 'light'},
         'LSP': records(SRC + 'lsp/defaults.json'), 'DAP': records(SRC + 'dap/defaults.json'),
     }
-
-
-def visible(text):
-    return re.sub(r'^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[ \t]*$|<!--.*?-->', '', text, flags=re.M | re.S)
 
 
 def section(text, start, end):
@@ -84,8 +110,9 @@ def section(text, start, end):
 
 
 def roadmap_catalogs(text):
-    ledger = visible(section(text, '<!-- parity:start -->', '<!-- parity:end -->'))
-    named = visible(section(text, '\n## Named catalogs\n', '\n## Docs coverage\n'))
+    ledger = section(text, '<!-- parity:start -->', '<!-- parity:end -->')
+    ledger_ids = set(re.findall(rf'^\| ({NAME}) \|(?:[^|\n]+\|){{6}}[ \t]*$', ledger, re.M))
+    named = section(text, '\n## Named catalogs\n', '\n## Docs coverage\n')
     blocks = re.findall(r'^<details><summary>([^<\n]+)</summary>\n(.*?)^</details>', named, re.M | re.S)
 
     def block(title):
@@ -106,31 +133,31 @@ def roadmap_catalogs(text):
                            block('Code intelligence and hosted source workflows'), re.M)
         return spans('\n'.join(lines))
 
-    def owned(pattern, body):
+    def owned(prefix, pattern, body):
         names = set()
         for owner, name in re.findall(pattern, body, re.M):
             if owner != name.replace('_', '-'):
                 raise ValueError(f'README: {name} is under wrong owner {owner}')
+            if f'{prefix}-{owner}' not in ledger_ids:
+                raise ValueError(f'README: missing ledger row for {prefix}-{owner}')
             names.add(name)
         return names
 
     return {
         'CLI': set(re.findall(rf'^- `(omp {NAME})`', block('Shell entry points and public actions'), re.M)),
         'slash': set(re.findall(rf'^- `(/{NAME})`', block('Reserved slash commands, aliases and arguments'), re.M)),
-        'tools': owned(rf'^- `tool-({NAME})` · factory name: `({NAME})`(?: · `{NAME}`)*$',
+        'tools': owned('tool', rf'^- `tool-({NAME})` · factory name: `({NAME})`(?: · `{NAME}`)*$',
                        block('Callable tools in the installed session')),
-        'agents': owned(rf'^\| agent-({NAME}) \| [^|\n]*?Embedded `({NAME})`', ledger),
+        'agents': owned('agent', rf'^\| agent-({NAME}) \| [^|\n]*?Embedded `({NAME})`', ledger),
         'rules': member_list('rules-bundled'), 'palettes': member_list('theme-palettes'),
         'LSP': recipe('lsp'), 'DAP': recipe('dap'),
     }
 
 
 def audit(checkout, readme):
-    text = readme.read_text(encoding='utf-8')
-    pins = set(re.findall(BASELINE, visible(text)))
-    if len(pins) != 1:
-        raise ValueError('README: expected one OMP commit pin from the coding-agent package.json link')
-    pin = pins.pop()
+    with readme.open(encoding='utf-8') as stream:
+        lines = list(markdown_lines(line.rstrip('\n') for line in stream))
+    _, pin = read_baseline(lines)
     if not (checkout / '.git').exists():
         raise ValueError('expected a Git checkout root containing .git')
 
@@ -148,7 +175,7 @@ def audit(checkout, readme):
     if head != pin:
         raise ValueError(f'wrong checkout: README pins {pin}, HEAD is {head}')
     expected = source_catalogs(lambda path: git('cat-file', 'blob', f'{pin}:{path}'))
-    actual = roadmap_catalogs(text)
+    actual = roadmap_catalogs('\n'.join(line for _, line in lines) + '\n')
     errors = []
     for family, names in expected.items():
         for label, difference in [('missing', names - actual[family]), ('surplus', actual[family] - names)]:
