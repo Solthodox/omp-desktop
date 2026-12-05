@@ -1,50 +1,11 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs');
-const net = require('node:net');
+const { port, connect, until, fixtureWindow } = require('./helpers/electron-window.cjs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
-async function port() {
-  const server = net.createServer();
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const number = server.address().port;
-  await new Promise(resolve => server.close(resolve));
-  return number;
-}
-
-async function connect(url) {
-  const ws = new WebSocket(url);
-  const pending = new Map();
-  let next = 0;
-  ws.onmessage = event => {
-    const msg = JSON.parse(event.data);
-    if (!msg.id || !pending.has(msg.id)) return;
-    const { resolve, reject } = pending.get(msg.id);
-    pending.delete(msg.id);
-    msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
-  };
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
-  return {
-    async send(method, params = {}) {
-      const id = ++next;
-      const result = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
-      ws.send(JSON.stringify({ id, method, params }));
-      return result;
-    },
-    close() { ws.close(); },
-  };
-}
-
-async function until(action, timeout = 10000) {
-  const start = Date.now();
-  for (;;) {
-    try { const result = await action(); if (result) return result; } catch { /* window starting */ }
-    if (Date.now() - start > timeout) throw new Error('Desktop did not reach expected state');
-    await new Promise(resolve => setTimeout(resolve, 75));
-  }
-}
 
 const runUi = process.platform === 'linux' && Boolean(process.env.DISPLAY) &&
   process.env.OMP_DESKTOP_UI_TEST === '1';
@@ -276,6 +237,7 @@ test('actual Electron window discovers and inspects selected CLI scope',
       assert.equal(await evaluate('(() => { const image = document.querySelector("#image-full"); const canvas = document.createElement("canvas"); canvas.width=2; canvas.height=1; const context=canvas.getContext("2d"); context.drawImage(image,0,0); const pixels=context.getImageData(0,0,2,1).data; return [pixels[0],pixels[1],pixels[2],pixels[3],pixels[7]].join(","); })()'), '255,0,0,255,0');
       await evaluate('document.querySelector("#close-image").click()');
       await evaluate('document.querySelectorAll("#draft-images .image-tile")[1].querySelector("button").click()');
+      await until(async () => evaluate('document.querySelector("#image-full").complete && document.querySelector("#image-full").naturalWidth === 2'));
       assert.equal(await evaluate('(() => { const image = document.querySelector("#image-full"); const canvas = document.createElement("canvas"); canvas.width=2; canvas.height=1; const context=canvas.getContext("2d"); context.drawImage(image,0,0); return Array.from(context.getImageData(0,0,2,1).data).join(","); })()'), '0,0,255,255,255,255,0,255');
       await evaluate('document.querySelector("#close-image").click()');
       await evaluate('document.querySelectorAll("#draft-images .image-tile")[1].querySelector("button[aria-label^=Remove]").click()');
@@ -329,3 +291,55 @@ test('actual Electron window discovers and inspects selected CLI scope',
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
+
+test('real window refuses a held writer, retries the same chat and opens a separate new chat', {
+  skip: !runUi || !process.env.OMP_DESKTOP_TEST_CLI, timeout: 90000,
+}, async () => {
+  const omp = process.env.OMP_DESKTOP_TEST_CLI;
+  const { createResumeFixture } = require('./helpers/resume-fixture.cjs');
+  const fixture = await createResumeFixture(omp);
+  let window, held;
+  try {
+    const north = await fixture.project('north');
+    const thread = await fixture.seedChat(north, { text: 'North desktop saved greeting' });
+    held = await fixture.cliWriter(north, thread.file);
+    await held.prompt('Claim this CLI writer');
+    const bin = path.join(fixture.env.HOME, '.local/bin');
+    fs.mkdirSync(bin, { recursive: true });
+    fs.symlinkSync(omp, path.join(bin, 'omp'));
+    window = await fixtureWindow(fixture.env);
+    const { evaluate } = window;
+    const text = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
+    const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+    await until(async () => (await text('#status')).includes('OMP is available'));
+    await evaluate(`document.querySelector('#project-path').value=${JSON.stringify(north)};
+      document.querySelector('#project-path').dispatchEvent(new Event('input'));
+      document.querySelector('#profile-mode').value='named';
+      document.querySelector('#profile-mode').dispatchEvent(new Event('change'));
+      document.querySelector('#profile-name').value='qa';
+      document.querySelector('#profile-name').dispatchEvent(new Event('input'));`);
+    await click('#refresh-sessions');
+    await until(async () => (await text('#sessions')).includes(thread.id));
+    await click('#sessions button');
+    await until(async () => (await text('#connection-status')).includes('Retry after closing the other writer'));
+    assert.equal(await evaluate(`document.querySelector('#send-prompt').disabled`), true);
+    await held.close(); held = undefined;
+    await click('#sessions button');
+    await until(async () => (await text('#connection-session')) === thread.id);
+    assert.ok((await text('#turns')).includes('North desktop saved greeting'));
+    await click('#disconnect-omp');
+    await until(async () => (await text('#connection-status')) === 'Disconnected from OMP.');
+    await click('#new-chat');
+    await until(async () => (await text('#connection-status')) === 'Connected to the installed OMP');
+    const fresh = await text('#connection-session');
+    assert.notEqual(fresh, thread.id);
+    assert.equal(await text('#turns'), '');
+    await evaluate(`document.querySelector('#prompt-text').value='Desktop-created greeting';
+      document.querySelector('#prompt-text').dispatchEvent(new Event('input'));`);
+    await click('#send-prompt');
+    await until(async () => (await text('#sessions')).includes(fresh));
+    assert.ok((await text('#sessions')).includes(thread.id));
+    await click('#disconnect-omp');
+    await until(async () => (await text('#connection-status')) === 'Disconnected from OMP.');
+  } finally { await window?.close(); await held?.close(); await fixture.close(); }
+});

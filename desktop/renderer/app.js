@@ -60,6 +60,12 @@ const sessionListStatus = document.getElementById('session-list-status');
 let catalogRevision = 0;
 let catalogBusy = false;
 let nextCursor;
+const newChat = document.getElementById('new-chat');
+const inspectSessionFile = document.getElementById('inspect-session-file');
+const identityStatus = document.getElementById('identity-status');
+const acceptContinuation = document.getElementById('accept-continuation');
+let owner;
+let identityBlocked = false;
 const imageComposer = window.createImageComposer({
   onChange: controls,
   enabled: () => connected && previewMode && !turnBusy && !busy,
@@ -71,12 +77,14 @@ function controls() {
   inspect.disabled = busy || connected || !cliReady || !projectPath.value.trim();
   refreshSessions.disabled = busy || catalogBusy || !cliReady || !projectPath.value.trim();
   moreSessions.disabled = refreshSessions.disabled || !nextCursor;
+  newChat.disabled = busy || connected || !cliReady || !projectPath.value.trim();
+  inspectSessionFile.disabled = busy || !cliReady;
   refreshGit.disabled = gitBusy || !projectPath.value.trim();
   refreshFiles.disabled = filesBusy || !projectPath.value.trim();
   connectOmp.disabled = busy || connected || !cliReady || !projectPath.value.trim();
   disconnectOmp.disabled = busy || !connected;
-  promptText.disabled = !connected || !previewMode || turnBusy;
-  sendPrompt.disabled = !connected || !previewMode || turnBusy || imageComposer.busy() ||
+  promptText.disabled = !connected || !previewMode || turnBusy || identityBlocked;
+  sendPrompt.disabled = promptText.disabled || busy || imageComposer.busy() ||
     (!promptText.value.trim() && !imageComposer.count());
   stopPrompt.disabled = !connected || !previewMode || !turnBusy || aborting;
   jumpReply.disabled = turnMessages.size === 0;
@@ -111,6 +119,13 @@ async function loadSessions(cursor) {
     for (const row of result.sessions) {
       const item = document.createElement('li');
       item.textContent = `${row.title || 'Untitled'} · ${row.cwd || 'Project unavailable'} · ${row.id}`;
+      const resume = document.createElement('button');
+      resume.type = 'button';
+      resume.textContent = 'Resume this chat';
+      resume.disabled = Boolean(row.unavailableReason);
+      if (row.unavailableReason) item.append(document.createTextNode(` · ${row.unavailableReason}`));
+      resume.addEventListener('click', () => openWriter({ row }));
+      item.append(resume);
       sessionRows.append(item);
     }
     nextCursor = result.nextCursor;
@@ -130,9 +145,23 @@ async function loadSessions(cursor) {
 refreshSessions.addEventListener('click', () => loadSessions());
 moreSessions.addEventListener('click', () => loadSessions(nextCursor));
 
+inspectSessionFile.addEventListener('click', async () => {
+  const status = document.getElementById('external-session-status');
+  const revision = catalogRevision;
+  try {
+    const result = await window.ompDesktop.inspectSessionFile();
+    if (revision !== catalogRevision || result.status === 'canceled') return;
+    status.textContent = result.status === 'ready' ?
+      `${result.title} · ${result.cwd || 'Project unavailable'} · ${result.id}. Read only: opening an external journal in OMP would also search neighboring files.` :
+      result.message;
+  } catch { if (revision === catalogRevision) status.textContent = 'Could not inspect the chosen journal.'; }
+});
+
 function changedScope() {
   clearSessionList();
   void window.ompDesktop.clearSessionSelection();
+  document.getElementById('external-session-status').textContent = '';
+  identityStatus.textContent = '';
   gitRevision++;
   turnPreview.hidden = true;
   previewMode = false;
@@ -468,6 +497,41 @@ function addTurnMessage(label, text) {
   return content;
 }
 
+function installHistory(history) {
+  turns.replaceChildren();
+  turnMessages.clear();
+  for (const entry of history) {
+    const content = addTurnMessage(entry.role === 'user' ? 'You' : 'OMP', entry.text);
+    if (entry.images?.length) {
+      imageComposer.renderSent(content.parentElement, entry.images.map(image => ({
+        uri: `data:image/png;base64,${image.data}`, name: 'Saved PNG', width: image.width, height: image.height,
+      })));
+    }
+    if (entry.unavailableAttachments) content.parentElement.append(document.createTextNode('Attachment unavailable.'));
+  }
+}
+
+function showIdentity(result) {
+  identityBlocked = Boolean(result.continuation);
+  acceptContinuation.hidden = !identityBlocked;
+  identityStatus.textContent = result.continuation ?
+    `OMP continued ${result.continuation.from} in ${result.continuation.to}. Confirm the new ID before sending.` : '';
+  document.getElementById('connection-session').textContent = result.sessionId;
+}
+
+acceptContinuation.addEventListener('click', async () => {
+  const current = owner;
+  acceptContinuation.disabled = true;
+  try {
+    const result = await window.ompDesktop.acceptContinuation(current);
+    if (current !== owner) return;
+    if (result.status !== 'ready') { identityStatus.textContent = result.message; return; }
+    showIdentity(result);
+    if (result.history) installHistory(result.history);
+    void loadSessions();
+  } finally { acceptContinuation.disabled = false; controls(); }
+});
+
 jumpReply.addEventListener('click', () => {
   let content;
   for (const item of turnMessages.values()) content = item;
@@ -479,8 +543,15 @@ jumpReply.addEventListener('click', () => {
 
 promptText.addEventListener('input', controls);
 window.ompDesktop.onTurn(update => {
-  if (!previewMode) return;
-  if (update.kind === 'delta' || update.kind === 'message') {
+  if (update.generation !== owner || !previewMode) return;
+  if (update.kind === 'identity-check' || update.kind === 'identity-error') {
+    identityBlocked = true;
+    acceptContinuation.hidden = true;
+    identityStatus.textContent = update.message || 'Checking the saved session identity…';
+  } else if (update.kind === 'identity') {
+    showIdentity(update);
+    void loadSessions();
+  } else if (update.kind === 'delta' || update.kind === 'message') {
     let content = turnMessages.get(update.messageId);
     if (!content) {
       content = addTurnMessage('OMP', '');
@@ -512,6 +583,7 @@ window.ompDesktop.onTurn(update => {
 sendPrompt.addEventListener('click', async () => {
   if (sendPrompt.disabled) return;
   const message = promptText.value;
+  const current = owner;
   const content = addTurnMessage('You', message);
   const sentImages = imageComposer.snapshot();
   if (sentImages.length) imageComposer.renderSent(content.parentElement, sentImages);
@@ -521,7 +593,8 @@ sendPrompt.addEventListener('click', async () => {
   turnStatus.className = '';
   turnStatus.textContent = 'Submitting prompt to OMP…';
   try {
-    const result = await window.ompDesktop.prompt(message, imageComposer.payload());
+    const result = await window.ompDesktop.prompt(current, message, imageComposer.payload());
+    if (current !== owner) return;
     if (result.status === 'admitted') {
       promptText.value = '';
       imageComposer.reset();
@@ -532,6 +605,7 @@ sendPrompt.addEventListener('click', async () => {
       turnStatus.textContent = result.message;
     }
   } catch {
+    if (current !== owner) return;
     content.parentElement.remove();
     turnBusy = false;
     turnStatus.className = 'error';
@@ -545,7 +619,7 @@ stopPrompt.addEventListener('click', async () => {
   controls();
   turnStatus.textContent = 'Asking OMP to stop the reply…';
   try {
-    const result = await window.ompDesktop.abortTurn();
+    const result = await window.ompDesktop.abortTurn(owner);
     if (result.status === 'error') throw new Error(result.message);
   } catch {
     turnStatus.className = 'error';
@@ -556,7 +630,10 @@ stopPrompt.addEventListener('click', async () => {
   }
 });
 
-window.ompDesktop.onConnectionClosed(message => {
+window.ompDesktop.onConnectionClosed(({ generation, message }) => {
+  if (generation !== owner) return;
+  owner = undefined;
+  acceptContinuation.hidden = true;
   if (turnBusy) {
     turnBusy = false;
     turnStatus.className = 'error';
@@ -569,29 +646,35 @@ window.ompDesktop.onConnectionClosed(message => {
   controls();
 });
 
-connectOmp.addEventListener('click', async () => {
-  if (connectOmp.disabled) return;
+async function openWriter({ row, fresh = false } = {}) {
+  if (busy || connected || !cliReady) return;
   busy = true;
   controls();
   connectionDetails.hidden = true;
   connectionStatus.className = '';
-  connectionStatus.textContent = 'Starting the installed OMP in this project…';
+  connectionStatus.textContent = row ? 'Checking the saved file and writer lease…' : 'Starting the installed OMP in this project…';
+  identityStatus.textContent = '';
+  turns.replaceChildren();
+  turnMessages.clear();
+  turnPreview.hidden = true;
   try {
-    const result = await window.ompDesktop.connect({
+    const result = row ? await window.ompDesktop.resumeSession({ handle: row.handle, mode: 'text' }) : await window.ompDesktop.connect({
       cwd: projectPath.value.trim(),
       profile: { mode: profileMode.value, name: profileName.value.trim() },
-      textOnly: textOnlyMode.checked,
+      textOnly: fresh || textOnlyMode.checked, newChat: fresh,
     });
     if (result.status !== 'ready') {
       connectionStatus.className = 'error';
       connectionStatus.textContent = result.message;
+      if (row) sessionListStatus.textContent = `${row.title} · ${result.message}`;
       return;
     }
+    owner = result.generation;
+    showIdentity(result);
     connected = true;
     previewMode = result.textOnly === true;
     turnPreview.hidden = !previewMode;
-    turns.replaceChildren();
-    turnMessages.clear();
+    installHistory(result.history || []);
     imageComposer.reset();
     turnBusy = false;
     promptText.value = '';
@@ -616,13 +699,15 @@ connectOmp.addEventListener('click', async () => {
     busy = false;
     controls();
   }
-});
+}
+connectOmp.addEventListener('click', () => openWriter());
+newChat.addEventListener('click', () => openWriter({ fresh: true }));
 
 disconnectOmp.addEventListener('click', async () => {
   if (disconnectOmp.disabled) return;
   busy = true;
   controls();
-  try { await window.ompDesktop.disconnect(); }
+  try { await window.ompDesktop.disconnect(owner); }
   catch {
     connectionStatus.className = 'error';
     connectionStatus.textContent = 'Could not close the OMP connection.';

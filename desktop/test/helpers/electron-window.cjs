@@ -1,0 +1,67 @@
+const net = require('node:net');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+async function port() {
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const number = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  return number;
+}
+
+async function connect(url) {
+  const ws = new WebSocket(url);
+  const pending = new Map();
+  let next = 0;
+  ws.onmessage = event => {
+    const msg = JSON.parse(event.data);
+    if (!msg.id || !pending.has(msg.id)) return;
+    const { resolve, reject } = pending.get(msg.id);
+    pending.delete(msg.id);
+    msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result);
+  };
+  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  return {
+    async send(method, params = {}) {
+      const id = ++next;
+      const result = new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+      ws.send(JSON.stringify({ id, method, params }));
+      return result;
+    },
+    close() { ws.close(); },
+  };
+}
+
+async function until(action, timeout = 10000) {
+  const start = Date.now();
+  for (;;) {
+    try { const result = await action(); if (result) return result; } catch { /* window starting */ }
+    if (Date.now() - start > timeout) throw new Error('Desktop did not reach expected state');
+    await new Promise(resolve => setTimeout(resolve, 75));
+  }
+}
+async function fixtureWindow(env) {
+  const root = path.resolve(__dirname, '../../..');
+  const number = await port();
+  const child = spawn(require('electron'), [`--remote-debugging-port=${number}`,
+    `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', root], {
+    cwd: root, env: { ...env, DISPLAY: process.env.DISPLAY, XAUTHORITY: process.env.XAUTHORITY || '' }, stdio: 'ignore',
+  });
+  const exited = new Promise(resolve => child.once('close', resolve));
+  let cdp;
+  async function close() { cdp?.close(); child.kill(); await exited; }
+  try {
+    const target = await until(async () => (await (await fetch(`http://127.0.0.1:${number}/json/list`)).json())
+      .find(item => item.type === 'page' && item.url.endsWith('/desktop/renderer/index.html')));
+    cdp = await connect(target.webSocketDebuggerUrl);
+    const evaluate = async expression => {
+      const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+      if (exceptionDetails) throw new Error(exceptionDetails.text);
+      return result.value;
+    };
+    return { cdp, evaluate, close };
+  } catch (error) { await close(); throw error; }
+}
+
+module.exports = { port, connect, until, fixtureWindow };
