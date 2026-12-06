@@ -226,7 +226,7 @@ test('project file mentions expand only the verified chat file and retain refuse
   await sendAndCheck('SOUTH', 3);
 });
 
-test('follow-up rows edit and drain in order, steer the selected duplicate and restore on Stop', options, async t => {
+test('Steer interrupts a held reply immediately, sends the selected PNG, and preserves the FIFO', options, async t => {
   const ui = await setup(t), { fixture } = ui;
   const second = path.join(ui.launch, 'second.png');
   const pixel = await ui.evaluate(`(() => {
@@ -239,7 +239,6 @@ test('follow-up rows edit and drain in order, steer the selected duplicate and r
   fs.writeFileSync(second, Buffer.from(pixel, 'base64'));
   fs.writeFileSync(path.join(ui.launch, 'queue marker.txt'), 'MENTION-LAUNCH');
   const duplicate = 'queue-duplicate file mention fixture @"./queue marker.txt"';
-  const steeredDuplicate = 'queue-duplicate file mention fixture "./queue marker.txt"';
   const send = async text => { await ui.type(text); await ui.click('#send-prompt'); };
   const add = async (text, image) => {
     await ui.type(text);
@@ -259,7 +258,7 @@ test('follow-up rows edit and drain in order, steer the selected duplicate and r
   const running = fixture.server.holdNextReply();
   await send('queue-parent-one');
   await running.entered;
-  await until(() => ui.evaluate(`${node('#send-prompt')}.ariaLabel === 'Queue follow-up'`));
+  await until(() => ui.evaluate(`${node('#send-prompt')}.hidden && !${node('#stop-prompt')}.hidden`));
   await add('queue-alpha');
   await add('queue-beta');
   await add('queue-gamma');
@@ -273,12 +272,15 @@ test('follow-up rows edit and drain in order, steer the selected duplicate and r
   await action(3, 'Remove');
   assert.deepEqual(await queueTexts(), ['queue-beta', 'queue-alpha edited', duplicate, duplicate]);
   assert.equal(fixture.server.completionCalls, calls + 1, 'held follow-ups never reach the provider');
+  const replacement = fixture.server.holdNextReply();
   await steer(4);
-  await ui.text('#native-steering', '1 pending');
-  assert.deepEqual(await queueTexts(), ['queue-beta', 'queue-alpha edited', duplicate]);
-  assert.equal(fixture.server.completionCalls, calls + 1);
-  await action(1, 'Edit message');
+  await replacement.entered;
+  assert.equal(fixture.server.completionCalls, calls + 2, 'replacement starts before the original reply is released');
   running.release();
+  await until(async () => (await queueTexts()).length === 3);
+  assert.deepEqual(await queueTexts(), ['queue-beta', 'queue-alpha edited', duplicate]);
+  await action(1, 'Edit message');
+  replacement.release();
   await ui.text('#turn-status', 'session settled');
   assert.equal(fixture.server.completionCalls, calls + 2, 'the FIFO waits while a held row is being edited');
   await ui.click('#edit-follow-up button[value=cancel]');
@@ -286,12 +288,9 @@ test('follow-up rows edit and drain in order, steer the selected duplicate and r
   await ui.text('#turn-status', 'session settled');
   await until(async () => (await queueTexts()).length === 0);
   const transcriptUsers = () => ui.evaluate(`Array.from(document.querySelectorAll('#turns [data-role=user] .message-body'), node => node.textContent)`);
-  assert.deepEqual(await transcriptUsers(), ['queue-parent-one', steeredDuplicate, 'queue-beta', 'queue-alpha edited', duplicate]);
-  assert.deepEqual(await ui.evaluate(`Array.from(document.querySelectorAll('#turns [data-role=assistant] .message-body'), node => node.textContent)
-    .filter(text => text.startsWith('Fixture file context:')).filter((text, index, all) => index === 0 || index === all.length - 1)`),
-    ['Fixture file context: none', 'Fixture file context: MENTION-LAUNCH']);
-  assert.equal(await ui.evaluate(`document.querySelectorAll('.steered-label').length`), 1);
-  const received = await ui.prop('#turns [data-role=user]:nth-child(n+2):has(.steered-label) img', 'src');
+  assert.deepEqual(await transcriptUsers(), ['queue-parent-one', duplicate, 'queue-beta', 'queue-alpha edited', duplicate]);
+  const received = await ui.evaluate(`document.querySelectorAll('#turns [data-role=user]')[1].querySelector('img').src`);
+  await ui.text('#turns', 'Fixture file context: MENTION-LAUNCH');
   assert.equal(createHash('sha256').update(Buffer.from(received.split(',')[1], 'base64')).digest('hex'),
     createHash('sha256').update(fs.readFileSync(second)).digest('hex'));
   assert.ok(fixture.server.requestObservations.slice(before + 1, before + 2)
@@ -302,23 +301,21 @@ test('follow-up rows edit and drain in order, steer the selected duplicate and r
   await held.entered;
   await add('queue-after-stop');
   await add('queue-gamma');
-  await steer(2);
-  await ui.text('#native-steering', '1 pending');
-  await ui.type('independent composer draft');
+  assert.equal(await ui.prop('#stop-prompt', 'ariaLabel'), 'Stop reply');
   const stopCalls = fixture.server.completionCalls;
   await ui.click('#stop-prompt');
   await ui.text('#queue-status', 'Queue paused');
   await until(async () => (await queueTexts()).length === 2);
   held.release();
   await ui.ready('#resume-queue');
-  assert.deepEqual(await queueTexts(), ['queue-gamma', 'queue-after-stop']);
+  assert.deepEqual(await queueTexts(), ['queue-after-stop', 'queue-gamma']);
   assert.equal((await transcriptUsers()).includes('queue-gamma'), false);
   assert.equal(fixture.server.completionCalls, stopCalls);
-  assert.equal(await ui.prop('#prompt-text', 'value'), 'independent composer draft');
+  await ui.type('independent composer draft');
   await ui.click('#resume-queue');
   await until(() => fixture.server.completionCalls === stopCalls + 2);
   await ui.text('#turn-status', 'session settled');
-  assert.deepEqual((await transcriptUsers()).slice(-3), ['queue-parent-stop', 'queue-gamma', 'queue-after-stop']);
+  assert.deepEqual((await transcriptUsers()).slice(-3), ['queue-parent-stop', 'queue-after-stop', 'queue-gamma']);
   assert.equal(await ui.prop('#prompt-text', 'value'), 'independent composer draft');
 });
 
@@ -388,6 +385,7 @@ test('retry recovers a live or saved failed reply without replaying input or dra
   fs.writeFileSync(path.join(ui.launch, 'marker.txt'), 'Completed fixture read');
   await ui.openRail();
   await ui.click('#new-chat');
+  await ui.click('#new-chat-here');
   await ui.native('Chat with configured tools', 'Start tool-enabled chat');
   await send('fixture read');
   await ui.text('#turn-status', 'completed; session settled');
@@ -461,6 +459,8 @@ test('copy reply and code use the real clipboard for live and saved exact source
   await ui.click('#send-prompt');
   await ui.text('#turn-status', 'completed; session settled');
   const replyButton = `${liveRow} > .chat-copy-reply`, codeButton = `${liveRow} .fenced-code > .chat-copy-code`;
+  assert.equal(await ui.prop(replyButton, 'ariaLabel'), 'Copy reply');
+  assert.equal(await ui.prop(replyButton, 'textContent'), '');
   assert.equal(await ui.prop(`${liveRow} pre code`, 'textContent'), body);
   await copy(replyButton, 'reply', reply);
   await copy(codeButton, 'code', body);
@@ -548,7 +548,7 @@ test('Session Info reports installed OMP context and priced usage for the curren
   await until(() => ui.evaluate(`!${node(dialog)}.open && document.activeElement === ${node(usage)}`));
   await ui.click('#disconnect-omp');
   await ui.text('#connection-status', 'Viewing saved conversation');
-  assert.equal(await ui.prop(usage, 'hidden'), true);
+  assert.equal(await ui.prop(usage, 'textContent'), 'Session Info');
   assert.equal((await ui.evaluate(`window.ompDesktop.getChatSessionInfo(${q(originalOwner)})`)).status, 'unavailable');
 
   const root = path.join(ui.fixture.agent, 'sessions');
@@ -569,6 +569,10 @@ test('Session Info reports installed OMP context and priced usage for the curren
   assert.equal(shown.cost, `$${stats.cost.toFixed(2)}`);
   assert.equal(compact, `${shown.percent}/16K · ${shown.cost}`);
   await ui.choose(ui.south);
-  assert.equal(await ui.prop(usage, 'hidden'), true);
+  assert.equal(await ui.prop(usage, 'textContent'), 'Session Info');
   assert.deepEqual(await ui.fixture.lease(ui.south.cwd, ui.south.id), { held: [], unknown: [] });
+  const calls = ui.fixture.server.completionCalls;
+  await ui.click(usage);
+  await ui.text('#session-info-body', ui.south.id);
+  assert.equal(ui.fixture.server.completionCalls, calls, 'opening saved-chat usage never sends a prompt');
 });

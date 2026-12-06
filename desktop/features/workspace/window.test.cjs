@@ -134,6 +134,7 @@ async function exerciseSidebars({ cdp, evaluate }) {
     await mouse('mouseReleased', moveTo ?? x, y, 0);
   }
   await viewport(1920);
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   assert.ok((await rect('toggle-sessions')).left < 24);
   assert.ok((await rect('toggle-workspace')).right > 1896);
   for (const [side, other, sign, min, max] of [
@@ -219,20 +220,34 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     await until(() => !fs.existsSync(`/proc/${boot[0]}`));
     await enabled('new-chat');
     assert.equal(await prop('prompt-text', 'disabled'), true);
-    await click('new-chat'); await enabled('prompt-text');
+    await click('new-chat');
+    await evaluate(`${node('new-chat-workspace')}.close('cancel')`);
+    assert.equal(writers().length, 1);
+    const chosenWorkspace = f.project('chosen from new chat');
+    await click('new-chat'); await click('new-chat-browse');
+    await folderDialog({ ...f.env, ...display, PATH: process.env.PATH }, chosenWorkspace);
+    await enabled('prompt-text');
+    assert.equal(await prop('connection-project', 'textContent'), chosenWorkspace);
     assert.equal(writers().length, 2);
     assert.equal(f.server.completionCalls, 0);
     await evaluate('document.querySelector("#prompt-text").focus()');
     await cdp.send('Input.insertText', { text: 'Say fixture greeting' });
-    await evaluate('document.querySelector("#send-prompt").click()');
+    const enter = async modifiers => {
+      const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers };
+      await cdp.send('Input.dispatchKeyEvent', { ...key, type: 'rawKeyDown' });
+      await cdp.send('Input.dispatchKeyEvent', { ...key, type: 'char', text: '\r' });
+      await cdp.send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+    };
+    await enter(8);
+    assert.equal(await prop('prompt-text', 'value'), 'Say fixture greeting\n');
+    assert.equal(f.server.completionCalls, 0);
+    await enter(0);
     await until(async () => (await evaluate('document.querySelector("#turn-status").textContent')).includes('session settled'))
       .catch(async error => { throw new Error(`${error.message}: ${await evaluate('document.querySelector("#turn-status").textContent')}`); });
     assert.equal(await evaluate('document.querySelector("#turns").textContent.includes("Hello from OMP.")'), true);
     assert.equal(await evaluate('document.querySelector("#turns").textContent.match(/Hello from OMP\\./g).length'), 1);
     assert.equal(await evaluate('document.querySelector("#send-prompt").disabled'), true);
-    assert.equal(await evaluate('document.querySelector("#jump-reply").disabled'), false);
-    await evaluate('document.querySelector("#jump-reply").click()');
-    assert.equal(await evaluate('document.activeElement === document.querySelector("#turns li:last-child")'), true);
+    assert.equal(await prop('jump-reply', 'hidden'), true, 'the jump control stays hidden at the bottom');
     await evaluate('document.querySelector("#prompt-text").focus()');
     await cdp.send('Input.insertText', { text: 'provider failure' });
     await evaluate('document.querySelector("#send-prompt").click()');
@@ -282,6 +297,13 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     await evaluate(dragFile);
     await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 1'));
     const pasteFile = `(() => { const bytes = Uint8Array.from(atob(${imageData}), char => char.charCodeAt(0)); const file = new File([bytes], "pasted.png", { type: "image/png" }); const data = new DataTransfer(); data.items.add(file); document.querySelector("#prompt-text").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })); })()`;
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1050, height: 470, deviceScaleFactor: 1, mobile: false });
+    await until(() => evaluate(`${node('turns')}.scrollHeight > ${node('turns')}.clientHeight + 10`));
+    await evaluate(`${node('turns')}.scrollTop = 0`);
+    await until(async () => !await prop('jump-reply', 'hidden'));
+    await click('jump-reply');
+    assert.equal(await prop('jump-reply', 'hidden'), true);
+    assert.ok(await evaluate(`${node('turns')}.scrollHeight - ${node('turns')}.clientHeight - ${node('turns')}.scrollTop <= 4`));
     await evaluate(pasteFile);
     await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 2'));
     await evaluate('document.querySelector("#disconnect-omp").click()');

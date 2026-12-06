@@ -123,7 +123,7 @@ class RpcConnection {
   // errors; a paging cursor that went stale is the one recoverable read failure.
   async #command(type, params, message, id = `desktop-${type}-${++this.nextRequest}`, timeout) {
     this.#assertOpen();
-    const mutating = type === 'prompt' || type === 'abort' || type === 'abort_and_restore_queue';
+    const mutating = ['prompt', 'abort', 'abort_and_restore_queue', 'abort_and_prompt'].includes(type);
     const response = this.waitFor(frame => frame.type === 'response' && frame.id === id && frame.command === type, timeout);
     try { this.child.stdin.write(JSON.stringify({ id, type, ...params }) + '\n'); }
     catch { response.cancel(); throw new CommandRejected(message); }
@@ -465,6 +465,9 @@ class RpcConnection {
       const streamed = turn.streamedMessages?.delete(frame.messageId);
       if (text || streamed) this.onTurn({ kind: 'message', messageId: frame.messageId, text });
     }
+    if (turn.replacing && frame.type === 'agent_start') {
+      turn.replacing = turn.aborting = false;
+    }
     if (this.toolFeed && !turn.aborting) this.#emitTools(this.toolFeed.accept(frame));
     if (this.dailyWire && frame.type === 'queue_update' && Array.isArray(frame.steering) &&
         frame.steering.length <= 64 && frame.steering.every(item => typeof item === 'string')) {
@@ -492,6 +495,12 @@ class RpcConnection {
         Number.isInteger(frame.error?.httpStatus) && frame.error.httpStatus >= 100 && frame.error.httpStatus <= 599 ?
           `Model request failed (HTTP ${frame.error.httpStatus}). Check the selected model and provider endpoint.` :
           'OMP model request failed. Check the selected model and provider endpoint.' : null;
+    if (ticket.interrupted && frame.status === 'aborted') {
+      ticket.result = { status: 'aborted' };
+      // A replacement ticket is already outstanding. The interrupted
+      // reply's terminal result cannot settle or pause the replacement.
+      return;
+    }
     const result = { status: frame.status, invoked: frame.agentInvoked !== false, errorHint, errorCode, promptKind: ticket.kind };
     turn.latestMayRetry = result.status === 'error' && !errorCode && result.invoked && turn.assistantFailed;
     ticket.result = result;
@@ -899,11 +908,17 @@ class RpcConnection {
     turn.quiescent = false;
     this.optionEpoch++;
     this.#setRetryEligible(false);
-    if (kind === 'steer') turn.steerSent = true;
+    if (kind === 'steer') {
+      for (const prior of turn.tickets.values()) if (prior !== ticket && !prior.result) prior.interrupted = true;
+      turn.replacing = turn.aborting = true;
+      turn.failed = undefined;
+      this.#interruptTools();
+      this.dialogs.cancelAll();
+    }
     try {
-      const data = await this.#command('prompt', { message: payload.message,
+      const data = await this.#command(kind === 'steer' ? 'abort_and_prompt' : 'prompt', { message: payload.message,
         ...(payload.images?.length && { images: payload.images }),
-        ...(kind === 'steer' && { streamingBehavior: 'steer' }) }, 'OMP did not accept that prompt.', id, 30000);
+      }, 'OMP did not accept that prompt.', id, 30000);
       if (data !== undefined && (!data || typeof data !== 'object' || Array.isArray(data) ||
           typeof data.agentInvoked !== 'boolean')) throw this.#uncertainInput();
       if (data?.agentInvoked === false) {
@@ -913,6 +928,10 @@ class RpcConnection {
       if (kind === 'retry' && data?.agentInvoked !== true) throw this.#uncertainInput();
     } catch (error) {
       if (this.activeTurn === turn) {
+        if (kind === 'steer') {
+          turn.replacing = turn.aborting = false;
+          for (const prior of turn.tickets.values()) prior.interrupted = false;
+        }
         if (ticket.result) throw this.#uncertainInput();
         turn.tickets.delete(id);
         turn.pendingAdmissions--;
@@ -927,8 +946,8 @@ class RpcConnection {
     return { status: 'admitted' };
   }
 
-  async prompt(message, images) {
-    this.#promptGate();
+  async #submitUserPrompt(message, images, steering) {
+    this.#promptGate({ steering });
     const validatedImages = validatePngImages(images);
     if (typeof message !== 'string' || (!message.trim() && !validatedImages?.length) || message.length > 10000 ||
         /^[\/!$^]/.test(message.trimStart())) {
@@ -939,49 +958,28 @@ class RpcConnection {
       if (!this.hasVerifiedProject()) throw new Error(`${FILE_ERROR} File mentions require a verified OMP 19.4.5 RPC v2 chat.`);
       const epoch = this.optionEpoch, revision = this.revision;
       await validateMentionFiles(this.cwd, mentions);
-      this.#promptGate();
+      this.#promptGate({ steering });
       if (epoch !== this.optionEpoch || revision !== this.revision) throw new Error(FILE_ERROR);
     } else if (/^@\S/.test(message.trimStart())) throw new Error(FILE_ERROR);
-    return this.#submitPrompt('ordinary', { message, images: validatedImages });
+    return this.#submitPrompt(steering ? 'steer' : 'ordinary', { message, images: validatedImages });
   }
 
+  prompt(message, images) { return this.#submitUserPrompt(message, images, false); }
+
   async steer(message, images) {
-    if (!this.dailyWire || !this.activeTurn?.tickets) throw new Error('Steering is unavailable for this OMP writer.');
-    this.#promptGate({ steering: true });
-    const validatedImages = validatePngImages(images);
-    if (typeof message !== 'string' || (!message.trim() && !validatedImages?.length) || message.length > 10000 ||
-        /^[\/!$^]/.test(message.trimStart())) {
-      throw new Error('Enter plain text (no slash commands, shell shortcuts or delegated input; max 10000 characters).');
-    }
-    const mentions = fileMentions(message);
-    let dispatchMessage = '';
-    if (mentions.length) {
-      if (!this.hasVerifiedProject()) throw new Error(`${FILE_ERROR} File mentions require a verified OMP 19.4.5 RPC v2 chat.`);
-      const epoch = this.optionEpoch, revision = this.revision;
-      await validateMentionFiles(this.cwd, mentions);
-      this.#promptGate({ steering: true });
-      if (epoch !== this.optionEpoch || revision !== this.revision) throw new Error(FILE_ERROR);
-      let cursor = 0;
-      for (const item of mentions) {
-        const quote = item.relative.includes('"') ? "'" : '"';
-        dispatchMessage += `${message.slice(cursor, item.start)}${quote}./${item.relative}${quote}${item.trailing}`;
-        cursor = item.start + item.length;
-      }
-      dispatchMessage += message.slice(cursor);
-    } else if (/^@\S/.test(message.trimStart())) throw new Error(FILE_ERROR);
-    else dispatchMessage = message;
-    return this.#submitPrompt('steer', { message: dispatchMessage, images: validatedImages });
+    if (!this.dailyWire || !this.activeTurn) throw new Error('Steering is unavailable for this OMP writer.');
+    return this.#submitUserPrompt(message, images, true);
   }
 
   async abortTurn() {
     if (this.closed || this.stopping) return { status: 'idle' };
     const turn = this.activeTurn;
     if (!turn) return { status: 'idle' };
-    if (turn.steerSent && turn.pendingAdmissions) throw new Error('Wait for OMP to acknowledge steering before stopping.');
+    if (turn.pendingAdmissions) throw new Error('Wait for OMP to acknowledge the prompt before stopping.');
     turn.aborting = true;
     this.#interruptTools();
     this.dialogs.cancelAll();
-    if (!turn.steerSent || !this.dailyWire) {
+    if (!this.dailyWire) {
       await this.#command('abort', {}, 'OMP could not abort this reply.');
       return { status: 'aborting' };
     }

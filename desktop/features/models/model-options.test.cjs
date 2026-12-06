@@ -142,7 +142,12 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   await evaluate(`if (${group}.getAttribute('aria-expanded') !== 'true') ${group}.click()`);
   await evaluate(`${row}.click()`);
   await until(async () => (await text('turns')).includes('NORTH-SAVED-REPLY'));
-  assert.equal(await prop('model-options-trigger', 'disabled'), true, 'previewing does not start a configurable writer');
+  assert.equal(await prop('disconnect-omp', 'disabled'), true, 'passive preview does not open a writer');
+  const callsBeforeOptions = f.server.completionCalls;
+  await click('model-options-trigger');
+  await until(popupOpen);
+  assert.equal(f.server.completionCalls, callsBeforeOptions, 'the picker opens before sending a prompt');
+  await evaluate(`${node('model-options')}.hidePopover()`);
   const send = async message => { await enabled('prompt-text'); await set('prompt-text', message, 'input'); await click('send-prompt'); };
   await send('Continue with the saved model');
   await until(async () => (await text('turn-status')).includes('session settled'));
@@ -238,7 +243,9 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   assert.equal(await prop('disconnect-omp', 'disabled'), true);
   assert.match(await text('chat-state'), /Read-only/);
   blocked(await bridge('getChatOptions', owner)); blocked(await bridge('setChatOption', owner, plain));
-  await click('new-chat'); await enabled('model-options-trigger');
+  await click('new-chat'); await click('new-chat-here');
+  await until(async () => await text('connection-session') !== original && Boolean(await text('connection-session')));
+  await enabled('model-options-trigger');
   assert.notEqual(await text('connection-session'), original);
   blocked(await bridge('getChatOptions', owner)); blocked(await bridge('setChatOption', owner, reasoning));
   assert.equal(await text('chat-model'), selector(plain));

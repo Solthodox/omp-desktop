@@ -129,7 +129,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
   assertRejected(await inspect({ cwd: linked }));
   assertRejected(await inspect({ cwd: primary }));
 
-  await ui.click('#new-chat'); await ui.ready('#prompt-text');
+  await ui.click('#new-chat'); await ui.click('#new-chat-here'); await ui.ready('#prompt-text');
   await ui.see('#git-heading', 'chat'); assertRejected(await inspect({}));
   assertRejected(await inspect({ cwd: linked })); // Even the actual launch folder needs a handle.
   await ui.set('#prompt-text', 'Materialize the new text chat', 'input'); await ui.click('#send-prompt');
@@ -206,7 +206,11 @@ test('Git follows the selected journal and writer, never the picker or a previou
 
   // A fresh writer is a chat context immediately, not a project-only loophole.
   // A real settled write publishes its verified identity and panel capability.
-  await ui.click('#new-chat'); await ui.ready('#prompt-text');
+  await ui.click('#new-chat'); await ui.click('#new-chat-here'); await ui.ready('#prompt-text');
+  await until(async () => {
+    const id = await ui.text('#connection-session');
+    return id && !handles.has(id);
+  });
   const fresh = await ui.text('#connection-session');
   assert.ok(fresh && !handles.has(fresh)); assert.equal(await ui.text('#connection-project'), linked);
   assertRejected(await inspect({ cwd: linked }));

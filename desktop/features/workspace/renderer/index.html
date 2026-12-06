@@ -50,7 +50,9 @@
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4-3 8-7 10-4-2-7-6-7-10V6z"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
-    <symbol id="i-bottom" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 20h14"/></symbol>
+    <symbol id="i-bottom" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
   </svg>
   <header class="masthead">
     <div class="masthead-start">
@@ -190,7 +192,10 @@
       </section>
       <section id="turn-preview" class="turn-preview" aria-labelledby="turn-heading" hidden>
         <h3 id="turn-heading" class="visually-hidden">Messages and composer</h3>
-        <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
+        <div class="timeline">
+          <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
+          <button id="jump-reply" class="icon-button" type="button" aria-label="Jump to latest" title="Jump to latest" hidden><svg class="icon" aria-hidden="true"><use href="#i-bottom"/></svg></button>
+        </div>
         <p id="clipboard-status" class="scope-note" role="status"></p>
         <div class="composer">
           <div id="file-mentions" class="file-mentions" hidden title="OMP reads mentioned project files when the prompt is sent.">
@@ -235,9 +240,8 @@
               </section>
               <button id="session-usage" type="button" aria-haspopup="dialog" aria-controls="session-info-dialog" hidden>— · —</button>
               <span class="compose-trailing">
-                <button id="jump-reply" class="icon-button" type="button" aria-label="View reply end" title="View reply end" disabled><svg class="icon" aria-hidden="true"><use href="#i-bottom"/></svg></button>
-                <button id="stop-prompt" type="button" disabled>Stop reply</button>
-                <button id="send-prompt" class="icon-button" type="button" aria-label="Send to OMP" title="Send to OMP" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg><span id="queue-send-label" hidden>Queue follow-up</span></button>
+                <button id="stop-prompt" class="icon-button" type="button" aria-label="Stop reply" title="Stop reply" hidden disabled><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button>
+                <button id="send-prompt" class="icon-button" type="button" aria-label="Send to OMP" title="Send to OMP (Enter)" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
               </span>
             </div>
           </div>
@@ -313,6 +317,15 @@
     <form method="dialog" class="actions">
       <button value="cancel" autofocus>Cancel</button>
       <button value="discard">Discard parked drafts</button>
+    </form>
+  </dialog>
+  <dialog id="new-chat-workspace" aria-labelledby="new-chat-workspace-heading">
+    <h2 id="new-chat-workspace-heading">Choose a workspace</h2>
+    <p id="new-chat-folder"></p>
+    <form method="dialog" class="actions">
+      <button value="cancel">Cancel</button>
+      <button id="new-chat-browse" value="browse">Choose folder…</button>
+      <button id="new-chat-here" value="current" autofocus>Start here</button>
     </form>
   </dialog>
   <dialog id="edit-follow-up" aria-labelledby="edit-follow-up-heading">

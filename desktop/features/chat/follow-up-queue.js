@@ -125,7 +125,7 @@ window.createFollowUpQueue = function createFollowUpQueue({ onSteer, onResume, o
       if (steerable && row.phase === 'waiting') {
         const steer = button('Steer', () => onSteer(row));
         steer.className = 'follow-up-steer';
-        steer.title = 'Submit without interrupting OMP. Steer sends file paths, not their contents.';
+        steer.title = 'Stop the current reply and send this follow-up now.';
         controls.append(steer);
       }
       const actions = document.createElement('div');

@@ -214,6 +214,10 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 #open-workspace-settings { padding: .52rem .95rem; }
 
 .turn-preview { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto auto; }
+.timeline { position: relative; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); }
+#jump-reply { position: absolute; inset: auto auto .65rem 50%; translate: -50% 0; border-radius: 50%; background: var(--surface); z-index: 1; }
+#stop-prompt { background: var(--ink); color: var(--rail); border-radius: 50%; }
+#new-chat-folder { overflow-wrap: anywhere; }
 #turns {
   min-height: 0;
   padding: 1.65rem max(var(--gutter), calc((100% - var(--measure)) / 2)) 1.1rem;
@@ -231,6 +235,7 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .message-body :not(pre) > code { padding: .08em .32em; border-radius: .3rem; background: var(--surface); font-size: .91em; }
 .message-body pre { padding: .75rem 1rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--rail); overflow: auto; font-size: .88rem; }
 .chat-copy { align-self: start; padding: .2rem .48rem; font-size: .78rem; }
+.chat-copy-reply { display: inline-grid; place-items: center; }
 .chat-copy-code { margin-top: .25rem; }
 #clipboard-status { align-self: start; margin: 0 var(--gutter); }
 #clipboard-status:empty { display: none; }
@@ -302,7 +307,6 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .follow-up-menu { position: fixed; top: auto; left: auto; position-area: bottom span-left; position-try-fallbacks: flip-block; margin: .2rem 0; padding: .25rem; background: var(--surface); border: 1px solid var(--edge); border-radius: .6rem; }
 .follow-up-menu button { display: block; width: 100%; text-align: start; }
 #queue-status:empty { display: none; }
-#send-prompt:has(#queue-send-label:not([hidden])) { width: auto; gap: .3rem; padding-inline: .55rem; }
 .steered-label { margin-inline-start: .45rem; color: var(--accent); font-size: .75rem; }
 .composer-surface {
   anchor-name: --compose-box;

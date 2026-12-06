@@ -367,6 +367,7 @@ test('saved history is passive; first Send acquires the original journal exactly
   assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
   await ui.ready('#new-chat');
   await ui.click('#new-chat');
+  await ui.click('#new-chat-here');
   await until(async () => await ui.enabled('#prompt-text') && await ui.text('#connection-session') !== south.id);
   const fresh = await ui.text('#connection-session');
   assert.ok(fresh && fresh !== north.id);
