@@ -58,6 +58,8 @@ Keep the fixture terminal open. It prints the CLI path, model, **absolute** proj
 3. In North, inspect `split hunks.txt`: `+index: selected` only in staged, `+working: pending` only in unstaged. In Files open `marker.txt` and `tile.png` (red/transparent). Switch to South: `SOUTH-SAVED-REPLY`, its South marker and blue/yellow PNG, and **not a Git repository**. Switch back to North; no duplicate turns or cards. Try leaving an unsent draft, cancel the switch and check the draft remains. With North still selected in Settings, **New chat**, then send `new desktop chat`; expect `NEW-DESKTOP-CHAT-REPLY`. Note its different ID under North.
 4. Disconnect and close the desktop. **Before cleanup**, use the printed commands in a second terminal. In the original North chat find `DESKTOP-ROUND-TRIP-REPLY` once; open the new ID separately and find `NEW-DESKTOP-CHAT-REPLY` there, not in the original. Exit both CLI writers. Finish the fixture terminal’s cleanup prompt only after comparing and recording results.
 
+If the launcher is interrupted after Desktop starts, it releases its own writer and preserves the fixture journals rather than assuming the comparisons are finished.
+
 Report date, tester, OS/arch, tested head, package SHA-256, OMP version, and pass/fail **per PR** on the top PR. Include expected vs actual results for refusals as well as successes; redact personal paths. This recipe is not a completed human report. Keep the PRs open and the ledger unpromoted until the maintainer reviews both gates.
 
 ## Review, promotion and regression

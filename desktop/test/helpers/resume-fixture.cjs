@@ -80,15 +80,15 @@ async function createResumeFixture(omp, { testRuntime = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp resume '));
   const env = environment(root, testRuntime), profile = { mode: 'named', name: 'qa' };
   const server = createServer(), writers = new Set();
-  async function close() {
+  async function close({ preserve = false } = {}) {
     try {
       const results = await Promise.allSettled(Array.from(writers, writer => writer.close()));
       const failed = results.find(r => r.status === 'rejected');
       if (failed) throw failed.reason;
     } finally {
       if (server.listening) await new Promise(resolve => server.close(resolve));
-      fs.rmSync(root, { recursive: true, force: true });
     }
+    if (!preserve) fs.rmSync(root, { recursive: true, force: true });
   }
   try {
     server.listen(0, '127.0.0.1');

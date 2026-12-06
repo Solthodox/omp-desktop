@@ -187,3 +187,16 @@ test('real workspace: isolated named chats, marker worktrees, owned release and 
     assert.deepEqual(fs.readdirSync(path.dirname(sentinel)), ['untouched.jsonl']);
     assert.equal(fs.readFileSync(sentinel, 'utf8'), 'not a smoke session\n');
   });
+
+test('interrupted comparison releases the owned writer and preserves evidence', {
+  skip: !linux || !omp, timeout: 60000,
+}, async t => {
+  const f = await prepareWorkspace(omp);
+  t.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+  const original = fs.readFileSync(f.north.file);
+  await f.close({ preserve: true });
+  assert.equal(f.server.listening, false);
+  assert.deepEqual(await f.lease(f.held.cwd, f.held.id), { held: [], unknown: [] });
+  assert.deepEqual(fs.readFileSync(f.north.file), original);
+  assert.ok(fs.existsSync(f.held.file) && fs.existsSync(f.south.file));
+});

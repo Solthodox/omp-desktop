@@ -69,7 +69,7 @@ async function prepareWorkspace(omp) {
     }
     let releasing, closing;
     const releaseWriter = () => releasing ??= owner.close();
-    const close = () => closing ??= releaseWriter().finally(f.close);
+    const close = (options) => closing ??= releaseWriter().finally(() => f.close(options));
     return { ...f, omp, model: MODEL, north, south, held, releaseWriter, close };
   } catch (err) { await f.close(); throw err; }
 }
@@ -131,6 +131,7 @@ async function main(omp) {
   const terminal = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: false });
   const stop = new AbortController();
   let f, app, exited;
+  let comparisonsFinished = false;
   const interrupt = () => { stop.abort(); if (app?.pid && app.exitCode === null && app.signalCode === null) app.kill(); };
   terminal.once('close', interrupt);
   process.once('SIGINT', interrupt);
@@ -171,11 +172,13 @@ async function main(omp) {
         const { stdout } = await run(f.omp, ['--profile', f.profile.name, 'session', 'lease', '--json', '--', ...rows.map(r => r.id)],
           { cwd: f.north.cwd, env: f.env, timeout: 15000 });
         const leases = JSON.parse(stdout);
+        if (!Array.isArray(leases.held) || !Array.isArray(leases.unknown)) throw new Error('Cannot verify fixture writer ownership.');
         if (leases.held.length || leases.unknown.length) {
           console.error('A fixture lease is held or unknown. Close the comparison CLI before cleanup.');
           continue;
         }
       }
+      comparisonsFinished = true;
       break;
     }
   } finally {
@@ -183,7 +186,11 @@ async function main(omp) {
     terminal.close();
     try {
       if (exited) await exited.catch(() => {}); // Do not remove a live Desktop writer's HOME on interruption.
-      if (f) await f.close();
+      if (f) {
+        const preserve = Boolean(app?.pid) && !comparisonsFinished;
+        if (preserve) console.error(`Comparisons were not confirmed. Keeping the fixture journals at ${f.root}; remove only after all fixture writers have exited.`);
+        await f.close({ preserve });
+      }
     } finally {
       process.removeListener('SIGINT', interrupt);
       process.removeListener('SIGTERM', interrupt);
