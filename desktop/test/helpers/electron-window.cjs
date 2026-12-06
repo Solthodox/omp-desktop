@@ -60,7 +60,7 @@ async function fixtureWindow(env) {
       if (exceptionDetails) throw new Error(exceptionDetails.text);
       return result.value;
     };
-    return { cdp, evaluate, close };
+    return { pid: child.pid, cdp, evaluate, close };
   } catch (error) { await close(); throw error; }
 }
 

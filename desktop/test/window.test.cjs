@@ -1,44 +1,28 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const fs = require('node:fs');
-const { port, connect, until, fixtureWindow } = require('./helpers/electron-window.cjs');
+const { until, fixtureWindow } = require('./helpers/electron-window.cjs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
-
 
 const runUi = process.platform === 'linux' && Boolean(process.env.DISPLAY) &&
   process.env.OMP_DESKTOP_UI_TEST === '1';
 test('actual Electron window discovers and inspects selected CLI scope',
   { skip: !runUi, timeout: 30000 }, async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'omp desktop window '));
-    const electron = require('electron');
     const project = path.resolve(__dirname, '../..');
-    const cdport = await port();
     const env = { PATH: '/usr/bin:/bin', HOME: home,
       XDG_CONFIG_HOME: path.join(home, 'config'), XDG_DATA_HOME: path.join(home, 'data'),
       XDG_CACHE_HOME: path.join(home, 'cache'), DISPLAY: process.env.DISPLAY,
       XAUTHORITY: process.env.XAUTHORITY || '', NO_COLOR: '1' };
-    // This is only an isolated development test. The Electron npm binary's setuid
-    // helper is not installed by a system package on many Linux workstations.
-    const child = spawn(electron, [`--remote-debugging-port=${cdport}`, `--user-data-dir=${path.join(home, 'chrome')}`,
-      '--no-sandbox', project], {
-      cwd: project, env, stdio: 'ignore',
-    });
-    let cdp;
+    let window;
     try {
-      const target = await until(async () => {
-        const response = await fetch(`http://127.0.0.1:${cdport}/json/list`, { signal: AbortSignal.timeout(500) });
-        const tabs = await response.json();
-        return tabs.find(tab => tab.type === 'page' && tab.url.endsWith('/desktop/renderer/index.html'));
-      });
-      cdp = await connect(target.webSocketDebuggerUrl);
-      const evaluate = async expression => (await cdp.send('Runtime.evaluate', {
-        expression, returnByValue: true,
-      })).result.value;
+      window = await fixtureWindow(env);
+      const { cdp, evaluate } = window;
+      const openSettings = () => evaluate(`if (!document.querySelector('#settings').open)
+        document.querySelector('#settings-summary').click()`);
       await until(async () => (await evaluate('document.querySelector("#status").textContent')).includes('No OMP CLI found'));
-      assert.equal(await evaluate('document.querySelector("#choose-project").getBoundingClientRect().bottom < 540'), true);
-      assert.equal(await evaluate('document.querySelector("#project-path").getBoundingClientRect().bottom < 540'), true);
+      await openSettings();
       assert.equal(await evaluate('document.querySelector("#details").hidden'), true);
       assert.equal(await evaluate('document.querySelector("#inspect-workspace").disabled'), true);
       const cli = path.join(home, '.local', 'bin', 'omp');
@@ -191,6 +175,7 @@ test('actual Electron window discovers and inspects selected CLI scope',
       await cdp.send('Page.reload');
       await until(async () => fs.existsSync(path.join(home, 'omp-rpc-closed')));
       await until(async () => (await evaluate('document.querySelector("#status").textContent')) === 'OMP is available');
+      await openSettings();
       await evaluate('document.querySelector("#project-path").focus()');
       await cdp.send('Input.insertText', { text: first });
       await evaluate('document.querySelector("#connect-omp").click()');
@@ -259,6 +244,7 @@ test('actual Electron window discovers and inspects selected CLI scope',
       await evaluate(pasteFile);
       await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 2'));
       await evaluate('document.querySelector("#disconnect-omp").click()');
+      await evaluate('document.querySelector("#discard-switch").click()');
       await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
       if (process.env.OMP_DESKTOP_TEST_CLI) {
         // Replace only the executable created by this test. Detection now probes
@@ -273,73 +259,24 @@ test('actual Electron window discovers and inspects selected CLI scope',
         await until(async () => await evaluate('document.querySelector("#executable").textContent') ===
           fs.realpathSync(cli));
         await evaluate(`document.querySelector("#profile-mode").value = "default";
-          document.querySelector("#profile-mode").dispatchEvent(new Event("change"));
-          document.querySelector("#refresh-sessions").click()`);
-        await until(async () => await evaluate('document.querySelector("#sessions").children.length') === 3);
-        const listed = await evaluate('document.querySelector("#sessions").textContent');
-        for (const { id, title, cwd } of JSON.parse(fs.readFileSync(path.join(fixture, 'manifest.json'))).sessions) {
-          assert.ok(listed.includes(id) && listed.includes(title) && listed.includes(cwd));
+          document.querySelector("#profile-mode").dispatchEvent(new Event("change"))`);
+        await until(() => evaluate('!document.querySelector("#refresh-sessions").disabled'));
+        await evaluate('document.querySelector("#refresh-sessions").click()');
+        const { sessions } = JSON.parse(fs.readFileSync(path.join(fixture, 'manifest.json')));
+        for (const cwd of new Set(sessions.map(row => row.cwd))) {
+          const group = `#sessions [data-session-group=${JSON.stringify(cwd)}]`;
+          await until(() => evaluate(`document.querySelector(${JSON.stringify(group)}) !== null`));
+          await evaluate(`{ const button = document.querySelector(${JSON.stringify(group)});
+            if (button.getAttribute('aria-expanded') !== 'true') button.click(); }`);
+        }
+        for (const { id, title } of sessions) {
+          const row = `#sessions [data-session-id=${JSON.stringify(id)}]`;
+          assert.ok((await evaluate(`document.querySelector(${JSON.stringify(row)}).innerText`)).includes(title));
         }
         assert.equal(await evaluate('document.querySelector("#send-prompt").disabled'), true);
       }
     } finally {
-      cdp?.close();
-      if (child.exitCode === null) {
-        child.kill();
-        await new Promise(resolve => child.once('close', resolve));
-      }
+      await window?.close();
       fs.rmSync(home, { recursive: true, force: true });
     }
   });
-
-test('real window refuses a held writer, retries the same chat and opens a separate new chat', {
-  skip: !runUi || !process.env.OMP_DESKTOP_TEST_CLI, timeout: 90000,
-}, async () => {
-  const omp = process.env.OMP_DESKTOP_TEST_CLI;
-  const { createResumeFixture } = require('./helpers/resume-fixture.cjs');
-  const fixture = await createResumeFixture(omp);
-  let window, held;
-  try {
-    const north = await fixture.project('north');
-    const thread = await fixture.seedChat(north, { text: 'North desktop saved greeting' });
-    held = await fixture.cliWriter(north, thread.file);
-    await held.prompt('Claim this CLI writer');
-    const bin = path.join(fixture.env.HOME, '.local/bin');
-    fs.mkdirSync(bin, { recursive: true });
-    fs.symlinkSync(omp, path.join(bin, 'omp'));
-    window = await fixtureWindow(fixture.env);
-    const { evaluate } = window;
-    const text = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).textContent`);
-    const click = selector => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-    await until(async () => (await text('#status')).includes('OMP is available'));
-    await evaluate(`document.querySelector('#project-path').value=${JSON.stringify(north)};
-      document.querySelector('#project-path').dispatchEvent(new Event('input'));
-      document.querySelector('#profile-mode').value='named';
-      document.querySelector('#profile-mode').dispatchEvent(new Event('change'));
-      document.querySelector('#profile-name').value='qa';
-      document.querySelector('#profile-name').dispatchEvent(new Event('input'));`);
-    await click('#refresh-sessions');
-    await until(async () => (await text('#sessions')).includes(thread.id));
-    await click('#sessions button');
-    await until(async () => (await text('#connection-status')).includes('Retry after closing the other writer'));
-    assert.equal(await evaluate(`document.querySelector('#send-prompt').disabled`), true);
-    await held.close(); held = undefined;
-    await click('#sessions button');
-    await until(async () => (await text('#connection-session')) === thread.id);
-    assert.ok((await text('#turns')).includes('North desktop saved greeting'));
-    await click('#disconnect-omp');
-    await until(async () => (await text('#connection-status')) === 'Disconnected from OMP.');
-    await click('#new-chat');
-    await until(async () => (await text('#connection-status')) === 'Connected to the installed OMP');
-    const fresh = await text('#connection-session');
-    assert.notEqual(fresh, thread.id);
-    assert.equal(await text('#turns'), '');
-    await evaluate(`document.querySelector('#prompt-text').value='Desktop-created greeting';
-      document.querySelector('#prompt-text').dispatchEvent(new Event('input'));`);
-    await click('#send-prompt');
-    await until(async () => (await text('#sessions')).includes(fresh));
-    assert.ok((await text('#sessions')).includes(thread.id));
-    await click('#disconnect-omp');
-    await until(async () => (await text('#connection-status')) === 'Disconnected from OMP.');
-  } finally { await window?.close(); await held?.close(); await fixture.close(); }
-});

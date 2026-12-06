@@ -6,7 +6,7 @@ const retry = 'Retry after closing the other writer.';
 
 async function prepareResume(catalog, handle, executable, { env = process.env, version } = {}) {
   const row = await catalog.resolve(handle);
-  if (row.status !== 'ready') return row;
+  if (row.status !== 'ready') return { ...row, invalidSelection: true };
   try {
     const { stdout } = await run(executable, [...profileArgs(row.profile), 'session', 'lease', '--json', '--', row.id],
       { cwd: row.cwd, env, shell: false, timeout: 10000, maxBuffer: 65536 });
@@ -22,7 +22,7 @@ async function prepareResume(catalog, handle, executable, { env = process.env, v
   // A lease probe observes but does not reserve. Resolve again after the subprocess;
   // the RPC handshake must independently verify the file the writer actually opened.
   const current = await catalog.resolve(handle);
-  if (current.status !== 'ready') return current;
+  if (current.status !== 'ready') return { ...current, invalidSelection: true };
   return { status: 'ready', resume: { ...current, version } };
 }
 

@@ -32,6 +32,8 @@ If a text turn fails, the window shows a safe HTTP status when OMP supplies one,
 
 **Resume this chat** checks the selected journal, recorded project and live OMP lease before opening the original file. Send stays disabled until RPC v2 confirms the identity, saved model and active history. If another writer owns the session, close it normally and retry. If OMP continues in a sibling, compare both IDs before accepting. **Inspect one journal** shows metadata only: OMP itself searches neighboring files on path resume, so picking one external file does not authorize a writer. **New chat** is a separate action.
 
+The Sessions rail groups chats by the **full recorded project path**. Expanding a group or highlighting a row does not open a writer. To change chats during a turn, stop and wait for settlement; if an unsent draft is present, cancel the switch to keep it, or discard it explicitly. New chat uses the project selected in Settings, not the last highlighted chat’s directory.
+
 The right-hand **Project workspace** has **Git** and **Files** tabs for the explicitly selected project directory. Files lists nested folders and previews UTF-8 text/code or actual PNG, JPEG, GIF and WebP bytes; images are decoded and shown in-window. It refuses symlinks, binary/oversized files and missing paths rather than executing HTML/SVG or reading outside the project. This is a read-only host preview, **not** a tool permission or an OMP session browser. The tab follows the project selector, **not yet an individual chat**; full per-chat file support and other document formats remain `Not working`.
 
 ## One installation, one history

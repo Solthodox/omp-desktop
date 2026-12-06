@@ -64,12 +64,42 @@ const newChat = document.getElementById('new-chat');
 const inspectSessionFile = document.getElementById('inspect-session-file');
 const identityStatus = document.getElementById('identity-status');
 const acceptContinuation = document.getElementById('accept-continuation');
+const resumeSession = document.getElementById('resume-session');
+const chatTitle = document.getElementById('chat-title');
+const chatProject = document.getElementById('chat-project');
+const chatModel = document.getElementById('chat-model');
+const chatState = document.getElementById('chat-state');
+const discardDialog = document.getElementById('discard-draft');
+const cancelSwitch = document.getElementById('cancel-switch');
+const discardSwitch = document.getElementById('discard-switch');
+const toggleSessions = document.getElementById('toggle-sessions');
+const toggleWorkspace = document.getElementById('toggle-workspace');
+const groups = new Map();
+const expandedGroups = new Set();
+const listed = new Map();
+let selected, selectedButton, selectionProblem = '';
+let highlightedHandle;
+let writerModel, writerProject;
+let openingEvents;
+let admitting = false;
+let accepting = false;
+let rowsLocked;
 let owner;
 let identityBlocked = false;
 const imageComposer = window.createImageComposer({
   onChange: controls,
-  enabled: () => connected && previewMode && !turnBusy && !busy,
+  enabled: () => !promptText.disabled,
 });
+
+function cannotSwitch() {
+  return busy || accepting || admitting || turnBusy || (connected && identityBlocked);
+}
+
+function showSummary() {
+  chatTitle.textContent = selected ? selected.title || 'Untitled chat' : connected ? 'OMP connection' : 'Conversation';
+  chatProject.textContent = selected ? selected.cwd || 'Project unavailable' : writerProject || projectPath.value.trim() || 'No project chosen';
+  chatModel.textContent = writerModel || (selected ? 'Unknown until resumed' : 'No model selected');
+}
 
 function controls() {
   rescan.disabled = locate.disabled = chooseProject.disabled = busy || connected;
@@ -77,62 +107,137 @@ function controls() {
   inspect.disabled = busy || connected || !cliReady || !projectPath.value.trim();
   refreshSessions.disabled = busy || catalogBusy || !cliReady || !projectPath.value.trim();
   moreSessions.disabled = refreshSessions.disabled || !nextCursor;
-  newChat.disabled = busy || connected || !cliReady || !projectPath.value.trim();
+  newChat.disabled = cannotSwitch() || catalogBusy || !cliReady || !projectPath.value.trim();
   inspectSessionFile.disabled = busy || !cliReady;
   refreshGit.disabled = gitBusy || !projectPath.value.trim();
   refreshFiles.disabled = filesBusy || !projectPath.value.trim();
-  connectOmp.disabled = busy || connected || !cliReady || !projectPath.value.trim();
+  connectOmp.disabled = busy || connected || Boolean(selected) || !cliReady || !projectPath.value.trim();
+  resumeSession.hidden = !selected;
+  resumeSession.disabled = busy || catalogBusy || connected || !selected?.handle || Boolean(selectionProblem);
   disconnectOmp.disabled = busy || !connected;
-  promptText.disabled = !connected || !previewMode || turnBusy || identityBlocked;
-  sendPrompt.disabled = promptText.disabled || busy || imageComposer.busy() ||
+  promptText.disabled = !connected || !previewMode || cannotSwitch() || Boolean(selectionProblem);
+  sendPrompt.disabled = promptText.disabled || imageComposer.busy() ||
     (!promptText.value.trim() && !imageComposer.count());
   stopPrompt.disabled = !connected || !previewMode || !turnBusy || aborting;
   jumpReply.disabled = turnMessages.size === 0;
-  imageComposer.setEnabled(connected && previewMode && !turnBusy && !busy);
+  imageComposer.setEnabled(!promptText.disabled);
+  acceptContinuation.disabled = busy || accepting || turnBusy || admitting;
+  const locked = cannotSwitch() || catalogBusy;
+  if (locked !== rowsLocked) {
+    rowsLocked = locked;
+    for (const { button } of listed.values()) button.disabled = locked;
+  }
+  const state = connected ? identityBlocked ? 'Writer · waiting for verified identity'
+    : turnBusy ? 'Writer · waiting for the reply to settle'
+    : selectionProblem ? 'Writer · catalog selection unavailable'
+    : previewMode ? 'Writer · connected' : 'Connected · startup only'
+    : selected ? selectionProblem ? 'Read-only · unavailable' : 'Read-only · no writer' : 'No writer';
+  if (chatState.textContent !== state) chatState.textContent = state;
+}
+
+function clearRows() {
+  nextCursor = undefined;
+  groups.clear();
+  listed.clear();
+  selectedButton = undefined;
+  sessionRows.replaceChildren();
+  moreSessions.hidden = true;
 }
 
 function clearSessionList() {
-  catalogRevision++;
-  nextCursor = undefined;
+  ++catalogRevision;
   catalogBusy = false;
-  sessionRows.replaceChildren();
-  moreSessions.hidden = true;
+  expandedGroups.clear();
+  clearRows();
   sessionListStatus.textContent = 'Refresh to list sessions in this profile.';
 }
 
+function addSessionRow(row) {
+  const cwd = row.cwd || '';
+  let list = groups.get(cwd);
+  if (!list) {
+    const item = document.createElement('li');
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.dataset.sessionGroup = cwd;
+    toggle.textContent = cwd || 'Project unavailable';
+    list = document.createElement('ul');
+    list.id = `session-group-${groups.size}`;
+    toggle.setAttribute('aria-controls', list.id);
+    list.hidden = !expandedGroups.has(cwd);
+    toggle.setAttribute('aria-expanded', String(!list.hidden));
+    toggle.addEventListener('click', () => {
+      list.hidden = !list.hidden;
+      if (list.hidden) expandedGroups.delete(cwd);
+      else expandedGroups.add(cwd);
+      toggle.setAttribute('aria-expanded', String(!list.hidden));
+    });
+    groups.set(cwd, list);
+    item.append(toggle, list);
+    sessionRows.append(item);
+  }
+  const item = document.createElement('li');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.sessionId = row.id;
+  button.textContent = `${row.title || 'Untitled chat'} · ${row.id}${row.unavailableReason ? ` · ${row.unavailableReason}` : ''}`;
+  button.disabled = rowsLocked;
+  button.addEventListener('click', () => highlight(row));
+  listed.set(row.handle, { row, button });
+  item.append(button);
+  list.append(item);
+}
+
+function setSelected(row, problem = '') {
+  selectedButton?.removeAttribute('aria-current');
+  selected = row;
+  selectionProblem = problem || row?.unavailableReason || '';
+  selectedButton = listed.get(row?.handle)?.button;
+  selectedButton?.setAttribute('aria-current', 'true');
+  showSummary();
+}
+
 async function loadSessions(cursor) {
-  if (!cursor) clearSessionList();
+  const refresh = cursor === undefined;
+  if (refresh) { ++catalogRevision; clearRows(); }
   const revision = catalogRevision;
   catalogBusy = true;
   controls();
   sessionListStatus.textContent = 'Reading saved session metadata…';
   try {
-    const result = await window.ompDesktop.listSessions({
-      cwd: projectPath.value.trim(), profile: { mode: profileMode.value, name: profileName.value.trim() }, cursor,
-    });
-    if (revision !== catalogRevision) return;
-    nextCursor = undefined;
-    if (result.status !== 'ready') {
-      sessionListStatus.textContent = result.message || 'Session metadata unavailable.';
-      return;
+    let match;
+    do {
+      const result = await window.ompDesktop.listSessions({
+        cwd: projectPath.value.trim(), profile: { mode: profileMode.value, name: profileName.value.trim() }, cursor,
+      });
+      if (revision !== catalogRevision) return;
+      nextCursor = undefined;
+      if (result.status !== 'ready') {
+        sessionListStatus.textContent = result.message || 'Session metadata unavailable.';
+        if (refresh && selected?.handle) setSelected(selected, sessionListStatus.textContent);
+        return;
+      }
+      for (const row of result.sessions) {
+        addSessionRow(row);
+        // Never adopt a same-ID replacement for a catalog selection. Only a
+        // newly materialized OMP identity lacks a previously pinned handle.
+        if (selected && (selected.handle ? selected.handle === row.handle :
+          !row.unavailableReason && row.id === selected.id && row.cwd === selected.cwd)) match = row;
+      }
+      cursor = nextCursor = result.nextCursor;
+    } while (refresh && selected?.id && !match && cursor);
+    if (match) setSelected(match);
+    else if (refresh && selected?.handle) {
+      setSelected(selected, 'The selected journal no longer matches this catalog. Select a current row.');
+      identityStatus.textContent = selectionProblem;
     }
-    for (const row of result.sessions) {
-      const item = document.createElement('li');
-      item.textContent = `${row.title || 'Untitled'} · ${row.cwd || 'Project unavailable'} · ${row.id}`;
-      const resume = document.createElement('button');
-      resume.type = 'button';
-      resume.textContent = 'Resume this chat';
-      resume.disabled = Boolean(row.unavailableReason);
-      if (row.unavailableReason) item.append(document.createTextNode(` · ${row.unavailableReason}`));
-      resume.addEventListener('click', () => openWriter({ row }));
-      item.append(resume);
-      sessionRows.append(item);
-    }
-    nextCursor = result.nextCursor;
-    sessionListStatus.textContent = sessionRows.childElementCount ?
-      `${sessionRows.childElementCount} sessions listed. No writer opened.` : 'No saved sessions in this profile.';
+    sessionListStatus.textContent = listed.size ? `${listed.size} saved sessions listed.` : 'No saved sessions in this profile.';
   } catch {
-    if (revision === catalogRevision) sessionListStatus.textContent = 'Session metadata unavailable.';
+    if (revision === catalogRevision) {
+      nextCursor = undefined;
+      sessionListStatus.textContent = 'Session metadata unavailable.';
+      if (refresh && selected?.handle) setSelected(selected, sessionListStatus.textContent);
+    }
   } finally {
     if (revision === catalogRevision) {
       catalogBusy = false;
@@ -140,6 +245,63 @@ async function loadSessions(cursor) {
       controls();
     }
   }
+}
+
+function toggleRail(toggle) {
+  const open = toggle.getAttribute('aria-expanded') !== 'true';
+  toggleSessions.setAttribute('aria-expanded', String(toggle === toggleSessions && open));
+  toggleWorkspace.setAttribute('aria-expanded', String(toggle === toggleWorkspace && open));
+}
+toggleSessions.addEventListener('click', () => toggleRail(toggleSessions));
+toggleWorkspace.addEventListener('click', () => toggleRail(toggleWorkspace));
+
+function closeSessionsRail(focus) {
+  if (toggleSessions.getAttribute('aria-expanded') !== 'true') return;
+  toggleSessions.setAttribute('aria-expanded', 'false');
+  if (toggleSessions.getClientRects().length) focus.focus();
+}
+
+cancelSwitch.addEventListener('click', () => discardDialog.close('cancel'));
+discardSwitch.addEventListener('click', () => discardDialog.close('discard'));
+
+function hasDraft() {
+  return Boolean(promptText.value || imageComposer.count() || imageComposer.busy());
+}
+
+function confirmDiscard() {
+  if (!hasDraft()) return true;
+  return new Promise(resolve => {
+    discardDialog.returnValue = 'cancel';
+    discardDialog.addEventListener('close', () => resolve(discardDialog.returnValue === 'discard'), { once: true });
+    discardDialog.showModal();
+    cancelSwitch.focus();
+  });
+}
+
+function clearConversation() {
+  writerModel = writerProject = undefined;
+  identityBlocked = false;
+  identityStatus.textContent = '';
+  acceptContinuation.hidden = true;
+  previewMode = false;
+  connectionDetails.hidden = true;
+  for (const value of connectionDetails.querySelectorAll('dd')) value.textContent = '';
+  turnBusy = admitting = aborting = false;
+  turns.replaceChildren();
+  turnMessages.clear();
+  promptText.value = '';
+  imageComposer.reset();
+}
+
+function resetSelection() {
+  highlightedHandle = undefined;
+  clearSessionList();
+  clearConversation();
+  setSelected(undefined);
+  turnPreview.hidden = true;
+  connectionStatus.className = '';
+  connectionStatus.textContent = 'Choose a saved chat, or connect in the selected project.';
+  document.getElementById('external-session-status').textContent = '';
 }
 
 refreshSessions.addEventListener('click', () => loadSessions());
@@ -158,17 +320,10 @@ inspectSessionFile.addEventListener('click', async () => {
 });
 
 function changedScope() {
-  clearSessionList();
+  resetSelection();
+  rememberScope();
   void window.ompDesktop.clearSessionSelection();
-  document.getElementById('external-session-status').textContent = '';
-  identityStatus.textContent = '';
   gitRevision++;
-  turnPreview.hidden = true;
-  previewMode = false;
-  turnBusy = false;
-  turns.replaceChildren();
-  turnMessages.clear();
-  imageComposer.reset();
   gitBusy = false;
   gitFiles.replaceChildren();
   gitRoot.hidden = gitPreview.hidden = true;
@@ -189,7 +344,7 @@ function changedScope() {
 
 function showCli(result) {
   if (result.status === 'canceled') return;
-  clearSessionList();
+  resetSelection();
   cliReady = result.status === 'ready';
   details.hidden = !cliReady;
   scopeDetails.hidden = true;
@@ -216,6 +371,7 @@ async function runCli(action) {
   const previous = statusText.textContent;
   statusText.textContent = 'Checking omp…';
   try {
+    if (!await confirmDiscard()) { statusText.textContent = previous; return; }
     const result = await action();
     if (result.status === 'canceled') statusText.textContent = previous;
     else showCli(result);
@@ -229,14 +385,33 @@ async function runCli(action) {
 
 rescan.addEventListener('click', () => runCli(() => window.ompDesktop.detect()));
 locate.addEventListener('click', () => runCli(() => window.ompDesktop.locate()));
-projectPath.addEventListener('input', changedScope);
-profileMode.addEventListener('change', changedScope);
-profileName.addEventListener('input', changedScope);
+const scopeInputs = [projectPath, profileMode, profileName];
+let previousScope;
+function rememberScope() { previousScope = scopeInputs.map(input => input.value); }
+rememberScope();
+async function changeScopeInput() {
+  if (connected || busy) return;
+  if (hasDraft()) {
+    const proposed = scopeInputs.map(input => input.value);
+    scopeInputs.forEach((input, i) => { input.value = previousScope[i]; });
+    busy = true;
+    controls();
+    try {
+      if (!await confirmDiscard()) return;
+      scopeInputs.forEach((input, i) => { input.value = proposed[i]; });
+    } finally { busy = false; controls(); }
+  }
+  changedScope();
+}
+projectPath.addEventListener('input', changeScopeInput);
+profileMode.addEventListener('change', changeScopeInput);
+profileName.addEventListener('input', changeScopeInput);
 chooseProject.addEventListener('click', async () => {
   if (busy) return;
   busy = true;
   controls();
   try {
+    if (!await confirmDiscard()) return;
     const result = await window.ompDesktop.chooseProject();
     if (result.status === 'selected') {
       projectPath.value = result.path;
@@ -353,6 +528,8 @@ function showWorkspaceTab(tab) {
   const files = tab === 'files';
   tabGit.setAttribute('aria-selected', String(!files));
   tabFiles.setAttribute('aria-selected', String(files));
+  tabGit.tabIndex = files ? -1 : 0;
+  tabFiles.tabIndex = files ? 0 : -1;
   gitPanel.hidden = files;
   filesPanel.hidden = !files;
   if (files && projectPath.value.trim() && !filesList.children.length) loadFiles('');
@@ -360,6 +537,18 @@ function showWorkspaceTab(tab) {
 
 tabGit.addEventListener('click', () => showWorkspaceTab('git'));
 tabFiles.addEventListener('click', () => showWorkspaceTab('files'));
+for (const tab of [tabGit, tabFiles]) {
+  tab.addEventListener('keydown', event => {
+    let next;
+    if (event.key === 'Home') next = tabGit;
+    else if (event.key === 'End') next = tabFiles;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') next = tab === tabGit ? tabFiles : tabGit;
+    else return;
+    event.preventDefault();
+    showWorkspaceTab(next === tabGit ? 'git' : 'files');
+    next.focus();
+  });
+}
 
 function fileButton(label, action) {
   const item = document.createElement('li');
@@ -516,12 +705,17 @@ function showIdentity(result) {
   acceptContinuation.hidden = !identityBlocked;
   identityStatus.textContent = result.continuation ?
     `OMP continued ${result.continuation.from} in ${result.continuation.to}. Confirm the new ID before sending.` : '';
+  if (selected && !result.continuation && selected.id !== result.sessionId) {
+    // OMP, not a renderer-chosen path, supplies the new/accepted identity.
+    setSelected({ id: result.sessionId, cwd: writerProject, title: selected.title });
+  }
   document.getElementById('connection-session').textContent = result.sessionId;
 }
 
 acceptContinuation.addEventListener('click', async () => {
   const current = owner;
-  acceptContinuation.disabled = true;
+  accepting = true;
+  controls();
   try {
     const result = await window.ompDesktop.acceptContinuation(current);
     if (current !== owner) return;
@@ -529,7 +723,12 @@ acceptContinuation.addEventListener('click', async () => {
     showIdentity(result);
     if (result.history) installHistory(result.history);
     void loadSessions();
-  } finally { acceptContinuation.disabled = false; controls(); }
+  } catch {
+    if (owner === current) identityStatus.textContent = 'Could not accept the verified continuation.';
+  } finally {
+    if (owner === current) accepting = false;
+    controls();
+  }
 });
 
 jumpReply.addEventListener('click', () => {
@@ -542,7 +741,7 @@ jumpReply.addEventListener('click', () => {
 });
 
 promptText.addEventListener('input', controls);
-window.ompDesktop.onTurn(update => {
+function applyTurn(update) {
   if (update.generation !== owner || !previewMode) return;
   if (update.kind === 'identity-check' || update.kind === 'identity-error') {
     identityBlocked = true;
@@ -550,7 +749,7 @@ window.ompDesktop.onTurn(update => {
     identityStatus.textContent = update.message || 'Checking the saved session identity…';
   } else if (update.kind === 'identity') {
     showIdentity(update);
-    void loadSessions();
+    if (selected && !accepting) void loadSessions();
   } else if (update.kind === 'delta' || update.kind === 'message') {
     let content = turnMessages.get(update.messageId);
     if (!content) {
@@ -578,6 +777,10 @@ window.ompDesktop.onTurn(update => {
     turnStatus.textContent = 'Prompt admitted; waiting for OMP reply…';
   }
   controls();
+}
+window.ompDesktop.onTurn(update => {
+  if (openingEvents && owner === undefined) openingEvents.push(update);
+  else applyTurn(update);
 });
 
 sendPrompt.addEventListener('click', async () => {
@@ -589,6 +792,7 @@ sendPrompt.addEventListener('click', async () => {
   if (sentImages.length) imageComposer.renderSent(content.parentElement, sentImages);
   turnMessages.clear();
   turnBusy = true;
+  admitting = true;
   controls();
   turnStatus.className = '';
   turnStatus.textContent = 'Submitting prompt to OMP…';
@@ -610,29 +814,35 @@ sendPrompt.addEventListener('click', async () => {
     turnBusy = false;
     turnStatus.className = 'error';
     turnStatus.textContent = 'Could not submit to OMP.';
-  } finally { controls(); }
-});
-
-stopPrompt.addEventListener('click', async () => {
-  if (stopPrompt.disabled) return;
-  aborting = true;
-  controls();
-  turnStatus.textContent = 'Asking OMP to stop the reply…';
-  try {
-    const result = await window.ompDesktop.abortTurn(owner);
-    if (result.status === 'error') throw new Error(result.message);
-  } catch {
-    turnStatus.className = 'error';
-    turnStatus.textContent = 'Could not stop the reply; disconnect if necessary.';
   } finally {
-    aborting = false;
+    if (current === owner) admitting = false;
     controls();
   }
 });
 
-window.ompDesktop.onConnectionClosed(({ generation, message }) => {
+stopPrompt.addEventListener('click', async () => {
+  if (stopPrompt.disabled) return;
+  const current = owner;
+  aborting = true;
+  controls();
+  turnStatus.textContent = 'Asking OMP to stop the reply…';
+  try {
+    const result = await window.ompDesktop.abortTurn(current);
+    if (result.status === 'error') throw new Error(result.message);
+  } catch {
+    if (current !== owner) return;
+    turnStatus.className = 'error';
+    turnStatus.textContent = 'Could not stop the reply; disconnect if necessary.';
+  } finally {
+    if (current === owner) aborting = false;
+    controls();
+  }
+});
+
+function connectionClosed({ generation, message }) {
   if (generation !== owner) return;
   owner = undefined;
+  identityBlocked = accepting = admitting = aborting = false;
   acceptContinuation.hidden = true;
   if (turnBusy) {
     turnBusy = false;
@@ -640,23 +850,51 @@ window.ompDesktop.onConnectionClosed(({ generation, message }) => {
     turnStatus.textContent = 'Connection closed before the reply settled. Check the CLI session.';
   }
   connected = false;
+  showSummary();
   connectionDetails.hidden = true;
   connectionStatus.className = message === 'Disconnected from OMP.' ? '' : 'error';
   connectionStatus.textContent = message;
   controls();
+}
+window.ompDesktop.onConnectionClosed(update => {
+  if (openingEvents && owner === undefined) openingEvents.push({ ...update, kind: 'closed' });
+  else connectionClosed(update);
 });
 
-async function openWriter({ row, fresh = false } = {}) {
-  if (busy || connected || !cliReady) return;
-  busy = true;
-  controls();
-  connectionDetails.hidden = true;
-  connectionStatus.className = '';
+async function closeWriter(forSwitch) {
+  if (!connected) return true;
+  const current = owner;
+  const result = await window.ompDesktop.disconnect(current, forSwitch);
+  if (result.status !== 'disconnected') {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = result.message;
+    return false;
+  }
+  // The IPC resolves after EOF. Its close notification may already have run.
+  if (owner === current) connectionClosed({ generation: current, message: 'Disconnected from OMP.' });
+  return true;
+}
+
+async function selectHandle(row) {
+  const result = await window.ompDesktop.selectSession({ handle: row.handle });
+  if (result.status === 'selected' && result.handle === row.handle) {
+    highlightedHandle = row.handle;
+    return true;
+  }
+  highlightedHandle = undefined;
+  setSelected(row, result.message || 'This session is unavailable. Refresh sessions.');
+  connectionStatus.className = 'error';
+  connectionStatus.textContent = selectionProblem;
+  return false;
+}
+
+async function startWriter(row, fresh) {
   connectionStatus.textContent = row ? 'Checking the saved file and writer lease…' : 'Starting the installed OMP in this project…';
-  identityStatus.textContent = '';
-  turns.replaceChildren();
-  turnMessages.clear();
-  turnPreview.hidden = true;
+  const item = listed.get(row?.handle);
+  item?.error?.remove();
+  if (item) item.error = undefined;
+  if (fresh) highlightedHandle = undefined;
+  openingEvents = [];
   try {
     const result = row ? await window.ompDesktop.resumeSession({ handle: row.handle, mode: 'text' }) : await window.ompDesktop.connect({
       cwd: projectPath.value.trim(),
@@ -666,55 +904,116 @@ async function openWriter({ row, fresh = false } = {}) {
     if (result.status !== 'ready') {
       connectionStatus.className = 'error';
       connectionStatus.textContent = result.message;
-      if (row) sessionListStatus.textContent = `${row.title} · ${result.message}`;
+      if (row && result.invalidSelection) {
+        highlightedHandle = undefined;
+        setSelected(row, result.message);
+      }
+      if (item) {
+        item.error = document.createElement('span');
+        item.error.className = 'error';
+        item.error.textContent = result.message;
+        item.button.after(item.error);
+      }
+      turnStatus.textContent = row ? 'Read-only. No writer was opened.' : 'No writer was opened. Check the connection status before retrying.';
       return;
     }
     owner = result.generation;
-    showIdentity(result);
+    writerModel = result.model;
+    writerProject = result.cwd;
     connected = true;
     previewMode = result.textOnly === true;
+    showIdentity(result);
+    showSummary();
     turnPreview.hidden = !previewMode;
     installHistory(result.history || []);
-    imageComposer.reset();
-    turnBusy = false;
-    promptText.value = '';
     turnStatus.className = '';
     turnStatus.textContent = result.protocolVersion === 2 ?
       'Connected with lossless RPC v2. Send text or attach PNGs; tools and extensions are off for this child.' :
       'Connected with RPC v1: large replies may be elided. Tools and extensions are off for this child.';
-    if (previewMode) turnPreview.scrollIntoView({ block: 'start' });
     document.getElementById('connection-project').textContent = result.cwd;
     document.getElementById('connection-profile').textContent = profileMode.value === 'named' ?
       profileName.value.trim() : profileMode.value === 'default' ? 'default' : 'inherited';
-    document.getElementById('connection-session').textContent = result.sessionId;
     document.getElementById('connection-model').textContent = result.model ?? 'No model selected';
     document.getElementById('connection-protocol').textContent = `v${result.protocolVersion} (${previewMode ? 'text-only preview' : 'startup only'})`;
     connectionDetails.hidden = false;
     connectionStatus.className = 'ready';
     connectionStatus.textContent = 'Connected to the installed OMP';
+    for (const update of openingEvents) {
+      if (update.kind === 'closed') connectionClosed(update);
+      else applyTurn(update);
+    }
+  } finally { openingEvents = undefined; }
+}
+
+async function navigate(action, row) {
+  if (cannotSwitch() || !cliReady || (catalogBusy && action !== 'connect')) return;
+  if (row && !listed.has(row.handle)) return;
+  if (action === 'highlight' && selected?.handle === row.handle && !selectionProblem) {
+    closeSessionsRail(connected ? chatTitle : resumeSession);
+    return;
+  }
+  const trigger = document.activeElement;
+  let closeRail = false;
+  busy = true;
+  controls();
+  try {
+    if (!await confirmDiscard()) return;
+    if (!await closeWriter(true)) return;
+    // Commit the switch only after confirmation and the old writer's exit.
+    clearConversation();
+    const fresh = action === 'new';
+    setSelected(row || (fresh ? { title: 'New chat', cwd: projectPath.value.trim() } : undefined));
+    turnPreview.hidden = !selected;
+    turnStatus.className = '';
+    turnStatus.textContent = 'Read-only. Resume this chat to send a message.';
+    connectionStatus.className = '';
+    closeRail = true;
+    if (row) {
+      connectionStatus.textContent = 'Checking the selected session metadata…';
+      // Materialized/continued chats can acquire a catalog handle while the
+      // writer owns them. Bind that handle before Resume; resumeSession itself
+      // always revalidates the journal and checks the lease.
+      if (highlightedHandle !== row.handle && !await selectHandle(row)) return;
+      if (action === 'highlight') {
+        connectionStatus.textContent = 'Selected for reading. Resume this chat to load its saved conversation.';
+        return;
+      }
+    }
+    await startWriter(row, fresh);
   } catch {
     connectionStatus.className = 'error';
-    connectionStatus.textContent = 'Could not connect to OMP. Try again.';
+    connectionStatus.textContent = 'Could not open the selected chat. Try again.';
   } finally {
     busy = false;
     controls();
+    if (closeRail) closeSessionsRail(!promptText.disabled ? promptText : !resumeSession.disabled ? resumeSession : chatTitle);
+    else if (trigger?.isConnected) trigger.focus();
   }
 }
-connectOmp.addEventListener('click', () => openWriter());
-newChat.addEventListener('click', () => openWriter({ fresh: true }));
+
+function highlight(row) { return navigate('highlight', row); }
+resumeSession.addEventListener('click', () => {
+  if (!resumeSession.disabled) void navigate('resume', selected);
+});
+connectOmp.addEventListener('click', () => {
+  if (!connectOmp.disabled && !selected) void navigate('connect');
+});
+newChat.addEventListener('click', () => {
+  if (!newChat.disabled) void navigate('new');
+});
 
 disconnectOmp.addEventListener('click', async () => {
   if (disconnectOmp.disabled) return;
   busy = true;
   controls();
-  try { await window.ompDesktop.disconnect(owner); }
-  catch {
+  try {
+    if (!await confirmDiscard() || !await closeWriter(false)) return;
+    promptText.value = '';
+    imageComposer.reset();
+  } catch {
     connectionStatus.className = 'error';
     connectionStatus.textContent = 'Could not close the OMP connection.';
-  } finally {
-    busy = false;
-    controls();
-  }
+  } finally { busy = false; controls(); }
 });
 controls();
 runCli(() => window.ompDesktop.detect());
