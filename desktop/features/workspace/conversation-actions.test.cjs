@@ -98,6 +98,25 @@ test('saved project-image reference requires a click and is scoped to the curren
   await ui.click(offer);
   await until(() => ui.evaluate(`${node('.project-image-offer')}.textContent.includes('unavailable')`));
   assert.equal(await ui.evaluate(`${node('.project-image-offer img')} === null`), true, 'refusal clears stale pixels');
+  await ui.choose(north);
+  await ui.evaluate(`${node('#prompt-text')}.value = 'fixture portrait reference';
+    ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await ui.click('#send-prompt');
+  await ui.display.button(ui.win.pid, 'Chat with configured tools', 'Start tool-enabled chat');
+  await until(() => ui.evaluate(`!turnBusy && !admitting && document.querySelectorAll('.project-image-offer').length >= 2`), 30000);
+  assert.equal(await ui.evaluate(`document.querySelectorAll('.project-image-offer img').length`), 0,
+    'the live final reply still requires an explicit click');
+  await ui.evaluate(`Array.from(document.querySelectorAll('.project-image-offer button')).at(-1).click()`);
+  await until(() => ui.evaluate(`!!Array.from(document.querySelectorAll('.project-image-offer img')).at(-1)`)).catch(async error => {
+    throw new Error(`${error.message}: ${await ui.evaluate(`(async()=>JSON.stringify({
+      offers:Array.from(document.querySelectorAll('.project-image-offer'), el=>el.textContent),
+      writerPanelHandle,selected:selected?.handle,turnBusy,identityBlocked,imagePreviewGeneration,
+      direct:await Promise.race([ompDesktop.previewChatImage({handle:writerPanelHandle,relative:'output/portrait.png'}).then(r=>r.status),
+        new Promise(resolve=>setTimeout(()=>resolve('pending'),1000))])
+    }))()`)}`);
+  });
+  assert.equal(await ui.evaluate(`Array.from(document.querySelectorAll('.project-image-offer img')).at(-1).src`),
+    `data:image/png;base64,${ui.northPng.toString('base64')}`);
 });
 
 test('saved multiline PNG prompt recall restores the first draft without another provider request', options, async t => {

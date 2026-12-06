@@ -710,9 +710,9 @@ function clearChatImagePreviews() {
 }
 
 function offerProjectImages(content, source) {
-  const handle = connected ? writerPanelHandle : highlightedHandle || selected?.handle;
-  if (!handle) return;
-  const generation = imagePreviewGeneration;
+  const currentHandle = () => connected ? writerPanelHandle : highlightedHandle || selected?.handle;
+  if (!currentHandle()) return;
+  const chatId = selected?.id, key = draftKey;
   for (const relative of window.projectImageOffers(source)) {
     const region = document.createElement('div');
     region.className = 'project-image-offer';
@@ -725,17 +725,21 @@ function offerProjectImages(content, source) {
     content.parentElement.append(region);
     let serial = 0;
     let gallery;
-    const release = () => { serial++; gallery?.remove(); gallery = undefined; };
+    const release = () => { serial++; gallery?.remove(); gallery = undefined; result.textContent = ''; };
     imagePreviewReleases.add(release);
     if (!imageReleasesByContent.has(content)) imageReleasesByContent.set(content, []);
     imageReleasesByContent.get(content).push(release);
     button.addEventListener('click', async () => {
       release();
-      const request = serial;
+      const handle = currentHandle(), generation = imagePreviewGeneration, request = serial;
+      const sameChat = () => selected?.id === chatId && draftKey === key;
+      if (!handle || !sameChat()) {
+        result.textContent = 'Project image unavailable. Refresh the chat and try again.';
+        return;
+      }
       result.textContent = 'Checking current project image…';
       const valid = () => request === serial && generation === imagePreviewGeneration &&
-        region.isConnected && button.isConnected &&
-        handle === (connected ? writerPanelHandle : highlightedHandle || selected?.handle);
+        region.isConnected && button.isConnected && sameChat() && handle === currentHandle();
       let response;
       try { response = await window.ompDesktop.previewChatImage({ handle, relative }); }
       catch { response = { status: 'error' }; }
