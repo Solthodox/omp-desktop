@@ -42,11 +42,11 @@ async function until(action, timeout = 10000) {
     await new Promise(resolve => setTimeout(resolve, 75));
   }
 }
-async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = process.env.XAUTHORITY || '' } = {}, observeLog) {
+async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = process.env.XAUTHORITY || '', entrypoint } = {}, observeLog) {
   const root = path.resolve(__dirname, '../../..');
   const number = await port();
   const child = spawn(require('electron'), [`--remote-debugging-port=${number}`,
-    `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', root], {
+    `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', entrypoint ?? root], {
     cwd: root, env: { ...env, DISPLAY, XAUTHORITY }, stdio: observeLog ? ['ignore', 'pipe', 'pipe'] : 'ignore',
   });
   if (observeLog) {

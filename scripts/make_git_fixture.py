@@ -12,6 +12,8 @@ import tempfile
 PRIMARY = "Primary project"
 LINKED = "Linked project"
 PLAIN = "Plain project"
+PANEL_LAYOUT = (PRIMARY, LINKED, PLAIN)
+WORKSPACE_LAYOUT = ("north/app", LINKED, "south/app")
 STATUS = ("status", "--porcelain=v1", "--untracked-files=all")
 DIFF = ("--no-ext-diff", "--no-textconv", "--no-color", "--")
 
@@ -47,12 +49,12 @@ class Git:
         return p.stdout
 
 
-def create(root: Path, git: Git) -> None:
+def create(root: Path, git: Git, layout: tuple[str, str, str]) -> None:
     # mkdir is the exclusive claim. Do not resolve the final component or reuse an empty directory.
     root.mkdir(mode=0o700)
-    primary, linked, plain = (root / name for name in (PRIMARY, LINKED, PLAIN))
-    primary.mkdir()
-    plain.mkdir()
+    primary, linked, plain = (root / name for name in layout)
+    primary.mkdir(parents=True)
+    plain.mkdir(parents=True)
     (plain / "plain-only.txt").write_bytes(b"no Git project here\n")
     git.run(primary, "init", "--initial-branch=main", "--template=")
     file = primary / "split hunks.txt"
@@ -76,11 +78,12 @@ def create(root: Path, git: Git) -> None:
     git.run(linked, "add", "--", "linked-only.txt")
 
 
-def baseline(root: Path, git: Git) -> None:
-    for path in (root, root / PRIMARY, root / LINKED, root / PLAIN, root / PRIMARY / ".git"):
+def baseline(root: Path, git: Git, layout: tuple[str, str, str]) -> None:
+    primary, linked, plain = (root / name for name in layout)
+    for path in (root, primary.parent, plain.parent, primary, linked, plain, primary / ".git"):
         if path.is_symlink() or not path.is_dir():
             raise ValueError(f"expected a fixture directory: {path.name}")
-    pointer = root / LINKED / ".git"
+    pointer = linked / ".git"
     if pointer.is_symlink() or not pointer.is_file():
         raise ValueError("expected the fixture's linked worktree")
     prefix = b"gitdir: "
@@ -88,19 +91,19 @@ def baseline(root: Path, git: Git) -> None:
     if not target.startswith(prefix):
         raise ValueError("expected a gitdir pointer for the fixture's linked worktree")
     admin = (pointer.parent / os.fsdecode(target[len(prefix):])).resolve(strict=True)
-    if admin.parent != root / PRIMARY / ".git" / "worktrees":
+    if admin.parent != primary / ".git" / "worktrees":
         raise ValueError("linked worktree does not belong to this fixture; inspect it in place")
     backlink = (admin / "gitdir").read_bytes().rstrip(b"\r\n")
     if (admin / os.fsdecode(backlink)).resolve(strict=True) != pointer:
         raise ValueError("linked worktree does not belong to this fixture; inspect it in place")
-    if os.path.lexists(root / PLAIN / ".git"):
+    if os.path.lexists(plain / ".git"):
         raise ValueError("Plain project is no longer a non-repository")
-    for name in (PRIMARY, LINKED, PLAIN):
+    for name in layout:
         print(f"[{name}]")
         for command in (STATUS, ("diff", "--cached", *DIFF), ("diff", *DIFF)):
             print("$ git", *command)
-            print(git.run(root / name, *command, nonrepo=name == PLAIN), end="")
-            if name == PLAIN:
+            print(git.run(root / name, *command, nonrepo=root / name == plain), end="")
+            if root / name == plain:
                 break
 
 
@@ -108,7 +111,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path, help="new directory outside any repository (existing parent)")
     parser.add_argument("--baseline", action="store_true", help="only inspect this previously generated fixture")
+    parser.add_argument("--workspace-layout", action="store_true", help="use north/app and south/app project paths")
     args = parser.parse_args()
+    layout = WORKSPACE_LAYOUT if args.workspace_layout else PANEL_LAYOUT
     executable = shutil.which("git")
     if not executable:
         parser.exit(1, "error: Git was not found on PATH\n")
@@ -121,8 +126,8 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix="git-panel-home-") as home:
             git = Git(os.path.abspath(executable), home, root)
             if not args.baseline:
-                create(root, git)
-            baseline(root, git)
+                create(root, git, layout)
+            baseline(root, git, layout)
     except (OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

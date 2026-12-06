@@ -12,14 +12,16 @@ const { writeModelFixture } = require('./model-fixture.cjs');
 const run = promisify(execFile);
 const OFF_BRANCH = 'Abandoned CLI branch: this must not be in the active conversation.';
 
-function environment(root) {
+function environment(root, testRuntime = true) {
   const home = path.join(root, 'home'), tmp = path.join(root, 'tmp');
   fs.mkdirSync(home, { mode: 0o700 });
   fs.mkdirSync(tmp, { mode: 0o700 });
+  const runtime = path.join(root, 'runtime');
+  fs.mkdirSync(runtime, { mode: 0o700 });
   return { PATH: '/usr/bin:/bin', HOME: home, USERPROFILE: home, TMPDIR: tmp, TMP: tmp, TEMP: tmp,
     XDG_CONFIG_HOME: path.join(root, 'config'), XDG_DATA_HOME: path.join(root, 'data'),
-    XDG_CACHE_HOME: path.join(root, 'cache'), XDG_STATE_HOME: path.join(root, 'state'), XDG_RUNTIME_DIR: tmp,
-    PI_TEST_SESSION_OWNERS_DIR: path.join(root, 'owners'), PI_TEST_RUNTIME: '1', CI: 'true' };
+    XDG_CACHE_HOME: path.join(root, 'cache'), XDG_STATE_HOME: path.join(root, 'state'), XDG_RUNTIME_DIR: runtime,
+    ...(testRuntime && { PI_TEST_SESSION_OWNERS_DIR: path.join(root, 'owners'), PI_TEST_RUNTIME: '1', CI: 'true' }) };
 }
 
 // An independent CLI client for small fixture transcripts. It deliberately does not use desktop's
@@ -73,20 +75,20 @@ async function openCli(omp, env, cwd, file, profileName) {
   } catch (err) { await close(); throw err; }
 }
 
-async function createResumeFixture(omp) {
+async function createResumeFixture(omp, { testRuntime = true } = {}) {
   if (!path.isAbsolute(omp)) throw new Error('The fixture requires an absolute installed OMP executable');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp resume '));
-  const env = environment(root), profile = { mode: 'named', name: 'qa' };
+  const env = environment(root, testRuntime), profile = { mode: 'named', name: 'qa' };
   const server = createServer(), writers = new Set();
-  async function close() {
+  async function close({ preserve = false } = {}) {
     try {
       const results = await Promise.allSettled(Array.from(writers, writer => writer.close()));
       const failed = results.find(r => r.status === 'rejected');
       if (failed) throw failed.reason;
     } finally {
       if (server.listening) await new Promise(resolve => server.close(resolve));
-      fs.rmSync(root, { recursive: true, force: true });
     }
+    if (!preserve) fs.rmSync(root, { recursive: true, force: true });
   }
   try {
     server.listen(0, '127.0.0.1');
@@ -106,7 +108,7 @@ async function createResumeFixture(omp) {
         fs.mkdirSync(cwd, { recursive: true });
         return cwd;
       },
-      async seedChat(cwd, { text, image, branched = false, title, profileName } = {}) {
+      async seedChat(cwd, { text, image, branched = false, title, expectedReply, profileName } = {}) {
         const writer = await cliWriter(cwd, undefined, profileName);
         try {
           if (branched) {
@@ -119,6 +121,12 @@ async function createResumeFixture(omp) {
             if (result.cancelled) throw new Error('CLI could not create the active branch');
           }
           await writer.prompt(text, image ? [image] : undefined);
+          if (expectedReply !== undefined) {
+            const { entries } = await writer.command('get_entries');
+            const reply = entries.findLast(entry => entry.message?.role === 'assistant')?.message.content;
+            const actual = Array.isArray(reply) ? reply.filter(part => part.type === 'text').map(part => part.text).join('') : reply;
+            if (actual !== expectedReply) throw new Error(`OMP did not record the expected assistant reply in ${cwd}.`);
+          }
           if (title) await writer.command('set_session_name', { name: title });
           const state = await writer.command('get_state');
           return { id: state.sessionId, file: state.sessionFile, cwd };

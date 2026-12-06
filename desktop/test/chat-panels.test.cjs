@@ -26,9 +26,10 @@ async function panelFixture(t) {
   const bin = path.join(f.env.HOME, '.local/bin');
   fs.mkdirSync(bin, { recursive: true });
   fs.symlinkSync(omp, path.join(bin, 'omp'));
-  async function open(project) {
+  async function open(project, entrypoint) {
     display = await privateDisplay(f.root, f.env);
-    window = await fixtureWindow({ ...f.env, PATH: `${bin}:${f.env.PATH}`, DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, display);
+    window = await fixtureWindow({ ...f.env, PATH: `${bin}:${f.env.PATH}`, DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS },
+      { ...display, entrypoint });
     const { evaluate } = window;
     const text = selector => evaluate(`${node(selector)}.textContent`);
     const see = (selector, value) => until(async () => (await text(selector)).includes(value));
@@ -52,7 +53,7 @@ async function panelFixture(t) {
     await see('#status', 'OMP is available');
     await click('#settings-summary');
     await set('#project-path', project, 'input'); await set('#profile-mode', 'named', 'change'); await set('#profile-name', 'qa', 'input');
-    return { evaluate, text, see, ready, click, set, select, resume, bridge,
+    return { cdp: window.cdp, evaluate, text, see, ready, click, set, select, resume, bridge,
       native: (title, label, press) => display.button(window.pid, title, label, press) };
   }
   async function seed(cwd, marker) { return { ...await f.seedChat(cwd, { text: marker }), marker }; }
@@ -80,7 +81,9 @@ exec /usr/bin/git "$@"
 
 function assertRejected(result) {
   assert.ok(['unavailable', 'error'].includes(result.status), `unexpected panel result: ${result.status}`);
-  for (const key of ['root', 'files', 'staged', 'unstaged']) assert.ok(!(key in result), `rejected request disclosed ${key}`);
+  for (const key of ['root', 'files', 'staged', 'unstaged', 'entries', 'relative', 'data', 'text']) {
+    assert.ok(!(key in result), `rejected request disclosed ${key}`);
+  }
 }
 
 test('Git follows the selected journal and writer, never the picker or a previous worktree', options, async t => {
@@ -220,4 +223,192 @@ test('Git follows the selected journal and writer, never the picker or a previou
   await emptyPanes(); assert.deepEqual(await paths(), []);
   assert.equal(await ui.evaluate(`${node('#git-root')}.hidden`), true);
   for (const request of [{ handle: writerHandle }, { cwd: linked }, { cwd: linked, handle: handles.get(c.id) }]) assertRejected(await inspect(request));
+});
+
+// Delay only the completion of a real FileHandle.read on this fixture inode;
+// both the bytes and the error path are Node's. The rest of the app (including
+// preloads, IPC authorization and journal revalidation) runs unmodified.
+function fileReadGate(root, filename) {
+  const armed = path.join(root, 'hold read'), entered = path.join(root, 'read completed ');
+  const entrypoint = path.join(root, 'file-read-gate.cjs');
+  fs.writeFileSync(entrypoint, `
+    const fs = require('node:fs'), delay = require('node:timers/promises').setTimeout;
+    const files = require('node:fs/promises'), open = files.open;
+    let count = 0;
+    files.open = async function (...args) {
+      const handle = await open.apply(this, args);
+      if (fs.existsSync(${q(armed)}) && fs.realpathSync('/proc/self/fd/' + handle.fd) === ${q(filename)}) {
+        const read = handle.read;
+        handle.read = async function (...args) {
+          delete handle.read;
+          const result = await read.apply(this, args);
+          fs.writeFileSync(${q(entered)} + ++count, '');
+          while (fs.existsSync(${q(armed)})) await delay(10);
+          return result;
+        };
+      }
+      return handle;
+    };
+    require(${q(path.resolve(__dirname, '../main.cjs'))});
+  `);
+  return { entrypoint, arm: () => fs.writeFileSync(armed, ''),
+    entered: n => until(() => fs.existsSync(entered + n)), release: () => fs.rmSync(armed, { force: true }) };
+}
+
+test('Files follows the recorded chat directory and discards old reads and image decodes on switch', options, async t => {
+  const f = await panelFixture(t);
+  const corpus = path.join(f.root, 'file corpus'), north = f.project('North'), south = f.project('South');
+  execFileSync('python3', ['-B', path.resolve(__dirname, '../../scripts/make_file_fixture.py'), corpus], { env: f.env });
+  for (const [name, cwd] of [['North project', north], ['South project', south]]) {
+    fs.renameSync(path.join(corpus, name, 'nested'), path.join(cwd, 'nested'));
+  }
+  // The recorded North cwd is a subdirectory, not the Git worktree root.
+  execFileSync('git', ['init', '-q'], { cwd: path.dirname(north), env: f.env });
+  fs.writeFileSync(path.join(path.dirname(north), 'worktree-root-only'), 'not in the recorded cwd');
+  const empty = path.join(north, 'empty');
+  fs.mkdirSync(empty);
+  const a = await f.seed(north, 'North files history'), b = await f.seed(south, 'South files history');
+  const picker = f.project('Picker');
+  fs.writeFileSync(path.join(picker, 'picker.txt'), 'PRE-CHAT-PICKER\n');
+  const northGuide = path.join(north, 'nested/guide.txt'), gate = fileReadGate(f.root, northGuide);
+  const ui = await f.open(picker, gate.entrypoint);
+  const inspect = request => ui.bridge('projectFiles', { action: 'list', relative: '', ...request });
+  const fileButton = label => `Array.from(document.querySelectorAll('#files-list button')).find(b => b.textContent === ${q(label)})`;
+  const entry = async label => {
+    await until(() => ui.evaluate(`!!${fileButton(label)} && ${fileButton(label)}.checkVisibility()`));
+    await ui.evaluate(`${fileButton(label)}.click()`);
+  };
+  const rootListing = async cwd => {
+    await ui.see('#files-location', cwd);
+    await until(() => ui.evaluate(`${node('#files-location')}.checkVisibility() && ${node('#files-location')}.textContent.endsWith(${q(cwd)}) &&
+      !${fileButton('↑ Parent directory')} && !!${fileButton('▸ nested')}`));
+    assert.doesNotMatch(await ui.text('#files-list'), /picker\.txt|worktree-root-only/);
+  };
+  const blankPreview = async () => {
+    assert.equal(await ui.evaluate(`${node('#file-preview')}.hidden && !${node('#file-image')}.hasAttribute('src')`), true);
+    for (const id of ['#file-text', '#file-name', '#file-note']) assert.equal(await ui.text(id), '');
+    assert.equal(await ui.evaluate(`${node('#file-image')}.alt`), '');
+  };
+  const guide = async region => {
+    await entry('guide.txt'); await ui.see('#file-text', `${region}-FILE-MARKER`);
+    assert.equal(await ui.evaluate(`${node('#file-text')}.checkVisibility()`), true);
+    assert.equal(await ui.evaluate(`${node('#file-text')}.childElementCount`), 0);
+    assert.doesNotMatch(await ui.text('#file-text'), region === 'NORTH' ? /SOUTH/ : /NORTH/);
+  };
+  const tile = async pixels => {
+    await entry('tile.png');
+    await ui.see('#files-status', '2 × 1');
+    assert.equal(await ui.evaluate(`${node('#file-image')}.checkVisibility()`), true);
+    assert.match(await ui.evaluate(`${node('#file-image')}.alt`), /tile\.png/);
+    assert.deepEqual(await ui.evaluate(`(() => {
+      const c = document.createElement('canvas'); c.width = 2; c.height = 1;
+      const ctx = c.getContext('2d'); ctx.drawImage(${node('#file-image')}, 0, 0);
+      return Array.from(ctx.getImageData(0, 0, 2, 1).data);
+    })()`), pixels);
+  };
+
+  await ui.click('#tab-files'); await entry('picker.txt'); await ui.see('#file-text', 'PRE-CHAT-PICKER');
+  await ui.see('#files-heading', 'project');
+  assert.equal((await inspect({ cwd: picker })).root, picker);
+  const catalog = await ui.bridge('listSessions', { cwd: picker, profile: f.profile });
+  assert.equal(catalog.status, 'ready', catalog.message);
+  const handles = new Map(catalog.sessions.map(s => [s.id, s.handle]));
+  await ui.click('#refresh-sessions'); await ui.select(a);
+  await rootListing(north); await blankPreview(); await ui.see('#files-heading', 'chat');
+  assert.equal((await inspect({ handle: handles.get(a.id) })).root, north);
+  for (const request of [{ cwd: picker }, { handle: handles.get(a.id), cwd: south }, { handle: handles.get(b.id) }]) {
+    assertRejected(await inspect(request));
+  }
+  await entry('▸ empty'); await ui.see('#files-status', 'empty');
+  await entry('↑ Parent directory'); await rootListing(north);
+  // Disappear between listing and opening the directory; don't show a stale
+  // listing or silently substitute the still-readable picker.
+  fs.rmdirSync(empty);
+  await entry('▸ empty'); await ui.see('#files-status', 'no longer exists');
+  assert.equal(await ui.text('#files-list'), '');
+  await ui.click('#refresh-files'); await rootListing(north);
+  await entry('▸ nested'); await entry('escape-link (symlink)'); await ui.see('#files-status', 'Symlinks are not previewed');
+  assert.doesNotMatch(await ui.text('#files-panel'), /OUTSIDE-PROJECT-SENTINEL/);
+  if (process.getuid() !== 0) {
+    fs.chmodSync(northGuide, 0);
+    try {
+      await entry('guide.txt'); await ui.see('#files-status', 'Permission denied');
+      assert.equal(await ui.evaluate(`${node('#file-preview')}.hidden`), true);
+    } finally { fs.chmodSync(northGuide, 0o600); }
+  }
+  await guide('NORTH'); await tile([255, 0, 0, 255, 0, 0, 0, 0]);
+
+  await ui.set('#chat-mode', 'text', 'change'); await ui.resume(a); await rootListing(north);
+  // Observe the real capability issued to this renderer on resume, solely to
+  // replay the hostile IPC inputs after changing the selected row.
+  const writer = await ui.evaluate('writerPanelHandle');
+  assert.ok(writer && writer !== handles.get(a.id));
+  assert.equal((await inspect({ handle: writer })).root, north);
+  assertRejected(await inspect({ handle: writer, cwd: north }));
+  await entry('▸ nested');
+  gate.arm();
+  const pending = ui.evaluate(`previewFile('nested/guide.txt')`);
+  const wire = inspect({ handle: writer, action: 'preview', relative: 'nested/guide.txt' });
+  try {
+    await gate.entered(2); await ui.select(b); await rootListing(south); await blankPreview();
+    assertRejected(await inspect({ handle: writer }));
+    await entry('▸ nested'); await guide('SOUTH');
+  } finally { gate.release(); await pending; }
+  assertRejected(await wire);
+  // The old read has completed, including its renderer continuation.
+  assert.match(await ui.text('#files-status'), /text preview/i);
+  assert.match(await ui.text('#file-text'), /SOUTH-FILE-MARKER/);
+  assert.equal(await ui.evaluate(`${node('#file-text')}.checkVisibility()`), true);
+  await tile([0, 0, 255, 255, 255, 255, 0, 255]);
+
+  // Hold only the delivery of one *native* decode completion. No substitute
+  // pixels, load/error events, preview text, application state or IPC replies.
+  await ui.evaluate(`(() => {
+    const image = ${node('#file-image')}, decode = image.decode;
+    const gate = Promise.withResolvers();
+    globalThis.fileDecodeGate = { entered: false, release: gate.resolve };
+    image.decode = async function () {
+      delete image.decode;
+      await decode.call(this);
+      fileDecodeGate.entered = true;
+      await gate.promise;
+    };
+  })()`);
+  const decoding = ui.evaluate(`previewFile('nested/tile.png')`);
+  try {
+    await until(() => ui.evaluate('fileDecodeGate.entered'));
+    await ui.select(a); await rootListing(north); await blankPreview();
+    await entry('▸ nested'); await guide('NORTH');
+  } finally { await ui.evaluate('fileDecodeGate.release(); delete globalThis.fileDecodeGate'); await decoding; }
+  assert.match(await ui.text('#files-status'), /text preview/i);
+  assert.equal(await ui.evaluate(`${node('#file-image')}.hidden && !${node('#file-image')}.hasAttribute('src')`), true);
+  assert.match(await ui.text('#file-text'), /NORTH-FILE-MARKER/);
+
+  // Switch to South with the workspace rail hidden. Opening it by keyboard
+  // must fetch the current root, not resurrect North's nested listing.
+  await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width: 620, height: 740, deviceScaleFactor: 1, mobile: false });
+  const key = async element => {
+    await ui.evaluate(`${element}.focus()`);
+    assert.equal(await ui.evaluate(`document.activeElement === ${element} && ${element}.checkVisibility()`), true);
+    const fields = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    await ui.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...fields });
+    await ui.cdp.send('Input.dispatchKeyEvent', { type: 'char', ...fields, text: '\r' });
+    await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...fields });
+  };
+  assert.equal(await ui.evaluate(`${node('#workspace-rail')}.checkVisibility()`), false);
+  await key(node('#toggle-sessions')); await key(node(row(b.id)));
+  await until(async () => await ui.text('#chat-project') === south &&
+    await ui.evaluate(`!${node('#resume-session')}.disabled && ${node('#toggle-sessions')}.getAttribute('aria-expanded') === 'false'`));
+  await key(node('#toggle-workspace')); await rootListing(south); await blankPreview();
+  await key(fileButton('▸ nested')); await until(() => ui.evaluate(`!!${fileButton('guide.txt')}`));
+  await key(fileButton('guide.txt')); await ui.see('#file-text', 'SOUTH-FILE-MARKER');
+  await key(node('#toggle-sessions'));
+  fs.renameSync(north, path.join(path.dirname(north), 'removed app'));
+  await key(node(row(a.id))); await ui.see('#chat-state', 'unavailable');
+  await key(node('#toggle-workspace')); await blankPreview();
+  assert.equal(await ui.evaluate(`${node('#refresh-files')}.disabled && ${node('#files-location')}.hidden`), true);
+  assert.equal(await ui.text('#files-list'), '');
+  for (const request of [{ cwd: picker }, { handle: writer }, { handle: handles.get(a.id), cwd: picker }]) {
+    assertRejected(await inspect(request));
+  }
 });

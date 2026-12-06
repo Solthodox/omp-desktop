@@ -1,6 +1,6 @@
 # OMP Desktop
 
-Unofficial desktop client for Oh My Pi. The Linux window detects an existing CLI, inspects a project/profile, previews Git changes and project files, and offers an opt-in no-tools OMP conversation preview with current-session PNG input. Full desktop conversations and most features are not built yet.
+Unofficial Linux desktop client for the installed Oh My Pi CLI. The **0.9.0 review candidate** lists shared sessions, resumes verified chats, shows configured tools and their results, and follows the chat in its Git and Files tabs. These six contributions await a combined human run; earlier `Working` rows apply only to their named builds.
 
 The target is the experience of using **your** `omp`, in a desktop window on Linux, macOS or Windows. If you signed in yesterday, installed a skill, changed a shortcut or branched a conversation in the CLI, those choices must be there when you open the app. Launching a second harness with similar features would not meet that goal.
 
@@ -15,8 +15,12 @@ npm ci
 npm run package:linux
 npm run test:package-linux
 npm run launcher:remove-linux  # remove the previous unpackaged menu entry, if present
-sudo apt install ./dist/omp-desktop-0.8.0-*.deb
+sudo apt install ./dist/omp-desktop-0.9.0-amd64.deb  # reviewed x86_64 candidate, disposable VM/account
 ```
+
+[Combined Linux test recipe](CONTRIBUTE.md#test-the-090-linux-workspace-candidate). Use the build attached to the top workspace PR and the checkout at its exact head; the app and its smoke launcher must match.
+
+The package includes the source and license notices for the small [read-only metadata adapter](desktop/catalog/NOTICE.txt) and [saved-model selection rules](desktop/session-history-NOTICE.txt), not the OMP engine. History pages, tool execution and journal writes come from the installed executable.
 
 The package includes a root-owned Chromium sandbox helper and an AppArmor user-namespace policy; its install hooks choose setuid mode when namespaces are unavailable, otherwise enable the namespace path. The app-menu entry does **not** disable the sandbox. The package does **not** bundle or install the OMP CLI. Inspect the local package and its source before granting the package manager access. Removal with `sudo apt remove omp-desktop` must not remove your existing `omp` or its sessions. On Linux with an already functioning sandbox, `npm start` and the explicit `npm run launcher:install-linux` development menu entry remain available. Other platforms can run `npm start` until packaged launchers exist.
 
@@ -38,7 +42,7 @@ The Sessions rail groups chats by the **full recorded project path**. Expanding 
 
 Before choosing a chat, **Git** inspects the selected project. After highlighting or opening a chat, it shows that chat’s worktree, including staged and unstaged changes outside a nested working directory. A missing project, stale handle or plain non-Git directory never falls back to the project picker. Git is read-only: it does not stage, commit or grant OMP permissions.
 
-**Files** still follows the project picker in this slice. It lists nested folders and previews UTF-8 text/code or PNG, JPEG, GIF and WebP images in-window. Symlinks, oversized or binary files and missing paths are refused; HTML and SVG are never executed.
+**Files** follows the same chat selection as Git but starts at the chat’s recorded directory, not the worktree root. Before a chat is selected it previews the Settings project. Switching clears the previous listing, text and picture before the next preview loads. Open nested folders, UTF-8 text/code or PNG, JPEG, GIF and WebP images. Symlinks, oversized or binary files and missing paths are refused; HTML and SVG are never executed.
 
 ## One installation, one history
 
