@@ -1,0 +1,21 @@
+#git-files li button { column-gap: .62rem; }
+.git-marker {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 2.35em;
+  min-height: 1.55em;
+  border: 1px solid var(--line);
+  border-radius: .3rem;
+  font: 560 .75rem/1.2 var(--mono);
+  color: var(--secondary);
+  white-space: pre;
+}
+.git-marker:is([data-change="?"], [data-change="A"], [data-change="C"]) { color: var(--positive); }
+.git-marker:is([data-change="D"], [data-change="U"]) { color: var(--negative); }
+.git-marker:is([data-change="M"], [data-change="R"], [data-change="T"]) { color: var(--accent); }
+#git-preview h4 { margin-block: .8rem .35rem; color: var(--muted); font-size: .79rem; font-weight: 520; }
+.diff-meta, .diff-limit { color: var(--muted); }
+.diff-hunk { color: #a4bbe0; }
+.diff-add { color: var(--positive); background: color-mix(in srgb, var(--positive) 7%, transparent); }
+.diff-remove { color: var(--negative); background: color-mix(in srgb, var(--negative) 7%, transparent); }

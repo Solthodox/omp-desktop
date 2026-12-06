@@ -3,17 +3,17 @@ const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, dialog, ipcMain } = require('electron');
-const { detect, probe } = require('./discovery.cjs');
-const { inspectWorkspace } = require('./workspace.cjs');
-const { inspectGit } = require('./git-panel.cjs');
-const { RpcConnection } = require('./rpc-connection.cjs');
-const { inspectProjectFiles } = require('./project-files.cjs');
-const { SessionCatalog } = require('./session-catalog.cjs');
-const { prepareResume } = require('./session-resume.cjs');
-const { readChosenJournal } = require('./catalog/omp-metadata.cjs');
-const { PanelScope } = require('./panel-scope.cjs');
+const { detect, probe } = require('./features/installation/discovery.cjs');
+const { inspectWorkspace } = require('./features/workspace/workspace.cjs');
+const { inspectGit } = require('./features/git/git-panel.cjs');
+const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
+const { inspectProjectFiles } = require('./features/files/project-files.cjs');
+const { SessionCatalog } = require('./features/sessions/session-catalog.cjs');
+const { prepareResume } = require('./features/sessions/session-resume.cjs');
+const { PanelScope } = require('./features/workspace/panel-scope.cjs');
+const { manageSessions } = require('./features/sessions/session-management.cjs');
 
-const page = path.join(__dirname, 'renderer', 'index.html');
+const page = path.join(__dirname, 'features', 'workspace', 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
 let mainWindow;
 let selectedExecutable;
@@ -24,6 +24,7 @@ let connection;
 let generation = 0;
 let highlightedHandle;
 let launchWarning;
+let management;
 let project, proposedFolder, bootPending;
 
 function launchFolder() {
@@ -46,6 +47,7 @@ function panelRequest(request = {}) {
 
 function nextGeneration() {
   launchWarning?.abort();
+  management?.abort();
   proposedFolder = undefined;
   return ++generation;
 }
@@ -91,6 +93,7 @@ async function withChatWriter(event, owner, operation) {
 
 async function startWriter(event, owner, selection, options) {
   if (owner !== generation || connection) return stale();
+  if (management) return { status: 'unavailable', message: 'Wait for the saved chat operation to finish.' };
   trusted(event);
   const candidate = new RpcConnection(selectedExecutable, selection, {
     ...options, isOwner: () => current() && !candidate.stopping,
@@ -258,6 +261,28 @@ app.whenReady().then(() => {
       version: selectedVersion, env: process.env,
     });
   });
+  ipcMain.handle('omp:preview-session', async (event, handle) => {
+    trusted(event);
+    if (typeof handle !== 'string') return stale();
+    const owner = generation;
+    const result = await catalog.preview(handle);
+    trusted(event);
+    return owner === generation ? result : stale();
+  });
+  ipcMain.handle('omp:manage-sessions', async (event, request) => {
+    trusted(event);
+    if (management) return { status: 'unavailable', changed: 0, message: 'Another saved chat operation is in progress.' };
+    const operation = new AbortController();
+    management = operation;
+    try {
+      return await manageSessions(request, {
+        catalog, executable: selectedExecutable, version: selectedVersion, signal: operation.signal,
+        helper: path.join(app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'desktop') : __dirname, 'features', 'sessions', 'omp-manage.mjs'),
+        writer: () => connection,
+        confirm: options => { trusted(event); return dialog.showMessageBox(mainWindow, options); },
+      });
+    } finally { management = undefined; }
+  });
   ipcMain.handle('omp:inspect-git', async (event, selection) => {
     trusted(event);
     return panels.inspect(panelRequest(selection), { file: selection?.file }, inspectGit);
@@ -294,19 +319,6 @@ app.whenReady().then(() => {
     if (checked.status !== 'ready') return checked;
     const { resume } = checked;
     return startWriter(event, owner, { cwd: resume.cwd, profile: resume.profile, mode: request.mode }, { resume });
-  });
-  ipcMain.handle('omp:inspect-session-file', async event => {
-    trusted(event);
-    const owner = generation;
-    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-      title: 'Inspect one OMP session (read only)', properties: ['openFile'],
-    });
-    if (canceled || filePaths.length !== 1) return { status: 'canceled' };
-    trusted(event);
-    const row = await readChosenJournal(filePaths[0], selectedVersion);
-    if (owner !== generation) return stale();
-    if (row.status !== 'ready') return row;
-    return { status: 'ready', title: row.title, id: row.id, cwd: row.cwd };
   });
   ipcMain.handle('omp:accept-continuation', async (event, owner) => {
     trusted(event);

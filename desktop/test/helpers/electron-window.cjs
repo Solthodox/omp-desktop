@@ -43,12 +43,12 @@ async function until(action, timeout = 10000) {
   }
 }
 async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = process.env.XAUTHORITY || '',
-  entrypoint, cwd = env.HOME } = {}, observeLog) {
+  binary, entrypoint, cwd = env.HOME } = {}, observeLog) {
   const root = path.resolve(__dirname, '../../..');
   if (!path.isAbsolute(cwd)) throw new Error('Choose an absolute fixture launch directory.');
   const number = await port();
-  const child = spawn(require('electron'), [`--remote-debugging-port=${number}`,
-    `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', path.resolve(root, entrypoint ?? '.')], {
+  const child = spawn(binary ?? require('electron'), [`--remote-debugging-port=${number}`,
+    `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', ...(binary ? [] : [path.resolve(root, entrypoint ?? '.')])], {
     cwd, env: { ...env, DISPLAY, XAUTHORITY }, stdio: observeLog ? ['ignore', 'pipe', 'pipe'] : 'ignore',
   });
   if (observeLog) {
@@ -68,7 +68,7 @@ async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = 
   }
   try {
     const target = await until(async () => (await (await fetch(`http://127.0.0.1:${number}/json/list`)).json())
-      .find(item => item.type === 'page' && item.url.endsWith('/desktop/renderer/index.html')));
+      .find(item => item.type === 'page' && item.url.endsWith('/desktop/features/workspace/renderer/index.html')));
     cdp = await connect(target.webSocketDebuggerUrl, observeLog && (msg => {
       if (msg.method === 'Log.entryAdded' || msg.method === 'Runtime.consoleAPICalled' || msg.method === 'Runtime.exceptionThrown') {
         observeLog(JSON.stringify(msg.params));

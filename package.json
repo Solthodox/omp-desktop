@@ -1,6 +1,6 @@
 {
   "name": "omp-desktop",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "private": true,
   "description": "Unofficial desktop client for the user's existing Oh My Pi installation",
   "homepage": "https://github.com/Solthodox/omp-desktop",
@@ -8,11 +8,11 @@
   "desktopName": "omp-desktop.desktop",
   "scripts": {
     "start": "electron .",
-    "test": "node --test desktop/test/*.test.cjs",
+    "test": "node --test \"desktop/features/**/*.test.cjs\"",
     "package:linux": "electron-builder --config electron-builder.config.cjs --linux deb --publish never",
     "test:package-linux": "node scripts/check-linux-package.cjs",
-    "launcher:install-linux": "node scripts/linux-launcher.cjs --install",
-    "launcher:remove-linux": "node scripts/linux-launcher.cjs --remove"
+    "launcher:install-linux": "node desktop/features/linux-integration/linux-launcher.cjs --install",
+    "launcher:remove-linux": "node desktop/features/linux-integration/linux-launcher.cjs --remove"
   },
   "devDependencies": {
     "@electron/asar": "4.3.4",

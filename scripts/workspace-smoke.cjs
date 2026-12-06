@@ -5,7 +5,7 @@ const path = require('node:path');
 const readline = require('node:readline/promises');
 const { promisify } = require('node:util');
 const { createResumeFixture } = require('../desktop/test/helpers/resume-fixture.cjs');
-const { SessionCatalog } = require('../desktop/session-catalog.cjs');
+const { SessionCatalog } = require('../desktop/features/sessions/session-catalog.cjs');
 
 const run = promisify(execFile);
 const APP = '/opt/OMP Desktop/omp-desktop';

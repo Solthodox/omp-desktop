@@ -1,0 +1,60 @@
+.rail li button {
+  width: 100%;
+  min-width: 0;
+  min-height: 1.95rem;
+  justify-content: flex-start;
+  gap: .52rem;
+  padding: .28rem .55rem;
+  border: 1px solid transparent;
+  border-radius: .45rem;
+  background: transparent;
+  color: var(--secondary);
+  text-align: start;
+}
+.rail li button:enabled:hover { background: var(--hover); color: var(--ink); }
+.rail li button:is([aria-current="true"], [aria-pressed="true"]) { background: var(--surface); color: var(--ink); }
+.rail li button .icon { width: 1.04rem; height: 1.04rem; color: var(--muted); }
+.project-name, .project-context, .session-title, .entry-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-line { display: flex; align-items: center; min-width: 0; }
+.session-line > :first-child { flex: 1; }
+#sessions .row-actions { flex: none; width: 1.85rem; padding: 0; justify-content: center; color: var(--muted); }
+@media (hover: hover) {
+  .session-line:not(:hover, :focus-within) .row-actions { opacity: .5; }
+}
+#session-actions {
+  position: fixed; position-area: bottom span-right; position-try-fallbacks: flip-block, flip-inline;
+  inset: auto; margin: .2rem 0; padding: .25rem; min-width: 9rem;
+  background: var(--surface); border: 1px solid var(--edge); border-radius: .6rem; box-shadow: 0 .4rem 1.5rem #0006;
+}
+#session-actions button { display: block; width: 100%; text-align: left; background: transparent; border: 0; }
+#session-actions button:is(:hover, :focus-visible) { background: var(--hover); }
+#session-actions [data-action="delete"] { color: var(--negative); }
+#management-status:not(:empty) { margin: .65rem .35rem; font-size: .84rem; overflow-wrap: anywhere; }
+#sessions [data-session-group] { color: var(--secondary); font-weight: 530; }
+#sessions [data-session-group]::after {
+  content: "";
+  flex: none;
+  width: .37rem;
+  height: .37rem;
+  margin-inline: auto .22rem;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+#sessions [data-session-group][aria-expanded="true"]::after { transform: translateY(-.08rem) rotate(45deg); }
+.project-name { flex: 0 1 auto; }
+.project-context { flex: 0 3 auto; color: var(--muted); font-size: .78rem; font-weight: 400; }
+.project-context:empty { display: none; }
+#sessions ul { margin: .04rem 0 .45rem .98rem; padding-inline-start: .47rem; border-inline-start: 1px solid var(--line); }
+#sessions [data-session-id] { display: block; padding-inline: .62rem; font-weight: 420; }
+.session-title, .entry-problem { display: block; }
+.entry-problem { margin-top: .14rem; color: var(--negative); font-size: .78rem; line-height: 1.4; }
+
+@media (forced-colors: active) {
+  .rail li button:is([aria-current="true"], [aria-pressed="true"]) { border-color: Highlight; }
+}

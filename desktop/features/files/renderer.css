@@ -1,0 +1,14 @@
+#file-preview > :not(:first-child) { margin-block-start: .55rem; }
+#file-image { display: block; width: min(100%, 320px); max-height: 420px; object-fit: contain; background: var(--checks); }
+
+@container workspace (min-width: 30rem) {
+  #files-panel:has(#file-preview:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(9rem, .7fr) minmax(0, 1.3fr);
+    column-gap: .8rem;
+    align-items: start;
+  }
+  #files-panel > :is(.tool-heading, #files-status, #files-location) { grid-column: 1 / -1; }
+  #files-panel:has(#file-preview:not([hidden])) #files-list { margin-block: 0; }
+  #files-panel #file-preview { padding: .28rem 0 .3rem .85rem; border-block-start: none; border-inline-start: 1px solid var(--line); }
+}

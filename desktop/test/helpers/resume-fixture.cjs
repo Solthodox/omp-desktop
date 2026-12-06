@@ -5,7 +5,7 @@ const { once } = require('node:events');
 const { execFile, spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { promisify } = require('node:util');
-const { probe } = require('../../discovery.cjs');
+const { probe } = require('../../features/installation/discovery.cjs');
 const { createServer } = require('../../../scripts/local-text-provider.cjs');
 const { writeModelFixture } = require('./model-fixture.cjs');
 
