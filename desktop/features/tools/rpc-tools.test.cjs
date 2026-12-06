@@ -51,13 +51,9 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   async function send(prompt) {
     await ready('#prompt-text'); await set('#prompt-text', prompt, 'input'); await click('#send-prompt');
   }
-  async function turn(prompt, states, decision, startTools = false) {
+  async function turn(prompt, states, decision) {
     const before = f.server.toolReceipts.length, prior = (await cards()).length;
-    if (startTools) {
-      assert.equal(await evaluate(`${node('#prompt-text')}.value`), prompt);
-      await click('#send-prompt');
-      await native('Chat with configured tools', 'Start tool-enabled chat');
-    } else await send(prompt);
+    await send(prompt);
     if (decision) await native('OMP tool approval', decision);
     await until(() => f.server.toolReceipts.length === before + states.length, 20000).catch(async () => {
       throw new Error(`${prompt}: no matching provider tool receipt; status=${await evaluate(`${node('#turn-status')}.textContent`)}; ` +
@@ -84,13 +80,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   if (await evaluate(`${node(group)}.getAttribute('aria-expanded') !== 'true'`)) await click(group);
   await click(`#sessions [data-session-id=${q(chat.id)}]`);
   await until(() => evaluate(`${node('#turns')}.textContent.includes('Native tools test anchor')`));
-  const calls = f.server.completionCalls, saved = fs.readFileSync(chat.file);
-  await send('fixture read'); await native('Chat with configured tools', 'Cancel');
-  await ready('#send-prompt');
-  assert.deepEqual(fs.readFileSync(chat.file), saved);
-  assert.deepEqual(await f.lease(cwd, chat.id), { held: [], unknown: [] });
-  assert.equal(f.server.completionCalls, calls);
-  const [read] = await turn('fixture read', ['completed'], undefined, true);
+  const [read] = await turn('fixture read', ['completed']);
   assert.ok(read.content.includes(marker));
   assert.ok((await cards())[0].result.includes(marker));
   const [denied] = await turn('fixture write', ['denied'], 'Deny');
@@ -146,7 +136,6 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   for (const action of ['#stop-prompt', '#disconnect-omp']) {
     const initial = (await cards()).length;
     await send('fixture write');
-    if (action === '#stop-prompt') await native('Chat with configured tools', 'Start tool-enabled chat');
     await native('OMP tool approval', 'Approve', false);
     await click(action);
     if (action === '#stop-prompt') await ready('#prompt-text'); else await ready('#refresh-sessions');

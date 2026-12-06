@@ -48,9 +48,9 @@ async function panelFixture(t) {
       await see('#turns', chat.marker); await ready('#prompt-text');
       if (!await evaluate(`${node('#prompt-text')}.value`)) await set('#prompt-text', 'Inspect this workspace', 'input');
       await click('#send-prompt');
-      if (await evaluate(`${node('#connection-details')}.hidden`)) await display.button(window.pid, 'Chat with configured tools', 'Start tool-enabled chat');
       await until(async () => (await text('#turns')).includes('Hello from OMP.') && await evaluate(`${node('#prompt-text')}.value === ''`));
       await ready('#prompt-text');
+      await until(() => evaluate('!turnBusy && !admitting && !identityBlocked && !!writerPanelHandle'));
       assert.equal(await text('#connection-session'), chat.id);
       assert.ok((await text('#turns')).includes(chat.marker));
     }
@@ -145,7 +145,6 @@ test('Git follows the selected journal and writer, never the picker or a previou
   assertRejected(await inspect({ cwd: primary }));
 
   await ui.click('#new-chat'); await ui.click('#new-chat-here');
-  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
   await ui.ready('#prompt-text');
   await ui.see('#git-heading', 'chat'); assertRejected(await inspect({}));
   assertRejected(await inspect({ cwd: linked })); // Even the actual launch folder needs a handle.
@@ -176,15 +175,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
     assertRejected(await inspect(request));
   }
 
-  // Canceling a native warning while attempting to resume A must not silently
-  // grant access to the picker's Linked project, even while the first Send is pending.
-  await ui.ready('#prompt-text');
-  await ui.set('#prompt-text', 'Inspect this workspace', 'input'); await ui.click('#send-prompt');
-  await ui.native('Chat with configured tools', 'Cancel', false);
-  assertRejected(await inspect({}));
-  assertRejected(await inspect({ cwd: linked }));
-  await ui.native('Chat with configured tools', 'Cancel'); await ui.ready('#send-prompt');
-  assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), 'Inspect this workspace');
+  // The saved preview still cannot borrow the launch folder before Send.
   assertRejected(await inspect({ cwd: linked }));
   await ui.sendFirst(a);
   assertRejected(await inspect({ cwd: linked }));
@@ -225,7 +216,6 @@ test('Git follows the selected journal and writer, never the picker or a previou
   // A fresh writer is a chat context immediately, not a project-only loophole.
   // A real settled write publishes its verified identity and panel capability.
   await ui.click('#new-chat'); await ui.click('#new-chat-here');
-  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
   await ui.ready('#prompt-text');
   await until(async () => {
     const id = await ui.text('#connection-session');

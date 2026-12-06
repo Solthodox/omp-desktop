@@ -461,7 +461,7 @@ class RpcConnection {
         const text = frame.message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
           .map(block => block.text).join('');
         const imageBlocks = frame.message.content.filter(block => block?.type === 'image');
-        const images = imageBlocks.slice(0, 4).map(savedPng).filter(Boolean);
+        const images = imageBlocks.slice(0, 4).map(savedImage).filter(Boolean);
         this.onTurn({ kind: 'user', messageId: frame.messageId, text, images,
           ...(images.length < imageBlocks.length && { unavailableAttachments: imageBlocks.length - images.length }),
           steered: frame.message.steering === true });

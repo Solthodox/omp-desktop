@@ -13,7 +13,7 @@ const options = { skip: process.platform !== 'linux' || process.env.OMP_DESKTOP_
 const q = JSON.stringify;
 const node = selector => `document.querySelector(${q(selector)})`;
 
-async function setup(t, seed) {
+async function setup(t, seed, { noAutoResize = true } = {}) {
   const fixture = await createResumeFixture(omp);
   let display, win;
   t.after(async () => {
@@ -24,7 +24,7 @@ async function setup(t, seed) {
   const north = fixture.project('north'), south = fixture.project('south');
   fs.mkdirSync(path.join(north, 'output'), { recursive: true });
   fs.mkdirSync(path.join(south, 'output'), { recursive: true });
-  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'images:\n  noAutoResize: true\n');
+  if (noAutoResize) fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'images:\n  noAutoResize: true\n');
   const northPng = blobSizedPng('north portrait'), southPng = blobSizedPng('south portrait');
   fs.writeFileSync(path.join(north, 'output/portrait.png'), northPng);
   fs.writeFileSync(path.join(south, 'output/portrait.png'), southPng);
@@ -48,75 +48,129 @@ async function setup(t, seed) {
   return { fixture, chats, northPng, southPng, evaluate, click, choose, ready, display, win };
 }
 
-test('saved project-image reference requires a click and is scoped to the currently selected chat', options, async t => {
+test('visible final project-image references load verified thumbnails without a preview button', options, async t => {
   const ui = await setup(t, async (f, north, south) => [
     await f.seedChat(north, { text: 'fixture portrait reference', expectedReply: 'A current project image: [Portrait](./output/portrait.png)' }),
     await f.seedChat(south, { text: 'fixture portrait reference', expectedReply: 'A current project image: [Portrait](./output/portrait.png)' }),
   ]);
   const [north, south] = ui.chats;
-  await ui.choose(north);
-  const offer = '.project-image-offer button';
-  await ui.ready(offer);
-  assert.equal(await ui.evaluate(`${node('.project-image-offer img')} === null`), true, 'no image is prefetched');
+  const image = '.project-image-offer img';
   assert.deepEqual(await ui.evaluate(`projectImageOffers([
     '![alt](<output/portrait space.PNG>)', 'output/portrait.png',
     '\\x60output/portrait.png\\x60', '[remote](https://example.test/p.png)',
     '[escape](../outside.png)', '[absolute](/tmp/a.png)', '[hidden](.secret/a.png)',
     '[query](output/a.png?x=1)', '\\x60\\x60\\x60md', '[fenced](output/secret.png)', '\\x60\\x60\\x60',
   ].join('\\n'))`), ['output/portrait space.PNG', 'output/portrait.png']);
-  await ui.click(offer);
-  await until(() => ui.evaluate(`!!${node('.project-image-offer img')}`)).catch(async error => {
-    throw new Error(`${error.message}: ${await ui.evaluate(`(async () => JSON.stringify({
-      offer: ${node('.project-image-offer')}?.textContent, handle: highlightedHandle,
-      selected: selected?.handle, files: await ompDesktop.projectFiles({handle: highlightedHandle, action: 'list', relative: 'output'}),
-      preview: await ompDesktop.previewChatImage({handle: highlightedHandle,relative:'output/portrait.png'})
-    }))()`)}`);
-  });
-  assert.equal(await ui.evaluate(`${node('.project-image-offer img')}.src`),
-    `data:image/png;base64,${ui.northPng.toString('base64')}`);
+  await ui.choose(north);
+  await until(() => ui.evaluate(`!!${node(image)}`));
+  assert.equal(await ui.evaluate(`${node(image)}.src`), `data:image/png;base64,${ui.northPng.toString('base64')}`);
+  if (process.env.OMP_DESKTOP_ACTION_SCREENSHOT) {
+    const { data } = await ui.win.cdp.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(process.env.OMP_DESKTOP_ACTION_SCREENSHOT, Buffer.from(data, 'base64'));
+  }
+  assert.equal(await ui.evaluate(`${node('.project-image-offer')}.textContent.includes('Preview project image')`), false);
+  await ui.click('.project-image-view');
+  assert.equal(await ui.evaluate(`${node('#image-dialog')}.open`), true);
+  await ui.click('#close-image');
   await ui.evaluate(`(() => {
     const decode = Image.prototype.decode;
     Image.prototype.decode = function() {
       Image.prototype.decode = decode;
-      const image = this;
+      const held = this;
       return new Promise((resolve, reject) => {
-        window.releasePreviewDecode = () => decode.call(image).then(resolve, reject);
+        window.releasePreviewDecode = () => decode.call(held).then(resolve, reject);
       });
     };
   })()`);
-  await ui.click(offer);
-  await until(() => ui.evaluate('typeof window.releasePreviewDecode === \"function\"'));
   await ui.choose(south);
+  await until(() => ui.evaluate('typeof window.releasePreviewDecode === \"function\"'));
+  await ui.choose(north);
   await ui.evaluate('releasePreviewDecode()');
-  assert.equal(await ui.evaluate(`${node('.project-image-offer img')} === null`), true, 'late decode cannot cross chats');
-  assert.equal(await ui.evaluate(`${node('.project-image-offer img')} === null`), true, 'reopened history needs another click');
-  await ui.click(offer);
-  await until(() => ui.evaluate(`!!${node('.project-image-offer img')}`));
-  assert.equal(await ui.evaluate(`${node('.project-image-offer img')}.src`),
-    `data:image/png;base64,${ui.southPng.toString('base64')}`);
+  await until(() => ui.evaluate(`!!${node(image)}`));
+  assert.equal(await ui.evaluate(`${node(image)}.src`), `data:image/png;base64,${ui.northPng.toString('base64')}`,
+    'a late South decode cannot place its pixels in North');
+  await ui.choose(south);
+  await until(() => ui.evaluate(`!!${node(image)}`));
+  assert.equal(await ui.evaluate(`${node(image)}.src`), `data:image/png;base64,${ui.southPng.toString('base64')}`);
   fs.writeFileSync(path.join(south.cwd, 'output/portrait.png'), Buffer.from('not an image'));
-  await ui.click(offer);
-  await until(() => ui.evaluate(`${node('.project-image-offer')}.textContent.includes('unavailable')`));
-  assert.equal(await ui.evaluate(`${node('.project-image-offer img')} === null`), true, 'refusal clears stale pixels');
+  await ui.choose(north);
+  await ui.choose(south);
+  await until(() => ui.evaluate(`${node('.project-image-status')}.textContent.includes('unavailable')`));
+  assert.equal(await ui.evaluate(`${node(image)} === null`), true, 'refusal clears previous pixels');
   await ui.choose(north);
   await ui.evaluate(`${node('#prompt-text')}.value = 'fixture portrait reference';
     ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }))`);
   await ui.click('#send-prompt');
-  await ui.display.button(ui.win.pid, 'Chat with configured tools', 'Start tool-enabled chat');
-  await until(() => ui.evaluate(`!turnBusy && !admitting && document.querySelectorAll('.project-image-offer').length >= 2`), 30000);
-  assert.equal(await ui.evaluate(`document.querySelectorAll('.project-image-offer img').length`), 0,
-    'the live final reply still requires an explicit click');
-  await ui.evaluate(`Array.from(document.querySelectorAll('.project-image-offer button')).at(-1).click()`);
-  await until(() => ui.evaluate(`!!Array.from(document.querySelectorAll('.project-image-offer img')).at(-1)`)).catch(async error => {
-    throw new Error(`${error.message}: ${await ui.evaluate(`(async()=>JSON.stringify({
-      offers:Array.from(document.querySelectorAll('.project-image-offer'), el=>el.textContent),
-      writerPanelHandle,selected:selected?.handle,turnBusy,identityBlocked,imagePreviewGeneration,
-      direct:await Promise.race([ompDesktop.previewChatImage({handle:writerPanelHandle,relative:'output/portrait.png'}).then(r=>r.status),
-        new Promise(resolve=>setTimeout(()=>resolve('pending'),1000))])
-    }))()`)}`);
-  });
+  await until(() => ui.evaluate(`!turnBusy && !admitting && document.querySelectorAll('.project-image-offer img').length >= 2`), 30000);
   assert.equal(await ui.evaluate(`Array.from(document.querySelectorAll('.project-image-offer img')).at(-1).src`),
     `data:image/png;base64,${ui.northPng.toString('base64')}`);
+});
+
+test('first PNG prompt settles into visible media, recall, and a hover edit icon without a second turn', options, async t => {
+  const ui = await setup(t, async () => [], { noAutoResize: false });
+  const file = path.join(ui.fixture.project('north'), 'output/portrait.png');
+  const { root } = await ui.win.cdp.send('DOM.getDocument');
+  const { nodeId } = await ui.win.cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#png-picker' });
+  await ui.win.cdp.send('DOM.setFileInputFiles', { nodeId, files: [file] });
+  await until(() => ui.evaluate(`${node('#draft-images')}.childElementCount === 1`));
+  await ui.evaluate(`${node('#prompt-text')}.value = 'What is in this picture?';
+    ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await ui.click('#send-prompt');
+  await until(() => ui.evaluate(`!turnBusy && !admitting &&
+    !!${node('#turns > li[data-role="user"] .image-gallery img')} &&
+    !!${node('#turns > li[data-role="user"] .edit-resend-action')}`), 30000).catch(async error => {
+    throw new Error(`${error.message}: ${await ui.evaluate(`JSON.stringify({
+      turnBusy,admitting,identityBlocked,settlingHistory,settledRefreshStarted,
+      user:Array.from(document.querySelectorAll('#turns > li[data-role=user]'),
+        row=>({unavailable:row.textContent.includes('Attachment unavailable.'),
+          images:row.querySelectorAll('img').length,edit:!!row.querySelector('.edit-resend-action')}))
+    })`)}`);
+  });
+  assert.equal(await ui.evaluate(`${node('#turns > li[data-role="user"]')}.textContent.includes('Attachment unavailable.')`), false);
+  assert.match(await ui.evaluate(`${node('#turns > li[data-role="user"] img')}.src`), /^data:image\/webp;base64,/,
+    'OMP persisted the original PNG as WebP under its normal image processing');
+  assert.equal(await ui.evaluate(`${node('#turns > li[data-role="user"] .edit-resend-action')}.disabled`), false);
+  assert.equal(await ui.evaluate(`${node('#chat-state')}.hidden`), true, 'idle writer label stays hidden');
+  const rect = await ui.evaluate(`(() => { const r=${node('#turns > li[data-role="user"]')}.getBoundingClientRect();
+    return { x: r.right - 8, y: r.top + 8 }; })()`);
+  await ui.win.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect.x, y: rect.y });
+  await until(() => ui.evaluate(`getComputedStyle(${node('.edit-resend-action')}).opacity === '1'`));
+  await ui.click('.edit-resend-action');
+  assert.equal(await ui.evaluate(`${node('#edit-resend-dialog')}.open`), true);
+  await ui.click('#edit-resend-cancel');
+  await ui.click('#prompt-history');
+  await ui.ready('#prompt-history-results button');
+  await ui.click('#prompt-history-results button');
+  await until(() => ui.evaluate(`${node('#prompt-text')}.value === 'What is in this picture?' &&
+    ${node('#draft-images')}.childElementCount === 1`));
+  assert.match(await ui.evaluate(`${node('#draft-images img')}.src`), /^data:image\/png;base64,/,
+    'the recalled WebP is an explicit sendable PNG copy');
+  assert.equal(ui.fixture.server.completionCalls, 1);
+});
+
+test('first WebP-backed input branches with a reviewed PNG copy and keeps its source', options, async t => {
+  const ui = await setup(t, async () => [], { noAutoResize: false });
+  const file = path.join(ui.fixture.project('north'), 'output/portrait.png');
+  const { root } = await ui.win.cdp.send('DOM.getDocument');
+  const { nodeId } = await ui.win.cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#png-picker' });
+  await ui.win.cdp.send('DOM.setFileInputFiles', { nodeId, files: [file] });
+  await until(() => ui.evaluate(`${node('#draft-images')}.childElementCount === 1`));
+  await ui.evaluate(`${node('#prompt-text')}.value = 'First image request';
+    ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }))`);
+  await ui.click('#send-prompt');
+  await until(() => ui.evaluate(`!turnBusy && !admitting &&
+    ${node('#turns > li[data-role=user] .edit-resend-action')}?.disabled === false`), 30000);
+  const originalId = await ui.evaluate('selected.id');
+  await ui.click('.edit-resend-action');
+  await ui.ready('#edit-resend-send');
+  assert.match(await ui.evaluate(`${node('#edit-resend-status')}.textContent`), /PNG copy/);
+  await ui.evaluate(`${node('#edit-resend-text')}.value = 'Revised image request'`);
+  await ui.click('#edit-resend-send');
+  await until(() => ui.evaluate(`!busy && !turnBusy && !admitting &&
+    !${node('#view-original-chat')}.hidden &&
+    !!${node('#turns > li[data-role=user] img')}`), 30000);
+  assert.notEqual(await ui.evaluate('selected.id'), originalId);
+  assert.equal(ui.fixture.server.completionCalls, 2);
 });
 
 test('saved multiline PNG prompt recall restores the first draft without another provider request', options, async t => {
@@ -135,11 +189,11 @@ test('saved multiline PNG prompt recall restores the first draft without another
   });
   assert.equal(await ui.evaluate(`${node('#prompt-history-results')}.textContent.includes(${q(OFF_BRANCH)})`), false);
   await ui.click('#prompt-history-results button');
-  assert.equal(await ui.evaluate(`${editor}.value`), 'first line\nsecond line');
+  await until(() => ui.evaluate(`${editor}.value === 'first line\\nsecond line' && !!${node('#draft-images img')}`));
   assert.equal(await ui.evaluate(`${node('#draft-images img')}?.src`), `data:image/png;base64,${blobSizedPng().toString('base64')}`);
   await ui.click('#prompt-history');
   await ui.click('#prompt-history-results li:nth-child(2) button');
-  assert.equal(await ui.evaluate(`${editor}.value`), 'CLI branch anchor');
+  await until(() => ui.evaluate(`${editor}.value === 'CLI branch anchor'`));
   await ui.choose(ui.chats[1]);
   await ui.click('#prompt-history');
   assert.equal(await ui.evaluate(`${node('#prompt-history-results')}.textContent.includes('first line')`), false);
@@ -151,9 +205,9 @@ test('saved multiline PNG prompt recall restores the first draft without another
     ['unsent edit', 2, 5, 'backward']);
   assert.equal(await ui.evaluate(`${node('#draft-images')}.childElementCount`), 0);
   await ui.evaluate(`${editor}.value=''; ${editor}.setSelectionRange(0,0); ${editor}.dispatchEvent(new Event('input',{bubbles:true})); ${editor}.focus(); ${editor}.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}))`);
-  assert.equal(await ui.evaluate(`${editor}.value`), 'first line\nsecond line');
+  await until(() => ui.evaluate(`${editor}.value === 'first line\\nsecond line'`));
   await ui.evaluate(`${editor}.setSelectionRange(${editor}.value.length,${editor}.value.length); ${editor}.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}))`);
-  assert.equal(await ui.evaluate(`${editor}.value`), '');
+  await until(() => ui.evaluate(`${editor}.value === ''`));
   await ui.evaluate(`${editor}.dispatchEvent(new KeyboardEvent('keydown',{key:'r',ctrlKey:true,bubbles:true,cancelable:true}))`);
   assert.equal(await ui.evaluate(`${node('#prompt-history-dialog')}.open`), true);
   await ui.win.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
@@ -182,8 +236,9 @@ test('image-only prompt is recallable and a missing saved blob cannot be restore
   await ui.choose(ui.chats[0]);
   await ui.click('#prompt-history');
   await ui.click('#prompt-history-results button');
+  await until(() => ui.evaluate(`!!${node('#draft-images img')}`));
   assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), '');
-  assert.equal(await ui.evaluate(`${node('#draft-images img')}?.src`), `data:image/png;base64,${present.toString('base64')}`);
+  assert.equal(await ui.evaluate(`${node('#draft-images img')}.src`), `data:image/png;base64,${present.toString('base64')}`);
   await ui.click('#restore-previous-draft');
   await ui.choose(ui.chats[1]);
   await ui.click('#prompt-history');
@@ -211,9 +266,6 @@ test('edit and resend branches before the selected user turn without replaying t
   await ui.click(first);
   await ui.evaluate(`${node('#edit-resend-text')}.value = 'edited first marker'`);
   await ui.click('#edit-resend-send');
-  await ui.display.button(ui.win.pid, 'Chat with configured tools', 'Start tool-enabled chat').catch(async error => {
-    throw new Error(`${error.message}: ${await ui.evaluate(`JSON.stringify({edit:${node('#edit-resend-status')}.textContent,connected,busy,leaf:activeLeafId,selected:selected?.handle,problem:selectionProblem})`)}`);
-  });
   await until(() => ui.evaluate('!busy && !admitting && !turnBusy'), 30000).catch(async error => {
     throw new Error(`${error.message}: ${await ui.evaluate(`JSON.stringify({
       edit: ${node('#edit-resend-status')}.textContent, connection: connectionStatus.textContent,
@@ -271,7 +323,6 @@ test('middle prompt edit keeps the verified prefix and does not reuse a duplicat
     `data:image/png;base64,${secondPng.toString('base64')}`);
   await ui.evaluate(`${node('#edit-resend-text')}.value = 'edited middle marker'`);
   await ui.click('#edit-resend-send');
-  await ui.display.button(ui.win.pid, 'Chat with configured tools', 'Start tool-enabled chat');
   await until(() => ui.evaluate('!busy && !admitting && !turnBusy'), 30000);
   assert.equal(await ui.evaluate(`${node('#view-original-chat')}.hidden`), false,
     await ui.evaluate(`${node('#edit-resend-status')}.textContent`));
@@ -315,7 +366,6 @@ test('a held source writer refuses edit and resend without creating a sibling', 
   await ui.evaluate(`document.querySelector('#turns > li[data-role=user] > button').click()`);
   await ui.evaluate(`${node('#edit-resend-text')}.value = 'revised held marker'`);
   await ui.click('#edit-resend-send');
-  await ui.display.button(ui.win.pid, 'Chat with configured tools', 'Start tool-enabled chat');
   await until(() => ui.evaluate('!busy'));
   assert.match(await ui.evaluate(`${node('#edit-resend-status')}.textContent`), /writer|open/i);
   assert.equal(await ui.evaluate('selected?.id'), source.id);

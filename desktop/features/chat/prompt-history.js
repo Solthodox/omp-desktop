@@ -6,7 +6,7 @@ window.createPromptHistory = function createPromptHistory({ editor, drafts, ment
   const empty = document.getElementById('prompt-history-empty');
   const restore = document.getElementById('restore-previous-draft');
   const states = new Map();
-  let key, entries = [], index = -1;
+  let key, entries = [], index = -1, serial = 0;
 
   function usable(row) {
     const prompt = row.originalPrompt;
@@ -14,25 +14,30 @@ window.createPromptHistory = function createPromptHistory({ editor, drafts, ment
         typeof prompt.text !== 'string' || prompt.text.length > editor.maxLength ||
         !Array.isArray(prompt.images) || prompt.images.length > 4 ||
         (!prompt.text.trim() && !prompt.images.length)) return false;
-    return prompt.images.every(image => image?.mimeType === 'image/png' &&
+    return prompt.images.every(image => ['image/png', 'image/jpeg', 'image/webp'].includes(image?.mimeType) &&
       typeof image.data === 'string' && image.data.length > 0 &&
-      image.data.length <= Math.ceil(8 * 1024 * 1024 / 3) * 4 &&
-      Number.isSafeInteger(image.width) && Number.isSafeInteger(image.height) &&
-      image.width > 0 && image.height > 0);
+      image.data.length <= Math.ceil(8 * 1024 * 1024 / 3) * 4);
   }
-  function snapshot(row) {
+  function snapshot(row, images) {
     return { text: row.originalPrompt.text, selectionStart: row.originalPrompt.text.length,
-      selectionEnd: row.originalPrompt.text.length, selectionDirection: 'none',
-      images: row.originalPrompt.images.map((image, number) => ({
-        name: `Recalled image ${number + 1}.png`, data: image.data,
-        uri: `data:image/png;base64,${image.data}`, width: image.width, height: image.height,
-        bytes: Math.floor(image.data.length * 3 / 4),
-      })) };
+      selectionEnd: row.originalPrompt.text.length, selectionDirection: 'none', images };
   }
   function current() { return states.get(key); }
   function showRestore() { restore.hidden = !current(); onChange(); }
-  function choose(row, position) {
+  async function choose(row, position) {
     if (!usable(row)) return false;
+    const request = ++serial, selectedKey = key, draftRevision = drafts.revision(), pickerOpen = dialog.open;
+    let images;
+    try { images = await window.restoreSavedPromptImages(row.originalPrompt.images); }
+    catch {
+      if (request === serial && selectedKey === key) {
+        empty.hidden = false;
+        empty.textContent = 'An original attachment could not be restored. Your draft was kept.';
+      }
+      return false;
+    }
+    if (request !== serial || selectedKey !== key || draftRevision !== drafts.revision() ||
+        pickerOpen && !dialog.open) return false;
     if (!current()) {
       const original = drafts.capture();
       const parkedBytes = [...states.values()].reduce((total, state) =>
@@ -44,7 +49,7 @@ window.createPromptHistory = function createPromptHistory({ editor, drafts, ment
       }
       states.set(key, { original });
     }
-    drafts.replace(snapshot(row));
+    drafts.replace(snapshot(row, images));
     index = position;
     current().entryId = row.entryId;
     showRestore();
@@ -54,6 +59,7 @@ window.createPromptHistory = function createPromptHistory({ editor, drafts, ment
   }
   function restoreOriginal() {
     const saved = current();
+    serial++;
     if (!saved) return;
     drafts.replace(saved.original);
     states.delete(key);
@@ -72,7 +78,7 @@ window.createPromptHistory = function createPromptHistory({ editor, drafts, ment
       const button = document.createElement('button');
       button.type = 'button';
       const description = prompt.text.trim().replace(/\s+/gu, ' ').slice(0, 160) || 'Image-only prompt';
-      button.textContent = `${description}${prompt.images.length ? ` · ${prompt.images.length} PNG` : ''}`;
+      button.textContent = `${description}${prompt.images.length ? ` · ${prompt.images.length} image${prompt.images.length === 1 ? '' : 's'}` : ''}`;
       button.disabled = !usable(row);
       if (button.disabled) button.title = 'Original text or an attachment is unavailable or cannot be sent.';
       button.addEventListener('click', () => choose(row, position));
@@ -91,6 +97,7 @@ window.createPromptHistory = function createPromptHistory({ editor, drafts, ment
   });
   search.addEventListener('input', render);
   document.getElementById('prompt-history-close').addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => { if (!dialog.open) serial++; });
   restore.addEventListener('click', restoreOriginal);
   editor.addEventListener('keydown', event => {
     if (editor.disabled || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
@@ -110,15 +117,16 @@ window.createPromptHistory = function createPromptHistory({ editor, drafts, ment
     event.preventDefault(); choose(entries[position], position);
   });
   return {
-    bind(next) { key = next; index = entries.findIndex(row => row.entryId === current()?.entryId); showRestore(); },
+    bind(next) { serial++; key = next; index = entries.findIndex(row => row.entryId === current()?.entryId); showRestore(); },
     setHistory(history) {
+      serial++;
       entries = history.filter(row => row.role === 'user' && row.entryId && row.originalPrompt).reverse();
       index = entries.findIndex(row => row.entryId === current()?.entryId);
     },
-    rekey(from, to) { if (states.has(from) && !states.has(to)) { states.set(to, states.get(from)); states.delete(from); } if (key === from) key = to; },
-    forget(target) { states.delete(target); if (target === key) { index = -1; showRestore(); } },
-    clear() { if (key) states.delete(key); index = -1; showRestore(); },
-    close() { states.clear(); },
+    rekey(from, to) { serial++; if (states.has(from) && !states.has(to)) { states.set(to, states.get(from)); states.delete(from); } if (key === from) key = to; },
+    forget(target) { serial++; states.delete(target); if (target === key) { index = -1; showRestore(); } },
+    clear() { serial++; if (key) states.delete(key); index = -1; showRestore(); },
+    close() { serial++; states.clear(); },
     hasRecall: () => Boolean(current()),
   };
 };

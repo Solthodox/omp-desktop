@@ -111,9 +111,7 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   const enabled = id => until(() => evaluate(`!${node(id)}.disabled`));
   const click = async id => {
     await enabled(id);
-    const opensWriter = id === 'model-options-trigger' && await evaluate('!connected') || id === 'new-chat-here';
     await prop(id, 'click()');
-    if (opensWriter) await display.button(window.pid, 'Chat with configured tools', 'Start tool-enabled chat');
   };
   const set = (id, value, event) => evaluate(`${node(id)}.value=${q(value)}; ${node(id)}.dispatchEvent(new Event(${q(event)}, {bubbles:true}))`);
   const bridge = (method, ...args) => evaluate(`window.ompDesktop[${q(method)}](...${q(args)})`);

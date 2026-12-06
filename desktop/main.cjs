@@ -29,7 +29,6 @@ let previewChatImage;
 let connection;
 let generation = 0;
 let highlightedHandle;
-let launchWarning;
 let management;
 let project, proposedFolder, bootPending;
 
@@ -52,29 +51,10 @@ function panelRequest(request = {}) {
 }
 
 function nextGeneration() {
-  launchWarning?.abort();
   management?.abort();
   proposedFolder = undefined;
   return ++generation;
 }
-
-async function confirmToolMode(event, owner, mode) {
-  if (mode !== 'tools') return true;
-  trusted(event);
-  const warning = new AbortController();
-  launchWarning = warning;
-  try {
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: 'warning', title: 'Chat with configured tools',
-      message: 'Start OMP with your configured tools?',
-      detail: 'Your OMP profile governs execution. It may allow commands and file changes without asking you first.',
-      buttons: ['Cancel', 'Start tool-enabled chat'], defaultId: 0, cancelId: 0, noLink: true, signal: warning.signal,
-    });
-    return !warning.signal.aborted && owner === generation && response === 1;
-  } finally { if (launchWarning === warning) launchWarning = undefined; }
-}
-
-const declined = () => ({ status: 'canceled', message: 'Tool-enabled chat was not started.' });
 
 function invalidateScope() {
   nextGeneration();
@@ -275,7 +255,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:clear-session-selection', event => {
     trusted(event);
-    if (!connection && !launchWarning) invalidateScope();
+    if (!connection) invalidateScope();
   });
   ipcMain.handle('omp:select-session', async (event, request) => {
     trusted(event);
@@ -403,8 +383,6 @@ app.whenReady().then(() => {
     if (connection) return { status: 'error', message: 'Disconnect the active OMP session first.' };
     const owner = nextGeneration();
     panels.block();
-    if (!await confirmToolMode(event, owner, selection?.mode)) return declined();
-    if (owner !== generation) return stale();
     highlightedHandle = undefined;
     return startWriter(event, owner, {
       cwd: project, profile: selection?.profile, mode: selection?.mode,
@@ -417,8 +395,6 @@ app.whenReady().then(() => {
         Object.keys(request).some(key => key !== 'handle' && key !== 'mode')) return stale();
     if (request.handle !== highlightedHandle) return stale();
     const owner = nextGeneration();
-    if (!await confirmToolMode(event, owner, request.mode)) return declined();
-    if (owner !== generation) return stale();
     const checked = await prepareResume(catalog, request.handle, selectedExecutable, { version: selectedVersion });
     if (owner !== generation) return stale();
     if (checked.status !== 'ready') return checked;

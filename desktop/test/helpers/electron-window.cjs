@@ -43,7 +43,7 @@ async function until(action, timeout = 10000) {
   }
 }
 async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = process.env.XAUTHORITY || '',
-  binary, entrypoint, cwd = env.HOME, button: nativeButton, approveBootTools = true } = {}, observeLog) {
+  binary, entrypoint, cwd = env.HOME } = {}, observeLog) {
   const root = path.resolve(__dirname, '../../..');
   if (!path.isAbsolute(cwd)) throw new Error('Choose an absolute fixture launch directory.');
   const number = await port();
@@ -80,7 +80,6 @@ async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = 
       if (exceptionDetails) throw new Error(exceptionDetails.text);
       return result.value;
     };
-    if (nativeButton && approveBootTools) await nativeButton(child.pid, 'Chat with configured tools', 'Start tool-enabled chat');
     return { pid: child.pid, cdp, evaluate, close };
   } catch (error) { await close(); throw error; }
 }

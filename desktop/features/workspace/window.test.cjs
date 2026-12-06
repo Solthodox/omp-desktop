@@ -90,7 +90,6 @@ else {
 `, { mode: 0o700 });
     const records = () => fs.readFileSync(trace, 'utf8').trim().split('\n').map(s => JSON.parse(s));
     await click('rescan');
-    await display.button(window.pid, 'Chat with configured tools', 'Start tool-enabled chat');
     await until(async () => /requires complete OMP RPC v2|different project/i.test(await prop('connection-status', 'textContent')))
       .catch(async error => { throw new Error(`${error.message}: ${await prop('connection-status', 'textContent')}`); });
     assert.equal(await evaluate(`${node('connection-status')}.checkVisibility()`), true);
@@ -224,7 +223,6 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     const chosenWorkspace = f.project('chosen from new chat');
     await click('new-chat'); await click('new-chat-browse');
     await folderDialog({ ...f.env, ...display, PATH: process.env.PATH }, chosenWorkspace);
-    await display.button(window.pid, 'Chat with configured tools', 'Start tool-enabled chat');
     await enabled('prompt-text');
     assert.equal(await prop('connection-project', 'textContent'), chosenWorkspace);
     assert.equal(writers().length, 2);

@@ -265,12 +265,12 @@ function controls() {
   }
   usageTrigger.disabled = !connected && !canOpenControls;
   declineContinuation.disabled = disconnectOmp.disabled;
-  const state = connected ? identityBlocked ? 'Writer · waiting for verified identity'
-    : turnBusy ? 'Writer · waiting for the reply to settle'
-    : selectionProblem ? 'Writer · catalog selection unavailable'
-    : writerMode === 'tools' ? 'Writer · configured tools' : 'Writer · connected'
+  const state = connected ? identityBlocked ? 'Checking chat identity…'
+    : turnBusy ? 'Waiting for the reply to settle…'
+    : selectionProblem ? 'Chat unavailable' : ''
     : selected ? selectionProblem ? 'Read-only · unavailable' : 'Read-only · no writer' : 'No writer';
   if (chatState.textContent !== state) chatState.textContent = state;
+  chatState.hidden = !state;
 }
 
 function clearSessionList() {
@@ -714,55 +714,87 @@ function offerProjectImages(content, source) {
   if (!currentHandle()) return;
   const chatId = selected?.id, key = draftKey;
   for (const relative of window.projectImageOffers(source)) {
-    const region = document.createElement('div');
+    const region = document.createElement('figure');
     region.className = 'project-image-offer';
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = `Preview project image: ${relative}`;
-    const result = document.createElement('span');
-    result.setAttribute('role', 'status');
-    region.append(button, result);
+    const view = document.createElement('button');
+    view.type = 'button';
+    view.className = 'project-image-view';
+    view.setAttribute('aria-label', `Open current project image ${relative} at full size`);
+    view.hidden = true;
+    const caption = document.createElement('figcaption');
+    caption.textContent = `Current project image · ${relative}`;
+    const status = document.createElement('span');
+    status.className = 'project-image-status';
+    status.setAttribute('role', 'status');
+    status.textContent = 'Loading project image…';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'project-image-retry';
+    retry.textContent = 'Retry image';
+    retry.hidden = true;
+    region.append(view, caption, status, retry);
     content.parentElement.append(region);
-    let serial = 0;
-    let gallery;
-    const release = () => { serial++; gallery?.remove(); gallery = undefined; result.textContent = ''; };
+    let serial = 0, picture, observer;
+    const sameChat = () => selected?.id === chatId && draftKey === key;
+    const release = () => {
+      serial++;
+      observer?.disconnect();
+      view.replaceChildren();
+      view.hidden = true;
+      picture = undefined;
+      status.textContent = '';
+      retry.hidden = !region.isConnected;
+    };
     imagePreviewReleases.add(release);
     if (!imageReleasesByContent.has(content)) imageReleasesByContent.set(content, []);
     imageReleasesByContent.get(content).push(release);
-    button.addEventListener('click', async () => {
+    async function load() {
       release();
       const handle = currentHandle(), generation = imagePreviewGeneration, request = serial;
-      const sameChat = () => selected?.id === chatId && draftKey === key;
       if (!handle || !sameChat()) {
-        result.textContent = 'Project image unavailable. Refresh the chat and try again.';
+        status.textContent = 'Project image unavailable. Refresh the chat and try again.';
         return;
       }
-      result.textContent = 'Checking current project image…';
+      retry.hidden = true;
+      status.textContent = 'Loading project image…';
       const valid = () => request === serial && generation === imagePreviewGeneration &&
-        region.isConnected && button.isConnected && sameChat() && handle === currentHandle();
+        region.isConnected && sameChat() && handle === currentHandle();
       let response;
       try { response = await window.ompDesktop.previewChatImage({ handle, relative }); }
       catch { response = { status: 'error' }; }
       if (!valid()) return;
       if (response?.status !== 'ready' || !['image/png', 'image/jpeg', 'image/webp'].includes(response.mimeType) ||
           typeof response.data !== 'string') {
-        result.textContent = 'Project image unavailable. Refresh the chat and try again.';
+        status.textContent = 'Project image unavailable. Refresh the chat and try again.';
+        retry.hidden = false;
         return;
       }
-      const uri = `data:${response.mimeType};base64,${response.data}`;
       const decoded = new Image();
-      decoded.src = uri;
+      decoded.src = `data:${response.mimeType};base64,${response.data}`;
+      decoded.alt = `Current project image: ${relative}`;
       try { await decoded.decode(); } catch {
-        if (valid()) result.textContent = 'Could not decode the project image.';
+        if (valid()) {
+          status.textContent = 'Could not decode the project image.';
+          retry.hidden = false;
+        }
         return;
       }
       if (!valid()) return;
-      gallery = document.createElement('div');
-      imageComposer.renderSent(gallery, [{ uri, name: `Current project image: ${relative}`,
-        width: decoded.naturalWidth, height: decoded.naturalHeight }]);
-      region.append(gallery);
-      result.textContent = '';
+      decoded.classList.toggle('pixel-preview', decoded.naturalWidth <= 32 && decoded.naturalHeight <= 32);
+      picture = decoded;
+      view.append(decoded);
+      view.hidden = false;
+      status.textContent = '';
+    }
+    view.addEventListener('click', () => {
+      if (picture) imageComposer.showImage({ uri: picture.src, name: `Current project image: ${relative}`,
+        width: picture.naturalWidth, height: picture.naturalHeight });
     });
+    retry.addEventListener('click', () => { void load(); });
+    observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) void load();
+    }, { root: turns, rootMargin: '120px 0px' });
+    observer.observe(region);
   }
 }
 
@@ -833,14 +865,18 @@ function installHistory(history, match, leafId) {
     const assistant = entry.role === 'assistant';
     const content = addTurnMessage(label, assistant ? '' : entry.text);
     if (assistant) finishAssistantMessage(content, entry.text);
-    renderAttachments(content.parentElement, entry, 'Saved PNG');
+    renderAttachments(content.parentElement, entry, 'Saved image');
     if (entry.role === 'user' && entry.entryId) {
       const edit = document.createElement('button');
       edit.type = 'button';
-      edit.textContent = 'Edit and resend…';
+      edit.className = 'edit-resend-action icon-button';
+      edit.setAttribute('aria-label', 'Edit and resend this prompt on a new branch');
+      edit.title = 'Edit and resend on a new branch';
+      edit.append(explorerIcon('edit'));
       const reason = !entry.originalPrompt ? 'Original prompt unavailable.' :
         entry.originalPrompt.unavailableAttachments ? 'An original attachment is unavailable.' :
-        entry.originalPrompt.images.some(image => image.mimeType !== 'image/png') ? 'Only PNG input can be sent.' :
+        entry.originalPrompt.images.some(image => !['image/png', 'image/jpeg', 'image/webp'].includes(image.mimeType)) ?
+          'An original attachment cannot be restored.' :
         !activeLeafId ? 'The active branch is not yet verified.' : '';
       edit.disabled = Boolean(reason);
       if (reason) edit.title = reason;
@@ -866,18 +902,32 @@ editDialog.addEventListener('close', () => { if (!editDialog.open) branchSelecti
 
 function openEditResend(entry) {
   if (!activeLeafId || !entry.originalPrompt || entry.originalPrompt.unavailableAttachments ||
-      !selected?.handle || entry.originalPrompt.images.some(image => image.mimeType !== 'image/png')) return;
-  branchSelection = { entryId: entry.entryId, leafId: activeLeafId, entryIds: displayedEntryIds.slice(),
+      !selected?.handle || entry.originalPrompt.images.some(image =>
+        !['image/png', 'image/jpeg', 'image/webp'].includes(image.mimeType))) return;
+  const choice = { entryId: entry.entryId, leafId: activeLeafId, entryIds: displayedEntryIds.slice(),
     row: selected, key: draftKey, images: entry.originalPrompt.images };
+  branchSelection = choice;
   editText.value = entry.originalPrompt.text;
   editImages.replaceChildren();
-  imageComposer.renderSent(editImages, entry.originalPrompt.images.map((image, index) => ({
-    uri: `data:image/png;base64,${image.data}`, name: `Original image ${index + 1}`,
+  imageComposer.renderSent(editImages, choice.images.map((image, index) => ({
+    uri: `data:${image.mimeType};base64,${image.data}`, name: `Saved image ${index + 1}`,
     width: image.width, height: image.height,
   })));
-  editStatus.textContent = '';
+  editStatus.textContent = 'Preparing saved attachments…';
+  const send = document.getElementById('edit-resend-send');
+  send.disabled = true;
   editDialog.showModal();
   editText.focus();
+  void window.restoreSavedPromptImages(choice.images).then(images => {
+    if (branchSelection !== choice || !editDialog.open) return;
+    choice.preparedImages = images;
+    send.disabled = false;
+    editStatus.textContent = choice.images.some(image => image.mimeType !== 'image/png') ?
+      'OMP saved this attachment in another format. A PNG copy will be sent.' : '';
+  }).catch(() => {
+    if (branchSelection === choice && editDialog.open) editStatus.textContent =
+      'An original attachment could not be restored. No branch was created.';
+  });
 }
 
 document.getElementById('edit-resend-send').addEventListener('click', async () => {
@@ -888,11 +938,11 @@ document.getElementById('edit-resend-send').addEventListener('click', async () =
     return;
   }
   const text = editText.value;
-  const images = choice.images.map((image, index) => ({
-    name: `Edited image ${index + 1}.png`, data: image.data,
-    uri: `data:image/png;base64,${image.data}`, width: image.width, height: image.height,
-    bytes: Math.floor(image.data.length * 3 / 4),
-  }));
+  const images = choice.preparedImages;
+  if (!images) {
+    editStatus.textContent = 'Wait for the saved attachments to be checked.';
+    return;
+  }
   const revised = { text, images, selectionStart: text.length, selectionEnd: text.length, selectionDirection: 'none' };
   const previous = chatDrafts.capture();
   if (!chatDrafts.canPark(draftKey, previous, undefined, false)) {
@@ -1081,7 +1131,7 @@ async function refreshSettledHistory(current) {
   else turns.scrollTop = previousScroll;
 }
 function finishSettledHistory(current) {
-  if (!settlingHistory || admitting) return;
+  if (current !== owner || !settlingHistory || admitting || identityBlocked || !writerPanelHandle) return;
   settlingHistory = false;
   void refreshSettledHistory(current).catch(() => {}).finally(() => {
     if (current === owner) { turnBusy = false; controls(); }
@@ -1139,7 +1189,9 @@ function applyTurn(update) {
       followUps.pause();
     }
     showIdentity(update);
-    if (selected && !accepting) void loadSessions();
+    const current = owner;
+    const refreshed = selected && !accepting ? loadSessions() : Promise.resolve();
+    if (settlingHistory) void refreshed.finally(() => finishSettledHistory(current));
   } else if (update.kind === 'user') {
     const content = addTurnMessage('You', update.text);
     if (update.steered) {

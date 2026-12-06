@@ -256,8 +256,15 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 #turns .image-tile img { width: auto; height: auto; max-width: 100%; max-height: 27rem; }
 #turns .image-tile img.pixel-preview { width: 9rem; }
 #turns .image-tile > span { padding: .25rem .7rem .55rem; }
+.project-image-offer { width: fit-content; max-width: 100%; margin: .7rem 0 0; }
+.project-image-view { display: block; max-width: 100%; padding: 0; overflow: hidden; border: 1px solid var(--edge); border-radius: .65rem; background: var(--surface); }
+.project-image-view img { display: block; max-width: min(100%, 22rem); max-height: 16rem; object-fit: contain; }
+.project-image-view img.pixel-preview { width: 12rem; image-rendering: pixelated; background: var(--checks); }
+.project-image-offer figcaption, .project-image-status { display: block; margin-top: .25rem; color: var(--muted); font-size: .78rem; }
+.project-image-retry { margin-top: .4rem; font-size: .8rem; }
 #turns > li > strong { display: block; margin-bottom: .35rem; color: var(--muted); font-size: .8rem; font-weight: 580; }
 #turns li[data-role="user"] {
+  position: relative;
   width: fit-content;
   max-width: 86%;
   margin-inline-start: auto;
@@ -266,6 +273,11 @@ label { display: block; font-size: .9rem; font-weight: 550; }
   background: #262628;
 }
 #turns li[data-role="user"] > strong { position: absolute; clip-path: inset(50%); }
+#turns .edit-resend-action { position: absolute; top: .35rem; right: calc(100% + .35rem); width: 2rem; height: 2rem; padding: .35rem; opacity: 0; pointer-events: none; transition: opacity .12s; }
+#turns li[data-role="user"]:hover > .edit-resend-action,
+#turns li[data-role="user"]:focus-within > .edit-resend-action { opacity: 1; pointer-events: auto; }
+#turns .edit-resend-action:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: none) { #turns .edit-resend-action { opacity: 1; pointer-events: auto; } }
 #turns li[data-role="assistant"] { color: var(--ink); }
 #turns li[data-role="assistant"] > strong { font-size: .76rem; letter-spacing: .06em; color: var(--accent); }
 #turns li[data-tool-call-id] { color: var(--muted); font-size: .9rem; }

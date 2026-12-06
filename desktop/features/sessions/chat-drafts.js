@@ -81,6 +81,7 @@ window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpe
 
   return {
     capture, replace, canPark, render,
+    revision: () => revision,
     holdSelection() { pendingSelection ??= selection(); },
     setEditorDisabled(disabled, modalOpen) {
       if (disabled && !editor.disabled) pendingSelection ??= selection();

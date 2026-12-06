@@ -97,7 +97,7 @@ function blobReader(scope, request, check) {
   }
   return {
     async hydrate(block) {
-      if (block.mimeType !== 'image/png' || typeof block.data !== 'string') return;
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(block.mimeType) || typeof block.data !== 'string') return;
       const hash = BLOB.exec(block.data)?.[1];
       if (!hash && block.data.startsWith('blob:')) return; // never resolve a path or URL
       if (++count > MAX_PICTURES) { limited = true; block.data = undefined; return; }
