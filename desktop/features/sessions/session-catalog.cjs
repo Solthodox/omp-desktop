@@ -157,6 +157,20 @@ class SessionCatalog {
     } catch (error) { return listFailure(error); }
   }
 
+  // A legacy title slot may be added via OMP's atomic rewrite. Only the
+  // installed helper that held the lease can attest its replacement inode.
+  async acknowledgeRename(handle, before, after) {
+    const snapshot = this.#snapshot;
+    const row = snapshot?.byHandle.get(handle);
+    if (!row || row.path !== before.path || row.id !== before.id || row.identity !== before.identity) return false;
+    const current = await readSelected(snapshot.scope, row);
+    if (snapshot !== this.#snapshot || snapshot.byHandle.get(handle) !== row ||
+        !current || current.id !== row.id || current.cwd !== row.cwd || current.identity !== after.identity ||
+        current.title !== after.title) return false;
+    row.identity = current.identity;
+    return true;
+  }
+
   // Main process only: never send this result (especially `path`) over the bridge.
   async resolve(handle) {
     const snapshot = this.#snapshot;

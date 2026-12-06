@@ -5,6 +5,10 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
   const rows = document.getElementById('sessions');
   const status = document.getElementById('session-list-status');
   const menu = document.getElementById('session-actions');
+  const rename = menu.querySelector('[data-action=rename]');
+  const renameDialog = document.getElementById('rename-chat');
+  const renameTitle = document.getElementById('rename-title');
+  const renameSave = document.getElementById('rename-save');
   const management = document.getElementById('management-status');
   const groups = new Map();
   const projectLabels = new Map();
@@ -22,6 +26,21 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
     menu.hidePopover();
     if (listed.has(row.handle)) onManage(action, scope, row);
   });
+  renameTitle.addEventListener('input', () => { renameSave.disabled = !renameTitle.value.trim(); });
+  document.getElementById('rename-cancel').addEventListener('click', () => renameDialog.close());
+
+  function requestTitle(row) {
+    renameTitle.value = row.title || '';
+    renameSave.disabled = !renameTitle.value.trim();
+    renameDialog.returnValue = '';
+    return new Promise(resolve => {
+      renameDialog.addEventListener('close', () => {
+        resolve(renameDialog.returnValue === 'rename' ? renameTitle.value.trim() : undefined);
+      }, { once: true });
+      renameDialog.showModal();
+      renameTitle.select();
+    });
+  }
 
   function clearRows() {
     menu.hidePopover();
@@ -75,7 +94,10 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
     actions.setAttribute('aria-label', actions.title);
     actions.popoverTargetElement = menu;
     actions.append(icon('more'));
-    actions.addEventListener('click', () => { actionTarget = { row, scope }; });
+    actions.addEventListener('click', () => {
+      actionTarget = { row, scope };
+      rename.hidden = scope !== 'session';
+    });
     line.append(primary, actions);
     return line;
   }
@@ -121,6 +143,7 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
 
   return {
     addRow,
+    requestTitle,
     clearRows,
     reset() {
       expandedGroups.clear();

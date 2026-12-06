@@ -129,6 +129,7 @@
       <button id="more-sessions" type="button" hidden>Load more</button>
       <p id="management-status" role="status"></p>
       <div id="session-actions" popover="auto" aria-label="Saved chat actions">
+        <button type="button" data-action="rename">Rename…</button>
         <button type="button" data-action="archive">Archive…</button>
         <button type="button" data-action="delete">Delete…</button>
       </div>
@@ -263,6 +264,16 @@
       <button id="cancel-switch" type="button" autofocus>Keep editing</button>
       <button id="discard-switch" type="button">Discard and switch</button>
     </div>
+  </dialog>
+  <dialog id="rename-chat" aria-labelledby="rename-heading">
+    <form method="dialog" class="rename-form">
+      <h2 id="rename-heading">Rename saved chat</h2>
+      <label>Chat title <input id="rename-title" type="text" maxlength="120" required autofocus></label>
+      <div class="actions">
+        <button id="rename-cancel" type="button">Cancel</button>
+        <button id="rename-save" class="primary" type="submit" value="rename">Rename</button>
+      </div>
+    </form>
   </dialog>
   <dialog id="image-dialog" aria-labelledby="image-full-label">
     <p id="image-full-label"></p>

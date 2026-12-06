@@ -174,13 +174,18 @@ async function manageSessions(action, scope, row) {
   busy = true;
   controls();
   try {
-    if (!connected && affectsSelection && !await confirmDiscard()) return;
-    const result = await window.ompDesktop.manageSessions({ action, scope, handle: row.handle });
+    const rename = action === 'rename';
+    let title;
+    if (rename) {
+      title = await sessionNavigator.requestTitle(row);
+      if (!title || title === row.title) return;
+    } else if (!connected && affectsSelection && !await confirmDiscard()) return;
+    const result = await window.ompDesktop.manageSessions({ action, scope, handle: row.handle, ...(rename && { title }) });
     if (result.status === 'canceled') return;
     if (result.changed || result.status === 'partial') {
-      if (!connected && affectsSelection && result.status === 'done') resetSelection();
+      if (!rename && !connected && affectsSelection && result.status === 'done') resetSelection();
       await loadSessions();
-      if (!connected && affectsSelection && result.status === 'partial' && !sessionNavigator.has(selected?.handle)) {
+      if (!rename && !connected && affectsSelection && result.status === 'partial' && !sessionNavigator.has(selected?.handle)) {
         resetSelection();
         await loadSessions();
       }
@@ -192,6 +197,7 @@ async function manageSessions(action, scope, row) {
   } finally {
     busy = false;
     controls();
+    if (action === 'rename') sessionNavigator.focusRefresh();
   }
 }
 
