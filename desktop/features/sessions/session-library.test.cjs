@@ -51,7 +51,9 @@ async function nativeChooser(env, title, value) {
   if (value === undefined) return drive(['key', '--clearmodifiers', 'Escape']);
   await drive(['key', '--clearmodifiers', 'ctrl+l']);
   await drive(['type', '--clearmodifiers', '--', value]);
-  await drive(['key', '--clearmodifiers', 'Return']);
+  // GTK can select a suggested suffix, including a child of a typed folder.
+  // Drop that selection so Return accepts the exact path this test typed.
+  await drive(['key', '--clearmodifiers', 'Delete', 'Return']);
 }
 
 async function chooseArchive(ui, archive, cwd) {

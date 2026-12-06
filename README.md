@@ -15,7 +15,7 @@ npm ci
 npm run package:linux
 npm run test:package-linux
 npm run launcher:remove-linux  # remove the previous unpackaged menu entry, if present
-sudo apt install ./dist/omp-desktop-0.9.5-amd64.deb  # inspect first; use a disposable VM/account
+sudo apt install "./dist/omp-desktop-$(node -p 'require("./package.json").version')-amd64.deb"  # inspect first; use a disposable VM/account
 ```
 
 For a local-model walkthrough after installation, run `node scripts/workspace-smoke.cjs "$(command -v omp)"` from the matching checkout. The earlier [0.9.0 review build and test recipe](https://github.com/Solthodox/omp-desktop/pull/46) remain separate.
@@ -51,6 +51,8 @@ The preview follows the active branch, including turns before compaction and aft
 The Sessions rail groups chats by the **full recorded project path**. Expanding a group or highlighting a row does not open a writer. To change chats during a turn, stop and wait for settlement; if an unsent draft is present, cancel the switch to keep it, or discard it explicitly. New chat uses the project selected in Settings, not the last highlighted chat’s directory.
 
 Use the **…** beside a chat or workspace to **Archive** or **Delete**. A workspace action applies to its saved chats in this profile, not the folder on disk. Read the scope and count in the native confirmation; Cancel makes no changes. Archive keeps a restorable OMP package. Delete removes the saved history. Neither action deletes project files.
+
+In the **0.9.7 candidate**, the Sessions rail also supports the following saved-chat actions:
 
 **Restore archive…** in the Sessions rail imports an OMP tar into a chosen workspace in the current profile. It keeps the source tar and refuses to replace any existing chat with the same ID, even an older copy. Cancel leaves saved chats unchanged. Restore does not open the chat or change the launch workspace. [Native restore comparison](desktop/features/sessions/session-library.test.cjs).
 
