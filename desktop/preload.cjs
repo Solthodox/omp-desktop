@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   locate: () => ipcRenderer.invoke('omp:locate'),
   chooseProject: () => ipcRenderer.invoke('omp:choose-project'),
   inspectWorkspace: (selection) => ipcRenderer.invoke('omp:inspect-workspace', selection),
+  clearSessionSelection: () => ipcRenderer.invoke('omp:clear-session-selection'),
+  listSessions: selection => ipcRenderer.invoke('omp:list-sessions', selection),
   inspectGit: (selection) => ipcRenderer.invoke('omp:inspect-git', selection),
   projectFiles: (selection) => ipcRenderer.invoke('omp:project-files', selection),
   connect: (selection) => ipcRenderer.invoke('omp:connect', selection),

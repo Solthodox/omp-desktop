@@ -1,0 +1,39 @@
+Oh My Pi session metadata adapter
+
+omp-metadata.cjs is derived from the following Oh My Pi sources:
+https://github.com/can1357/oh-my-pi/tree/cb67fc9fe65eda84e9c237e872c14e61d941cfcc
+  packages/utils/src/dirs.ts
+  packages/coding-agent/src/cli/{args,flag-tables}.ts
+  packages/coding-agent/src/session/{session-listing,session-paths,session-loader}.ts
+  packages/coding-agent/src/session/{session-entries,session-header-id,session-title-slot}.ts
+  packages/coding-agent/src/session/transcript/skill-title-input.ts
+
+Modifications: Linux profile/data-directory resolution and journal listing have
+been ported to Node.js. The desktop reads bounded metadata through read-only
+file descriptors, skips symlinks and projects only display labels, header
+identity and timestamps. It does not port OMP's writer, migrations, title
+index, full transcript scan, or session manager.
+
+MIT License
+
+Copyright (c) 2025 Mario Zechner
+Copyright (c) 2025-2026 Can Bölük
+Copyright (c) 2026 Stencil Labs, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

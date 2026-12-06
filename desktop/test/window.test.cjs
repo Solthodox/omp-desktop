@@ -133,6 +133,10 @@ test('actual Electron window discovers and inspects selected CLI scope',
       await evaluate('document.querySelector("#project-path").focus()');
       await cdp.send('Input.insertText', { text: first });
       await until(async () => await evaluate('!document.querySelector("#inspect-workspace").disabled'));
+      await evaluate('document.querySelector("#refresh-sessions").click()');
+      await until(async () => /unavailable|unsupported|not supported/i.test(
+        await evaluate('document.querySelector("#session-list-status").textContent')));
+      assert.equal(await evaluate('document.querySelector("#sessions").childElementCount'), 0);
       await evaluate('document.querySelector("#inspect-workspace").click()');
       await until(async () => await evaluate('document.querySelector("#scope-composer").textContent') === 'box');
       assert.equal(await evaluate('document.querySelector("#scope-project").textContent'), first);
@@ -294,6 +298,28 @@ test('actual Electron window discovers and inspects selected CLI scope',
       await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 2'));
       await evaluate('document.querySelector("#disconnect-omp").click()');
       await until(async () => (await evaluate('document.querySelector("#connection-status").textContent')) === 'Disconnected from OMP.');
+      if (process.env.OMP_DESKTOP_TEST_CLI) {
+        // Replace only the executable created by this test. Detection now probes
+        // the same installed ELF used by the export oracle.
+        fs.unlinkSync(cli);
+        fs.symlinkSync(process.env.OMP_DESKTOP_TEST_CLI, cli);
+        const fixture = path.join(home, 'corpus');
+        require('node:child_process').execFileSync('python3',
+          ['-B', 'scripts/make_session_fixture.py', fixture], { cwd: project });
+        fs.renameSync(path.join(fixture, 'home', '.omp'), path.join(home, '.omp'));
+        await evaluate('document.querySelector("#rescan").click()');
+        await until(async () => await evaluate('document.querySelector("#executable").textContent') ===
+          fs.realpathSync(cli));
+        await evaluate(`document.querySelector("#profile-mode").value = "default";
+          document.querySelector("#profile-mode").dispatchEvent(new Event("change"));
+          document.querySelector("#refresh-sessions").click()`);
+        await until(async () => await evaluate('document.querySelector("#sessions").children.length') === 3);
+        const listed = await evaluate('document.querySelector("#sessions").textContent');
+        for (const { id, title, cwd } of JSON.parse(fs.readFileSync(path.join(fixture, 'manifest.json'))).sessions) {
+          assert.ok(listed.includes(id) && listed.includes(title) && listed.includes(cwd));
+        }
+        assert.equal(await evaluate('document.querySelector("#send-prompt").disabled'), true);
+      }
     } finally {
       cdp?.close();
       if (child.exitCode === null) {

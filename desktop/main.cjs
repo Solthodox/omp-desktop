@@ -6,11 +6,14 @@ const { inspectWorkspace } = require('./workspace.cjs');
 const { inspectGit } = require('./git-panel.cjs');
 const { RpcConnection } = require('./rpc-connection.cjs');
 const { inspectProjectFiles } = require('./project-files.cjs');
+const { SessionCatalog } = require('./session-catalog.cjs');
 
 const page = path.join(__dirname, 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
 let mainWindow;
 let selectedExecutable;
+let selectedVersion;
+let catalog;
 let connection;
 
 function trusted(event) {
@@ -23,6 +26,7 @@ function trusted(event) {
 }
 
 function createWindow() {
+  catalog = new SessionCatalog();
   mainWindow = new BrowserWindow({
     width: 1080, height: 750, minWidth: 520, minHeight: 510,
     title: 'OMP Desktop',
@@ -34,10 +38,14 @@ function createWindow() {
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
-  mainWindow.webContents.on('did-start-navigation', () => { void connection?.stop(); });
-  mainWindow.webContents.on('render-process-gone', () => { void connection?.stop(); });
-  mainWindow.on('closed', () => {
+  const discardDocument = () => {
+    catalog.clear();
     void connection?.stop();
+  };
+  mainWindow.webContents.on('did-start-navigation', discardDocument);
+  mainWindow.webContents.on('render-process-gone', discardDocument);
+  mainWindow.on('closed', () => {
+    discardDocument();
     mainWindow = undefined;
   });
   mainWindow.loadFile(page);
@@ -47,6 +55,9 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:detect', async (event) => {
     trusted(event);
     const result = await detect();
+    trusted(event);
+    catalog.clear();
+    selectedVersion = result.version;
     selectedExecutable = result.status === 'ready' ? result.path : undefined;
     return result;
   });
@@ -57,7 +68,12 @@ app.whenReady().then(() => {
     });
     if (canceled || !filePaths.length) return { status: 'canceled' };
     const result = await probe(filePaths[0]);
-    if (result.status === 'ready') selectedExecutable = result.path;
+    trusted(event);
+    if (result.status === 'ready') {
+      catalog.clear();
+      selectedExecutable = result.path;
+      selectedVersion = result.version;
+    }
     return result;
   });
   ipcMain.handle('omp:choose-project', async (event) => {
@@ -71,6 +87,17 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:inspect-workspace', async (event, selection) => {
     trusted(event);
     return inspectWorkspace(selectedExecutable, selection);
+  });
+  ipcMain.handle('omp:clear-session-selection', event => {
+    trusted(event);
+    catalog.clear();
+  });
+  ipcMain.handle('omp:list-sessions', (event, selection) => {
+    trusted(event);
+    return catalog.list({
+      cwd: selection?.cwd, profile: selection?.profile, cursor: selection?.cursor,
+      version: selectedVersion, env: process.env,
+    });
   });
   ipcMain.handle('omp:inspect-git', async (event, selection) => {
     trusted(event);

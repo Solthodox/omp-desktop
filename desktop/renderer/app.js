@@ -53,6 +53,13 @@ let gitBusy = false;
 let gitRevision = 0;
 let busy = false;
 let cliReady = false;
+const refreshSessions = document.getElementById('refresh-sessions');
+const moreSessions = document.getElementById('more-sessions');
+const sessionRows = document.getElementById('sessions');
+const sessionListStatus = document.getElementById('session-list-status');
+let catalogRevision = 0;
+let catalogBusy = false;
+let nextCursor;
 const imageComposer = window.createImageComposer({
   onChange: controls,
   enabled: () => connected && previewMode && !turnBusy && !busy,
@@ -62,6 +69,8 @@ function controls() {
   rescan.disabled = locate.disabled = chooseProject.disabled = busy || connected;
   projectPath.disabled = profileMode.disabled = profileName.disabled = textOnlyMode.disabled = busy || connected;
   inspect.disabled = busy || connected || !cliReady || !projectPath.value.trim();
+  refreshSessions.disabled = busy || catalogBusy || !cliReady || !projectPath.value.trim();
+  moreSessions.disabled = refreshSessions.disabled || !nextCursor;
   refreshGit.disabled = gitBusy || !projectPath.value.trim();
   refreshFiles.disabled = filesBusy || !projectPath.value.trim();
   connectOmp.disabled = busy || connected || !cliReady || !projectPath.value.trim();
@@ -74,7 +83,56 @@ function controls() {
   imageComposer.setEnabled(connected && previewMode && !turnBusy && !busy);
 }
 
+function clearSessionList() {
+  catalogRevision++;
+  nextCursor = undefined;
+  catalogBusy = false;
+  sessionRows.replaceChildren();
+  moreSessions.hidden = true;
+  sessionListStatus.textContent = 'Refresh to list sessions in this profile.';
+}
+
+async function loadSessions(cursor) {
+  if (!cursor) clearSessionList();
+  const revision = catalogRevision;
+  catalogBusy = true;
+  controls();
+  sessionListStatus.textContent = 'Reading saved session metadata…';
+  try {
+    const result = await window.ompDesktop.listSessions({
+      cwd: projectPath.value.trim(), profile: { mode: profileMode.value, name: profileName.value.trim() }, cursor,
+    });
+    if (revision !== catalogRevision) return;
+    nextCursor = undefined;
+    if (result.status !== 'ready') {
+      sessionListStatus.textContent = result.message || 'Session metadata unavailable.';
+      return;
+    }
+    for (const row of result.sessions) {
+      const item = document.createElement('li');
+      item.textContent = `${row.title || 'Untitled'} · ${row.cwd || 'Project unavailable'} · ${row.id}`;
+      sessionRows.append(item);
+    }
+    nextCursor = result.nextCursor;
+    sessionListStatus.textContent = sessionRows.childElementCount ?
+      `${sessionRows.childElementCount} sessions listed. No writer opened.` : 'No saved sessions in this profile.';
+  } catch {
+    if (revision === catalogRevision) sessionListStatus.textContent = 'Session metadata unavailable.';
+  } finally {
+    if (revision === catalogRevision) {
+      catalogBusy = false;
+      moreSessions.hidden = !nextCursor;
+      controls();
+    }
+  }
+}
+
+refreshSessions.addEventListener('click', () => loadSessions());
+moreSessions.addEventListener('click', () => loadSessions(nextCursor));
+
 function changedScope() {
+  clearSessionList();
+  void window.ompDesktop.clearSessionSelection();
   gitRevision++;
   turnPreview.hidden = true;
   previewMode = false;
@@ -102,6 +160,7 @@ function changedScope() {
 
 function showCli(result) {
   if (result.status === 'canceled') return;
+  clearSessionList();
   cliReady = result.status === 'ready';
   details.hidden = !cliReady;
   scopeDetails.hidden = true;

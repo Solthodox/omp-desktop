@@ -100,8 +100,10 @@ def make_fixture(root):
     return manifest
 
 
-def omp_command():
-    binary = shutil.which("omp")
+def omp_command(selected=None):
+    if selected is not None and not Path(selected).is_absolute():
+        raise ValueError("--omp requires an absolute executable path")
+    binary = selected if selected is not None else shutil.which("omp")
     if not binary or (os.name == "nt" and Path(binary).suffix.lower() != ".exe"):
         raise ValueError("--check-omp requires an installed omp executable on PATH")
     entry = Path(binary).resolve(strict=True)
@@ -173,14 +175,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="new directory in an existing physical directory")
     parser.add_argument("--check-omp", action="store_true", help="also verify using the installed omp's local HTML export")
+    parser.add_argument("--omp", type=Path, help="verify exports using this exact absolute OMP executable")
     args = parser.parse_args()
     try:
         root = args.directory.absolute()
-        if args.check_omp:
-            omp = omp_command()
+        if args.check_omp or args.omp:
+            omp = omp_command(args.omp)
         manifest = make_fixture(root)
         print("Created manifest.json in the requested fixture directory.")
-        if args.check_omp:
+        if args.check_omp or args.omp:
             check_cli(root, manifest, omp)
     except (ValueError, OSError, KeyError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"session fixture: {error}\n")
