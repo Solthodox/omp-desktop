@@ -322,22 +322,10 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .composer-actions, .compose-trailing { display: flex; align-items: center; gap: .3rem; }
 .composer-actions { margin-top: .55rem; flex-wrap: wrap; }
 .compose-trailing { flex: none; margin-inline-start: auto; }
-.policy-indicator { display: inline-flex; align-items: center; gap: .32rem; padding-inline: .35rem; border: 0; background: transparent; color: var(--muted); font-size: .83rem; white-space: nowrap; }
-.policy-indicator:has(.composer-policy:empty) { display: none; }
-.policy-indicator .icon { width: .95rem; height: .95rem; }
-.policy-indicator[data-tools="true"] { color: var(--accent); }
-#policy-menu { position: fixed; position-anchor: --compose-box; position-area: top span-right; inset: 0; align-self: end; justify-self: start; width: min(21rem, 95vw); max-height: calc(100% - 1rem); overflow: auto; margin: .45rem 0; padding: .55rem; color: var(--ink); background: var(--surface); border: 1px solid var(--edge); border-radius: .8rem; box-shadow: 0 .6rem 2rem #0006; }
-#policy-menu fieldset { margin: 0; border: 0; padding: 0; }
-#policy-menu legend, #policy-menu p { padding: .35rem .5rem; color: var(--muted); font-size: .8rem; }
-#policy-menu label { display: flex; align-items: center; gap: .6rem; padding: .45rem .5rem; border-radius: .45rem; cursor: pointer; }
-#policy-menu label:hover, #policy-menu label:focus-within { background: var(--hover); }
-#policy-menu input { width: auto; accent-color: var(--accent); }
-#policy-menu small { display: block; font-weight: 400; color: var(--muted); }
 #send-prompt { border-radius: 50%; background: #e2dfd8; color: #212120; }
 #send-prompt:enabled:hover { background: #fff; }
 #send-prompt:disabled { opacity: .58; }
-#stop-prompt { color: var(--negative); background: transparent; }
-#stop-prompt:disabled, #jump-reply:disabled { display: none; }
+#stop-prompt:disabled { opacity: .58; }
 #image-status, #turn-status { margin: .3rem .35rem 0; font-size: .8rem; line-height: 1.4; }
 #image-status:empty, #turn-status:empty { margin: 0; }
 #image-status:not(.error, .ready), #turn-status:not(.error, .ready) { color: var(--muted); }

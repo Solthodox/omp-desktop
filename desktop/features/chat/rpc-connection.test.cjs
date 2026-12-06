@@ -6,6 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { RpcConnection } = require('./rpc-connection.cjs');
 const { writeModelFixture } = require('../../test/helpers/model-fixture.cjs');
+const { projectMessages } = require('../sessions/session-history.cjs');
+const { createToolFeed } = require('../tools/tool-feed.cjs');
 
 async function fixture(fn) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp rpc connection '));
@@ -134,6 +136,37 @@ test('correlates overlapping prompt tickets and ignores stale, duplicate, and ma
   malformed.turnFrame({ type: 'prompt_result', id: 'ticket', status: 'unknown' });
   assert.equal(malformed.activeTurn, null);
   assert.match(malformed.failure, /invalid prompt outcome/i);
+});
+
+test('projects verified generated image bytes from live messages and saved tool results', () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+  const image = { type: 'image', mimeType: 'image/png', data: png };
+  const connection = new RpcConnection('/unused/omp', {});
+  const events = [];
+  connection.onTurn = event => events.push(event);
+  connection.activeTurn = { tickets: new Map(), streamedMessages: new Set(), aborting: false };
+  connection.turnFrame({ type: 'message_end', messageId: 'generated-1',
+    message: { role: 'assistant', content: [image] } });
+  const expected = { mimeType: 'image/png', data: png, width: 1, height: 1 };
+  assert.deepEqual(events[0], {
+    kind: 'message', messageId: 'generated-1', text: '', images: [expected],
+  });
+
+  connection.toolFeed = createToolFeed();
+  connection.turnFrame({ type: 'tool_execution_end', toolCallId: 'generate-1', toolName: 'generate_image',
+    result: { content: [image] } });
+  assert.deepEqual(events[1], {
+    kind: 'tool', toolCallId: 'generate-1', name: 'generate_image', state: 'completed',
+    argumentsText: '', resultText: '', images: [expected],
+  });
+  const saved = projectMessages([{ role: 'assistant', content: [{ type: 'text', text: 'Done' }] },
+    { role: 'toolResult', toolCallId: 'generate-1', toolName: 'generate_image', content: [image] }]);
+  assert.deepEqual(saved.find(row => row.role === 'tool').images, [expected]);
+
+  const refused = projectMessages([{ role: 'toolResult', toolCallId: 'bad-1', toolName: 'generate_image',
+    content: [{ ...image, data: 'not-base64' }] }]);
+  assert.equal(refused[0].images, undefined);
+  assert.equal(refused[0].unavailableAttachments, 1);
 });
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;

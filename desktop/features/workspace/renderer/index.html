@@ -106,12 +106,8 @@
         <section aria-labelledby="rpc-heading">
           <h2 id="rpc-heading">OMP connection</h2>
           <p class="scope-note">OMP may initialize its normal journal and migrate legacy settings.</p>
-          <label for="chat-mode">Mode for new and resumed chats</label>
-          <select id="chat-mode" aria-describedby="chat-mode-help">
-            <option value="text">Chat without tools</option>
-            <option value="tools">Chat with configured tools</option>
-          </select>
-          <p class="scope-note" id="chat-mode-help">New and resumed chats disable tools, extensions and memory unless you choose configured tools. OMP’s configured policy may allow operations without asking.</p>
+          <p class="scope-note">Chats use the tools configured in your OMP profile. OMP’s policy may allow some actions without asking; confirm before starting each writer.</p>
+          <select id="chat-mode" hidden aria-hidden="true" tabindex="-1"><option value="tools" selected>Configured tools</option><option value="text">Without tools</option></select>
           <dl id="connection-details" hidden>
             <div><dt>Project</dt><dd id="connection-project"></dd></div>
             <div><dt>Profile</dt><dd id="connection-profile"></dd></div>
@@ -215,15 +211,7 @@
             <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
             <div class="composer-actions">
               <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG" title="Attach a PNG, or paste or drop one into your message" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
-              <button id="policy-button" class="policy-indicator" type="button" popovertarget="policy-menu" aria-haspopup="dialog" title="Tool mode for new and resumed chats" disabled><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span id="composer-policy" class="composer-policy"></span></button>
-              <section id="policy-menu" popover="auto" role="dialog" aria-labelledby="policy-title">
-                <fieldset>
-                  <legend id="policy-title">Mode for the next connection</legend>
-                  <label><input type="radio" name="next-mode" value="text"><span>Without tools<small>Messages and images only</small></span></label>
-                  <label><input type="radio" name="next-mode" value="tools"><span>Configured tools<small>Ask before starting a tool-enabled chat</small></span></label>
-                </fieldset>
-                <p>This does not change a connected writer. OMP’s own policy governs tool execution.</p>
-              </section>
+              <span id="composer-policy" class="composer-policy">Configured tools</span>
               <button id="model-options-trigger" type="button" popovertarget="model-options" aria-haspopup="dialog" title="Model and effort for this chat" disabled><span id="model-options-label">Model &amp; effort</span></button>
               <section id="model-options" popover="auto" role="dialog" aria-labelledby="model-options-heading">
                 <h4 id="model-options-heading" class="visually-hidden">Model and effort</h4>

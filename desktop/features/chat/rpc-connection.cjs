@@ -6,7 +6,7 @@ const { profileArgs } = require('../workspace/workspace.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
 const { RpcDialogs } = require('../tools/rpc-dialogs.cjs');
 const { createToolFeed } = require('../tools/tool-feed.cjs');
-const { validatePngImages, savedPng } = require('../attachments/image-input.cjs');
+const { validatePngImages, savedPng, savedImage } = require('../attachments/image-input.cjs');
 const { fileMentions, validateMentionFiles, FILE_ERROR } = require('../files/file-mentions.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
@@ -463,7 +463,13 @@ class RpcConnection {
       const text = frame.message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
         .map(block => block.text).join('');
       const streamed = turn.streamedMessages?.delete(frame.messageId);
-      if (text || streamed) this.onTurn({ kind: 'message', messageId: frame.messageId, text });
+      const imageBlocks = frame.message.content.filter(block => block?.type === 'image');
+      const images = imageBlocks.slice(0, 4).map(savedImage).filter(Boolean);
+      const unavailableAttachments = imageBlocks.length - images.length;
+      if (text || streamed || images.length || unavailableAttachments) this.onTurn({
+        kind: 'message', messageId: frame.messageId, text, images,
+        ...(unavailableAttachments > 0 && { unavailableAttachments }),
+      });
     }
     if (turn.replacing && frame.type === 'agent_start') {
       turn.replacing = turn.aborting = false;

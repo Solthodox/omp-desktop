@@ -3,6 +3,7 @@ const http = require('node:http');
 const LONG_LINE_COUNT = 17000;
 const LONG_BODY_LENGTH = LONG_LINE_COUNT * 65;
 const toolPrompts = new Map([
+  ['fixture image', [['read', { path: 'fixture.png' }]]],
   ['fixture read', [['read', { path: 'marker.txt' }]]],
   ['fixture write', [['write', { path: 'approved.txt', content: 'APPROVED\n' }]]],
   ['fixture missing', [['read', { path: 'missing-marker.txt' }]]],

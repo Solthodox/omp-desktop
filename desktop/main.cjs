@@ -271,7 +271,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:clear-session-selection', event => {
     trusted(event);
-    if (!connection) invalidateScope();
+    if (!connection && !launchWarning) invalidateScope();
   });
   ipcMain.handle('omp:select-session', async (event, request) => {
     trusted(event);

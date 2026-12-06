@@ -47,7 +47,10 @@ async function panelFixture(t) {
     async function sendFirst(chat) {
       await see('#turns', chat.marker); await ready('#prompt-text');
       if (!await evaluate(`${node('#prompt-text')}.value`)) await set('#prompt-text', 'Inspect this workspace', 'input');
-      await click('#send-prompt'); await see('#turn-status', 'session settled'); await ready('#prompt-text');
+      await click('#send-prompt');
+      if (await evaluate(`${node('#connection-details')}.hidden`)) await display.button(window.pid, 'Chat with configured tools', 'Start tool-enabled chat');
+      await until(async () => (await text('#turns')).includes('Hello from OMP.') && await evaluate(`${node('#prompt-text')}.value === ''`));
+      await ready('#prompt-text');
       assert.equal(await text('#connection-session'), chat.id);
       assert.ok((await text('#turns')).includes(chat.marker));
     }
@@ -120,7 +123,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
     for (const id of ['#git-staged', '#git-unstaged']) assert.equal(await ui.text(id), '');
   };
   const primaryNames = ['split hunks.txt', 'new-name.txt', 'removed.txt', 'untracked.txt', magic, decoy];
-  // Boot is already a text chat, but has not yet written a journal to authorize Git.
+  // Boot is already a configured-tools chat, but has not yet written a journal to authorize Git.
   assertRejected(await inspect({}));
   await ui.click('#disconnect-omp'); await ui.see('#connection-status', 'Disconnected');
   await ui.click('#refresh-git');
@@ -129,12 +132,16 @@ test('Git follows the selected journal and writer, never the picker or a previou
   assertRejected(await inspect({ cwd: linked }));
   assertRejected(await inspect({ cwd: primary }));
 
-  await ui.click('#new-chat'); await ui.click('#new-chat-here'); await ui.ready('#prompt-text');
+  await ui.click('#new-chat'); await ui.click('#new-chat-here');
+  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
+  await ui.ready('#prompt-text');
   await ui.see('#git-heading', 'chat'); assertRejected(await inspect({}));
   assertRejected(await inspect({ cwd: linked })); // Even the actual launch folder needs a handle.
   await ui.set('#prompt-text', 'Materialize the new text chat', 'input'); await ui.click('#send-prompt');
   assertRejected(await inspect({}));
-  await ui.see('#turn-status', 'session settled'); await ui.click('#refresh-git');
+  await ui.see('#turns', 'Hello from OMP.');
+  await ui.ready('#prompt-text');
+  await ui.click('#refresh-git');
   await expectRoot(linked, ['linked-only.txt']);
   assertRejected(await inspect({ cwd: linked }));
   await ui.click('#disconnect-omp'); await ui.ready('#refresh-sessions');
@@ -159,8 +166,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
 
   // Canceling a native warning while attempting to resume A must not silently
   // grant access to the picker's Linked project, even while the first Send is pending.
-  await ui.click('#settings-summary');
-  await ui.set('#chat-mode', 'tools', 'change'); await ui.ready('#prompt-text');
+  await ui.ready('#prompt-text');
   await ui.set('#prompt-text', 'Inspect this workspace', 'input'); await ui.click('#send-prompt');
   await ui.native('Chat with configured tools', 'Cancel', false);
   assertRejected(await inspect({}));
@@ -168,7 +174,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
   await ui.native('Chat with configured tools', 'Cancel'); await ui.ready('#send-prompt');
   assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), 'Inspect this workspace');
   assertRejected(await inspect({ cwd: linked }));
-  await ui.set('#chat-mode', 'text', 'change'); await ui.sendFirst(a);
+  await ui.sendFirst(a);
   assertRejected(await inspect({ cwd: linked }));
   await ui.click('#refresh-git'); await expectRoot(primary, primaryNames);
   await diff(decoy, markup);
@@ -206,7 +212,9 @@ test('Git follows the selected journal and writer, never the picker or a previou
 
   // A fresh writer is a chat context immediately, not a project-only loophole.
   // A real settled write publishes its verified identity and panel capability.
-  await ui.click('#new-chat'); await ui.click('#new-chat-here'); await ui.ready('#prompt-text');
+  await ui.click('#new-chat'); await ui.click('#new-chat-here');
+  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
+  await ui.ready('#prompt-text');
   await until(async () => {
     const id = await ui.text('#connection-session');
     return id && !handles.has(id);

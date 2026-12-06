@@ -1,5 +1,5 @@
 const { stripVTControlCharacters } = require('node:util');
-const { savedPng, MAX_IMAGES } = require('../attachments/image-input.cjs');
+const { savedImage, MAX_IMAGES } = require('../attachments/image-input.cjs');
 
 const LIMIT = 4096;
 const TRUNCATED = '\n[Preview truncated]';
@@ -126,7 +126,7 @@ function createToolFeed() {
           let seen = 0;
           for (const part of content) {
             if (part?.type !== 'image') continue;
-            const image = ++seen <= MAX_IMAGES && savedPng(part);
+            const image = ++seen <= MAX_IMAGES && savedImage(part);
             if (image) (card.images ??= []).push(image);
             else card.unavailableAttachments = (card.unavailableAttachments ?? 0) + 1;
           }

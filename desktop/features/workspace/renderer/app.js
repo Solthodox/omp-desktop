@@ -60,8 +60,6 @@ const cancelSwitch = document.getElementById('cancel-switch');
 const discardSwitch = document.getElementById('discard-switch');
 const { closeSessions: closeSessionsRail } = window.createWorkspaceRails();
 const folderName = document.getElementById('chat-folder-name');
-const policyButton = document.getElementById('policy-button');
-const policyMenu = document.getElementById('policy-menu');
 let selected, selectionProblem = '';
 let highlightedHandle;
 let writerModel, writerProject;
@@ -119,7 +117,7 @@ searchDialog.addEventListener('close', controls);
 const followUps = window.createFollowUpQueue({ onSteer: steerFollowUp, onResume: resumeFollowUps, onChange: controls });
 const fileMentions = window.createFileMentions({ editor: promptText, complete: window.ompDesktop.completeProjectFiles });
 window.addEventListener('follow-up-menu-open', fileMentions.invalidate);
-for (const panel of [policyMenu, document.getElementById('model-options'), searchDialog, document.getElementById('session-info-dialog')]) {
+for (const panel of [document.getElementById('model-options'), searchDialog, document.getElementById('session-info-dialog')]) {
   panel.addEventListener('beforetoggle', fileMentions.invalidate);
 }
 function draftScope() {
@@ -208,12 +206,8 @@ function controls() {
   chooseProject.disabled = cannotSwitch() || catalogBusy;
   chatMode.disabled = cannotSwitch();
   const preview = unfiledPreview || Boolean(highlightedHandle && highlightedHandle === selected?.handle && !catalogBusy);
-  policyButton.disabled = (!connected && !preview) || chatMode.disabled;
   const mode = connected ? writerMode : preview ? chatMode.value : undefined;
-  const label = mode ? mode === 'tools' ? 'Configured tools' : 'Tools off' : '';
-  if (composerPolicy.textContent !== label) composerPolicy.textContent = label;
-  policyButton.dataset.tools = String(mode === 'tools');
-  if (policyButton.disabled && policyMenu.matches(':popover-open')) policyMenu.hidePopover();
+  composerPolicy.textContent = mode === 'tools' ? 'Configured tools' : '';
   inspect.disabled = busy || connected || !cliReady || !project;
   sessionNavigator.setControls(cannotSwitch() || catalogBusy, cliReady && project, Boolean(nextCursor));
   chatDrafts.setEnabled(canNavigate());
@@ -418,19 +412,6 @@ async function loadSessions(cursor) {
 }
 
 chatMode.addEventListener('change', controls);
-policyMenu.addEventListener('beforetoggle', event => {
-  if (event.newState === 'open') {
-    for (const input of policyMenu.querySelectorAll('input')) input.checked = input.value === chatMode.value;
-  }
-});
-policyMenu.addEventListener('change', event => {
-  const input = event.target;
-  if (policyButton.disabled || input.name !== 'next-mode' || !['text', 'tools'].includes(input.value)) return;
-  chatMode.value = input.value; // Only the existing next-chat preference, never a wire permission decision.
-  controls();
-  policyMenu.hidePopover();
-  policyButton.focus();
-});
 
 const settings = document.getElementById('settings');
 document.addEventListener('pointerdown', event => {
@@ -513,7 +494,7 @@ function changedScope() {
 function showCli(result) {
   if (result.project) showProject(result.project);
   if (result.status === 'ready' && result.autoConnect) {
-    chatMode.value = 'text';
+    chatMode.value = 'tools';
     profileMode.value = 'inherited';
     profileName.value = '';
     profileNameField.hidden = true;
@@ -693,7 +674,7 @@ function finishAssistantMessage(content, text) {
 
 function renderAttachments(container, entry, name) {
   if (entry.images?.length) imageComposer.renderSent(container, entry.images.map(image => ({
-    uri: `data:image/png;base64,${image.data}`, name, width: image.width, height: image.height,
+    uri: `data:${image.mimeType};base64,${image.data}`, name, width: image.width, height: image.height,
   })));
   if (entry.unavailableAttachments) container.append(document.createTextNode('Attachment unavailable.'));
 }
@@ -740,7 +721,7 @@ function putTool(update) {
   if (update.images?.length || update.unavailableAttachments) {
     card.media = document.createElement('div');
     renderAttachments(card.media, update, 'Tool result PNG');
-    card.details.append(card.media);
+    card.item.append(card.media);
   }
 }
 
@@ -920,32 +901,39 @@ function applyTurn(update) {
     putTool(update);
   } else if (update.kind === 'delta' || update.kind === 'message') {
     let content = turnMessages.get(update.messageId);
-    if (!update.text || (update.kind === 'message' || !content) && !/\S/u.test(update.text)) {
+    const finalMedia = update.kind === 'message' && (update.images?.length || update.unavailableAttachments);
+    if (!update.text && !finalMedia || (update.kind === 'message' || !content) && !/\S/u.test(update.text) && !finalMedia) {
       if (content && update.kind === 'message') {
         content.parentElement.remove();
         turnMessages.delete(update.messageId);
       }
-    } else if (!content) {
-      content = addTurnMessage('OMP', update.kind === 'delta' ? update.text : '');
-      if (update.kind === 'message') finishAssistantMessage(content, update.text);
-      turnMessages.set(update.messageId, content);
-    } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
-    else finishAssistantMessage(content, update.text);
+    } else {
+      if (!content) {
+        content = addTurnMessage('OMP', update.kind === 'delta' ? update.text : '');
+        turnMessages.set(update.messageId, content);
+      } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
+      if (update.kind === 'message') {
+        finishAssistantMessage(content, update.text);
+        content.parentElement.querySelector('.assistant-media')?.remove();
+        if (finalMedia) {
+          const media = document.createElement('div');
+          media.className = 'assistant-media';
+          renderAttachments(media, update, 'Generated PNG');
+          content.parentElement.append(media);
+        }
+      }
+    }
   } else if (update.kind === 'result') {
     if (update.settled) sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
     turnBusy = !update.settled;
     turnStatus.className = update.status === 'completed' ? '' : 'error';
-    const hint = update.status === 'error' && update.errorHint ? ` ${update.errorHint}` : '';
-    turnStatus.textContent = (update.settled ?
-      `OMP reply ${update.status}; session settled.` :
-      `OMP reply ${update.status}; waiting for background work to settle.`) + hint;
+    turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
   } else if (update.kind === 'settled') {
     sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
     turnBusy = false;
-    turnStatus.textContent = `OMP reply ${update.status}; session settled.` +
-      (update.status === 'error' && update.errorHint ? ` ${update.errorHint}` : '');
+    turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
   } else if (update.kind === 'error') {
     queueReady = false;
     followUps.pause('', true);
@@ -954,8 +942,6 @@ function applyTurn(update) {
     turnBusy = false;
     turnStatus.className = 'error';
     turnStatus.textContent = update.message;
-  } else if (update.kind === 'admitted' && turnBusy) {
-    turnStatus.textContent = 'Prompt admitted; waiting for OMP reply…';
   }
   controls();
 }
@@ -980,8 +966,8 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
     queueReady = false;
     turnMessages.clear();
     turnStatus.className = '';
-    turnStatus.textContent = 'Submitting prompt to OMP…';
-  } else turnStatus.textContent = 'Stopping the current reply and submitting the selected follow-up…';
+    turnStatus.textContent = '';
+  }
   if (row && !followUps.reserve(row, steer)) {
     admitting = false;
     if (!steer) { turnBusy = false; queueReady = wasReady; }
@@ -1103,7 +1089,7 @@ retryReply.addEventListener('click', async () => {
     queueReady = false;
     controls();
     turnStatus.className = '';
-    turnStatus.textContent = 'Checking the failed reply…';
+    turnStatus.textContent = '';
     const result = await window.ompDesktop.retryReply(current, expected);
     if (current !== owner) return;
     if (result.status === 'admitted') {
@@ -1136,7 +1122,7 @@ stopPrompt.addEventListener('click', async () => {
   followUps.pause();
   aborting = true;
   controls();
-  turnStatus.textContent = 'Asking OMP to stop the reply…';
+  turnStatus.textContent = '';
   try {
     const result = await window.ompDesktop.abortTurn(current);
     if (!['aborting', 'idle'].includes(result.status)) throw new Error(result.message);
@@ -1397,7 +1383,7 @@ async function navigate(row, match, unsentKey, folder) {
     setPanelScope({ handle: undefined });
     turnPreview.hidden = false;
     turnStatus.className = '';
-    turnStatus.textContent = row ? '' : 'Opening a new chat…';
+    turnStatus.textContent = '';
     connectionStatus.className = '';
     closeRail = true;
     if (row) {

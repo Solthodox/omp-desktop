@@ -109,7 +109,12 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   const prop = (id, expr) => evaluate(`${node(id)}.${expr}`);
   const text = id => prop(id, 'textContent');
   const enabled = id => until(() => evaluate(`!${node(id)}.disabled`));
-  const click = async id => { await enabled(id); await prop(id, 'click()'); };
+  const click = async id => {
+    await enabled(id);
+    const opensWriter = id === 'model-options-trigger' && await evaluate('!connected') || id === 'new-chat-here';
+    await prop(id, 'click()');
+    if (opensWriter) await display.button(window.pid, 'Chat with configured tools', 'Start tool-enabled chat');
+  };
   const set = (id, value, event) => evaluate(`${node(id)}.value=${q(value)}; ${node(id)}.dispatchEvent(new Event(${q(event)}, {bubbles:true}))`);
   const bridge = (method, ...args) => evaluate(`window.ompDesktop[${q(method)}](...${q(args)})`);
   const inputEnv = { ...env, PATH: process.env.PATH }; // Test driver tooling, never the OMP child's PATH.
@@ -149,8 +154,11 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   assert.equal(f.server.completionCalls, callsBeforeOptions, 'the picker opens before sending a prompt');
   await evaluate(`${node('model-options')}.hidePopover()`);
   const send = async message => { await enabled('prompt-text'); await set('prompt-text', message, 'input'); await click('send-prompt'); };
+  const settled = evaluate('new Promise(resolve => window.ompDesktop.onTurn(update => {' +
+    'if ((update.kind === "result" && update.settled) || update.kind === "settled") resolve(update); }))');
   await send('Continue with the saved model');
-  await until(async () => (await text('turn-status')).includes('session settled'));
+  await settled;
+  await enabled('prompt-text');
   await enabled('model-options-trigger');
   assert.equal(f.server.lastCompletionModel, plain.id);
   const original = saved.id;

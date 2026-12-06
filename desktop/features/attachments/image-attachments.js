@@ -14,10 +14,13 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
   const maxImages = 4;
   const maxBytes = 8 * 1024 * 1024;
 
+  const dimensions = image => Number.isSafeInteger(image.width) && Number.isSafeInteger(image.height) ?
+    ` · ${image.width} × ${image.height}` : '';
+
   function showImage(image) {
     full.src = image.uri;
     full.alt = image.name;
-    fullLabel.textContent = `${image.name} · ${image.width} × ${image.height}`;
+    fullLabel.textContent = image.name + dimensions(image);
     full.classList.toggle('pixel-preview', image.width <= 32 && image.height <= 32);
     if (!dialog.open) dialog.showModal();
   }
@@ -30,7 +33,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
     view.setAttribute('aria-label', `Open image ${number}: ${image.name} at full size`);
     const picture = document.createElement('img');
     picture.src = image.uri;
-    picture.alt = `${image.name}, ${image.width} by ${image.height}`;
+    picture.alt = image.name + dimensions(image);
     if (image.width <= 32 && image.height <= 32) picture.classList.add('pixel-preview');
     picture.addEventListener('error', () => {
       view.replaceWith(document.createTextNode('Attachment unavailable.'));
@@ -38,7 +41,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
     view.append(picture);
     view.addEventListener('click', () => showImage(image));
     const label = document.createElement('span');
-    label.textContent = `${number}. ${image.name} · ${image.width} × ${image.height}`;
+    label.textContent = `${number}. ${image.name}${dimensions(image)}`;
     item.append(view, label);
     if (removable) {
       const remove = document.createElement('button');
