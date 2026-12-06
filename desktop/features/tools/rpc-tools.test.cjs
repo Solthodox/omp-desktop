@@ -61,7 +61,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
       throw new Error(`${prompt}: no matching provider tool receipt; status=${await evaluate(`${node('#turn-status')}.textContent`)}; ` +
         `card states=${(await cards()).map(card => `${card.name}:${card.state}`).join(',')}; assistant=${(await assistantTexts()).at(-1)}`);
     });
-    await until(() => evaluate(`${node('#turn-status')}.textContent.includes('session settled')`));
+    await until(() => evaluate('!turnBusy && !admitting && (!dailyWire || queueReady)'));
     await ready('#prompt-text');
     const received = f.server.toolReceipts.slice(before), current = await cards();
     assert.equal(current.length, prior + states.length);
@@ -75,8 +75,8 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   await until(() => evaluate(`${node('#status')}.textContent.includes('OMP is available')`));
   await evaluate(`window.toolEvents=[]; window.ompDesktop.onTurn(update => window.toolEvents.push(update))`);
   await ready('#prompt-text');
-  await click('#settings-summary');
-  await set('#chat-mode', 'tools', 'change'); await click('#refresh-sessions');
+  assert.equal(await evaluate(`${node('#chat-mode')}.value`), 'tools');
+  await click('#refresh-sessions');
   const group = `#sessions [data-session-group=${q(cwd)}]`;
   await ready(group);
   if (await evaluate(`${node(group)}.getAttribute('aria-expanded') !== 'true'`)) await click(group);

@@ -6,12 +6,13 @@ const { profileArgs } = require('../workspace/workspace.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
 const { RpcDialogs } = require('../tools/rpc-dialogs.cjs');
 const { createToolFeed } = require('../tools/tool-feed.cjs');
-const { validatePngImages, savedPng } = require('../attachments/image-input.cjs');
+const { validatePngImages, savedPng, savedImage } = require('../attachments/image-input.cjs');
 const { fileMentions, validateMentionFiles, FILE_ERROR } = require('../files/file-mentions.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
 const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('../models/chat-options.cjs');
+const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('./session-info.cjs');
 
 const JOURNAL_CHANGED = 'The selected journal was removed, replaced, or no longer matches the OMP writer. Refresh sessions.';
 const SNAPSHOT_CHANGED = 'The OMP session changed while loading its history. Retry after it settles.';
@@ -122,7 +123,7 @@ class RpcConnection {
   // errors; a paging cursor that went stale is the one recoverable read failure.
   async #command(type, params, message, id = `desktop-${type}-${++this.nextRequest}`, timeout) {
     this.#assertOpen();
-    const mutating = type === 'prompt' || type === 'abort' || type === 'abort_and_restore_queue';
+    const mutating = ['prompt', 'abort', 'abort_and_restore_queue', 'abort_and_prompt'].includes(type);
     const response = this.waitFor(frame => frame.type === 'response' && frame.id === id && frame.command === type, timeout);
     try { this.child.stdin.write(JSON.stringify({ id, type, ...params }) + '\n'); }
     catch { response.cancel(); throw new CommandRejected(message); }
@@ -154,14 +155,15 @@ class RpcConnection {
     }
     return error;
   }
-  async #state(id) {
-    const state = await this.#command('get_state', {}, 'OMP could not report its session state.', id);
+  async #state(id, includeUsage = false) {
+    const state = await this.#command('get_state', {}, 'OMP could not report its session state.', id, includeUsage ? 4000 : undefined);
     if (typeof state?.sessionId !== 'string' || !state.sessionId.trim()) throw new Error('OMP could not report its session state.');
     // Never retain dumpTools, system prompts, queued messages, or model/provider configuration.
-    this.toolCount = Array.isArray(state.dumpTools) ? state.dumpTools.length : null;
+    if (!includeUsage) this.toolCount = Array.isArray(state.dumpTools) ? state.dumpTools.length : null;
     return { sessionId: state.sessionId, sessionFile: typeof state.sessionFile === 'string' ? state.sessionFile : null,
       model: modelOf(state.model), effort: effortOf(state.configuredThinkingLevel ?? state.thinkingLevel),
-      effectiveEffort: effortOf(state.thinkingLevel), messageCount: state.messageCount, isSettled: state.isSettled };
+      effectiveEffort: effortOf(state.thinkingLevel), messageCount: state.messageCount, isSettled: state.isSettled,
+      ...(includeUsage && { usage: projectUsageState(state) }) };
   }
 
   async #settledState() {
@@ -382,6 +384,8 @@ class RpcConnection {
       return;
     }
     if (this.stopping || this.failure) return;
+    if (this.dailyWire && (frame.type === 'auto_compaction_end' || frame.type === 'manual_compaction_end' ||
+        frame.type === 'message_end' && frame.message?.role === 'assistant')) this.onTurn({ kind: 'usage-refresh' });
     if (frame.type === 'session_settled') this.settlements++;
     if (frame.type === 'notice' && frame.source === 'session-model-restore') {
       const expected = typeof frame.message === 'string' &&
@@ -459,7 +463,16 @@ class RpcConnection {
       const text = frame.message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
         .map(block => block.text).join('');
       const streamed = turn.streamedMessages?.delete(frame.messageId);
-      if (text || streamed) this.onTurn({ kind: 'message', messageId: frame.messageId, text });
+      const imageBlocks = frame.message.content.filter(block => block?.type === 'image');
+      const images = imageBlocks.slice(0, 4).map(savedImage).filter(Boolean);
+      const unavailableAttachments = imageBlocks.length - images.length;
+      if (text || streamed || images.length || unavailableAttachments) this.onTurn({
+        kind: 'message', messageId: frame.messageId, text, images,
+        ...(unavailableAttachments > 0 && { unavailableAttachments }),
+      });
+    }
+    if (turn.replacing && frame.type === 'agent_start') {
+      turn.replacing = turn.aborting = false;
     }
     if (this.toolFeed && !turn.aborting) this.#emitTools(this.toolFeed.accept(frame));
     if (this.dailyWire && frame.type === 'queue_update' && Array.isArray(frame.steering) &&
@@ -488,6 +501,12 @@ class RpcConnection {
         Number.isInteger(frame.error?.httpStatus) && frame.error.httpStatus >= 100 && frame.error.httpStatus <= 599 ?
           `Model request failed (HTTP ${frame.error.httpStatus}). Check the selected model and provider endpoint.` :
           'OMP model request failed. Check the selected model and provider endpoint.' : null;
+    if (ticket.interrupted && frame.status === 'aborted') {
+      ticket.result = { status: 'aborted' };
+      // A replacement ticket is already outstanding. The interrupted
+      // reply's terminal result cannot settle or pause the replacement.
+      return;
+    }
     const result = { status: frame.status, invoked: frame.agentInvoked !== false, errorHint, errorCode, promptKind: ticket.kind };
     turn.latestMayRetry = result.status === 'error' && !errorCode && result.invoked && turn.assistantFailed;
     ticket.result = result;
@@ -779,6 +798,44 @@ class RpcConnection {
       !this.checking && this.verifiedRevision === this.revision;
   }
 
+  async getSessionInfo() {
+    const unavailable = { status: 'unavailable', message: 'Session usage is unavailable for this chat.' };
+    if (!this.hasVerifiedProject() || this.dialogWaiting) return unavailable;
+    const target = this.target, epoch = this.optionEpoch, revision = this.revision, model = this.model;
+    const current = () => this.target === target && this.optionEpoch === epoch && this.revision === revision &&
+      sameModel(model, this.model) && this.hasVerifiedProject() && !this.dialogWaiting;
+    const sameFile = file => target.identity ? file === target.path : file == null || file === target.path;
+    let state;
+    try { state = await this.#state(undefined, true); }
+    catch { return unavailable; }
+    if (!current() || state.sessionId !== target.id || !sameFile(state.sessionFile) || !sameModel(model, state.model)) return unavailable;
+    let stats;
+    try { stats = await this.#command('get_session_stats', {}, 'OMP could not report session cost.', undefined, 4000); }
+    catch { /* Unsupported or delayed stats do not suppress valid context. */ }
+    if (!current()) return unavailable;
+    if (typeof stats?.sessionId === 'string' && (stats.sessionId !== target.id || !sameFile(stats.sessionFile) ||
+        (stats.model !== undefined && !sameModel(model, modelOf(stats.model))))) return unavailable;
+    const profile = this.effectiveProfile;
+    const label = modelLabel(model);
+    return { status: 'ready', info: {
+      ...state.usage, id: target.id, cwd: target.cwd, model: safeCounterName(label),
+      ...(profile && { profile: { mode: profile.mode, name: safeName(profile.name) } }),
+      ...(target.identity && { journal: safeName(path.basename(target.path)) }),
+      effort: state.effort, effectiveEffort: state.effectiveEffort,
+      protocolVersion: this.decoder.version, mode: this.mode, version: this.version,
+      ...(stats?.sessionId === target.id && { stats: projectSessionStats(stats) }),
+    } };
+  }
+
+  async verifiedJournalForClipboard() {
+    const target = this.target;
+    if (!this.hasVerifiedProject() || this.dialogWaiting || !target.identity || this.sessionFile !== target.path) return;
+    const revision = this.revision;
+    const verified = await this.#journal({ sessionFile: target.path, sessionId: target.id });
+    if (revision === this.revision && target === this.target && this.hasVerifiedProject() && !this.dialogWaiting &&
+        verified.identity === target.identity && this.sessionFile === verified.path) return verified.path;
+  }
+
   #promptGate({ steering = false } = {}) {
     if (this.mode === 'startup') throw new Error('Choose a chat mode before connecting to send a prompt.');
     if (!this.validated || this.closed || this.failure || this.stopping || !this.isOwner()) throw new Error('Connect to OMP before sending a prompt.');
@@ -857,11 +914,17 @@ class RpcConnection {
     turn.quiescent = false;
     this.optionEpoch++;
     this.#setRetryEligible(false);
-    if (kind === 'steer') turn.steerSent = true;
+    if (kind === 'steer') {
+      for (const prior of turn.tickets.values()) if (prior !== ticket && !prior.result) prior.interrupted = true;
+      turn.replacing = turn.aborting = true;
+      turn.failed = undefined;
+      this.#interruptTools();
+      this.dialogs.cancelAll();
+    }
     try {
-      const data = await this.#command('prompt', { message: payload.message,
+      const data = await this.#command(kind === 'steer' ? 'abort_and_prompt' : 'prompt', { message: payload.message,
         ...(payload.images?.length && { images: payload.images }),
-        ...(kind === 'steer' && { streamingBehavior: 'steer' }) }, 'OMP did not accept that prompt.', id, 30000);
+      }, 'OMP did not accept that prompt.', id, 30000);
       if (data !== undefined && (!data || typeof data !== 'object' || Array.isArray(data) ||
           typeof data.agentInvoked !== 'boolean')) throw this.#uncertainInput();
       if (data?.agentInvoked === false) {
@@ -871,6 +934,10 @@ class RpcConnection {
       if (kind === 'retry' && data?.agentInvoked !== true) throw this.#uncertainInput();
     } catch (error) {
       if (this.activeTurn === turn) {
+        if (kind === 'steer') {
+          turn.replacing = turn.aborting = false;
+          for (const prior of turn.tickets.values()) prior.interrupted = false;
+        }
         if (ticket.result) throw this.#uncertainInput();
         turn.tickets.delete(id);
         turn.pendingAdmissions--;
@@ -885,8 +952,8 @@ class RpcConnection {
     return { status: 'admitted' };
   }
 
-  async prompt(message, images) {
-    this.#promptGate();
+  async #submitUserPrompt(message, images, steering) {
+    this.#promptGate({ steering });
     const validatedImages = validatePngImages(images);
     if (typeof message !== 'string' || (!message.trim() && !validatedImages?.length) || message.length > 10000 ||
         /^[\/!$^]/.test(message.trimStart())) {
@@ -897,49 +964,28 @@ class RpcConnection {
       if (!this.hasVerifiedProject()) throw new Error(`${FILE_ERROR} File mentions require a verified OMP 19.4.5 RPC v2 chat.`);
       const epoch = this.optionEpoch, revision = this.revision;
       await validateMentionFiles(this.cwd, mentions);
-      this.#promptGate();
+      this.#promptGate({ steering });
       if (epoch !== this.optionEpoch || revision !== this.revision) throw new Error(FILE_ERROR);
     } else if (/^@\S/.test(message.trimStart())) throw new Error(FILE_ERROR);
-    return this.#submitPrompt('ordinary', { message, images: validatedImages });
+    return this.#submitPrompt(steering ? 'steer' : 'ordinary', { message, images: validatedImages });
   }
 
+  prompt(message, images) { return this.#submitUserPrompt(message, images, false); }
+
   async steer(message, images) {
-    if (!this.dailyWire || !this.activeTurn?.tickets) throw new Error('Steering is unavailable for this OMP writer.');
-    this.#promptGate({ steering: true });
-    const validatedImages = validatePngImages(images);
-    if (typeof message !== 'string' || (!message.trim() && !validatedImages?.length) || message.length > 10000 ||
-        /^[\/!$^]/.test(message.trimStart())) {
-      throw new Error('Enter plain text (no slash commands, shell shortcuts or delegated input; max 10000 characters).');
-    }
-    const mentions = fileMentions(message);
-    let dispatchMessage = '';
-    if (mentions.length) {
-      if (!this.hasVerifiedProject()) throw new Error(`${FILE_ERROR} File mentions require a verified OMP 19.4.5 RPC v2 chat.`);
-      const epoch = this.optionEpoch, revision = this.revision;
-      await validateMentionFiles(this.cwd, mentions);
-      this.#promptGate({ steering: true });
-      if (epoch !== this.optionEpoch || revision !== this.revision) throw new Error(FILE_ERROR);
-      let cursor = 0;
-      for (const item of mentions) {
-        const quote = item.relative.includes('"') ? "'" : '"';
-        dispatchMessage += `${message.slice(cursor, item.start)}${quote}./${item.relative}${quote}${item.trailing}`;
-        cursor = item.start + item.length;
-      }
-      dispatchMessage += message.slice(cursor);
-    } else if (/^@\S/.test(message.trimStart())) throw new Error(FILE_ERROR);
-    else dispatchMessage = message;
-    return this.#submitPrompt('steer', { message: dispatchMessage, images: validatedImages });
+    if (!this.dailyWire || !this.activeTurn) throw new Error('Steering is unavailable for this OMP writer.');
+    return this.#submitUserPrompt(message, images, true);
   }
 
   async abortTurn() {
     if (this.closed || this.stopping) return { status: 'idle' };
     const turn = this.activeTurn;
     if (!turn) return { status: 'idle' };
-    if (turn.steerSent && turn.pendingAdmissions) throw new Error('Wait for OMP to acknowledge steering before stopping.');
+    if (turn.pendingAdmissions) throw new Error('Wait for OMP to acknowledge the prompt before stopping.');
     turn.aborting = true;
     this.#interruptTools();
     this.dialogs.cancelAll();
-    if (!turn.steerSent || !this.dailyWire) {
+    if (!this.dailyWire) {
       await this.#command('abort', {}, 'OMP could not abort this reply.');
       return { status: 'aborting' };
     }

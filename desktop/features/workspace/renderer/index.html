@@ -21,6 +21,7 @@
   <script defer src="../../sessions/session-search.js"></script>
   <script defer src="../../sessions/chat-drafts.js"></script>
   <script defer src="../../chat/follow-up-queue.js"></script>
+  <script defer src="../../chat/session-info.js"></script>
   <script defer src="../../git/renderer.js"></script>
   <script defer src="../../files/file-mentions.js"></script>
   <script defer src="../../files/renderer.js"></script>
@@ -49,7 +50,9 @@
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4-3 8-7 10-4-2-7-6-7-10V6z"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
-    <symbol id="i-bottom" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 20h14"/></symbol>
+    <symbol id="i-bottom" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
   </svg>
   <header class="masthead">
     <div class="masthead-start">
@@ -103,12 +106,8 @@
         <section aria-labelledby="rpc-heading">
           <h2 id="rpc-heading">OMP connection</h2>
           <p class="scope-note">OMP may initialize its normal journal and migrate legacy settings.</p>
-          <label for="chat-mode">Mode for new and resumed chats</label>
-          <select id="chat-mode" aria-describedby="chat-mode-help">
-            <option value="text">Chat without tools</option>
-            <option value="tools">Chat with configured tools</option>
-          </select>
-          <p class="scope-note" id="chat-mode-help">New and resumed chats disable tools, extensions and memory unless you choose configured tools. OMP’s configured policy may allow operations without asking.</p>
+          <p class="scope-note">Chats use the tools configured in your OMP profile. OMP’s policy may allow some actions without asking; confirm before starting each writer.</p>
+          <select id="chat-mode" hidden aria-hidden="true" tabindex="-1"><option value="tools" selected>Configured tools</option><option value="text">Without tools</option></select>
           <dl id="connection-details" hidden>
             <div><dt>Project</dt><dd id="connection-project"></dd></div>
             <div><dt>Profile</dt><dd id="connection-profile"></dd></div>
@@ -189,7 +188,10 @@
       </section>
       <section id="turn-preview" class="turn-preview" aria-labelledby="turn-heading" hidden>
         <h3 id="turn-heading" class="visually-hidden">Messages and composer</h3>
-        <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
+        <div class="timeline">
+          <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
+          <button id="jump-reply" class="icon-button" type="button" aria-label="Jump to latest" title="Jump to latest" hidden><svg class="icon" aria-hidden="true"><use href="#i-bottom"/></svg></button>
+        </div>
         <p id="clipboard-status" class="scope-note" role="status"></p>
         <div class="composer">
           <div id="file-mentions" class="file-mentions" hidden title="OMP reads mentioned project files when the prompt is sent.">
@@ -209,15 +211,7 @@
             <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
             <div class="composer-actions">
               <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG" title="Attach a PNG, or paste or drop one into your message" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
-              <button id="policy-button" class="policy-indicator" type="button" popovertarget="policy-menu" aria-haspopup="dialog" title="Tool mode for new and resumed chats" disabled><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span id="composer-policy" class="composer-policy"></span></button>
-              <section id="policy-menu" popover="auto" role="dialog" aria-labelledby="policy-title">
-                <fieldset>
-                  <legend id="policy-title">Mode for the next connection</legend>
-                  <label><input type="radio" name="next-mode" value="text"><span>Without tools<small>Messages and images only</small></span></label>
-                  <label><input type="radio" name="next-mode" value="tools"><span>Configured tools<small>Ask before starting a tool-enabled chat</small></span></label>
-                </fieldset>
-                <p>This does not change a connected writer. OMP’s own policy governs tool execution.</p>
-              </section>
+              <span id="composer-policy" class="composer-policy">Configured tools</span>
               <button id="model-options-trigger" type="button" popovertarget="model-options" aria-haspopup="dialog" title="Model and effort for this chat" disabled><span id="model-options-label">Model &amp; effort</span></button>
               <section id="model-options" popover="auto" role="dialog" aria-labelledby="model-options-heading">
                 <h4 id="model-options-heading" class="visually-hidden">Model and effort</h4>
@@ -232,10 +226,10 @@
                 </div>
                 <p id="model-options-status" role="status"></p>
               </section>
+              <button id="session-usage" type="button" aria-haspopup="dialog" aria-controls="session-info-dialog" hidden>— · —</button>
               <span class="compose-trailing">
-                <button id="jump-reply" class="icon-button" type="button" aria-label="View reply end" title="View reply end" disabled><svg class="icon" aria-hidden="true"><use href="#i-bottom"/></svg></button>
-                <button id="stop-prompt" type="button" disabled>Stop reply</button>
-                <button id="send-prompt" class="icon-button" type="button" aria-label="Send to OMP" title="Send to OMP" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg><span id="queue-send-label" hidden>Queue follow-up</span></button>
+                <button id="stop-prompt" class="icon-button" type="button" aria-label="Stop reply" title="Stop reply" hidden disabled><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button>
+                <button id="send-prompt" class="icon-button" type="button" aria-label="Send to OMP" title="Send to OMP (Enter)" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
               </span>
             </div>
           </div>
@@ -313,6 +307,15 @@
       <button value="discard">Discard parked drafts</button>
     </form>
   </dialog>
+  <dialog id="new-chat-workspace" aria-labelledby="new-chat-workspace-heading">
+    <h2 id="new-chat-workspace-heading">Choose a workspace</h2>
+    <p id="new-chat-folder"></p>
+    <form method="dialog" class="actions">
+      <button value="cancel">Cancel</button>
+      <button id="new-chat-browse" value="browse">Choose folder…</button>
+      <button id="new-chat-here" value="current" autofocus>Start here</button>
+    </form>
+  </dialog>
   <dialog id="edit-follow-up" aria-labelledby="edit-follow-up-heading">
     <h2 id="edit-follow-up-heading">Edit queued follow-up</h2>
     <form method="dialog">
@@ -323,6 +326,19 @@
         <button id="save-follow-up" value="save">Save</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="session-info-dialog" aria-labelledby="session-info-heading">
+    <div class="session-info-header">
+      <h2 id="session-info-heading">Session Info</h2>
+      <form method="dialog"><button id="close-session-info" autofocus>Close</button></form>
+    </div>
+    <p id="session-info-status" role="status"></p>
+    <div id="session-info-body"></div>
+    <p class="scope-note">Additional diagnostics available in interactive OMP: provider authentication and routing, build history, prompt cache, and LSP/MCP connections.</p>
+    <p id="journal-copy-status" role="status"></p>
+    <div class="actions">
+      <button id="copy-journal-path" type="button" hidden>Copy journal path</button>
+    </div>
   </dialog>
   <dialog id="image-dialog" aria-labelledby="image-full-label">
     <p id="image-full-label"></p>

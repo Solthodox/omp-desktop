@@ -23,11 +23,14 @@ const turns = document.getElementById('turns');
 const promptText = document.getElementById('prompt-text');
 const sendPrompt = document.getElementById('send-prompt');
 const stopPrompt = document.getElementById('stop-prompt');
-const queueSendLabel = document.getElementById('queue-send-label');
+const modelTrigger = document.getElementById('model-options-trigger');
+const usageTrigger = document.getElementById('session-usage');
+const newChatDialog = document.getElementById('new-chat-workspace');
 const turnStatus = document.getElementById('turn-status');
 const retryReply = document.getElementById('retry-reply');
 let retryOffer = false, savedRetryEntry;
 const jumpReply = document.getElementById('jump-reply');
+let followTail = true;
 const turnMessages = new Map();
 const toolCards = new Map();
 let turnBusy = false;
@@ -57,8 +60,6 @@ const cancelSwitch = document.getElementById('cancel-switch');
 const discardSwitch = document.getElementById('discard-switch');
 const { closeSessions: closeSessionsRail } = window.createWorkspaceRails();
 const folderName = document.getElementById('chat-folder-name');
-const policyButton = document.getElementById('policy-button');
-const policyMenu = document.getElementById('policy-menu');
 let selected, selectionProblem = '';
 let highlightedHandle;
 let writerModel, writerProject;
@@ -83,18 +84,22 @@ const workspacePanels = window.createWorkspacePanels({ git: gitView, files: file
 const sessionNavigator = window.createSessionNavigator({
   icon: explorerIcon, text: explorerText,
   onRefresh: () => loadSessions(), onMore: () => loadSessions(nextCursor),
-  onNavigate: navigate, onManage: manageSessions,
+  onNavigate: row => row ? navigate(row) : chooseNewChatWorkspace(), onManage: manageSessions,
   onRestore: () => libraryMutation(window.ompDesktop.restoreSessionArchive),
   onPin: row => libraryMutation(() => window.ompDesktop.setSessionPinned({ handle: row.handle, pinned: !row.pinned }), row.handle),
 });
 const canNavigate = () => !cannotSwitch() && cliReady && !catalogBusy && project;
 const searchView = window.createSessionSearch({ search: window.ompDesktop.searchSessions, canOpen: canNavigate, onOpen: navigate });
+const sessionInfo = window.createSessionInfo({
+  read: window.ompDesktop.getChatSessionInfo, copyJournal: window.ompDesktop.copyChatJournalPath,
+});
 const modelOptions = window.createModelOptions({
   onChanging: changing => { changingOptions = changing; controls(); },
   onSelection: model => {
     writerModel = model;
     document.getElementById('connection-model').textContent = model;
     showSummary();
+    sessionInfo.refresh(true);
   },
 });
 const imageComposer = window.createImageComposer({
@@ -112,7 +117,7 @@ searchDialog.addEventListener('close', controls);
 const followUps = window.createFollowUpQueue({ onSteer: steerFollowUp, onResume: resumeFollowUps, onChange: controls });
 const fileMentions = window.createFileMentions({ editor: promptText, complete: window.ompDesktop.completeProjectFiles });
 window.addEventListener('follow-up-menu-open', fileMentions.invalidate);
-for (const panel of [policyMenu, document.getElementById('model-options'), searchDialog]) {
+for (const panel of [document.getElementById('model-options'), searchDialog, document.getElementById('session-info-dialog')]) {
   panel.addEventListener('beforetoggle', fileMentions.invalidate);
 }
 function draftScope() {
@@ -201,30 +206,27 @@ function controls() {
   chooseProject.disabled = cannotSwitch() || catalogBusy;
   chatMode.disabled = cannotSwitch();
   const preview = unfiledPreview || Boolean(highlightedHandle && highlightedHandle === selected?.handle && !catalogBusy);
-  policyButton.disabled = (!connected && !preview) || chatMode.disabled;
   const mode = connected ? writerMode : preview ? chatMode.value : undefined;
-  const label = mode ? mode === 'tools' ? 'Configured tools' : 'Tools off' : '';
-  if (composerPolicy.textContent !== label) composerPolicy.textContent = label;
-  policyButton.dataset.tools = String(mode === 'tools');
-  if (policyButton.disabled && policyMenu.matches(':popover-open')) policyMenu.hidePopover();
+  composerPolicy.textContent = mode === 'tools' ? 'Configured tools' : '';
   inspect.disabled = busy || connected || !cliReady || !project;
   sessionNavigator.setControls(cannotSwitch() || catalogBusy, cliReady && project, Boolean(nextCursor));
   chatDrafts.setEnabled(canNavigate());
   searchView.setEnabled(cliReady && project && !catalogBusy && !busy);
   disconnectOmp.disabled = busy || accepting || admitting || changingOptions || !connected;
-  modelOptions.enable(connected && !busy && !accepting && !admitting && !turnBusy && !identityBlocked && !selectionProblem);
+  const savedPreview = preview && Boolean(highlightedHandle);
+  const canOpenControls = !busy && !accepting && !admitting && !turnBusy && !identityBlocked && !selectionProblem;
+  modelOptions.enable((connected || savedPreview) && canOpenControls);
   const inFlightQueue = dailyWire && connected && turnBusy;
   chatDrafts.setEditorDisabled((!connected && !preview) || queueMutationBlocked() ||
     turnBusy && !inFlightQueue, searchDialog.open);
   fileMentions.setScope(promptText.disabled ? undefined :
     connected && !identityBlocked ? { owner } : highlightedHandle ? { handle: highlightedHandle } : undefined);
-  sendPrompt.disabled = promptText.disabled || imageComposer.busy() ||
-    (!promptText.value.trim() && !imageComposer.count());
-  const queuing = inFlightQueue || followUps.hasRows();
-  queueSendLabel.hidden = !queuing;
-  sendPrompt.ariaLabel = queuing ? 'Queue follow-up' : 'Send to OMP';
-  sendPrompt.title = queuing ? 'Queue follow-up (Ctrl+Enter)' :
-    turnBusy ? 'Follow-up queue requires OMP 19.4.5 RPC v2' : 'Send to OMP (Ctrl+Enter)';
+  const hasInput = Boolean(promptText.value.trim() || imageComposer.count() || imageComposer.busy());
+  const showStop = connected && turnBusy && !hasInput;
+  sendPrompt.hidden = showStop;
+  sendPrompt.disabled = showStop || promptText.disabled || imageComposer.busy() || !hasInput;
+  stopPrompt.hidden = !showStop;
+  stopPrompt.disabled = !showStop || aborting || admitting;
   followUps.controls({
     steer: canSteer(),
     resume: !queueMutationBlocked() && !turnBusy &&
@@ -236,12 +238,20 @@ function controls() {
   retryReply.hidden = !retryCandidate || identityBlocked || Boolean(selectionProblem) || turnBusy;
   retryReply.disabled = retryReply.hidden || queueMutationBlocked();
   tryDrain();
-  stopPrompt.disabled = !connected || !turnBusy || aborting;
-  jumpReply.disabled = !turns.lastElementChild?.hasAttribute('data-reply');
   imageComposer.setEnabled(!promptText.disabled);
   draftImages.inert = promptText.disabled;
   acceptContinuation.disabled = busy || accepting || turnBusy || admitting;
   declineContinuation.hidden = acceptContinuation.hidden;
+  sessionInfo.bind(connected ? owner : undefined, dailyWire, identityBlocked || changingOptions || Boolean(selectionProblem), dialogWaiting);
+  if (!connected) {
+    usageTrigger.hidden = !savedPreview;
+    if (savedPreview) {
+      usageTrigger.textContent = 'Session Info';
+      usageTrigger.title = 'Connect to this saved chat to see live usage without sending a prompt.';
+      usageTrigger.ariaLabel = 'Session Info';
+    }
+  }
+  usageTrigger.disabled = !connected && !canOpenControls;
   declineContinuation.disabled = disconnectOmp.disabled;
   const state = connected ? identityBlocked ? 'Writer · waiting for verified identity'
     : turnBusy ? 'Writer · waiting for the reply to settle'
@@ -402,19 +412,6 @@ async function loadSessions(cursor) {
 }
 
 chatMode.addEventListener('change', controls);
-policyMenu.addEventListener('beforetoggle', event => {
-  if (event.newState === 'open') {
-    for (const input of policyMenu.querySelectorAll('input')) input.checked = input.value === chatMode.value;
-  }
-});
-policyMenu.addEventListener('change', event => {
-  const input = event.target;
-  if (policyButton.disabled || input.name !== 'next-mode' || !['text', 'tools'].includes(input.value)) return;
-  chatMode.value = input.value; // Only the existing next-chat preference, never a wire permission decision.
-  controls();
-  policyMenu.hidePopover();
-  policyButton.focus();
-});
 
 const settings = document.getElementById('settings');
 document.addEventListener('pointerdown', event => {
@@ -497,7 +494,7 @@ function changedScope() {
 function showCli(result) {
   if (result.project) showProject(result.project);
   if (result.status === 'ready' && result.autoConnect) {
-    chatMode.value = 'text';
+    chatMode.value = 'tools';
     profileMode.value = 'inherited';
     profileName.value = '';
     profileNameField.hidden = true;
@@ -677,7 +674,7 @@ function finishAssistantMessage(content, text) {
 
 function renderAttachments(container, entry, name) {
   if (entry.images?.length) imageComposer.renderSent(container, entry.images.map(image => ({
-    uri: `data:image/png;base64,${image.data}`, name, width: image.width, height: image.height,
+    uri: `data:${image.mimeType};base64,${image.data}`, name, width: image.width, height: image.height,
   })));
   if (entry.unavailableAttachments) container.append(document.createTextNode('Attachment unavailable.'));
 }
@@ -724,7 +721,7 @@ function putTool(update) {
   if (update.images?.length || update.unavailableAttachments) {
     card.media = document.createElement('div');
     renderAttachments(card.media, update, 'Tool result PNG');
-    card.details.append(card.media);
+    card.item.append(card.media);
   }
 }
 
@@ -744,6 +741,7 @@ function installHistory(history, match) {
     renderAttachments(content.parentElement, entry, 'Saved PNG');
     if (entry === matched) target = content.parentElement;
   }
+  followTail = !target;
   return target;
 }
 
@@ -802,12 +800,47 @@ acceptContinuation.addEventListener('click', async () => {
   }
 });
 
+function atConversationEnd() {
+  return turns.scrollHeight - turns.clientHeight - turns.scrollTop <= 4;
+}
+function updateJump() { jumpReply.hidden = atConversationEnd(); }
+function followConversation() {
+  if (followTail) turns.scrollTop = turns.scrollHeight;
+  updateJump();
+}
+turns.addEventListener('scroll', () => {
+  followTail = atConversationEnd();
+  updateJump();
+}, { passive: true });
+new ResizeObserver(followConversation).observe(turns);
+new MutationObserver(followConversation).observe(turns, { childList: true, subtree: true, characterData: true });
 jumpReply.addEventListener('click', () => {
-  const card = turns.lastElementChild;
-  if (!card?.hasAttribute('data-reply')) return;
-  card.focus();
-  card.scrollTop = card.scrollHeight;
+  followTail = true;
+  followConversation();
+  (promptText.disabled ? turns : promptText).focus({ preventScroll: true });
 });
+
+for (const trigger of [modelTrigger, usageTrigger]) trigger.addEventListener('click', async event => {
+  if (connected) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (cannotSwitch() || trigger.disabled || selected?.handle !== highlightedHandle || !highlightedHandle) return;
+  const row = selected;
+  busy = true;
+  controls();
+  let opened = false;
+  try {
+    const current = await startWriter(row);
+    opened = current !== undefined && owner === current && !identityBlocked && await refreshWriterHistory(current);
+  } catch {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = 'Could not connect to this saved chat. No prompt was sent.';
+  } finally {
+    busy = false;
+    controls();
+    if (opened) trigger.click();
+  }
+}, { capture: true });
 
 promptText.addEventListener('input', controls);
 function applyTurn(update) {
@@ -817,8 +850,13 @@ function applyTurn(update) {
     controls();
     return;
   }
+  if (update.kind === 'usage-refresh') {
+    sessionInfo.refresh();
+    return;
+  }
   if (update.kind === 'queue-ready') {
     queueReady = true;
+    sessionInfo.refresh();
     controls();
     return;
   }
@@ -863,30 +901,39 @@ function applyTurn(update) {
     putTool(update);
   } else if (update.kind === 'delta' || update.kind === 'message') {
     let content = turnMessages.get(update.messageId);
-    if (!update.text || (update.kind === 'message' || !content) && !/\S/u.test(update.text)) {
+    const finalMedia = update.kind === 'message' && (update.images?.length || update.unavailableAttachments);
+    if (!update.text && !finalMedia || (update.kind === 'message' || !content) && !/\S/u.test(update.text) && !finalMedia) {
       if (content && update.kind === 'message') {
         content.parentElement.remove();
         turnMessages.delete(update.messageId);
       }
-    } else if (!content) {
-      content = addTurnMessage('OMP', update.kind === 'delta' ? update.text : '');
-      if (update.kind === 'message') finishAssistantMessage(content, update.text);
-      turnMessages.set(update.messageId, content);
-    } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
-    else finishAssistantMessage(content, update.text);
+    } else {
+      if (!content) {
+        content = addTurnMessage('OMP', update.kind === 'delta' ? update.text : '');
+        turnMessages.set(update.messageId, content);
+      } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
+      if (update.kind === 'message') {
+        finishAssistantMessage(content, update.text);
+        content.parentElement.querySelector('.assistant-media')?.remove();
+        if (finalMedia) {
+          const media = document.createElement('div');
+          media.className = 'assistant-media';
+          renderAttachments(media, update, 'Generated PNG');
+          content.parentElement.append(media);
+        }
+      }
+    }
   } else if (update.kind === 'result') {
+    if (update.settled) sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
     turnBusy = !update.settled;
     turnStatus.className = update.status === 'completed' ? '' : 'error';
-    const hint = update.status === 'error' && update.errorHint ? ` ${update.errorHint}` : '';
-    turnStatus.textContent = (update.settled ?
-      `OMP reply ${update.status}; session settled.` :
-      `OMP reply ${update.status}; waiting for background work to settle.`) + hint;
+    turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
   } else if (update.kind === 'settled') {
+    sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
     turnBusy = false;
-    turnStatus.textContent = `OMP reply ${update.status}; session settled.` +
-      (update.status === 'error' && update.errorHint ? ` ${update.errorHint}` : '');
+    turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
   } else if (update.kind === 'error') {
     queueReady = false;
     followUps.pause('', true);
@@ -895,8 +942,6 @@ function applyTurn(update) {
     turnBusy = false;
     turnStatus.className = 'error';
     turnStatus.textContent = update.message;
-  } else if (update.kind === 'admitted' && turnBusy) {
-    turnStatus.textContent = 'Prompt admitted; waiting for OMP reply…';
   }
   controls();
 }
@@ -921,7 +966,7 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
     queueReady = false;
     turnMessages.clear();
     turnStatus.className = '';
-    turnStatus.textContent = 'Submitting prompt to OMP…';
+    turnStatus.textContent = '';
   }
   if (row && !followUps.reserve(row, steer)) {
     admitting = false;
@@ -1019,8 +1064,8 @@ async function dispatchComposer() {
 }
 sendPrompt.addEventListener('click', dispatchComposer);
 promptText.addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.isComposing || event.repeat ||
-      event.defaultPrevented || !document.getElementById('file-mentions').hidden) return;
+  if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing ||
+      event.keyCode === 229 || event.repeat || event.defaultPrevented) return;
   event.preventDefault();
   void dispatchComposer();
 });
@@ -1044,7 +1089,7 @@ retryReply.addEventListener('click', async () => {
     queueReady = false;
     controls();
     turnStatus.className = '';
-    turnStatus.textContent = 'Checking the failed reply…';
+    turnStatus.textContent = '';
     const result = await window.ompDesktop.retryReply(current, expected);
     if (current !== owner) return;
     if (result.status === 'admitted') {
@@ -1077,7 +1122,7 @@ stopPrompt.addEventListener('click', async () => {
   followUps.pause();
   aborting = true;
   controls();
-  turnStatus.textContent = 'Asking OMP to stop the reply…';
+  turnStatus.textContent = '';
   try {
     const result = await window.ompDesktop.abortTurn(current);
     if (!['aborting', 'idle'].includes(result.status)) throw new Error(result.message);
@@ -1270,7 +1315,30 @@ async function startWriter(row) {
   } finally { openingEvents = undefined; }
 }
 
-async function navigate(row, match, unsentKey) {
+function chooseNewChatWorkspace() {
+  if (!canNavigate()) return;
+  document.getElementById('new-chat-folder').textContent = project;
+  newChatDialog.returnValue = '';
+  newChatDialog.showModal();
+}
+
+newChatDialog.addEventListener('close', async () => {
+  if (!canNavigate()) return;
+  if (newChatDialog.returnValue === 'current') return navigate();
+  if (newChatDialog.returnValue !== 'browse') return;
+  busy = true;
+  controls();
+  let choice;
+  try { choice = await window.ompDesktop.chooseProject(); }
+  catch {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = 'Could not choose a workspace. Your chat was kept.';
+  }
+  finally { busy = false; controls(); }
+  if (choice?.status === 'selected') await navigate(undefined, undefined, undefined, choice);
+});
+
+async function navigate(row, match, unsentKey, folder) {
   if (!canNavigate()) return;
   if (row && !match && !sessionNavigator.has(row.handle)) return;
   const sameChat = row && selected?.handle === row.handle;
@@ -1290,8 +1358,23 @@ async function navigate(row, match, unsentKey) {
   controls();
   try {
     if (!await closeWriter(true)) return;
+    let nextProject;
+    if (folder && folder.path !== project) {
+      const result = await window.ompDesktop.useProject(folder.token);
+      if (result.status !== 'selected') {
+        connectionStatus.className = 'error';
+        connectionStatus.textContent = result.message;
+        return;
+      }
+      nextProject = result.path;
+    }
     if (!sameChat) {
       parkDraft(snapshot);
+      if (nextProject) {
+        showProject(nextProject);
+        clearSessionList();
+        scopeDetails.hidden = true;
+      }
       clearConversation();
       unfiledPreview = Boolean(unsentKey);
       switchDraft(row ? undefined : unsentKey || crypto.randomUUID());
@@ -1300,7 +1383,7 @@ async function navigate(row, match, unsentKey) {
     setPanelScope({ handle: undefined });
     turnPreview.hidden = false;
     turnStatus.className = '';
-    turnStatus.textContent = row ? '' : 'Opening a new chat…';
+    turnStatus.textContent = '';
     connectionStatus.className = '';
     closeRail = true;
     if (row) {
@@ -1308,6 +1391,7 @@ async function navigate(row, match, unsentKey) {
       anchor = await openPreview(row, match);
     } else if (unsentKey) connectionStatus.textContent = 'Unsent chat. Sending a message starts a new OMP session.';
     else await startWriter();
+    if (nextProject) await loadSessions();
   } catch {
     connectionStatus.className = 'error';
     connectionStatus.textContent = row ? 'Could not open the selected chat. Refresh sessions to retry.' : 'Could not start OMP. Check Settings and choose New chat to retry.';

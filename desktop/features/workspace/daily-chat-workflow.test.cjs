@@ -16,8 +16,8 @@ const options = { skip: process.platform !== 'linux' || process.env.OMP_DESKTOP_
 const q = JSON.stringify;
 const node = selector => `document.querySelector(${q(selector)})`;
 
-async function setup(t) {
-  const fixture = await createResumeFixture(omp);
+async function setup(t, fixtureOptions) {
+  const fixture = await createResumeFixture(omp, fixtureOptions);
   let display, win;
   t.after(async () => {
     try { await win?.close(); }
@@ -35,7 +35,16 @@ async function setup(t) {
   { ...display, cwd: launch, binary: process.env.OMP_DESKTOP_TEST_BINARY });
   const { evaluate, cdp } = win;
   const ready = selector => until(() => evaluate(`!!${node(selector)} && !${node(selector)}.disabled`));
-  async function click(selector) { await ready(selector); await evaluate(`${node(selector)}.click()`); }
+  async function click(selector) {
+    await ready(selector);
+    const opensWriter = ['#send-prompt', '#retry-reply', '#session-usage', '#model-options-trigger', '#new-chat-here'].includes(selector) &&
+      (selector === '#new-chat-here' || !await evaluate('connected'));
+    await evaluate(`${node(selector)}.click()`);
+    if (opensWriter) await display.button(win.pid, 'Chat with configured tools', 'Start tool-enabled chat');
+  }
+  const settled = () => until(() => evaluate('!busy && !turnBusy && !admitting')).catch(async error => {
+    throw new Error(`${error.message}; ${await evaluate('JSON.stringify({busy, turnBusy, admitting, queueReady, status: turnStatus.textContent, connection: connectionStatus.textContent})')}`);
+  });
   const prop = (selector, value) => evaluate(`${node(selector)}?.${value}`);
   const text = (selector, value) => until(() => evaluate(`${node(selector)}.textContent.includes(${q(value)})`)).catch(async () => {
     throw new Error(`Expected ${selector} to contain ${q(value)}; actual: ${await prop(selector, 'textContent')}`);
@@ -71,7 +80,7 @@ async function setup(t) {
     await cdp.send('DOM.setFileInputFiles', { nodeId, files: [file] });
   }
   await ready(editor);
-  return { fixture, launch, north, south, png, bytes, evaluate, prop, text, click, ready, search, choose, openRail, attach, type,
+  return { fixture, launch, north, south, png, bytes, evaluate, prop, text, click, ready, settled, search, choose, openRail, attach, type,
     native: (title, label) => display.button(win.pid, title, label), cdp, win, display };
 }
 
@@ -146,7 +155,7 @@ test('drafts restore text, selection and PNGs only for the original saved chat o
   await ui.attach();
   await ui.text('#image-status', '1 PNG attachment ready');
   await ui.click('#send-prompt');
-  await ui.text('#turn-status', 'session settled');
+  await ui.settled();
   await ui.ready('#prompt-text');
   assert.notEqual(await ui.prop('#connection-session', 'textContent'), discardedEmptyId);
   assert.equal(await ui.prop('#prompt-text', 'value'), '');
@@ -185,9 +194,9 @@ test('project file mentions expand only the verified chat file and retain refuse
   }
   async function sendAndCheck(marker, count) {
     await ui.click('#send-prompt');
-    await ui.text('#turn-status', 'session settled');
+    await ui.settled();
     await ui.ready('#prompt-text');
-    assert.equal(fixture.server.completionCalls, calls + count);
+    await until(() => fixture.server.completionCalls === calls + count);
     assert.equal(await ui.evaluate(`Array.from(document.querySelectorAll('#turns .message-body')).at(-1).textContent`),
       `Fixture file context: MENTION-${marker}`);
   }
@@ -226,7 +235,7 @@ test('project file mentions expand only the verified chat file and retain refuse
   await sendAndCheck('SOUTH', 3);
 });
 
-test('follow-up rows edit and drain in order, steer the selected duplicate and restore on Stop', options, async t => {
+test('Steer interrupts a held reply immediately, sends the selected PNG, and preserves the FIFO', options, async t => {
   const ui = await setup(t), { fixture } = ui;
   const second = path.join(ui.launch, 'second.png');
   const pixel = await ui.evaluate(`(() => {
@@ -239,7 +248,6 @@ test('follow-up rows edit and drain in order, steer the selected duplicate and r
   fs.writeFileSync(second, Buffer.from(pixel, 'base64'));
   fs.writeFileSync(path.join(ui.launch, 'queue marker.txt'), 'MENTION-LAUNCH');
   const duplicate = 'queue-duplicate file mention fixture @"./queue marker.txt"';
-  const steeredDuplicate = 'queue-duplicate file mention fixture "./queue marker.txt"';
   const send = async text => { await ui.type(text); await ui.click('#send-prompt'); };
   const add = async (text, image) => {
     await ui.type(text);
@@ -259,7 +267,7 @@ test('follow-up rows edit and drain in order, steer the selected duplicate and r
   const running = fixture.server.holdNextReply();
   await send('queue-parent-one');
   await running.entered;
-  await until(() => ui.evaluate(`${node('#send-prompt')}.ariaLabel === 'Queue follow-up'`));
+  await until(() => ui.evaluate(`${node('#send-prompt')}.hidden && !${node('#stop-prompt')}.hidden`));
   await add('queue-alpha');
   await add('queue-beta');
   await add('queue-gamma');
@@ -273,25 +281,25 @@ test('follow-up rows edit and drain in order, steer the selected duplicate and r
   await action(3, 'Remove');
   assert.deepEqual(await queueTexts(), ['queue-beta', 'queue-alpha edited', duplicate, duplicate]);
   assert.equal(fixture.server.completionCalls, calls + 1, 'held follow-ups never reach the provider');
+  const replacement = fixture.server.holdNextReply();
   await steer(4);
-  await ui.text('#native-steering', '1 pending');
-  assert.deepEqual(await queueTexts(), ['queue-beta', 'queue-alpha edited', duplicate]);
-  assert.equal(fixture.server.completionCalls, calls + 1);
-  await action(1, 'Edit message');
+  await replacement.entered;
+  assert.equal(fixture.server.completionCalls, calls + 2, 'replacement starts before the original reply is released');
   running.release();
-  await ui.text('#turn-status', 'session settled');
+  await until(async () => (await queueTexts()).length === 3);
+  assert.deepEqual(await queueTexts(), ['queue-beta', 'queue-alpha edited', duplicate]);
+  await action(1, 'Edit message');
+  replacement.release();
+  await ui.settled();
   assert.equal(fixture.server.completionCalls, calls + 2, 'the FIFO waits while a held row is being edited');
   await ui.click('#edit-follow-up button[value=cancel]');
   await until(() => fixture.server.completionCalls === calls + 5, 18000);
-  await ui.text('#turn-status', 'session settled');
+  await ui.settled();
   await until(async () => (await queueTexts()).length === 0);
   const transcriptUsers = () => ui.evaluate(`Array.from(document.querySelectorAll('#turns [data-role=user] .message-body'), node => node.textContent)`);
-  assert.deepEqual(await transcriptUsers(), ['queue-parent-one', steeredDuplicate, 'queue-beta', 'queue-alpha edited', duplicate]);
-  assert.deepEqual(await ui.evaluate(`Array.from(document.querySelectorAll('#turns [data-role=assistant] .message-body'), node => node.textContent)
-    .filter(text => text.startsWith('Fixture file context:')).filter((text, index, all) => index === 0 || index === all.length - 1)`),
-    ['Fixture file context: none', 'Fixture file context: MENTION-LAUNCH']);
-  assert.equal(await ui.evaluate(`document.querySelectorAll('.steered-label').length`), 1);
-  const received = await ui.prop('#turns [data-role=user]:nth-child(n+2):has(.steered-label) img', 'src');
+  assert.deepEqual(await transcriptUsers(), ['queue-parent-one', duplicate, 'queue-beta', 'queue-alpha edited', duplicate]);
+  const received = await ui.evaluate(`document.querySelectorAll('#turns [data-role=user]')[1].querySelector('img').src`);
+  await ui.text('#turns', 'Fixture file context: MENTION-LAUNCH');
   assert.equal(createHash('sha256').update(Buffer.from(received.split(',')[1], 'base64')).digest('hex'),
     createHash('sha256').update(fs.readFileSync(second)).digest('hex'));
   assert.ok(fixture.server.requestObservations.slice(before + 1, before + 2)
@@ -302,23 +310,21 @@ test('follow-up rows edit and drain in order, steer the selected duplicate and r
   await held.entered;
   await add('queue-after-stop');
   await add('queue-gamma');
-  await steer(2);
-  await ui.text('#native-steering', '1 pending');
-  await ui.type('independent composer draft');
+  assert.equal(await ui.prop('#stop-prompt', 'ariaLabel'), 'Stop reply');
   const stopCalls = fixture.server.completionCalls;
   await ui.click('#stop-prompt');
   await ui.text('#queue-status', 'Queue paused');
   await until(async () => (await queueTexts()).length === 2);
   held.release();
   await ui.ready('#resume-queue');
-  assert.deepEqual(await queueTexts(), ['queue-gamma', 'queue-after-stop']);
+  assert.deepEqual(await queueTexts(), ['queue-after-stop', 'queue-gamma']);
   assert.equal((await transcriptUsers()).includes('queue-gamma'), false);
   assert.equal(fixture.server.completionCalls, stopCalls);
-  assert.equal(await ui.prop('#prompt-text', 'value'), 'independent composer draft');
+  await ui.type('independent composer draft');
   await ui.click('#resume-queue');
   await until(() => fixture.server.completionCalls === stopCalls + 2);
-  await ui.text('#turn-status', 'session settled');
-  assert.deepEqual((await transcriptUsers()).slice(-3), ['queue-parent-stop', 'queue-gamma', 'queue-after-stop']);
+  await ui.settled();
+  assert.deepEqual((await transcriptUsers()).slice(-3), ['queue-parent-stop', 'queue-after-stop', 'queue-gamma']);
   assert.equal(await ui.prop('#prompt-text', 'value'), 'independent composer draft');
 });
 
@@ -339,11 +345,12 @@ test('retry recovers a live or saved failed reply without replaying input or dra
   await ui.attach();
   await ui.text('#image-status', 'PNG attachment ready');
   held.release();
-  await ui.text('#turn-status', 'error; session settled');
+  await ui.text('#turn-status', 'HTTP 503'); await ui.settled();
   await waitRetry();
   await ui.text('#queue-status', 'Queue paused');
   await ui.click('#retry-reply');
-  await ui.text('#turn-status', 'completed; session settled');
+  await ui.native('Retry failed OMP reply', 'Retry reply');
+  await ui.settled();
   await ui.ready('#prompt-text');
   assert.deepEqual(await users(), ['retry-once live']);
   assert.equal(await ui.prop('#retry-reply', 'hidden'), true);
@@ -366,7 +373,8 @@ test('retry recovers a live or saved failed reply without replaying input or dra
   assert.equal(deniedOwner.status, 'unavailable');
   await ui.type('Saved preview draft');
   await ui.click('#retry-reply');
-  await ui.text('#turn-status', 'completed; session settled');
+  await ui.native('Retry failed OMP reply', 'Retry reply');
+  await ui.settled();
   assert.deepEqual(await users(), ['seed north workspace', 'retry-once saved']);
   assert.equal(await ui.prop('#prompt-text', 'value'), 'Saved preview draft');
   assert.equal(fixture.server.completionCalls, beforeSaved + 1);
@@ -382,19 +390,16 @@ test('retry recovers a live or saved failed reply without replaying input or dra
   assert.equal(fixture.server.completionCalls, beforeStale);
   assert.deepEqual(await users(), ['seed south workspace', 'retry-once stale', 'Valid newer turn']);
 
-  await ui.click('#settings-summary');
-  await ui.evaluate(`${node('#chat-mode')}.value = 'tools'; ${node('#chat-mode')}.dispatchEvent(new Event('change', {bubbles:true}))`);
-  await ui.click('#settings-summary');
   fs.writeFileSync(path.join(ui.launch, 'marker.txt'), 'Completed fixture read');
   await ui.openRail();
   await ui.click('#new-chat');
-  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
+  await ui.click('#new-chat-here');
   await send('fixture read');
-  await ui.text('#turn-status', 'completed; session settled');
+  await ui.settled();
   const completedTools = fixture.server.toolReceipts.length;
   assert.equal(completedTools, 1);
   await send('retry-once tools');
-  await ui.text('#turn-status', 'error; session settled');
+  await ui.text('#turn-status', 'HTTP 503'); await ui.settled();
   await waitRetry();
   const toolsCalls = fixture.server.completionCalls;
 
@@ -404,7 +409,7 @@ test('retry recovers a live or saved failed reply without replaying input or dra
   assert.equal(fixture.server.completionCalls, toolsCalls);
   await ui.click('#retry-reply');
   await ui.native('Retry failed OMP reply', 'Retry reply');
-  await ui.text('#turn-status', 'completed; session settled');
+  await ui.settled();
   assert.equal(fixture.server.completionCalls, toolsCalls + 1);
   assert.equal(fixture.server.toolReceipts.length, completedTools);
   assert.deepEqual(await users(), ['fixture read', 'retry-once tools']);
@@ -455,12 +460,14 @@ test('copy reply and code use the real clipboard for live and saved exact source
   await ui.text(`${liveRow} .message-body`, 'Hello ');
   assert.equal(await ui.evaluate(`!!${node(`${liveRow} .chat-copy`)}`), false, 'a speculative delta has no copy action');
   await ui.click('#stop-prompt');
-  await ui.text('#turn-status', 'session settled');
+  await ui.settled();
 
   await ui.type('copy markdown fixture');
   await ui.click('#send-prompt');
-  await ui.text('#turn-status', 'completed; session settled');
+  await ui.settled();
   const replyButton = `${liveRow} > .chat-copy-reply`, codeButton = `${liveRow} .fenced-code > .chat-copy-code`;
+  assert.equal(await ui.prop(replyButton, 'ariaLabel'), 'Copy reply');
+  assert.equal(await ui.prop(replyButton, 'textContent'), '');
   assert.equal(await ui.prop(`${liveRow} pre code`, 'textContent'), body);
   await copy(replyButton, 'reply', reply);
   await copy(codeButton, 'code', body);
@@ -484,4 +491,101 @@ test('copy reply and code use the real clipboard for live and saved exact source
   await ui.text('#clipboard-status', 'Could not copy text.');
   assert.equal(await ui.evaluate(`document.activeElement.id`), 'oversized-clipboard-fixture');
   assert.equal(await paste(), body, 'a refused write did not replace the clipboard');
+});
+
+test('Session Info reports installed OMP context and priced usage for the current writer only', options, async t => {
+  const ui = await setup(t, { usageModels: true });
+  const usage = '#session-usage', dialog = '#session-info-dialog';
+  const data = key => ui.prop(`[data-usage=${q(key)}]`, 'textContent');
+  const raw = await ui.evaluate(`[
+    window.formatCompactSessionUsage({context:{tokens:50000,capacity:200000,percent:25},stats:{cost:0.42}}),
+    window.formatCompactSessionUsage({context:{tokens:70000,capacity:50000,percent:140},stats:{cost:0}}),
+    window.formatCompactSessionUsage({context:{tokens:1234}}),
+    window.formatCompactSessionUsage({context:{capacity:16384}}),
+    window.formatCompactSessionUsage()
+  ]`);
+  assert.deepEqual(raw, ['25.0%/200K · $0.42', '140.0%/50K · $0.00', '1.2K/? · —', '?/16K · —', '— · —']);
+  await ui.text(usage, '$0.00');
+  const id = await ui.prop('#connection-session', 'textContent');
+  const originalOwner = await ui.evaluate('owner');
+  const selectModel = async id => {
+    await ui.click('#model-options-trigger');
+    await ui.click('#browse-models');
+    await until(() => ui.evaluate(`Array.from(document.querySelectorAll('#model-options-list button')).some(b => b.textContent.includes(${q(id)}))`));
+    await ui.evaluate(`Array.from(document.querySelectorAll('#model-options-list button')).find(b => b.textContent.includes(${q(id)})).click()`);
+    await ui.text('#chat-model', `localfixture/${id}`);
+  };
+  const send = async text => { await ui.type(text); await ui.click('#send-prompt'); };
+  await selectModel('usage-8k');
+  await ui.text(usage, '/8.2K · $0.00');
+  await send('usage');
+  await ui.settled();
+  await until(async () => {
+    const compact = await ui.prop(usage, 'textContent');
+    return /\d+\.\d%\/8\.2K · \$/u.test(compact) && !compact.endsWith('$0.00');
+  });
+  const first = await ui.prop(usage, 'textContent');
+  await selectModel('usage-16k');
+  assert.notEqual(await ui.prop(usage, 'textContent'), first, 'the old model’s occupancy is cleared immediately');
+  await ui.text(usage, '/16K');
+  await send('slow reply');
+  await ui.text('#turns', 'Hello ');
+  await ui.click('#stop-prompt');
+  await ui.settled();
+  await send('provider failure');
+  await ui.text('#turn-status', 'HTTP 400'); await ui.settled();
+  // Check the persisted comparison after a fresh priced success: OMP can
+  // recompute occupancy on resume after an aborted or failed response.
+  await send('usage');
+  await ui.settled();
+  await ui.click(usage);
+  await ui.text('#session-info-body', 'localfixture/usage-16k');
+  await until(async () => await data('userMessages') === '4');
+  assert.equal(await data('id'), id);
+  assert.equal(await data('profile'), 'qa');
+  assert.equal(await data('cwd'), ui.launch);
+  await ui.text(dialog, 'Additional diagnostics available in interactive OMP');
+  await ui.click('#copy-journal-path');
+  await ui.text('#journal-copy-status', 'Copied journal path.');
+  assert.equal(await data('journal'), path.basename(await data('journal')));
+  const shown = Object.fromEntries(await ui.evaluate(`Array.from(document.querySelectorAll('#session-info-body [data-usage]'), item => [item.dataset.usage, item.textContent])`));
+  const compact = await ui.prop(usage, 'textContent');
+  await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await until(() => ui.evaluate(`!${node(dialog)}.open && document.activeElement === ${node(usage)}`));
+  await ui.click('#disconnect-omp');
+  await ui.text('#connection-status', 'Viewing saved conversation');
+  assert.equal(await ui.prop(usage, 'textContent'), 'Session Info');
+  assert.equal((await ui.evaluate(`window.ompDesktop.getChatSessionInfo(${q(originalOwner)})`)).status, 'unavailable');
+
+  const root = path.join(ui.fixture.agent, 'sessions');
+  const journal = fs.readdirSync(root, { recursive: true }).find(name => path.basename(name) === shown.journal);
+  assert.ok(journal);
+  const oracle = await ui.fixture.cliWriter(ui.launch, path.join(root, journal));
+  const state = await oracle.command('get_state'), stats = await oracle.command('get_session_stats');
+  await oracle.close();
+  assert.equal(stats.sessionId, id);
+  assert.equal(state.model.id, 'usage-16k');
+  assert.equal(shown.capacity, state.contextUsage.contextWindow.toLocaleString('en-US'));
+  // A newly resumed CLI may not have rebuilt the last live writer's context
+  // occupancy yet; compare when OMP supplies it, never replace the live figure.
+  if (state.contextUsage.tokens > 0) {
+    assert.equal(shown.tokensUsed, state.contextUsage.tokens.toLocaleString('en-US'));
+    assert.equal(shown.percent, `${state.contextUsage.percent.toFixed(1)}%`);
+  } else assert.ok(Number(shown.tokensUsed.replaceAll(',', '')) > 0);
+  assert.ok(Number(shown.input.replaceAll(',', '')) > 0);
+  assert.equal(shown.userMessages, String(stats.userMessages));
+  // OMP's resumed RPC stats may start a fresh usage ledger even while the
+  // persisted active-branch context and message counts remain unchanged.
+  if (stats.tokens.input > 0) assert.equal(shown.input, stats.tokens.input.toLocaleString('en-US'));
+  if (stats.cost > 0) assert.equal(shown.cost, `$${stats.cost.toFixed(2)}`);
+  else assert.ok(Number(shown.cost.slice(1)) > 0, 'the live writer reported its actual priced turn');
+  assert.equal(compact, `${shown.percent}/16K · ${shown.cost}`);
+  await ui.choose(ui.south);
+  assert.equal(await ui.prop(usage, 'textContent'), 'Session Info');
+  assert.deepEqual(await ui.fixture.lease(ui.south.cwd, ui.south.id), { held: [], unknown: [] });
+  const calls = ui.fixture.server.completionCalls;
+  await ui.click(usage);
+  await ui.text('#session-info-body', ui.south.id);
+  assert.equal(ui.fixture.server.completionCalls, calls, 'opening saved-chat usage never sends a prompt');
 });

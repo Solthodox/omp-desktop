@@ -1,4 +1,4 @@
-const { savedPng } = require('../attachments/image-input.cjs');
+const { savedImage } = require('../attachments/image-input.cjs');
 const { createToolFeed, displayText, validToolCall } = require('../tools/tool-feed.cjs');
 
 function invalidModel() {
@@ -80,7 +80,7 @@ function historyProjection({ textOnly = false } = {}) {
           for (const block of message.content) {
             if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text);
             else if (!textOnly && block?.type === 'image') {
-              const image = savedPng(block);
+              const image = savedImage(block);
               if (image) images.push(image);
               else unavailableAttachments++;
             } else if (message.role === 'assistant' && validToolCall(block)) {

@@ -53,4 +53,20 @@ function savedPng({ data, mimeType }) {
   }
 }
 
-module.exports = { validatePngImages, savedPng, MAX_IMAGES, MAX_IMAGE_BYTES };
+// OMP image-generation tools may return PNG, JPEG, or WebP. Accept only
+// canonical bounded raster payloads with signatures matching their MIME type.
+function savedImage({ data, mimeType }) {
+  if (mimeType === 'image/png') return savedPng({ data, mimeType });
+  if (!['image/jpeg', 'image/webp'].includes(mimeType) || typeof data !== 'string' ||
+      data.length < 16 || data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 || data.length % 4 !== 0 ||
+      !BASE64.test(data)) return;
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.length < 12 || bytes.length > MAX_IMAGE_BYTES || bytes.toString('base64') !== data) return;
+  if (mimeType === 'image/jpeg' && (bytes[0] !== 0xff || bytes[1] !== 0xd8 ||
+      bytes[bytes.length - 2] !== 0xff || bytes[bytes.length - 1] !== 0xd9)) return;
+  if (mimeType === 'image/webp' && (bytes.toString('ascii', 0, 4) !== 'RIFF' ||
+      bytes.toString('ascii', 8, 12) !== 'WEBP' || bytes.readUInt32LE(4) + 8 !== bytes.length)) return;
+  return { mimeType, data };
+}
+
+module.exports = { validatePngImages, savedPng, savedImage, MAX_IMAGES, MAX_IMAGE_BYTES };

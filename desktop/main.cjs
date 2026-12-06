@@ -271,7 +271,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:clear-session-selection', event => {
     trusted(event);
-    if (!connection) invalidateScope();
+    if (!connection && !launchWarning) invalidateScope();
   });
   ipcMain.handle('omp:select-session', async (event, request) => {
     trusted(event);
@@ -441,6 +441,17 @@ app.whenReady().then(() => {
       return { status: 'done' };
     } catch { return unavailable; }
   });
+  ipcMain.handle('omp:get-chat-session-info', (event, owner, ...extra) =>
+    withChatWriter(event, owner, writer => extra.length ? stale() : writer.getSessionInfo()));
+  ipcMain.handle('omp:copy-chat-journal-path', (event, owner, ...extra) =>
+    withChatWriter(event, owner, async writer => {
+      const unavailable = { status: 'unavailable', message: 'Could not copy the journal path.' };
+      if (extra.length) return unavailable;
+      const file = await writer.verifiedJournalForClipboard();
+      if (!file || connection !== writer || owner !== generation) return unavailable;
+      try { clipboard.writeText(file); return { status: 'done' }; }
+      catch { return unavailable; }
+    }));
   ipcMain.handle('omp:retry-reply', (event, owner, failedEntryId, ...extra) =>
     withChatWriter(event, owner, writer => {
       if (extra.length) return stale();

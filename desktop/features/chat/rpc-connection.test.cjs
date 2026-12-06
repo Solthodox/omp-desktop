@@ -6,6 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { RpcConnection } = require('./rpc-connection.cjs');
 const { writeModelFixture } = require('../../test/helpers/model-fixture.cjs');
+const { projectMessages } = require('../sessions/session-history.cjs');
+const { createToolFeed } = require('../tools/tool-feed.cjs');
 
 async function fixture(fn) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp rpc connection '));
@@ -136,6 +138,37 @@ test('correlates overlapping prompt tickets and ignores stale, duplicate, and ma
   assert.match(malformed.failure, /invalid prompt outcome/i);
 });
 
+test('projects verified generated image bytes from live messages and saved tool results', () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
+  const image = { type: 'image', mimeType: 'image/png', data: png };
+  const connection = new RpcConnection('/unused/omp', {});
+  const events = [];
+  connection.onTurn = event => events.push(event);
+  connection.activeTurn = { tickets: new Map(), streamedMessages: new Set(), aborting: false };
+  connection.turnFrame({ type: 'message_end', messageId: 'generated-1',
+    message: { role: 'assistant', content: [image] } });
+  const expected = { mimeType: 'image/png', data: png, width: 1, height: 1 };
+  assert.deepEqual(events[0], {
+    kind: 'message', messageId: 'generated-1', text: '', images: [expected],
+  });
+
+  connection.toolFeed = createToolFeed();
+  connection.turnFrame({ type: 'tool_execution_end', toolCallId: 'generate-1', toolName: 'generate_image',
+    result: { content: [image] } });
+  assert.deepEqual(events[1], {
+    kind: 'tool', toolCallId: 'generate-1', name: 'generate_image', state: 'completed',
+    argumentsText: '', resultText: '', images: [expected],
+  });
+  const saved = projectMessages([{ role: 'assistant', content: [{ type: 'text', text: 'Done' }] },
+    { role: 'toolResult', toolCallId: 'generate-1', toolName: 'generate_image', content: [image] }]);
+  assert.deepEqual(saved.find(row => row.role === 'tool').images, [expected]);
+
+  const refused = projectMessages([{ role: 'toolResult', toolCallId: 'bad-1', toolName: 'generate_image',
+    content: [{ ...image, data: 'not-base64' }] }]);
+  assert.equal(refused[0].images, undefined);
+  assert.equal(refused[0].unavailableAttachments, 1);
+});
+
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 test('real installed OMP answers get_state in a disposable profile and exits on EOF',
   { skip: !omp, timeout: 60000 }, async () => {
@@ -167,15 +200,16 @@ test('an early terminal, an explicit local refusal and lost admission cannot rel
   writer.onTurn = event => events.push(event);
   writer.child = new EventEmitter();
   writer.child.stdin = { write: record => wire.push(JSON.parse(record)), end: () => writer.child.emit('close') };
-  const ack = (request, data) => writer.frame({ type: 'response', command: 'prompt', id: request.id, success: true, data });
+  const ack = (request, data) => writer.frame({ type: 'response', command: request.type, id: request.id, success: true, data });
   const first = writer.prompt('ordinary');
   const parent = wire.at(-1);
   ack(parent);
   await first;
   const steering = writer.steer('selected row');
   const selected = wire.at(-1);
-  assert.equal(selected.streamingBehavior, 'steer');
-  writer.frame({ type: 'prompt_result', id: parent.id, status: 'completed', sessionSettled: false, agentInvoked: true });
+  assert.equal(selected.type, 'abort_and_prompt');
+  writer.frame({ type: 'prompt_result', id: parent.id, status: 'aborted', sessionSettled: true, agentInvoked: true });
+  writer.frame({ type: 'agent_start' });
   writer.frame({ type: 'prompt_result', id: selected.id, status: 'completed', sessionSettled: true, agentInvoked: true });
   assert.equal(events.some(event => event.settled), false);
   ack(selected);
@@ -215,4 +249,56 @@ test('retry refuses a clean tail or a command that is not the installed builtin'
   await assert.rejects(writer.retry(), /failed reply changed/i);
   await assert.rejects(writer.retry('known-id'), /no available built-in/i);
   assert.deepEqual(written, ['get_available_commands']);
+});
+
+test('same-writer usage hides private fields, keeps context without stats, and discards stale reads', async () => {
+  const writer = new RpcConnection('/unused/omp', {}, { version: '19.4.5' });
+  writer.validated = true;
+  writer.mode = 'text';
+  writer.decoder.version = 2;
+  writer.cwd = '/fixture/project';
+  writer.target = { id: 'current', identity: 'pinned', path: '/fixture/current.jsonl', cwd: writer.cwd };
+  writer.effectiveProfile = { mode: 'named', name: 'qa' };
+  writer.model = { provider: 'fixture', id: 'vision' };
+  const frames = [], commands = [];
+  const state = { sessionId: 'current', sessionFile: writer.target.path,
+    model: { ...writer.model, contextWindow: 200000, apiKey: 'PRIVATE_MODEL', baseUrl: 'https://private.invalid' },
+    contextUsage: { tokens: 50000, percent: 25, contextWindow: 200000 },
+    queuedMessages: { steering: ['PRIVATE_QUEUE'] }, systemPrompt: ['PRIVATE_PROMPT'],
+    dumpTools: [{ schema: 'PRIVATE_SCHEMA' }], goal: { content: 'PRIVATE_GOAL' }, todoPhases: [{ text: 'PRIVATE_TODO' }] };
+  const stats = { sessionId: 'current', sessionFile: writer.target.path, cost: 0.42, userMessages: 2,
+    tokens: { input: 512, output: -1, reasoning: 30, cacheRead: Infinity }, premiumRequests: 0,
+    credits: { cost: 1.5, committedCost: -5, acuCost: 0 },
+    aiu: { nano: 1230000000, unknownCalls: 1 },
+    routedModels: { 'fixture/other': 2, 'https://private.invalid': 1 }, privateText: 'PRIVATE_STATS' };
+  writer.child = { stdin: { write(record) {
+    const request = JSON.parse(record);
+    commands.push(request.type);
+    const selected = frames.shift();
+    queueMicrotask(() => {
+      if (selected?.stale) writer.optionEpoch++;
+      writer.frame({ type: 'response', command: request.type, id: request.id, success: selected?.success ?? true, data: selected?.data });
+    });
+  } } };
+  frames.push({ data: state }, { data: stats });
+  const actual = await writer.getSessionInfo();
+  assert.equal(actual.status, 'ready');
+  assert.deepEqual(actual.info.context, { tokens: 50000, percent: 25, capacity: 200000 });
+  assert.deepEqual(actual.info.stats.tokens, { input: 512, output: null, reasoning: 30, cacheRead: null, cacheWrite: null, total: null });
+  assert.deepEqual(actual.info.stats.credits, { cost: 1.5, committedCost: null, acuCost: 0 });
+  assert.deepEqual(actual.info.stats.routedModels, [{ name: 'fixture/other', count: 2 }]);
+  assert.doesNotMatch(JSON.stringify(actual), /PRIVATE_|private\.invalid|\/fixture\/current\.jsonl/u);
+
+  frames.push({ data: { ...state, contextUsage: { tokens: NaN, contextWindow: -5, percent: -1 } } }, { success: false });
+  const noStats = await writer.getSessionInfo();
+  assert.deepEqual(noStats.info.context, { capacity: 200000, tokens: null, percent: null });
+  assert.equal(noStats.info.stats, undefined);
+  frames.push({ data: state }, { data: stats, stale: true });
+  assert.equal((await writer.getSessionInfo()).status, 'unavailable');
+  frames.push({ data: state }, { data: { ...stats, sessionId: 'another-session' } });
+  assert.equal((await writer.getSessionInfo()).status, 'unavailable');
+  writer.proposed = { id: 'unaccepted' };
+  assert.equal((await writer.getSessionInfo()).status, 'unavailable');
+  assert.deepEqual(commands, ['get_state', 'get_session_stats', 'get_state', 'get_session_stats',
+    'get_state', 'get_session_stats', 'get_state', 'get_session_stats']);
 });

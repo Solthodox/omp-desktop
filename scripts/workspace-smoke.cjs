@@ -32,7 +32,7 @@ async function prepareWorkspace(omp) {
   if (typeof omp !== 'string' || !path.isAbsolute(omp)) throw new Error('Pass the absolute path of the installed omp.');
   omp = await fs.promises.realpath(omp);
   // Unlike isolated transport tests, use normal OMP ownership, startup and configuration rules.
-  const f = await createResumeFixture(omp, { testRuntime: false, reasoningModel: 'test-reasoning' });
+  const f = await createResumeFixture(omp, { testRuntime: false, reasoningModel: 'test-reasoning', usageModels: true });
   try {
     const { root, env } = f;
     const bin = path.join(env.HOME, '.local', 'bin');
@@ -41,7 +41,7 @@ async function prepareWorkspace(omp) {
     env.PATH = `${bin}:${env.PATH}`;
     env.OMP_PROFILE = f.profile.name;
     env.TERM = 'xterm-256color';
-    fs.appendFileSync(path.join(f.agent, 'config.yml'), 'tools:\n  approvalMode: always-ask\n');
+    fs.appendFileSync(path.join(f.agent, 'config.yml'), 'tools:\n  approvalMode: always-ask\nimages:\n  noAutoResize: true\n');
 
     const projects = path.join(root, 'projects'), files = path.join(root, 'files');
     const corpus = (script, ...args) => run('/usr/bin/python3', ['-B', path.join(__dirname, script), ...args],

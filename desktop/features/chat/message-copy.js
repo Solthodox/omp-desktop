@@ -3,7 +3,10 @@ window.createChatCopyButton = function createChatCopyButton(text, label) {
   const status = document.getElementById('clipboard-status');
   button.type = 'button';
   button.className = `chat-copy chat-copy-${label}`;
-  button.textContent = `Copy ${label}`;
+  if (label === 'reply') {
+    button.ariaLabel = button.title = 'Copy reply';
+    button.append(explorerIcon('copy'));
+  } else button.textContent = 'Copy code';
   let pending = false;
   button.addEventListener('click', async () => {
     if (pending) return;
