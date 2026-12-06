@@ -20,6 +20,10 @@ function validKey(value, max) {
   return typeof value === 'string' && value.length > 0 && value.length <= max && !/\p{C}/u.test(value) && !CREDENTIAL_TEXT.test(value);
 }
 
+function validToolCall(block) {
+  return block?.type === 'toolCall' && validKey(block.id, 1024) && validKey(block.name, 256);
+}
+
 function displayText(value) {
   const clean = stripVTControlCharacters(value).replace(NON_DISPLAY, '');
   return CREDENTIAL_TEXT.test(clean) ? WITHHELD : clean;
@@ -189,4 +193,4 @@ function createToolFeed() {
   };
 }
 
-module.exports = { createToolFeed, displayText };
+module.exports = { createToolFeed, displayText, validToolCall, WITHHELD };

@@ -47,8 +47,10 @@ function inspect(file) {
       'the packaged window must contain its host and renderer');
     assert.ok(files.includes('/desktop/features/sessions/catalog/NOTICE.txt') && files.includes('/desktop/features/sessions/session-history-NOTICE.txt'),
       'the installed metadata and history adapters must ship their upstream MIT notices');
-    assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'sessions', 'omp-manage.mjs')).isFile(),
-      'the installed CLI must be able to open the trusted saved-chat management helper outside ASAR');
+    for (const helper of ['omp-manage.mjs', 'omp-restore.mjs', 'omp-pin.mjs']) {
+      assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'sessions', helper)).isFile(),
+        `the installed CLI must be able to open ${helper} outside ASAR`);
+    }
     assert.ok(!files.some(name => name.endsWith('.test.cjs') || /^\/(?:references|node_modules|sessions|desktop\/test)(?:\/|$)/.test(name)),
       'the package must not include OMP CLI checkout, test fixtures, or a second session store');
     const policy = fs.readFileSync(path.join(temp, 'opt', 'OMP Desktop', 'resources',

@@ -12,6 +12,8 @@ const { SessionCatalog } = require('./features/sessions/session-catalog.cjs');
 const { prepareResume } = require('./features/sessions/session-resume.cjs');
 const { PanelScope } = require('./features/workspace/panel-scope.cjs');
 const { manageSessions } = require('./features/sessions/session-management.cjs');
+const { restoreSessionArchive } = require('./features/sessions/session-restore.cjs');
+const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
 
 const page = path.join(__dirname, 'features', 'workspace', 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
@@ -78,6 +80,7 @@ function invalidateScope() {
 }
 
 const stale = () => ({ status: 'unavailable', message: 'This selection changed. Refresh sessions and retry.' });
+const isHandle = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 
 async function withChatWriter(event, owner, operation) {
   trusted(event);
@@ -141,6 +144,21 @@ function trusted(event) {
       event.senderFrame.url !== pageUrl) {
     throw new Error('Untrusted desktop document');
   }
+}
+
+function maintenanceHelper(file) {
+  const desktop = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'desktop') : __dirname;
+  return path.join(desktop, 'features', 'sessions', file);
+}
+
+async function inMaintenance(event, perform) {
+  trusted(event);
+  if (management) return { status: 'unavailable', changed: 0, message: 'Another saved chat operation is in progress.' };
+  const controller = new AbortController();
+  const { promise: finished, resolve } = Promise.withResolvers();
+  management = { abort: () => controller.abort(), finished };
+  try { return await perform(controller.signal); }
+  finally { management = undefined; resolve(); }
 }
 
 function createWindow() {
@@ -262,6 +280,16 @@ app.whenReady().then(() => {
       version: selectedVersion, env: process.env,
     });
   });
+  ipcMain.handle('omp:search-sessions', async (event, request, ...extra) => {
+    trusted(event);
+    if (extra.length || typeof request?.query !== 'string' ||
+        Object.keys(request).some(key => key !== 'query' && key !== 'cursor')) return stale();
+    const query = request.query.trim(), { cursor } = request;
+    if (query.length > 120 || ('cursor' in request && !isHandle(cursor))) return stale();
+    const owner = generation;
+    const result = await catalog.search({ query, cursor });
+    return owner === generation ? result : stale();
+  });
   ipcMain.handle('omp:preview-session', async (event, handle) => {
     trusted(event);
     if (typeof handle !== 'string') return stale();
@@ -270,20 +298,30 @@ app.whenReady().then(() => {
     trusted(event);
     return owner === generation ? result : stale();
   });
-  ipcMain.handle('omp:manage-sessions', async (event, request) => {
-    trusted(event);
-    if (management) return { status: 'unavailable', changed: 0, message: 'Another saved chat operation is in progress.' };
-    const operation = new AbortController();
-    management = operation;
-    try {
-      return await manageSessions(request, {
-        catalog, executable: selectedExecutable, version: selectedVersion, signal: operation.signal,
-        helper: path.join(app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'desktop') : __dirname, 'features', 'sessions', 'omp-manage.mjs'),
-        writer: () => connection,
-        confirm: options => { trusted(event); return dialog.showMessageBox(mainWindow, options); },
-      });
-    } finally { management = undefined; }
-  });
+  ipcMain.handle('omp:manage-sessions', (event, request) => inMaintenance(event, signal =>
+    manageSessions(request, {
+      catalog, executable: selectedExecutable, version: selectedVersion, signal,
+      helper: maintenanceHelper('omp-manage.mjs'), writer: () => connection,
+      confirm: options => { trusted(event); return dialog.showMessageBox(mainWindow, options); },
+    })));
+  ipcMain.handle('omp:restore-session-archive', (event, ...args) => inMaintenance(event, signal => {
+    if (args.length) return stale();
+    const owner = generation;
+    return restoreSessionArchive({
+      catalog, snapshot: catalog.currentScope(), executable: selectedExecutable, version: selectedVersion, signal,
+      helper: maintenanceHelper('omp-restore.mjs'), writer: () => connection, isCurrent: () => owner === generation,
+      pick: options => { trusted(event); return dialog.showOpenDialog(mainWindow, options); },
+      confirm: options => { trusted(event); return dialog.showMessageBox(mainWindow, options); },
+    });
+  }));
+  ipcMain.handle('omp:set-session-pinned', (event, request, ...extra) => inMaintenance(event, signal => {
+    if (extra.length || !isHandle(request?.handle) || typeof request.pinned !== 'boolean' || Object.keys(request).length !== 2) return stale();
+    const owner = generation;
+    return setSessionPinned(request, {
+      catalog, snapshot: catalog.currentScope(), executable: selectedExecutable, version: selectedVersion, signal,
+      helper: maintenanceHelper('omp-pin.mjs'), isCurrent: () => owner === generation,
+    });
+  }));
   ipcMain.handle('omp:inspect-git', async (event, selection) => {
     trusted(event);
     return panels.inspect(panelRequest(selection), { file: selection?.file }, inspectGit);
@@ -377,6 +415,12 @@ app.whenReady().then(() => {
   createWindow();
 });
 
+app.on('before-quit', event => {
+  if (!management) return;
+  event.preventDefault();
+  management.abort();
+  void management.finished.then(() => app.quit());
+});
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });

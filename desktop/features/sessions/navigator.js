@@ -1,26 +1,34 @@
-window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNavigate, onManage }) {
+window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNavigate, onManage, onRestore, onPin }) {
   const refresh = document.getElementById('refresh-sessions');
   const more = document.getElementById('more-sessions');
   const newChat = document.getElementById('new-chat');
+  const restore = document.getElementById('restore-session-archive');
   const rows = document.getElementById('sessions');
+  const pinnedSection = document.getElementById('pinned-section');
+  const pinnedRows = document.getElementById('pinned-sessions');
   const status = document.getElementById('session-list-status');
   const menu = document.getElementById('session-actions');
+  const pin = menu.querySelector('[data-action="pin"]');
+  const pinUnavailable = document.getElementById('pin-unavailable');
   const management = document.getElementById('management-status');
   const groups = new Map();
   const projectLabels = new Map();
   const expandedGroups = new Map();
   const listed = new Map();
-  let selectedButton, actionTarget, rowsLocked;
+  let selectedButton, actionTarget, rowsLocked, pinsAvailable = false;
 
   refresh.addEventListener('click', () => onRefresh());
   more.addEventListener('click', () => onMore());
   newChat.addEventListener('click', () => { if (!newChat.disabled) onNavigate(); });
+  restore.addEventListener('click', () => onRestore());
   menu.addEventListener('click', event => {
     const action = event.target.closest('button')?.dataset.action;
     if (!action || !actionTarget || rowsLocked) return;
     const { row, scope } = actionTarget;
+    if (!listed.has(row.handle) || (action === 'pin' && (scope !== 'session' || pin.disabled))) return;
     menu.hidePopover();
-    if (listed.has(row.handle)) onManage(action, scope, row);
+    if (action === 'pin') onPin(row);
+    else onManage(action, scope, row);
   });
 
   function clearRows() {
@@ -30,6 +38,9 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
     projectLabels.clear();
     listed.clear();
     rows.replaceChildren();
+    pinnedRows.replaceChildren();
+    pinnedSection.hidden = true;
+    pinsAvailable = false;
     more.hidden = true;
   }
 
@@ -75,7 +86,17 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
     actions.setAttribute('aria-label', actions.title);
     actions.popoverTargetElement = menu;
     actions.append(icon('more'));
-    actions.addEventListener('click', () => { actionTarget = { row, scope }; });
+    actions.addEventListener('click', () => {
+      actionTarget = { row, scope };
+      pin.hidden = scope !== 'session';
+      pinUnavailable.hidden = true;
+      if (pin.hidden) return;
+      const problem = row.unavailableReason || (!pinsAvailable && 'OMP session pins are unavailable. Check the profile’s pin file and refresh.');
+      pin.textContent = row.pinned ? 'Unpin chat' : 'Pin chat';
+      pin.disabled = Boolean(problem);
+      pinUnavailable.hidden = !problem;
+      pinUnavailable.textContent = problem || '';
+    });
     line.append(primary, actions);
     return line;
   }
@@ -90,6 +111,10 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
       toggle.dataset.sessionGroup = cwd;
       labelProject(toggle, cwd);
       list = document.createElement('ul');
+      const pinnedNote = document.createElement('li');
+      pinnedNote.className = 'pinned-note';
+      pinnedNote.textContent = 'Pinned chats are listed above.';
+      list.append(pinnedNote);
       list.id = `session-group-${groups.size}`;
       toggle.setAttribute('aria-controls', list.id);
       list.hidden = !(expandedGroups.get(cwd) ?? (cwd === activeProject));
@@ -109,19 +134,28 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
     button.dataset.sessionId = row.id;
     const title = row.title || 'Untitled chat';
     button.append(text('session-title', title));
+    if (row.pinned) button.append(text('project-context pin-context', cwd));
     if (row.unavailableReason) button.append(text('entry-problem', row.unavailableReason));
     button.title = `${title}\n${cwd || 'Project unavailable'}\n${row.id}${row.unavailableReason ? `\n${row.unavailableReason}` : ''}`;
     button.setAttribute('aria-label', button.title);
     button.disabled = rowsLocked;
     button.addEventListener('click', () => onNavigate(row));
-    listed.set(row.handle, { button });
-    item.append(sessionItem(button, row, 'session'));
-    list.append(item);
+    const line = sessionItem(button, row, 'session');
+    listed.set(row.handle, { button, actions: line.lastElementChild });
+    item.append(line);
+    if (row.pinned) {
+      pinnedRows.append(item);
+      pinnedSection.hidden = false;
+    } else {
+      list.firstElementChild.hidden = true;
+      list.append(item);
+    }
   }
 
   return {
     addRow,
     clearRows,
+    setPinsAvailable(available) { pinsAvailable = available; },
     reset() {
       expandedGroups.clear();
       clearRows();
@@ -145,13 +179,15 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
       }
     },
     setControls(locked, available, hasMore) {
-      newChat.disabled = refresh.disabled = locked || !available;
+      newChat.disabled = refresh.disabled = restore.disabled = locked || !available;
       more.disabled = refresh.disabled || !hasMore;
       more.hidden = !hasMore;
       if (locked === rowsLocked) return;
       rowsLocked = locked;
       for (const { button } of listed.values()) button.disabled = locked;
-      for (const button of rows.querySelectorAll('.row-actions')) button.disabled = locked;
+      for (const list of [rows, pinnedRows]) {
+        for (const button of list.querySelectorAll('.row-actions')) button.disabled = locked;
+      }
     },
     setStatus(message) { status.textContent = message; },
     showCount() {
@@ -162,5 +198,9 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
       management.textContent = message;
     },
     focusRefresh() { refresh.focus(); },
+    focusAction(handle) {
+      const actions = listed.get(handle)?.actions;
+      (actions?.checkVisibility() ? actions : refresh).focus();
+    },
   };
 };

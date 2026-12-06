@@ -5,7 +5,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { manageSessions } = require('./session-management.cjs');
+const { manageSessions, withMaintenanceWorker } = require('./session-management.cjs');
 const { SessionCatalog } = require('./session-catalog.cjs');
 const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
 
@@ -13,6 +13,42 @@ const omp = process.env.OMP_DESKTOP_TEST_CLI;
 const real = { skip: !omp || process.platform !== 'linux', timeout: 90000 };
 const hash = file => createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const script = path.resolve(__dirname, '../../../scripts/make_session_fixture.py');
+
+test('maintenance denies a canceled prepare and lets an authorized child finish after abort', { skip: process.platform !== 'linux' }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp maintenance handshake '));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const worker = path.join(root, 'worker');
+  fs.writeFileSync(worker, `#!${process.execPath}
+const fs = require('node:fs');
+const plan = JSON.parse(fs.readFileSync(3, 'utf8'));
+fs.writeSync(4, '{"event":"started"}\\n{"event":"prepared"}\\n');
+const permission = fs.readFileSync(5, 'utf8');
+fs.writeFileSync(plan.receipt, permission || 'canceled');
+fs.writeSync(4, JSON.stringify({ event: permission ? 'done' : 'failed' }) + '\\n');
+`, { mode: 0o700 });
+  for (const authorized of [false, true]) {
+    const receipt = path.join(root, String(authorized)), controller = new AbortController();
+    let done = false;
+    await withMaintenanceWorker({ executable: worker, helper: worker, signal: controller.signal,
+      plan: { receipt, project: root, profile: { mode: 'default' } }, env: process.env }, async ({ messages, apply }) => {
+      for await (const frame of messages) {
+        if (frame.event === 'prepared') {
+          if (authorized) {
+            assert.equal(apply({ apply: true }), true);
+            assert.equal(apply({ apply: false }), false);
+          }
+          controller.abort();
+          if (!authorized) {
+            assert.equal(apply({ apply: true }), false);
+            break;
+          }
+        } else if (frame.event === 'done') done = true;
+      }
+    });
+    assert.equal(done, authorized);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), authorized ? '{"apply":true}' : 'canceled');
+  }
+});
 function corpus(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp scoped manage '));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
