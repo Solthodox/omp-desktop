@@ -242,7 +242,7 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     await cdp.send('Input.insertText', { text: 'check literal markup' });
     await click('send-prompt');
     await until(() => evaluate('Boolean(document.querySelector("#turns .message-body pre code"))'));
-    assert.equal(await evaluate('document.querySelector("#turns .message-body pre code").textContent'), '<img src=x onerror=alert(1)>');
+    assert.equal(await evaluate('document.querySelector("#turns .message-body pre code").textContent'), '<img src=x onerror=alert(1)>\n');
     assert.equal(await evaluate('document.querySelectorAll("#turns .message-body ul li").length'), 2);
     assert.equal(await evaluate('document.querySelector("#turns .message-body img, #turns .message-body script")'), null);
     await enabled('prompt-text');
@@ -273,7 +273,9 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     await until(async () => (await evaluate('document.querySelector("#turn-status").textContent')).includes('session settled'));
     assert.ok((await prop('turns', 'textContent')).includes('RECEIVED_IMAGES:1'));
     assert.equal(f.server.lastImageHashes.length, 1);
-    assert.equal(await evaluate('document.querySelectorAll("#turns .image-tile").length'), 1);
+    assert.match(await evaluate('Array.from(document.querySelectorAll("#turns [data-role=user]")).at(-1).textContent'),
+      /image check.*Attachment unavailable/su,
+      'OMP converted the input to WebP; the transcript does not substitute the original PNG for the wire echo');
     assert.equal(await evaluate('document.querySelectorAll("#draft-images .image-tile").length'), 0);
     const imageData = JSON.stringify(fs.readFileSync(northPng).toString('base64'));
     const dragFile = `(() => { const bytes = Uint8Array.from(atob(${imageData}), char => char.charCodeAt(0)); const file = new File([bytes], "dropped.png", { type: "image/png" }); const data = new DataTransfer(); data.items.add(file); document.querySelector("#turn-preview").dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true })); })()`;
