@@ -699,21 +699,75 @@ function addTurnMessage(label, text = '') {
   turns.append(item);
   return content;
 }
+turns.addEventListener('click', async event => {
+  const link = event.target.closest?.('a.chat-link[data-external-url]');
+  if (!link || !turns.contains(link)) return;
+  event.preventDefault();
+  const url = link.dataset.externalUrl, host = link.dataset.siteHost;
+  let result;
+  try { result = await window.ompDesktop.openChatLink(url); }
+  catch { result = { status: 'unavailable' }; }
+  if (!link.isConnected || link.dataset.externalUrl !== url) return;
+  if (result.status === 'opened') {
+    if (result.icon) window.rememberChatFavicon(host, result.icon);
+  } else {
+    let status = link.nextElementSibling;
+    if (!status?.classList.contains('chat-link-status')) {
+      status = document.createElement('span');
+      status.className = 'chat-link-status';
+      status.setAttribute('role', 'status');
+      link.after(status);
+    }
+    status.textContent = 'Could not open this link.';
+  }
+});
 
 let imagePreviewGeneration = 0;
 const imagePreviewReleases = new Set();
 const imageReleasesByContent = new WeakMap();
+let imageContextMenu;
+function closeImageContextMenu() {
+  imageContextMenu?.remove();
+  imageContextMenu = undefined;
+}
+document.addEventListener('pointerdown', event => {
+  if (imageContextMenu && !imageContextMenu.contains(event.target)) closeImageContextMenu();
+}, { capture: true });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && imageContextMenu) {
+    event.preventDefault();
+    closeImageContextMenu();
+  }
+}, { capture: true });
+function openImageContextMenu(event, copy) {
+  closeImageContextMenu();
+  const menu = document.createElement('div');
+  menu.className = 'image-context-menu';
+  menu.setAttribute('role', 'menu');
+  const action = document.createElement('button');
+  action.type = 'button';
+  action.setAttribute('role', 'menuitem');
+  action.textContent = 'Copy image';
+  action.addEventListener('click', () => { closeImageContextMenu(); void copy(); });
+  menu.append(action);
+  document.body.append(menu);
+  menu.style.left = `${Math.max(8, Math.min(event.clientX, innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(event.clientY, innerHeight - menu.offsetHeight - 8))}px`;
+  imageContextMenu = menu;
+  action.focus();
+}
 function clearChatImagePreviews() {
+  closeImageContextMenu();
   imagePreviewGeneration++;
   for (const release of imagePreviewReleases) release();
   imagePreviewReleases.clear();
 }
 
-function offerProjectImages(content, source) {
+function offerProjectImages(content, paths) {
   const currentHandle = () => connected ? writerPanelHandle : highlightedHandle || selected?.handle;
   if (!currentHandle()) return;
   const chatId = selected?.id, key = draftKey;
-  for (const relative of window.projectImageOffers(source)) {
+  for (const relative of paths) {
     const region = document.createElement('figure');
     region.className = 'project-image-offer';
     const view = document.createElement('button');
@@ -790,6 +844,42 @@ function offerProjectImages(content, source) {
       if (picture) imageComposer.showImage({ uri: picture.src, name: `Current project image: ${relative}`,
         width: picture.naturalWidth, height: picture.naturalHeight });
     });
+    view.addEventListener('contextmenu', event => {
+      if (!picture) return;
+      event.preventDefault();
+      const selectedPicture = picture, handle = currentHandle(), generation = imagePreviewGeneration, request = serial;
+      openImageContextMenu(event, async () => {
+        if (!handle || !sameChat() || picture !== selectedPicture || generation !== imagePreviewGeneration) return;
+        let data, sourceData;
+        try {
+          const prefix = 'data:image/png;base64,';
+          if (selectedPicture.src.startsWith(prefix)) data = selectedPicture.src.slice(prefix.length);
+          else {
+            const width = selectedPicture.naturalWidth, height = selectedPicture.naturalHeight;
+            if (!width || !height || width * height > 16 * 1024 * 1024) throw new Error();
+            const canvas = document.createElement('canvas');
+            canvas.width = width; canvas.height = height;
+            const context = canvas.getContext('2d');
+            if (!context) throw new Error();
+            context.drawImage(selectedPicture, 0, 0);
+            const uri = canvas.toDataURL('image/png');
+            if (!uri.startsWith(prefix)) throw new Error();
+            data = uri.slice(prefix.length);
+            sourceData = selectedPicture.src.slice(selectedPicture.src.indexOf(',') + 1);
+          }
+          if (data.length > Math.ceil(8 * 1024 * 1024 / 3) * 4) throw new Error();
+        } catch {
+          if (picture === selectedPicture) status.textContent = 'Could not copy this image.';
+          return;
+        }
+        let result;
+        try { result = await window.ompDesktop.copyChatImage({ handle, relative, data, ...(sourceData && { sourceData }) }); }
+        catch { result = { status: 'unavailable' }; }
+        if (request !== serial || generation !== imagePreviewGeneration || !region.isConnected ||
+            picture !== selectedPicture || !sameChat() || handle !== currentHandle()) return;
+        status.textContent = result.status === 'done' ? 'Image copied.' : 'Image is no longer available.';
+      });
+    });
     retry.addEventListener('click', () => { void load(); });
     observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) void load();
@@ -806,9 +896,21 @@ function finishAssistantMessage(content, text) {
   imageReleasesByContent.delete(content);
   content.parentElement.querySelector('.chat-copy-reply')?.remove();
   for (const offer of content.parentElement.querySelectorAll('.project-image-offer')) offer.remove();
-  window.renderMessageText(content, text);
+  const references = window.projectImageReferences(text);
+  let shown = text;
+  if (references.ranges.length) {
+    const pieces = [];
+    let at = 0;
+    for (const { start, end } of references.ranges) {
+      pieces.push(text.slice(at, start));
+      at = end;
+    }
+    pieces.push(text.slice(at));
+    shown = pieces.join('');
+  }
+  window.renderMessageText(content, shown);
   if (/\S/u.test(text)) content.parentElement.append(window.createChatCopyButton(text, 'reply'));
-  offerProjectImages(content, text);
+  offerProjectImages(content, references.paths);
 }
 
 function renderAttachments(container, entry, name) {

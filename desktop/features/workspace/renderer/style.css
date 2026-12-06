@@ -12,6 +12,7 @@
   --secondary: #c7c5c0;
   --muted: #a4a29d;
   --accent: #dcc0a4;
+  --link: #89c4ff;
   --positive: #a2c7ac;
   --negative: #efaaa2;
   --mono: ui-monospace, "Liberation Mono", monospace;
@@ -240,6 +241,13 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 #clipboard-status { align-self: start; margin: 0 var(--gutter); }
 #clipboard-status:empty { display: none; }
 #session-usage { min-width: 0; white-space: nowrap; padding-inline: .4rem; font-size: .78rem; font-variant-numeric: tabular-nums; }
+.chat-link { display: inline-flex; align-items: baseline; gap: .3em; max-width: 100%; color: var(--link); text-decoration: underline; text-decoration-color: var(--link); text-underline-offset: .15em; overflow-wrap: anywhere; }
+.chat-link:hover { color: var(--ink); text-decoration-color: var(--ink); }
+.chat-link:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.chat-link-label { min-width: 0; overflow-wrap: anywhere; }
+.site-favicon { display: inline-grid; place-items: center; flex: none; width: 1.25em; height: 1.25em; border: 1px solid var(--edge); border-radius: .3em; background: var(--surface); color: var(--link); font: 700 .72em/1 var(--mono); overflow: hidden; }
+.site-favicon img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.chat-link-status { margin-inline-start: .3em; color: var(--negative); font-size: .78em; }
 #session-info-dialog { width: min(38rem, 92vw); max-width: none; max-height: 86dvh; overflow: auto; }
 .session-info-header { display: flex; align-items: start; justify-content: space-between; gap: .5rem; }
 #session-info-dialog h3 { margin: .9rem 0 .2rem; }
@@ -262,6 +270,9 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .project-image-view img.pixel-preview { width: 12rem; image-rendering: pixelated; background: var(--checks); }
 .project-image-offer figcaption, .project-image-status { display: block; margin-top: .25rem; color: var(--muted); font-size: .78rem; }
 .project-image-retry { margin-top: .4rem; font-size: .8rem; }
+.image-context-menu { position: fixed; z-index: 20; min-width: 9rem; padding: .25rem; border: 1px solid var(--edge); border-radius: .55rem; background: var(--surface); box-shadow: 0 .5rem 1.5rem #0008; }
+.image-context-menu button { display: block; width: 100%; justify-content: flex-start; border: 0; background: transparent; }
+.image-context-menu button:is(:hover, :focus-visible) { background: var(--hover); }
 #turns > li > strong { display: block; margin-bottom: .35rem; color: var(--muted); font-size: .8rem; font-weight: 580; }
 #turns li[data-role="user"] {
   position: relative;

@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   projectFiles: (selection) => ipcRenderer.invoke('omp:project-files', selection),
   completeProjectFiles: request => ipcRenderer.invoke('omp:complete-project-files', request),
   previewChatImage: request => ipcRenderer.invoke('omp:preview-chat-image', request),
+  copyChatImage: request => ipcRenderer.invoke('omp:copy-chat-image', request),
   connect: (selection) => ipcRenderer.invoke('omp:connect', selection),
   getChatOptions: (owner, query) => ipcRenderer.invoke('omp:get-chat-options', owner, query),
   setChatOption: (owner, choice) => ipcRenderer.invoke('omp:set-chat-option', owner, choice),
@@ -31,6 +32,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   retryReply: (owner, expectedFailedEntryId) => ipcRenderer.invoke('omp:retry-reply', owner, expectedFailedEntryId),
   branchForEdit: request => ipcRenderer.invoke('omp:branch-for-edit', request),
   copyChatText: text => ipcRenderer.invoke('omp:copy-chat-text', text),
+  openChatLink: url => ipcRenderer.invoke('omp:open-chat-link', url),
   getChatSessionInfo: owner => ipcRenderer.invoke('omp:get-chat-session-info', owner),
   copyChatJournalPath: owner => ipcRenderer.invoke('omp:copy-chat-journal-path', owner),
   onTurn: (callback) => {

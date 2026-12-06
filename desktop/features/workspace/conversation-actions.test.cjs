@@ -2,6 +2,8 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { test } = require('node:test');
 const { createResumeFixture, OFF_BRANCH } = require('../../test/helpers/resume-fixture.cjs');
 const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
@@ -49,9 +51,10 @@ async function setup(t, seed, { noAutoResize = true } = {}) {
 }
 
 test('visible final project-image references load verified thumbnails without a preview button', options, async t => {
+  const sourceReply = 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)';
   const ui = await setup(t, async (f, north, south) => [
-    await f.seedChat(north, { text: 'fixture portrait reference', expectedReply: 'A current project image: [Portrait](./output/portrait.png)' }),
-    await f.seedChat(south, { text: 'fixture portrait reference', expectedReply: 'A current project image: [Portrait](./output/portrait.png)' }),
+    await f.seedChat(north, { text: 'fixture portrait mixed reference', expectedReply: sourceReply }),
+    await f.seedChat(south, { text: 'fixture portrait mixed reference', expectedReply: sourceReply }),
   ]);
   const [north, south] = ui.chats;
   const image = '.project-image-offer img';
@@ -62,13 +65,65 @@ test('visible final project-image references load verified thumbnails without a 
     '[query](output/a.png?x=1)', '\\x60\\x60\\x60md', '[fenced](output/secret.png)', '\\x60\\x60\\x60',
   ].join('\\n'))`), ['output/portrait space.PNG', 'output/portrait.png']);
   await ui.choose(north);
+  const row = '#turns > li[data-role=assistant]:last-child';
   await until(() => ui.evaluate(`!!${node(image)}`));
   assert.equal(await ui.evaluate(`${node(image)}.src`), `data:image/png;base64,${ui.northPng.toString('base64')}`);
+  assert.equal(await ui.evaluate(`${node('.project-image-offer')}.tagName`), 'FIGURE');
+  assert.equal(await ui.evaluate(`${node(row)}.querySelector('.message-body').textContent.includes('[Portrait]')`), false,
+    'verified image replaces the visible Markdown link');
+  assert.equal(await ui.evaluate(`${node(row)}.querySelector('.message-body').textContent.includes('Ordinary output/portrait.png prose; [rejected](../outside.png)')`), true,
+    'ordinary prose and rejected path labels remain in the rendered reply');
+  const run = promisify(execFile);
+  const xenv = { ...ui.fixture.env, PATH: process.env.PATH, DISPLAY: ui.display.DISPLAY, XAUTHORITY: ui.display.XAUTHORITY };
+  await ui.click(`${row} .chat-copy-reply`);
+  await until(() => ui.evaluate(`${node('#clipboard-status')}.textContent === 'Copied reply.'`));
+  const copiedReply = await run('xclip', ['-selection', 'clipboard', '-o'], { env: xenv, encoding: 'buffer', timeout: 5000 });
+  assert.deepEqual(copiedReply.stdout, Buffer.from(sourceReply), 'Copy reply retains byte-exact source Markdown');
   if (process.env.OMP_DESKTOP_ACTION_SCREENSHOT) {
     const { data } = await ui.win.cdp.send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(process.env.OMP_DESKTOP_ACTION_SCREENSHOT, Buffer.from(data, 'base64'));
   }
   assert.equal(await ui.evaluate(`${node('.project-image-offer')}.textContent.includes('Preview project image')`), false);
+  const rect = await ui.evaluate(`(() => { const r = ${node('.project-image-view img')}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  await ui.win.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect.x, y: rect.y, button: 'right', buttons: 2 });
+  await ui.win.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect.x, y: rect.y, button: 'right', buttons: 0 });
+  const copyImage = `.image-context-menu [role="menuitem"]`;
+  await until(() => ui.evaluate(`!!${node(copyImage)}`));
+  await ui.evaluate(`${node(copyImage)}.click()`);
+  await until(() => ui.evaluate(`${node('.project-image-status')}.textContent !== ''`));
+  assert.equal(await ui.evaluate(`${node('.project-image-status')}.textContent`), 'Image copied.');
+  const copiedImage = await run('xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o'], { env: xenv, encoding: 'buffer', timeout: 5000 });
+  const samePixels = await ui.evaluate(`(async () => {
+    async function pixels(data) {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + data;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      return { width: canvas.width, height: canvas.height, data: Array.from(
+        context.getImageData(0, 0, canvas.width, canvas.height).data) };
+    }
+    return JSON.stringify(await pixels(${q(copiedImage.stdout.toString('base64'))})) ===
+      JSON.stringify(await pixels(${q(ui.northPng.toString('base64'))}));
+  })()`);
+  assert.equal(samePixels, true, 'Copy image preserves the verified pixels despite X clipboard PNG re-encoding');
+  assert.deepEqual(fs.readFileSync(path.join(north.cwd, 'output/portrait.png')), ui.northPng, 'copy does not change the source');
+  await ui.win.cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect.x, y: rect.y, button: 'right', buttons: 2 });
+  await ui.win.cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: rect.x, y: rect.y, button: 'right', buttons: 0 });
+  await ui.evaluate('window.oldImageHandle = selected.handle');
+  await ui.choose(south);
+  const staleCopy = await ui.evaluate(`ompDesktop.copyChatImage({
+    handle: window.oldImageHandle, relative: 'output/portrait.png',
+    data: ${q(ui.northPng.toString('base64'))}
+  })`);
+  assert.equal(staleCopy.status, 'unavailable', 'host rejects a stale chat scope');
+  assert.equal(staleCopy.message, 'Image is no longer available.');
+  const staleClipboard = await run('xclip', ['-selection', 'clipboard', '-t', 'image/png', '-o'], { env: xenv, encoding: 'buffer', timeout: 5000 });
+  assert.deepEqual(staleClipboard.stdout, copiedImage.stdout, 'stale chat refusal does not overwrite the clipboard');
+  assert.deepEqual(fs.readFileSync(path.join(north.cwd, 'output/portrait.png')), ui.northPng, 'stale chat refusal leaves its source unchanged');
+  await ui.choose(north);
   await ui.click('.project-image-view');
   assert.equal(await ui.evaluate(`${node('#image-dialog')}.open`), true);
   await ui.click('#close-image');
@@ -98,7 +153,7 @@ test('visible final project-image references load verified thumbnails without a 
   await until(() => ui.evaluate(`${node('.project-image-status')}.textContent.includes('unavailable')`));
   assert.equal(await ui.evaluate(`${node(image)} === null`), true, 'refusal clears previous pixels');
   await ui.choose(north);
-  await ui.evaluate(`${node('#prompt-text')}.value = 'fixture portrait reference';
+  await ui.evaluate(`${node('#prompt-text')}.value = 'fixture portrait mixed reference';
     ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }))`);
   await ui.click('#send-prompt');
   await until(() => ui.evaluate(`!turnBusy && !admitting && document.querySelectorAll('.project-image-offer img').length >= 2`), 30000);

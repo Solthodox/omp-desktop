@@ -2,6 +2,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { createToolFeed } = require('./tool-feed.cjs');
 const { projectMessages } = require('../sessions/session-history.cjs');
+const fs = require('node:fs');
+const vm = require('node:vm');
 
 const text = text => ({ type: 'text', text });
 const call = (id, name, args) => ({ type: 'toolCall', id, name, arguments: args });
@@ -12,7 +14,7 @@ const end = (toolCallId, toolName, output, isError = false) => ({ type: 'tool_ex
 const saved = event => ({ role: 'toolResult', toolCallId: event.toolCallId, toolName: event.toolName,
   isError: event.isError, ...event.result });
 
-test('parallel requests use call IDs, replace partial output, and never attach a result to the last-started card', () => {
+test('parallel requests use call IDs, project bounded partial text as progress, and never attach a result to the last-started card', () => {
   const feed = createToolFeed();
   const requests = assistant(call('one', 'read', { path: 'first.txt' }), call('two', 'read', { path: 'second.txt' }));
   const cards = new Map();
@@ -26,7 +28,8 @@ test('parallel requests use call IDs, replace partial output, and never attach a
   const update = { type: 'tool_execution_update', toolCallId: 'one', toolName: 'read' };
   receive({ ...update, partialResult: { content: [text('initial')] } });
   receive({ ...update, partialResult: { content: [text('revised')] } });
-  assert.equal(cards.get('one').resultText, 'revised');
+  assert.equal(cards.get('one').progress, 'revised');
+  assert.equal(cards.get('one').resultText, '');
   assert.equal(cards.get('one').state, 'running');
   const first = end('one', 'read', 'ONE'), second = end('two', 'read', 'TWO');
   receive(second);
@@ -53,6 +56,47 @@ test('streamed edit preview is not an execution result and unrecognized update d
   const [other] = feed.accept({ ...stream, toolCallId: 'B', toolName: 'custom', update: { text: 'PRIVATE', files: stream.update.files } });
   assert.doesNotMatch(JSON.stringify(other), /PRIVATE|src\/foo/);
 });
+
+test('tool execution partials expose only bounded safe text and keep edit proposals distinct from outcomes', () => {
+  const feed = createToolFeed();
+  const startEvent = start('edit-call', 'edit', { path: 'src/main.js' });
+  feed.accept(startEvent);
+  const [proposal] = feed.accept({ type: 'tool_stream_update', toolCallId: 'edit-call', toolName: 'edit',
+    update: { files: [{ path: 'src/main.js', diff: '-old\n+new' }] } });
+  assert.equal(proposal.state, 'requested');
+  assert.equal(proposal.editChanges.kind, 'proposed');
+  assert.equal(proposal.progress, '');
+  const [running] = feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
+    partialResult: { content: [text('Writing file…'), { type: 'image', data: 'private' }], details: { text: 'private' } } });
+  assert.equal(running.state, 'running');
+  assert.equal(running.progress, 'Writing file…');
+  assert.equal(running.resultText, '');
+  assert.equal(running.editChanges.kind, 'proposed');
+  const [bounded] = feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
+    partialResult: { content: [text('x'.repeat(500))] } });
+  assert.equal(bounded.progress.length, 160);
+  const [withheld] = feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
+    partialResult: { content: [text('Authorization: bearer secret')] } });
+  assert.equal(withheld.progress, '');
+  assert.equal(withheld.argumentsText, 'Sensitive preview withheld.');
+  assert.deepEqual(feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
+    partialResult: { content: [text('later safe update')] } }), []);
+});
+test('only successful edit results promote a proposal to applied changes', () => {
+  const feed = createToolFeed();
+  feed.accept(start('edit-call', 'edit', { path: 'src/main.js' }));
+  const [proposal] = feed.accept({ type: 'tool_stream_update', toolCallId: 'edit-call', toolName: 'edit',
+    update: { files: [{ path: 'src/main.js', diff: '-old\n+new' }] } });
+  assert.equal(proposal.editChanges.kind, 'proposed');
+  const [applied] = feed.accept({ type: 'tool_execution_end', toolCallId: 'edit-call', toolName: 'edit',
+    result: { content: [text('Updated')], details: { perFileResults: [
+      { path: 'src/main.js', diff: '-old\n+new', success: true },
+    ] } } });
+  assert.equal(applied.state, 'completed');
+  assert.equal(applied.editChanges.kind, 'applied');
+  assert.equal(applied.editChanges.files[0].diff, '-old\n+new');
+});
+
 
 test('exact OMP denials and interrupted dialogs are distinct from successful output and unrelated failures', () => {
   const denial = 'Tool call denied by user: write';
@@ -196,4 +240,93 @@ test('late partials cannot override terminal cards and redaction persists', () =
   assert.equal(terminal.resultText, 'Sensitive preview withheld.');
   assert.deepEqual(feed.accept({ type: 'tool_stream_update', toolCallId: 'x', toolName: 'bash',
     update: { text: 'conflict' } }), []);
+});
+test('tool view links only safe-helper targets and result snippets while preserving disclosure state', () => {
+  class Node {
+    constructor(tagName, ownerDocument) {
+      this.tagName = tagName.toUpperCase();
+      this.ownerDocument = ownerDocument;
+      this.children = [];
+      this.className = '';
+      this.classList = { add: name => { this.className = `${this.className} ${name}`.trim(); },
+        contains: name => this.className.split(' ').includes(name) };
+      this.attributes = {};
+      this.open = false;
+    }
+    append(...nodes) { this.children.push(...nodes); for (const node of nodes) node.parentElement = this; }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    focus() { this.ownerDocument.activeElement = this; }
+    closest(selector) { return selector === 'summary' && this.tagName === 'SUMMARY' ? this : null; }
+    contains(node) { return this === node || this.children.some(child => child.contains?.(node)); }
+    replaceWith(node) {
+      const index = this.parentElement.children.indexOf(this);
+      this.parentElement.children[index] = node;
+      node.parentElement = this.parentElement;
+      this.parentElement = null;
+    }
+    querySelector(selector) {
+      if (selector === ':scope > .tool-card-presenter') return this.children.find(node => node.className.split(' ').includes('tool-card-presenter')) || null;
+      if (selector === 'details') return this.descendants().find(node => node.tagName === 'DETAILS') || null;
+      if (selector === '.tool-card-details > summary') {
+        const details = this.descendants().find(node => node.className.split(' ').includes('tool-card-details'));
+        return details?.children.find(node => node.tagName === 'SUMMARY') || null;
+      }
+      return null;
+    }
+    querySelectorAll(selector) {
+      if (selector === '.tool-card-details > summary') {
+        const summary = this.querySelector(selector);
+        return summary ? [summary] : [];
+      }
+      return [];
+    }
+    descendants() { return this.children.flatMap(node => [node, ...(node.descendants?.() || [])]); }
+  }
+  const document = {
+    activeElement: null,
+    createElement(tag) { return new Node(tag, document); },
+    createTextNode(value) { return { textContent: value, contains: () => false }; },
+  };
+  const turns = new Node('ol', document);
+  turns.scrollTop = 22;
+  const item = new Node('li', document);
+  turns.append(item);
+  const linkedTargets = [], linkedResults = [];
+  const window = {
+    document,
+    createSafeChatLink(url, label) {
+      linkedTargets.push([url, label]);
+      const link = document.createElement('a');
+      link.textContent = label;
+      return link;
+    },
+    appendChatLinkedText(parent, value) {
+      linkedResults.push(value);
+      parent.append(document.createTextNode(value), document.createElement('a'));
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('./tool-view.js'), 'utf8'), { window });
+  const view = window.createToolView({ turns, toolCards: new Map([['t', item]]) });
+  const base = { toolCallId: 't', name: 'read', state: 'running', primaryTarget: 'https://example.test/path',
+    argumentsText: 'url: https://argument.test', resultText: 'See https://result.test/path', images: [] };
+  view.putTool(base);
+  const first = item.querySelector(':scope > .tool-card-presenter');
+  const firstDetails = first.querySelector('details');
+  firstDetails.open = true;
+  first.querySelector('.tool-card-details > summary').focus();
+  view.putTool({ ...base, resultText: 'Sensitive preview withheld.' });
+  const updated = item.querySelector(':scope > .tool-card-presenter');
+  assert.equal(updated.querySelector('details').open, true);
+  assert.equal(document.activeElement, updated.querySelector('.tool-card-details > summary'));
+  assert.equal(turns.scrollTop, 22);
+  assert.deepEqual(linkedTargets, [
+    ['https://example.test/path', 'https://example.test/path'],
+    ['https://example.test/path', 'https://example.test/path'],
+  ]);
+  assert.deepEqual(linkedResults, ['See https://result.test/path']);
+  const truncatedTarget = `https://example.test/${'x'.repeat(200)}`.slice(0, 160);
+  view.putTool({ ...base, primaryTarget: truncatedTarget,
+    resultText: `See https://clipped.test/${'x'.repeat(200)}\n[Preview truncated]` });
+  assert.equal(linkedTargets.length, 2);
+  assert.deepEqual(linkedResults, ['See https://result.test/path']);
 });

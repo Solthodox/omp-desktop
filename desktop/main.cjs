@@ -2,15 +2,17 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, clipboard, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } = require('electron');
 const { detect, probe } = require('./features/installation/discovery.cjs');
 const { inspectWorkspace } = require('./features/workspace/workspace.cjs');
 const { inspectGit } = require('./features/git/git-panel.cjs');
 const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
 const { MAX_LOGICAL } = require('./features/chat/rpc-frame.cjs');
+const { externalUrl, siteFavicon } = require('./features/chat/external-links.cjs');
 const { inspectProjectFiles } = require('./features/files/project-files.cjs');
 const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
 const { createChatImagePreview } = require('./features/files/chat-image-preview.cjs');
+const { validatePngImages } = require('./features/attachments/image-input.cjs');
 const { SessionCatalog } = require('./features/sessions/session-catalog.cjs');
 const { prepareResume } = require('./features/sessions/session-resume.cjs');
 const { PanelScope } = require('./features/workspace/panel-scope.cjs');
@@ -31,6 +33,7 @@ let generation = 0;
 let highlightedHandle;
 let management;
 let project, proposedFolder, bootPending;
+let faviconCache = new Map();
 
 function launchFolder() {
   const cwd = process.cwd();
@@ -159,6 +162,7 @@ function createWindow() {
   project = launchFolder();
   bootPending = true;
   catalog = new SessionCatalog();
+  faviconCache = new Map();
   panels = new PanelScope(catalog);
   previewChatImage = createChatImagePreview(panels);
   mainWindow = new BrowserWindow({
@@ -359,6 +363,32 @@ app.whenReady().then(() => {
     trusted(event);
     return owner === generation ? result : stale();
   });
+  ipcMain.handle('omp:copy-chat-image', async (event, request, ...extra) => {
+    trusted(event);
+    const unavailable = { status: 'unavailable', message: 'Image is no longer available.' };
+    if (extra.length || !request || typeof request !== 'object' ||
+        Object.keys(request).some(key => !['handle', 'relative', 'data', 'sourceData'].includes(key)) ||
+        !['handle', 'relative', 'data'].every(key => Object.hasOwn(request, key)) ||
+        typeof request.handle !== 'string' || request.handle !== panels.handle ||
+        typeof request.relative !== 'string' || typeof request.data !== 'string' ||
+        request.data.length > Math.ceil(8 * 1024 * 1024 / 3) * 4 ||
+        ('sourceData' in request && (typeof request.sourceData !== 'string' ||
+          request.sourceData.length > Math.ceil(8 * 1024 * 1024 / 3) * 4))) return unavailable;
+    const owner = generation;
+    const source = await previewChatImage({ handle: request.handle, relative: request.relative });
+    trusted(event);
+    if (owner !== generation || panels.handle !== request.handle || source.status !== 'ready' ||
+        (source.mimeType === 'image/png' ? source.data !== request.data : source.data !== request.sourceData)) return unavailable;
+    try {
+      validatePngImages([{ type: 'image', mimeType: 'image/png', data: request.data }]);
+      const image = nativeImage.createFromBuffer(Buffer.from(request.data, 'base64'));
+      if (image.isEmpty() || image.getSize().width * image.getSize().height > 16 * 1024 * 1024) return unavailable;
+      await clipboard.write([new ClipboardItem({
+        'image/png': new Blob([Buffer.from(request.data, 'base64')], { type: 'image/png' }),
+      })]);
+      return { status: 'done' };
+    } catch { return unavailable; }
+  });
   ipcMain.handle('omp:complete-project-files', async (event, request, ...extra) => {
     trusted(event);
     const unavailable = { status: 'unavailable', message: FILE_ERROR };
@@ -503,6 +533,26 @@ app.whenReady().then(() => {
       clipboard.writeText(text);
       return { status: 'done' };
     } catch { return unavailable; }
+  });
+  ipcMain.handle('omp:open-chat-link', async (event, value, ...extra) => {
+    trusted(event);
+    const url = !extra.length && externalUrl(value);
+    if (!url) return { status: 'unavailable', message: 'This link cannot be opened.' };
+    const owner = generation;
+    try { await shell.openExternal(url.href); }
+    catch { return { status: 'unavailable', message: 'Could not open this link.' }; }
+    trusted(event);
+    if (owner !== generation) return { status: 'opened' };
+    const host = url.hostname.toLowerCase();
+    let icon;
+    if (faviconCache.has(host)) icon = faviconCache.get(host);
+    else {
+      icon = await siteFavicon(host).catch(() => null);
+      if (faviconCache.size === 64) faviconCache.delete(faviconCache.keys().next().value);
+      faviconCache.set(host, icon);
+    }
+    trusted(event);
+    return { status: 'opened', ...(owner === generation && icon && { icon }) };
   });
   ipcMain.handle('omp:get-chat-session-info', (event, owner, ...extra) =>
     withChatWriter(event, owner, writer => extra.length ? stale() : writer.getSessionInfo()));

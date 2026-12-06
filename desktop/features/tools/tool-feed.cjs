@@ -134,14 +134,17 @@ function outcome(name, result, isError) {
 function createToolFeed() {
   const pending = new Map(), finished = new Set();
 
-  function update(id, name, state, args, result, stream, isError) {
+  function update(id, name, state, args, result, stream, isError, partialResult) {
     if (!validKey(id, 1024) || !validKey(name, 256) || finished.has(id)) return;
     const old = pending.get(id);
     if (old && old.card.name !== name) return;
     const final = state === 'end';
+    const partialParts = Array.isArray(partialResult?.content) ? partialResult.content : NONE;
+    const partialText = partialResult ? preview(resultLines(partialParts)) : '';
     const sensitive = old?.sensitive || CREDENTIAL_TOOL.test(name) ||
       (args && INPUTS.get(name)?.some(key => sensitiveField(key, args[key]))) ||
-      (name === 'edit' && Array.isArray(stream?.files) && stream.files.some(file => sensitiveField('path', file?.path) || sensitiveField('content', file?.diff)));
+      (name === 'edit' && Array.isArray(stream?.files) && stream.files.some(file => sensitiveField('path', file?.path) || sensitiveField('content', file?.diff))) ||
+      partialText === WITHHELD || partialParts.some(part => part?.type === 'text' && sensitiveField('content', part.text));
     const knownPath = old?.knownPath || typeof args?.path === 'string' && !!args.path;
     const withholdResult = sensitive || (name === 'read' || name === 'write') && !knownPath;
     const argumentsText = args && (name !== 'write' || knownPath) && !sensitive ? preview(argumentLines(name, args)) : '';
@@ -153,6 +156,10 @@ function createToolFeed() {
       primaryTarget: sensitive ? '' : primaryTarget(name, args) || old?.card.primaryTarget || '',
       progress: sensitive ? '' : old?.card.progress || '',
     };
+    if (partialResult && !sensitive) {
+      const progress = boundedText(partialText.replace(/\s+/g, ' ').trim(), MAX_PROGRESS);
+      if (progress) card.progress = progress;
+    }
     if (stream && !sensitive && name === 'edit') {
       card.argumentsText = preview(streamLines(name, stream)) || card.argumentsText;
       const changes = editChanges(stream.files, 'proposed');
@@ -229,7 +236,7 @@ function createToolFeed() {
       switch (event.type) {
         case 'tool_execution_start': card = update(event.toolCallId, event.toolName, 'requested', event.args); break;
         case 'tool_stream_update': card = update(event.toolCallId, event.toolName, 'requested', null, null, event.update); break;
-        case 'tool_execution_update': card = update(event.toolCallId, event.toolName, 'running', event.args, event.partialResult); break;
+        case 'tool_execution_update': card = update(event.toolCallId, event.toolName, 'running', event.args, null, null, false, event.partialResult); break;
         case 'tool_execution_end': card = update(event.toolCallId, event.toolName, 'end', null, event.result, null, event.isError === true); break;
         case 'message_update': {
           const delta = event.assistantMessageEvent;

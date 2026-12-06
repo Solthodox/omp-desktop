@@ -15,8 +15,8 @@
     }
 
     function listItem(id) {
-      const entry = toolCards instanceof Map ? toolCards.get(id) : toolCards[id];
-      const node = entry?.node || entry;
+      const entry = typeof toolCards?.get === 'function' ? toolCards.get(id) : toolCards[id];
+      const node = entry?.item || entry?.node || entry;
       return node?.tagName === 'LI' ? node : turns.querySelector(`li[data-tool-call-id="${CSS.escape(id)}"]`);
     }
 
@@ -40,7 +40,20 @@
       const summary = document.createElement('div');
       summary.className = 'tool-card-summary';
       text(summary, 'span', 'tool-card-name', card.name);
-      if (card.primaryTarget) text(summary, 'code', 'tool-card-target', card.primaryTarget);
+      if (card.primaryTarget) {
+        // The feed caps targets at 160 characters. A target at that limit may
+        // have been clipped, so it cannot be safely reconstructed as a link.
+        const completeTarget = card.primaryTarget.length < 160;
+        const link = completeTarget && typeof global.createSafeChatLink === 'function'
+          ? global.createSafeChatLink(card.primaryTarget, card.primaryTarget)
+          : null;
+        if (link?.tagName === 'A') {
+          link.classList.add('tool-card-target');
+          summary.append(link);
+        } else {
+          text(summary, 'code', 'tool-card-target', card.primaryTarget);
+        }
+      }
       text(summary, 'span', `tool-card-state tool-card-state-${card.state}`, card.state);
       next.append(summary);
       if (card.progress) text(next, 'p', 'tool-card-progress', card.progress);
@@ -58,7 +71,16 @@
             lines.push(line);
           }
         }
-        text(next, 'pre', `tool-card-diff tool-card-diff-${card.editChanges.kind}`, lines.join('\n'));
+        const diff = document.createElement('pre');
+        diff.className = `tool-card-diff tool-card-diff-${card.editChanges.kind}`;
+        for (const line of lines) {
+          const node = document.createElement('span');
+          node.className = line.startsWith('+') ? 'tool-card-diff-line tool-card-diff-add' :
+            line.startsWith('-') ? 'tool-card-diff-line tool-card-diff-remove' : 'tool-card-diff-line';
+          node.textContent = line;
+          diff.append(node, document.createTextNode('\n'));
+        }
+        next.append(diff);
         if (card.editChanges.truncated) text(next, 'span', 'tool-card-truncated', 'Additional changes omitted.');
       }
       for (const image of stable.images) {
@@ -81,7 +103,18 @@
       details.className = 'tool-card-details';
       text(details, 'summary', '', 'Details');
       if (card.argumentsText) text(details, 'pre', 'tool-card-arguments', card.argumentsText);
-      if (card.resultText) text(details, 'pre', 'tool-card-result', card.resultText);
+      if (card.resultText) {
+        const result = document.createElement('pre');
+        result.className = 'tool-card-result';
+        if (card.resultText !== 'Sensitive preview withheld.' &&
+            !card.resultText.endsWith('[Preview truncated]') &&
+            typeof global.appendChatLinkedText === 'function') {
+          global.appendChatLinkedText(result, card.resultText);
+        } else {
+          result.textContent = card.resultText;
+        }
+        details.append(result);
+      }
       next.append(details);
       if (root) root.replaceWith(next);
       else li.append(next);
