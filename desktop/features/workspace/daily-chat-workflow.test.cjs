@@ -1,0 +1,152 @@
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
+const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
+const { privateDisplay } = require('../../test/helpers/private-display.cjs');
+const { blobSizedPng } = require('../../test/helpers/png-fixture.cjs');
+
+const omp = process.env.OMP_DESKTOP_TEST_CLI;
+const options = { skip: process.platform !== 'linux' || process.env.OMP_DESKTOP_UI_TEST !== '1' || !omp, timeout: 90000 };
+const q = JSON.stringify;
+const node = selector => `document.querySelector(${q(selector)})`;
+
+async function setup(t) {
+  const fixture = await createResumeFixture(omp);
+  let display, win;
+  t.after(async () => {
+    try { await win?.close(); }
+    finally { try { await display?.close(); } finally { await fixture.close(); } }
+  });
+  const launch = fixture.project('launch');
+  const north = await fixture.seedChat(fixture.project('north'), { title: 'North draft fixture', text: 'seed north workspace' });
+  const south = await fixture.seedChat(fixture.project('south'), { title: 'South draft fixture', text: 'seed south workspace' });
+  const bytes = blobSizedPng(), png = path.join(launch, 'draft.png');
+  fs.writeFileSync(png, bytes);
+  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'images:\n  noAutoResize: true\n');
+  display = await privateDisplay(fixture.root, fixture.env);
+  win = await fixtureWindow({ ...fixture.env, PATH: `${path.dirname(omp)}:${fixture.env.PATH}`, OMP_PROFILE: 'qa',
+    DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS },
+  { ...display, cwd: launch, binary: process.env.OMP_DESKTOP_TEST_BINARY });
+  const { evaluate, cdp } = win;
+  const ready = selector => until(() => evaluate(`!!${node(selector)} && !${node(selector)}.disabled`));
+  async function click(selector) { await ready(selector); await evaluate(`${node(selector)}.click()`); }
+  const prop = (selector, value) => evaluate(`${node(selector)}?.${value}`);
+  const text = (selector, value) => until(() => evaluate(`${node(selector)}.textContent.includes(${q(value)})`));
+  const editor = '#prompt-text';
+  async function type(value) {
+    await ready(editor);
+    await evaluate(`${node(editor)}.value = ${q(value)}; ${node(editor)}.dispatchEvent(new Event('input', { bubbles: true }))`);
+  }
+  async function openRail() {
+    if (await prop('#toggle-sessions', 'ariaExpanded') === 'false') await click('#toggle-sessions');
+  }
+  async function choose(chat) {
+    await openRail();
+    const group = `#sessions button[data-session-group=${q(chat.cwd)}]`;
+    await ready(group);
+    if (await prop(group, 'ariaExpanded') === 'false') await click(group);
+    await click(`#sessions button[data-session-id=${q(chat.id)}]`);
+    await ready(editor);
+    assert.equal(await prop('#chat-project', 'textContent'), chat.cwd);
+  }
+  async function search(value, chat, kind) {
+    await openRail();
+    await click('#search-chats');
+    const query = node('#session-search-query');
+    await evaluate(`${query}.value = ${q(value)}; ${query}.dispatchEvent(new Event('input', { bubbles: true }));`);
+    await click(`[data-search-session-id=${q(chat.id)}][data-match-kind=${q(kind)}]`);
+    await ready(editor);
+  }
+  async function attach() {
+    const { root } = await cdp.send('DOM.getDocument');
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#png-picker' });
+    await cdp.send('DOM.setFileInputFiles', { nodeId, files: [png] });
+  }
+  await ready(editor);
+  return { fixture, north, south, png, bytes, evaluate, prop, text, click, ready, search, choose, openRail, attach, type };
+}
+
+test('drafts restore text, selection and PNGs only for the original saved chat or local unsent composer', options, async t => {
+  const ui = await setup(t), { fixture, north, south } = ui;
+  const calls = fixture.server.completionCalls;
+  const local = 'Unwritten α draft: image check';
+  await ui.type(local);
+  const discardedEmptyId = await ui.prop('#connection-session', 'textContent');
+  await ui.choose(north);
+  const draft = 'North 世界\nsecond line';
+  await ui.type(draft);
+  const selection = () => ui.evaluate(`['selectionStart','selectionEnd','selectionDirection'].map(key => ${node('#prompt-text')}[key])`);
+  await ui.evaluate(`${node('#prompt-text')}.setSelectionRange(2, 7, 'backward')`);
+  assert.deepEqual(await selection(), [2, 7, 'backward'], 'initial selection');
+  await ui.attach();
+  await ui.text('#image-status', '1 PNG attachment ready');
+  assert.deepEqual(await selection(), [2, 7, 'backward'], 'after PNG preparation');
+  await ui.search('South draft fixture', south, 'title');
+  assert.equal(await ui.prop('#prompt-text', 'value'), '');
+  assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
+  await ui.type('South only');
+  await ui.choose(north);
+  assert.deepEqual(await ui.evaluate(`['value','selectionStart','selectionEnd','selectionDirection'].map(key => ${node('#prompt-text')}[key])`),
+    [draft, 2, 7, 'backward']);
+  assert.equal(await ui.prop('#draft-images img', 'src'), `data:image/png;base64,${ui.bytes.toString('base64')}`);
+  await ui.search('NORTH-SAVED-REPLY', north, 'message');
+  await until(() => ui.evaluate(`document.activeElement.matches('#turns > li[data-role="assistant"]')`));
+  assert.equal(await ui.prop('#prompt-text', 'value'), draft);
+
+  for (const fail of [false, true]) {
+    // Hold only the real picker's decode promise so both late outcomes occur
+    // after navigation. No mock writer, file chooser result, or IPC response.
+    await ui.evaluate(`(() => {
+      const decode = Image.prototype.decode;
+      Image.prototype.decode = function() {
+        Image.prototype.decode = decode;
+        return new Promise((resolve, reject) => {
+          window.finishFixtureDecode = () => ${fail} ? reject(new Error('fixture decode')) : decode.call(this).then(resolve, reject);
+        });
+      };
+    })()`);
+    await ui.attach();
+    await until(() => ui.evaluate('typeof window.finishFixtureDecode === "function"'));
+    await ui.choose(south);
+    await ui.evaluate('window.finishFixtureDecode(); delete window.finishFixtureDecode');
+    assert.equal(await ui.prop('#prompt-text', 'value'), 'South only');
+    assert.equal(await ui.prop('#image-status', 'textContent'), '');
+    assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
+    await ui.choose(north);
+    assert.equal(await ui.prop('#draft-images', 'childElementCount'), 1);
+  }
+  await ui.choose(south);
+  fs.renameSync(north.file, `${north.file}.original`);
+  fs.copyFileSync(`${north.file}.original`, north.file);
+  await ui.openRail();
+  await ui.click('#refresh-sessions');
+  await ui.ready('#refresh-sessions');
+  await ui.choose(north);
+  assert.equal(await ui.prop('#prompt-text', 'value'), '');
+  assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
+  assert.equal(fixture.server.completionCalls, calls);
+  assert.deepEqual(await fixture.lease(north.cwd, north.id), { held: [], unknown: [] });
+  assert.deepEqual(await fixture.lease(south.cwd, south.id), { held: [], unknown: [] });
+
+  await ui.openRail();
+  await ui.click('#unsent-chats button');
+  await ui.ready('#prompt-text');
+  assert.equal(await ui.prop('#prompt-text', 'value'), local);
+  assert.equal(await ui.prop('#connection-session', 'textContent'), '');
+  assert.equal(fixture.server.completionCalls, calls);
+  await ui.attach();
+  await ui.text('#image-status', '1 PNG attachment ready');
+  await ui.click('#send-prompt');
+  await ui.text('#turn-status', 'session settled');
+  await ui.ready('#prompt-text');
+  assert.notEqual(await ui.prop('#connection-session', 'textContent'), discardedEmptyId);
+  assert.equal(await ui.prop('#prompt-text', 'value'), '');
+  assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
+  assert.equal(fixture.server.completionCalls, calls + 1);
+  assert.deepEqual(fixture.server.lastImageHashes, [createHash('sha256').update(ui.bytes).digest('hex')]);
+  await ui.choose(south);
+  assert.equal(await ui.prop('#prompt-text', 'value'), 'South only');
+});

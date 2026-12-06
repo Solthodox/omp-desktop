@@ -511,10 +511,12 @@ class RpcConnection {
     let sessionDir = this.resume?.sessionDir;
     if (this.resume) {
       if (typeof this.resume.identity !== 'string' || !this.resume.identity) throw new Error(JOURNAL_CHANGED);
+      this.effectiveProfile = this.resume.profile;
       await this.#journal({ sessionId: this.resume.id, sessionFile: this.resume.path });
     } else if (this.newSession) {
       try {
-        sessionDir = await newSessionDirectory({ cwd, profile: scope.profile, version: this.version, env: this.env });
+        ({ directory: sessionDir, profile: this.effectiveProfile } =
+          await newSessionDirectory({ cwd, profile: scope.profile, version: this.version, env: this.env }));
       } catch { throw new Error('This OMP version or project scope cannot verify a new persistent chat.'); }
     }
     this.#assertOpen(); // stop() may invalidate ownership before the asynchronous preflight finishes.

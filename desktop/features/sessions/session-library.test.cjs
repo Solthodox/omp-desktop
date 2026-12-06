@@ -426,17 +426,19 @@ test('saved-chat search pages titles and active-branch messages without writers,
     assert.equal(await ui.evaluate(`document.activeElement.dataset.role`), 'assistant');
     assert.equal(await ui.evaluate(`${node('#toggle-sessions')}.getAttribute('aria-expanded')`), 'false');
 
-    // A draft is not silently discarded when a different saved-chat hit is
-    // chosen. Cancelling the standard confirmation keeps the verified chat.
+    // Choosing another search hit parks the original verified chat's draft.
     await ui.evaluate(`${node('#prompt-text')}.value = 'keep this draft'; ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }))`);
     await openSearch();
     await setQuery('Explicit Saved Search Title');
     await ui.click(titleResult(other.id));
-    await until(() => ui.evaluate(`${node('#discard-draft')}.open`));
-    await ui.click('#cancel-switch');
-    await until(() => ui.evaluate(`!${node('#discard-draft')}.open`));
+    await until(() => ui.evaluate(`${node('#chat-folder-name')}.title === ${q(other.cwd)} && !${node('#prompt-text')}.disabled`));
+    assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), '');
+    await ui.evaluate(`${node('#prompt-text')}.value = 'other chat draft'; ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }))`);
+    await openSearch();
+    await setQuery('Explicit Saved Search Title');
+    await ui.click(titleResult(target.id));
+    await until(() => ui.evaluate(`${node('#chat-folder-name')}.title === ${q(target.cwd)} && !${node('#prompt-text')}.disabled`));
     assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), 'keep this draft');
-    assert.equal(await ui.evaluate(`${node('#chat-folder-name')}.title`), target.cwd);
     assert.deepEqual(inventory(), treeBefore, 'search does not create or rewrite session files');
     assert.equal(f.server.completionCalls, calls, 'passive searching never invokes the provider');
 

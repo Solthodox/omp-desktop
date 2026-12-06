@@ -1,4 +1,4 @@
-const { randomUUID } = require('node:crypto');
+const { createHmac, randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
@@ -58,6 +58,15 @@ class SessionCatalog {
   #snapshot;
   #searchState;
   #filesystemSerial = Promise.resolve();
+  #draftSecret = randomBytes(32);
+
+  draftKeyFor(profile, journal) {
+    if (!profile || !journal?.identity) return undefined;
+    const { mode, name } = profile;
+    const { id, path, cwd, identity } = journal;
+    return createHmac('sha256', this.#draftSecret)
+      .update(JSON.stringify([mode, name, id, path, cwd, identity])).digest('hex');
+  }
 
   clear() {
     ++this.#generation;
@@ -286,6 +295,7 @@ class SessionCatalog {
       if (!sameJournal(row, selected)) throw new CatalogError(STALE);
       checkCurrent();
       return { status: 'ready', path: row.path, id: row.id, cwd: row.cwd, title: selected.title, identity: row.identity,
+        draftKey: this.draftKeyFor(scope.profile, row),
         profile: { ...scope.profile }, ...(scope.flat && { sessionDir: scope.root }) };
     } catch (error) {
       snapshot.byHandle.delete(handle);

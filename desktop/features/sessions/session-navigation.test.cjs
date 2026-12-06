@@ -309,20 +309,13 @@ test('saved history is passive; first Send acquires the original journal exactly
   await ui.ready('#prompt-text');
 
   const draft = 'Unsent draft for North only';
+  const southDraft = 'Independent draft in South';
   await ui.evaluate(input('#prompt-text', draft));
-  async function cancelSwitch() {
-    await ui.ready(row(south.id)); await ui.click(row(south.id));
-    await until(() => ui.prop('#discard-draft', 'open'));
-    assert.equal(await ui.evaluate('document.activeElement.id'), 'cancel-switch');
-    await ui.key('#cancel-switch');
-    await until(async () => !(await ui.prop('#discard-draft', 'open')));
-    assert.equal(await ui.text('#chat-project'), north.cwd);
-    assert.equal(writerPid(ui, north), originalPid);
-    assert.ok((await ui.text('#turns')).includes(northText));
-  }
-  await cancelSwitch(); // text alone
+  await ui.select(south);
+  assert.equal(await ui.prop('#prompt-text', 'value'), '');
+  await ui.evaluate(input('#prompt-text', southDraft));
+  await ui.select(north);
   assert.equal(await ui.prop('#prompt-text', 'value'), draft);
-  await ui.evaluate(input('#prompt-text', ''));
   const corpus = path.join(f.root, 'pictures');
   execFileSync('python3', ['-B', path.resolve(__dirname, '../../../scripts/make_file_fixture.py'), corpus]);
   const png = path.join(corpus, 'North project/nested/tile.png');
@@ -330,22 +323,15 @@ test('saved history is passive; first Send acquires the original journal exactly
   const { nodeId } = await ui.cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#png-picker' });
   await ui.cdp.send('DOM.setFileInputFiles', { nodeId, files: [png] });
   await until(() => ui.prop('#draft-images img', 'naturalWidth'));
-  await cancelSwitch(); // PNG alone
-  assert.equal(await ui.prop('#draft-images img', 'naturalWidth'), 2);
-  await ui.evaluate(input('#prompt-text', draft));
   const starts = ui.writerStarts(), heldFile = fs.readFileSync(south.file);
-  await ui.ready(row(south.id));
-  await ui.click(row(south.id));
-  await until(() => ui.prop('#discard-draft', 'open'));
-  await ui.key('#discard-switch');
-  await ui.ready('#prompt-text');
+  await ui.select(south);
   assert.equal(await ui.text('#chat-project'), south.cwd);
   assert.equal(ui.writers().size, 0, 'the previous writer exited before the South composer became available');
   assert.deepEqual(ui.writerStarts(), starts);
   assert.deepEqual(await f.lease(north.cwd, north.id), { held: [], unknown: [] });
   assert.deepEqual(await ui.transcript(), heldHistory);
   assert.deepEqual(await f.lease(south.cwd, south.id), { held: [south.id], unknown: [] });
-  assert.equal(await ui.prop('#prompt-text', 'value'), '');
+  assert.equal(await ui.prop('#prompt-text', 'value'), southDraft);
   assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
   const mark = 'desktop round trip';
   await ui.cdp.send('DOM.setFileInputFiles', { nodeId, files: [png] });

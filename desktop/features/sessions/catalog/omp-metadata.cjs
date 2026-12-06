@@ -161,7 +161,7 @@ async function newSessionDirectory(options) {
   }
   const existing = await openDirectory(scope.anchor, parts);
   await existing?.close(); // missing is fine: only OMP creates it
-  return root;
+  return { directory: root, profile: scope.profile };
 }
 
 function parseLine(bytes) {

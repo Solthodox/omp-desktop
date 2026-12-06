@@ -283,13 +283,12 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     await evaluate(pasteFile);
     await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 2'));
     await evaluate('document.querySelector("#disconnect-omp").click()');
-    await evaluate('document.querySelector("#discard-switch").click()');
     await until(() => !fs.existsSync(`/proc/${writers()[1]}`));
     await enabled('new-chat');
     await enabled('prompt-text');
     assert.match(await prop('chat-state', 'textContent'), /Read-only/);
-    assert.equal(await prop('send-prompt', 'disabled'), true);
-    assert.equal(await prop('draft-images', 'childElementCount'), 0);
+    assert.equal(await prop('send-prompt', 'disabled'), false);
+    assert.equal(await prop('draft-images', 'childElementCount'), 2);
     assert.ok((await prop('turns', 'textContent')).includes('RECEIVED_IMAGES:1'));
     assert.equal(writers().length, 2, 'Disconnect leaves the window disconnected');
   });
