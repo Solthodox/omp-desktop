@@ -216,3 +216,55 @@ test('retry refuses a clean tail or a command that is not the installed builtin'
   await assert.rejects(writer.retry('known-id'), /no available built-in/i);
   assert.deepEqual(written, ['get_available_commands']);
 });
+
+test('same-writer usage hides private fields, keeps context without stats, and discards stale reads', async () => {
+  const writer = new RpcConnection('/unused/omp', {}, { version: '19.4.5' });
+  writer.validated = true;
+  writer.mode = 'text';
+  writer.decoder.version = 2;
+  writer.cwd = '/fixture/project';
+  writer.target = { id: 'current', identity: 'pinned', path: '/fixture/current.jsonl', cwd: writer.cwd };
+  writer.effectiveProfile = { mode: 'named', name: 'qa' };
+  writer.model = { provider: 'fixture', id: 'vision' };
+  const frames = [], commands = [];
+  const state = { sessionId: 'current', sessionFile: writer.target.path,
+    model: { ...writer.model, contextWindow: 200000, apiKey: 'PRIVATE_MODEL', baseUrl: 'https://private.invalid' },
+    contextUsage: { tokens: 50000, percent: 25, contextWindow: 200000 },
+    queuedMessages: { steering: ['PRIVATE_QUEUE'] }, systemPrompt: ['PRIVATE_PROMPT'],
+    dumpTools: [{ schema: 'PRIVATE_SCHEMA' }], goal: { content: 'PRIVATE_GOAL' }, todoPhases: [{ text: 'PRIVATE_TODO' }] };
+  const stats = { sessionId: 'current', sessionFile: writer.target.path, cost: 0.42, userMessages: 2,
+    tokens: { input: 512, output: -1, reasoning: 30, cacheRead: Infinity }, premiumRequests: 0,
+    credits: { cost: 1.5, committedCost: -5, acuCost: 0 },
+    aiu: { nano: 1230000000, unknownCalls: 1 },
+    routedModels: { 'fixture/other': 2, 'https://private.invalid': 1 }, privateText: 'PRIVATE_STATS' };
+  writer.child = { stdin: { write(record) {
+    const request = JSON.parse(record);
+    commands.push(request.type);
+    const selected = frames.shift();
+    queueMicrotask(() => {
+      if (selected?.stale) writer.optionEpoch++;
+      writer.frame({ type: 'response', command: request.type, id: request.id, success: selected?.success ?? true, data: selected?.data });
+    });
+  } } };
+  frames.push({ data: state }, { data: stats });
+  const actual = await writer.getSessionInfo();
+  assert.equal(actual.status, 'ready');
+  assert.deepEqual(actual.info.context, { tokens: 50000, percent: 25, capacity: 200000 });
+  assert.deepEqual(actual.info.stats.tokens, { input: 512, output: null, reasoning: 30, cacheRead: null, cacheWrite: null, total: null });
+  assert.deepEqual(actual.info.stats.credits, { cost: 1.5, committedCost: null, acuCost: 0 });
+  assert.deepEqual(actual.info.stats.routedModels, [{ name: 'fixture/other', count: 2 }]);
+  assert.doesNotMatch(JSON.stringify(actual), /PRIVATE_|private\.invalid|\/fixture\/current\.jsonl/u);
+
+  frames.push({ data: { ...state, contextUsage: { tokens: NaN, contextWindow: -5, percent: -1 } } }, { success: false });
+  const noStats = await writer.getSessionInfo();
+  assert.deepEqual(noStats.info.context, { capacity: 200000, tokens: null, percent: null });
+  assert.equal(noStats.info.stats, undefined);
+  frames.push({ data: state }, { data: stats, stale: true });
+  assert.equal((await writer.getSessionInfo()).status, 'unavailable');
+  frames.push({ data: state }, { data: { ...stats, sessionId: 'another-session' } });
+  assert.equal((await writer.getSessionInfo()).status, 'unavailable');
+  writer.proposed = { id: 'unaccepted' };
+  assert.equal((await writer.getSessionInfo()).status, 'unavailable');
+  assert.deepEqual(commands, ['get_state', 'get_session_stats', 'get_state', 'get_session_stats',
+    'get_state', 'get_session_stats', 'get_state', 'get_session_stats']);
+});

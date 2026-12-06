@@ -21,6 +21,7 @@
   <script defer src="../../sessions/session-search.js"></script>
   <script defer src="../../sessions/chat-drafts.js"></script>
   <script defer src="../../chat/follow-up-queue.js"></script>
+  <script defer src="../../chat/session-info.js"></script>
   <script defer src="../../git/renderer.js"></script>
   <script defer src="../../files/file-mentions.js"></script>
   <script defer src="../../files/renderer.js"></script>
@@ -232,6 +233,7 @@
                 </div>
                 <p id="model-options-status" role="status"></p>
               </section>
+              <button id="session-usage" type="button" aria-haspopup="dialog" aria-controls="session-info-dialog" hidden>— · —</button>
               <span class="compose-trailing">
                 <button id="jump-reply" class="icon-button" type="button" aria-label="View reply end" title="View reply end" disabled><svg class="icon" aria-hidden="true"><use href="#i-bottom"/></svg></button>
                 <button id="stop-prompt" type="button" disabled>Stop reply</button>
@@ -323,6 +325,19 @@
         <button id="save-follow-up" value="save">Save</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="session-info-dialog" aria-labelledby="session-info-heading">
+    <div class="session-info-header">
+      <h2 id="session-info-heading">Session Info</h2>
+      <form method="dialog"><button id="close-session-info" autofocus>Close</button></form>
+    </div>
+    <p id="session-info-status" role="status"></p>
+    <div id="session-info-body"></div>
+    <p class="scope-note">Additional diagnostics available in interactive OMP: provider authentication and routing, build history, prompt cache, and LSP/MCP connections.</p>
+    <p id="journal-copy-status" role="status"></p>
+    <div class="actions">
+      <button id="copy-journal-path" type="button" hidden>Copy journal path</button>
+    </div>
   </dialog>
   <dialog id="image-dialog" aria-labelledby="image-full-label">
     <p id="image-full-label"></p>

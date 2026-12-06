@@ -12,6 +12,7 @@ const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
 const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('../models/chat-options.cjs');
+const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('./session-info.cjs');
 
 const JOURNAL_CHANGED = 'The selected journal was removed, replaced, or no longer matches the OMP writer. Refresh sessions.';
 const SNAPSHOT_CHANGED = 'The OMP session changed while loading its history. Retry after it settles.';
@@ -154,14 +155,15 @@ class RpcConnection {
     }
     return error;
   }
-  async #state(id) {
-    const state = await this.#command('get_state', {}, 'OMP could not report its session state.', id);
+  async #state(id, includeUsage = false) {
+    const state = await this.#command('get_state', {}, 'OMP could not report its session state.', id, includeUsage ? 4000 : undefined);
     if (typeof state?.sessionId !== 'string' || !state.sessionId.trim()) throw new Error('OMP could not report its session state.');
     // Never retain dumpTools, system prompts, queued messages, or model/provider configuration.
-    this.toolCount = Array.isArray(state.dumpTools) ? state.dumpTools.length : null;
+    if (!includeUsage) this.toolCount = Array.isArray(state.dumpTools) ? state.dumpTools.length : null;
     return { sessionId: state.sessionId, sessionFile: typeof state.sessionFile === 'string' ? state.sessionFile : null,
       model: modelOf(state.model), effort: effortOf(state.configuredThinkingLevel ?? state.thinkingLevel),
-      effectiveEffort: effortOf(state.thinkingLevel), messageCount: state.messageCount, isSettled: state.isSettled };
+      effectiveEffort: effortOf(state.thinkingLevel), messageCount: state.messageCount, isSettled: state.isSettled,
+      ...(includeUsage && { usage: projectUsageState(state) }) };
   }
 
   async #settledState() {
@@ -382,6 +384,8 @@ class RpcConnection {
       return;
     }
     if (this.stopping || this.failure) return;
+    if (this.dailyWire && (frame.type === 'auto_compaction_end' || frame.type === 'manual_compaction_end' ||
+        frame.type === 'message_end' && frame.message?.role === 'assistant')) this.onTurn({ kind: 'usage-refresh' });
     if (frame.type === 'session_settled') this.settlements++;
     if (frame.type === 'notice' && frame.source === 'session-model-restore') {
       const expected = typeof frame.message === 'string' &&
@@ -777,6 +781,44 @@ class RpcConnection {
     return this.dailyWire && this.target && this.cwd && this.mode !== 'startup' && this.validated &&
       !this.stopping && !this.closed && !this.failure && this.isOwner() && !this.proposed &&
       !this.checking && this.verifiedRevision === this.revision;
+  }
+
+  async getSessionInfo() {
+    const unavailable = { status: 'unavailable', message: 'Session usage is unavailable for this chat.' };
+    if (!this.hasVerifiedProject() || this.dialogWaiting) return unavailable;
+    const target = this.target, epoch = this.optionEpoch, revision = this.revision, model = this.model;
+    const current = () => this.target === target && this.optionEpoch === epoch && this.revision === revision &&
+      sameModel(model, this.model) && this.hasVerifiedProject() && !this.dialogWaiting;
+    const sameFile = file => target.identity ? file === target.path : file == null || file === target.path;
+    let state;
+    try { state = await this.#state(undefined, true); }
+    catch { return unavailable; }
+    if (!current() || state.sessionId !== target.id || !sameFile(state.sessionFile) || !sameModel(model, state.model)) return unavailable;
+    let stats;
+    try { stats = await this.#command('get_session_stats', {}, 'OMP could not report session cost.', undefined, 4000); }
+    catch { /* Unsupported or delayed stats do not suppress valid context. */ }
+    if (!current()) return unavailable;
+    if (typeof stats?.sessionId === 'string' && (stats.sessionId !== target.id || !sameFile(stats.sessionFile) ||
+        (stats.model !== undefined && !sameModel(model, modelOf(stats.model))))) return unavailable;
+    const profile = this.effectiveProfile;
+    const label = modelLabel(model);
+    return { status: 'ready', info: {
+      ...state.usage, id: target.id, cwd: target.cwd, model: safeCounterName(label),
+      ...(profile && { profile: { mode: profile.mode, name: safeName(profile.name) } }),
+      ...(target.identity && { journal: safeName(path.basename(target.path)) }),
+      effort: state.effort, effectiveEffort: state.effectiveEffort,
+      protocolVersion: this.decoder.version, mode: this.mode, version: this.version,
+      ...(stats?.sessionId === target.id && { stats: projectSessionStats(stats) }),
+    } };
+  }
+
+  async verifiedJournalForClipboard() {
+    const target = this.target;
+    if (!this.hasVerifiedProject() || this.dialogWaiting || !target.identity || this.sessionFile !== target.path) return;
+    const revision = this.revision;
+    const verified = await this.#journal({ sessionFile: target.path, sessionId: target.id });
+    if (revision === this.revision && target === this.target && this.hasVerifiedProject() && !this.dialogWaiting &&
+        verified.identity === target.identity && this.sessionFile === verified.path) return verified.path;
   }
 
   #promptGate({ steering = false } = {}) {

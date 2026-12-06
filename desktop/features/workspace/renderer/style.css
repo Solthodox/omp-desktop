@@ -234,6 +234,15 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .chat-copy-code { margin-top: .25rem; }
 #clipboard-status { align-self: start; margin: 0 var(--gutter); }
 #clipboard-status:empty { display: none; }
+#session-usage { min-width: 0; white-space: nowrap; padding-inline: .4rem; font-size: .78rem; font-variant-numeric: tabular-nums; }
+#session-info-dialog { width: min(38rem, 92vw); max-width: none; max-height: 86dvh; overflow: auto; }
+.session-info-header { display: flex; align-items: start; justify-content: space-between; gap: .5rem; }
+#session-info-dialog h3 { margin: .9rem 0 .2rem; }
+#session-info-dialog dl { display: grid; grid-template-columns: minmax(7rem, 1fr) minmax(0, 1.7fr); margin: 0; gap: .2rem .6rem; }
+#session-info-dialog dt { color: var(--muted); }
+#session-info-dialog dd { overflow-wrap: anywhere; margin: 0; }
+#session-info-dialog meter { width: 100%; margin-top: .25rem; }
+#session-info-status:empty, #journal-copy-status:empty { display: none; }
 .tool-badge { display: inline-block; margin-left: .25rem; padding: .06rem .45rem; border: 1px solid var(--line); border-radius: 1rem; font-size: .75rem; color: var(--secondary); }
 [data-tool-state="completed"] .tool-badge { color: var(--positive); }
 :is([data-tool-state="denied"], [data-tool-state="failed"], [data-tool-state="interrupted"]) .tool-badge { color: var(--negative); }
@@ -307,8 +316,8 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .composer textarea { display: block; field-sizing: content; min-height: 2.65rem; max-height: 16dvh; resize: none; padding: .12rem .25rem; border: 0; background: transparent; line-height: 1.55; }
 .composer textarea:focus-visible { outline-offset: 0; outline: 0; }
 .composer-actions, .compose-trailing { display: flex; align-items: center; gap: .3rem; }
-.composer-actions { margin-top: .55rem; }
-.compose-trailing { flex: none; }
+.composer-actions { margin-top: .55rem; flex-wrap: wrap; }
+.compose-trailing { flex: none; margin-inline-start: auto; }
 .policy-indicator { display: inline-flex; align-items: center; gap: .32rem; padding-inline: .35rem; border: 0; background: transparent; color: var(--muted); font-size: .83rem; white-space: nowrap; }
 .policy-indicator:has(.composer-policy:empty) { display: none; }
 .policy-indicator .icon { width: .95rem; height: .95rem; }

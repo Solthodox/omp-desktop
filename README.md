@@ -58,6 +58,8 @@ When the latest assistant reply fails, **Retry reply** asks OMP to recover that 
 
 Use **Copy reply** on a finished assistant answer to copy its Markdown, or **Copy code** to copy just a fenced block’s contents, including its whitespace. Both actions write plain text to the system clipboard. [Clipboard integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
 
+The active chat’s usage button shows current context occupancy and capacity, plus OMP’s RPC session cost estimate (for example, `25.0%/200K · $0.42`). Open **Session Info** for the verified session ID, model, counts, tokens and available credits. Missing figures show `—`; zero is reported as zero. The estimate is not a billing total, and provider diagnostics available only in interactive OMP stay there. Passive previews do not start a writer just to report usage. [Session usage integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
+
 Use the **…** beside a chat or workspace to **Archive** or **Delete**. A workspace action applies to its saved chats in this profile, not the folder on disk. Read the scope and count in the native confirmation; Cancel makes no changes. Archive keeps a restorable OMP package. Delete removes the saved history. Neither action deletes project files.
 
 In the **0.9.7 candidate**, the Sessions rail also supports the following saved-chat actions:

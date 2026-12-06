@@ -136,8 +136,9 @@ function createServer(models = ['test-local']) {
         response.end('data: [DONE]\n\n');
         return;
       }
-      if (messages.some(message => userText(message).includes('file mention fixture'))) {
-        const mentionMarkers = ['MENTION-NORTH', 'MENTION-SOUTH', 'MENTION-LAUNCH', 'MENTION-OUTSIDE']
+      const mentionInput = messages.findLast(message => message.role === 'user' && !userText(message).includes('<file path="'));
+      if (userText(mentionInput).includes('file mention fixture')) {
+        const mentionMarkers = ['MENTION-NORTH', 'MENTION-SOUTH', 'MENTION-LAUNCH', 'MENTION-OUTSIDE', 'NORTH-FILE-MARKER', 'SOUTH-FILE-MARKER']
           .filter(marker => messages.some(message => userText(message).includes(marker)));
         chunk({ role: 'assistant', content: `Fixture file context: ${mentionMarkers.join(', ') || 'none'}` }, 'stop');
         response.end('data: [DONE]\n\n');
@@ -204,12 +205,13 @@ function createServer(models = ['test-local']) {
       }
       chunk({ role: 'assistant', content: 'Hello ' });
       if (input.includes('slow reply')) return;
-      setTimeout(() => {
+      const finish = setTimeout(() => {
         if (response.destroyed) return;
         chunk({ content: 'from OMP.' });
         chunk({}, 'stop');
         response.end('data: [DONE]\n\n');
-      }, 75);
+      }, userContent.replace(dateReminder, '') === 'queue review' ? 20000 : 75);
+      response.once('close', () => clearTimeout(finish));
     });
   });
   Object.defineProperty(server, 'completionCalls', { get: () => calls });

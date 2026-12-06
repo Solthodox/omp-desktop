@@ -89,12 +89,16 @@ const sessionNavigator = window.createSessionNavigator({
 });
 const canNavigate = () => !cannotSwitch() && cliReady && !catalogBusy && project;
 const searchView = window.createSessionSearch({ search: window.ompDesktop.searchSessions, canOpen: canNavigate, onOpen: navigate });
+const sessionInfo = window.createSessionInfo({
+  read: window.ompDesktop.getChatSessionInfo, copyJournal: window.ompDesktop.copyChatJournalPath,
+});
 const modelOptions = window.createModelOptions({
   onChanging: changing => { changingOptions = changing; controls(); },
   onSelection: model => {
     writerModel = model;
     document.getElementById('connection-model').textContent = model;
     showSummary();
+    sessionInfo.refresh(true);
   },
 });
 const imageComposer = window.createImageComposer({
@@ -112,7 +116,7 @@ searchDialog.addEventListener('close', controls);
 const followUps = window.createFollowUpQueue({ onSteer: steerFollowUp, onResume: resumeFollowUps, onChange: controls });
 const fileMentions = window.createFileMentions({ editor: promptText, complete: window.ompDesktop.completeProjectFiles });
 window.addEventListener('follow-up-menu-open', fileMentions.invalidate);
-for (const panel of [policyMenu, document.getElementById('model-options'), searchDialog]) {
+for (const panel of [policyMenu, document.getElementById('model-options'), searchDialog, document.getElementById('session-info-dialog')]) {
   panel.addEventListener('beforetoggle', fileMentions.invalidate);
 }
 function draftScope() {
@@ -242,6 +246,7 @@ function controls() {
   draftImages.inert = promptText.disabled;
   acceptContinuation.disabled = busy || accepting || turnBusy || admitting;
   declineContinuation.hidden = acceptContinuation.hidden;
+  sessionInfo.bind(connected ? owner : undefined, dailyWire, identityBlocked || changingOptions || Boolean(selectionProblem), dialogWaiting);
   declineContinuation.disabled = disconnectOmp.disabled;
   const state = connected ? identityBlocked ? 'Writer · waiting for verified identity'
     : turnBusy ? 'Writer · waiting for the reply to settle'
@@ -817,8 +822,13 @@ function applyTurn(update) {
     controls();
     return;
   }
+  if (update.kind === 'usage-refresh') {
+    sessionInfo.refresh();
+    return;
+  }
   if (update.kind === 'queue-ready') {
     queueReady = true;
+    sessionInfo.refresh();
     controls();
     return;
   }
@@ -875,6 +885,7 @@ function applyTurn(update) {
     } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
     else finishAssistantMessage(content, update.text);
   } else if (update.kind === 'result') {
+    if (update.settled) sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
     turnBusy = !update.settled;
     turnStatus.className = update.status === 'completed' ? '' : 'error';
@@ -883,6 +894,7 @@ function applyTurn(update) {
       `OMP reply ${update.status}; session settled.` :
       `OMP reply ${update.status}; waiting for background work to settle.`) + hint;
   } else if (update.kind === 'settled') {
+    sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
     turnBusy = false;
     turnStatus.textContent = `OMP reply ${update.status}; session settled.` +

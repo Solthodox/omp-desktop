@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   steer: (owner, message, images) => ipcRenderer.invoke('omp:steer', owner, message, images),
   retryReply: (owner, expectedFailedEntryId) => ipcRenderer.invoke('omp:retry-reply', owner, expectedFailedEntryId),
   copyChatText: text => ipcRenderer.invoke('omp:copy-chat-text', text),
+  getChatSessionInfo: owner => ipcRenderer.invoke('omp:get-chat-session-info', owner),
+  copyChatJournalPath: owner => ipcRenderer.invoke('omp:copy-chat-journal-path', owner),
   onTurn: (callback) => {
     ipcRenderer.on('omp:turn-event', (_event, update) => callback(update));
   },

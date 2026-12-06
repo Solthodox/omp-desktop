@@ -16,8 +16,8 @@ const options = { skip: process.platform !== 'linux' || process.env.OMP_DESKTOP_
 const q = JSON.stringify;
 const node = selector => `document.querySelector(${q(selector)})`;
 
-async function setup(t) {
-  const fixture = await createResumeFixture(omp);
+async function setup(t, fixtureOptions) {
+  const fixture = await createResumeFixture(omp, fixtureOptions);
   let display, win;
   t.after(async () => {
     try { await win?.close(); }
@@ -484,4 +484,91 @@ test('copy reply and code use the real clipboard for live and saved exact source
   await ui.text('#clipboard-status', 'Could not copy text.');
   assert.equal(await ui.evaluate(`document.activeElement.id`), 'oversized-clipboard-fixture');
   assert.equal(await paste(), body, 'a refused write did not replace the clipboard');
+});
+
+test('Session Info reports installed OMP context and priced usage for the current writer only', options, async t => {
+  const ui = await setup(t, { usageModels: true });
+  const usage = '#session-usage', dialog = '#session-info-dialog';
+  const data = key => ui.prop(`[data-usage=${q(key)}]`, 'textContent');
+  const raw = await ui.evaluate(`[
+    window.formatCompactSessionUsage({context:{tokens:50000,capacity:200000,percent:25},stats:{cost:0.42}}),
+    window.formatCompactSessionUsage({context:{tokens:70000,capacity:50000,percent:140},stats:{cost:0}}),
+    window.formatCompactSessionUsage({context:{tokens:1234}}),
+    window.formatCompactSessionUsage({context:{capacity:16384}}),
+    window.formatCompactSessionUsage()
+  ]`);
+  assert.deepEqual(raw, ['25.0%/200K · $0.42', '140.0%/50K · $0.00', '1.2K/? · —', '?/16K · —', '— · —']);
+  await ui.text(usage, '$0.00');
+  const id = await ui.prop('#connection-session', 'textContent');
+  const originalOwner = await ui.evaluate('owner');
+  const selectModel = async id => {
+    await ui.click('#model-options-trigger');
+    await ui.click('#browse-models');
+    await until(() => ui.evaluate(`Array.from(document.querySelectorAll('#model-options-list button')).some(b => b.textContent.includes(${q(id)}))`));
+    await ui.evaluate(`Array.from(document.querySelectorAll('#model-options-list button')).find(b => b.textContent.includes(${q(id)})).click()`);
+    await ui.text('#chat-model', `localfixture/${id}`);
+  };
+  const send = async text => { await ui.type(text); await ui.click('#send-prompt'); };
+  await selectModel('usage-8k');
+  await ui.text(usage, '/8.2K · $0.00');
+  await send('usage');
+  await ui.text('#turn-status', 'completed; session settled');
+  await until(async () => {
+    const compact = await ui.prop(usage, 'textContent');
+    return /\d+\.\d%\/8\.2K · \$/u.test(compact) && !compact.endsWith('$0.00');
+  });
+  const first = await ui.prop(usage, 'textContent');
+  await selectModel('usage-16k');
+  assert.notEqual(await ui.prop(usage, 'textContent'), first, 'the old model’s occupancy is cleared immediately');
+  await ui.text(usage, '/16K');
+  await send('slow reply');
+  await ui.text('#turns', 'Hello ');
+  await ui.click('#stop-prompt');
+  await ui.text('#turn-status', 'aborted; session settled');
+  await send('provider failure');
+  await ui.text('#turn-status', 'error; session settled');
+  // Check the persisted comparison after a fresh priced success: OMP can
+  // recompute occupancy on resume after an aborted or failed response.
+  await send('usage');
+  await ui.text('#turn-status', 'completed; session settled');
+  await ui.click(usage);
+  await ui.text('#session-info-body', 'localfixture/usage-16k');
+  await until(async () => await data('userMessages') === '4');
+  assert.equal(await data('id'), id);
+  assert.equal(await data('profile'), 'qa');
+  assert.equal(await data('cwd'), ui.launch);
+  await ui.text(dialog, 'Additional diagnostics available in interactive OMP');
+  await ui.click('#copy-journal-path');
+  await ui.text('#journal-copy-status', 'Copied journal path.');
+  assert.equal(await data('journal'), path.basename(await data('journal')));
+  const shown = Object.fromEntries(await ui.evaluate(`Array.from(document.querySelectorAll('#session-info-body [data-usage]'), item => [item.dataset.usage, item.textContent])`));
+  const compact = await ui.prop(usage, 'textContent');
+  await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await until(() => ui.evaluate(`!${node(dialog)}.open && document.activeElement === ${node(usage)}`));
+  await ui.click('#disconnect-omp');
+  await ui.text('#connection-status', 'Viewing saved conversation');
+  assert.equal(await ui.prop(usage, 'hidden'), true);
+  assert.equal((await ui.evaluate(`window.ompDesktop.getChatSessionInfo(${q(originalOwner)})`)).status, 'unavailable');
+
+  const root = path.join(ui.fixture.agent, 'sessions');
+  const journal = fs.readdirSync(root, { recursive: true }).find(name => path.basename(name) === shown.journal);
+  assert.ok(journal);
+  const oracle = await ui.fixture.cliWriter(ui.launch, path.join(root, journal));
+  const state = await oracle.command('get_state'), stats = await oracle.command('get_session_stats');
+  await oracle.close();
+  assert.equal(stats.sessionId, id);
+  assert.equal(state.model.id, 'usage-16k');
+  assert.equal(shown.capacity, state.contextUsage.contextWindow.toLocaleString('en-US'));
+  assert.equal(shown.tokensUsed, state.contextUsage.tokens.toLocaleString('en-US'));
+  assert.equal(shown.percent, `${state.contextUsage.percent.toFixed(1)}%`);
+  assert.equal(shown.input, stats.tokens.input.toLocaleString('en-US'));
+  assert.equal(shown.output, stats.tokens.output.toLocaleString('en-US'));
+  assert.equal(shown.userMessages, String(stats.userMessages));
+  assert.ok(stats.cost > 0);
+  assert.equal(shown.cost, `$${stats.cost.toFixed(2)}`);
+  assert.equal(compact, `${shown.percent}/16K · ${shown.cost}`);
+  await ui.choose(ui.south);
+  assert.equal(await ui.prop(usage, 'hidden'), true);
+  assert.deepEqual(await ui.fixture.lease(ui.south.cwd, ui.south.id), { held: [], unknown: [] });
 });

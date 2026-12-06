@@ -232,9 +232,16 @@ test('a writer wins after the free probe: preserve original, verify the sibling 
   const calls = f.server.completionCalls;
   await assert.rejects(c.prompt('Must be blocked until explicit acceptance'));
   assert.equal(f.server.completionCalls, calls);
+  if (f.version === '19.4.5') assert.equal((await c.getSessionInfo()).status, 'unavailable');
   const accepted = await c.acceptContinuation();
   assert.equal(accepted.sessionId, change.to);
   assert.notEqual(c.sessionFile, chat.file);
+  if (f.version === '19.4.5') {
+    const usage = await c.getSessionInfo();
+    assert.equal(usage.status, 'ready');
+    assert.equal(usage.info.id, change.to);
+    assert.equal(usage.info.journal, path.basename(c.sessionFile));
+  }
   const sibling = await f.exportChat(c.sessionFile);
   assert.deepEqual([sibling.header.id, sibling.header.cwd, sibling.header.continuationOf], [change.to, cwd, chat.id]);
   await desktopTurn(c, 'Accepted only the verified sibling');
