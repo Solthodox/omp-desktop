@@ -52,6 +52,8 @@ The Sessions rail groups chats by the **full recorded project path**. Expanding 
 
 Type `@` and a file prefix to complete a reference within the selected chat’s recorded project (Linux, OMP 19.4.5 RPC v2). Use the arrow keys, then Enter or Tab to insert, or Escape to dismiss. OMP reads the mentioned file on Send, not when you choose it. References outside the project, symlinks, hidden entries and common credential files are not offered or accepted. [File mention integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
 
+While OMP is replying, **Queue follow-up** adds the message and any PNGs to that chat’s pending list (Linux, OMP 19.4.5 RPC v2). Edit, reorder or remove pending rows before they are sent. **Steer** submits the chosen row to the same OMP writer without stopping it; OMP decides when to deliver it. Steered file mentions send paths, not file contents. **Stop** pauses the list and recovers undelivered input when OMP returns it. Check the pending rows, then choose **Resume queue**. [Native steering and queue integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
+
 Use the **…** beside a chat or workspace to **Archive** or **Delete**. A workspace action applies to its saved chats in this profile, not the folder on disk. Read the scope and count in the native confirmation; Cancel makes no changes. Archive keeps a restorable OMP package. Delete removes the saved history. Neither action deletes project files.
 
 In the **0.9.7 candidate**, the Sessions rail also supports the following saved-chat actions:

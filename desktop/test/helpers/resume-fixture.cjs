@@ -35,22 +35,63 @@ async function openCli(omp, env, cwd, file, profileName) {
   const exited = new Promise(resolve => child.once('close', resolve));
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
   let next = 0;
-  async function frame(predicate) {
-    const timer = setTimeout(() => child.kill('SIGKILL'), 20000);
-    try {
-      for (;;) {
-        const { value, done } = await lines.next();
-        if (done) throw spawnError || new Error('OMP fixture writer closed before the requested frame');
-        const item = JSON.parse(value);
-        if (predicate(item)) return item;
+  const buffered = [], waiters = [];
+  let pumping = false;
+  const sequence = new WeakMap();
+  let ordinal = 0, settledSequence = 0;
+  function pump() {
+    if (pumping) return;
+    pumping = true;
+    (async () => {
+      try {
+        while (waiters.length) {
+          const { value, done } = await lines.next();
+          if (done) throw spawnError || new Error('OMP fixture writer closed before the requested frame');
+          const item = JSON.parse(value);
+          sequence.set(item, ++ordinal);
+          if (item.type === 'session_settled') {
+            settledSequence = ordinal;
+            for (let i = waiters.length - 1; i >= 0; i--) {
+              if (waiters[i].predicate(item)) waiters.splice(i, 1)[0].resolve(item);
+            }
+          } else {
+            const index = waiters.findIndex(waiter => waiter.predicate(item));
+            if (index >= 0) waiters.splice(index, 1)[0].resolve(item);
+            else if (['ready', 'response', 'prompt_result'].includes(item.type)) buffered.push(item);
+          }
+        }
+      } catch (error) {
+        for (const waiter of waiters.splice(0)) waiter.reject(error);
+      } finally {
+        pumping = false;
+        if (waiters.length) pump();
       }
-    } finally { clearTimeout(timer); }
+    })();
   }
-  async function command(type, fields = {}) {
+  function frame(predicate) {
+    const index = buffered.findIndex(predicate);
+    if (index >= 0) return Promise.resolve(buffered.splice(index, 1)[0]);
+    return new Promise((resolve, reject) => {
+      const waiter = { predicate, resolve, reject };
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        waiters.splice(waiters.indexOf(waiter), 1);
+        reject(new Error('OMP fixture frame timed out'));
+      }, 20000);
+      waiter.resolve = item => { clearTimeout(timer); resolve(item); };
+      waiter.reject = error => { clearTimeout(timer); reject(error); };
+      waiters.push(waiter);
+      pump();
+    });
+  }
+  async function send(type, fields = {}) {
     const id = `fixture-${++next}`;
     await new Promise((resolve, reject) => child.stdin.write(JSON.stringify({ ...fields, id, type }) + '\n',
       err => err ? reject(err) : resolve()));
-    const response = await frame(f => f.type === 'response' && f.id === id && f.command === type);
+    return { id, response: await frame(f => f.type === 'response' && f.id === id && f.command === type) };
+  }
+  async function command(type, fields = {}) {
+    const { response } = await send(type, fields);
     if (!response.success) throw new Error(`OMP fixture ${type} failed: ${response.code || response.error}`);
     return response.data;
   }
@@ -64,22 +105,52 @@ async function openCli(omp, env, cwd, file, profileName) {
   }
   try {
     await frame(f => f.type === 'ready');
-    return { command, close, async prompt(message, images) {
-      const admission = await command('prompt', { message, images });
-      if (admission?.agentInvoked === false) throw new Error('Fixture prompt did not reach the model');
-      const id = `fixture-${next}`;
-      const result = await frame(f => f.type === 'prompt_result' && f.id === id);
-      if (result.status !== 'completed') throw new Error(`Fixture prompt ended ${result.status}`);
-      if (!result.sessionSettled) await frame(f => f.type === 'session_settled');
-    } };
+    return {
+      command,
+      close,
+      async beginPrompt(message, images, streamingBehavior) {
+        const { id, response } = await send('prompt', {
+          message, images, ...(streamingBehavior && { streamingBehavior }),
+        });
+        if (!response.success) throw new Error(`OMP fixture prompt failed: ${response.code || response.error}`);
+        const admission = response.data;
+        const result = admission?.agentInvoked === false ? Promise.resolve(undefined) : (async () => {
+          const terminal = await frame(f => f.type === 'prompt_result' && f.id === id);
+          const after = sequence.get(terminal);
+          if (!terminal.sessionSettled && settledSequence <= after) {
+            await frame(f => f.type === 'session_settled' && sequence.get(f) > after);
+          }
+          return terminal;
+        })();
+        void result.catch(() => {}); // `close` can cancel a caller's other outstanding input.
+        return { admission, result };
+      },
+      async promptOutcome(message, images, streamingBehavior) {
+        const { admission, result } = await this.beginPrompt(message, images, streamingBehavior);
+        return { admission, result: await result };
+      },
+      async prompt(message, images) {
+        const { admission, result } = await this.promptOutcome(message, images);
+        if (admission?.agentInvoked === false) throw new Error('Fixture prompt did not reach the model');
+        if (result.status !== 'completed') throw new Error(`Fixture prompt ended ${result.status}`);
+      },
+      async steerOutcome(message, images) {
+        return this.promptOutcome(message, images, 'steer');
+      },
+      async stopAndRestore() {
+        return command('abort_and_restore_queue');
+      },
+    };
   } catch (err) { await close(); throw err; }
 }
 
-async function createResumeFixture(omp, { testRuntime = true, reasoningModel } = {}) {
+async function createResumeFixture(omp, { testRuntime = true, reasoningModel, usageModels = false } = {}) {
   if (!path.isAbsolute(omp)) throw new Error('The fixture requires an absolute installed OMP executable');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp resume '));
   const env = environment(root, testRuntime), profile = { mode: 'named', name: 'qa' };
-  const server = createServer(reasoningModel ? ['test-local', reasoningModel] : undefined), writers = new Set();
+  const models = ['test-local', ...(reasoningModel ? [reasoningModel] : []),
+    ...(usageModels ? ['usage-8k', 'usage-16k'] : [])];
+  const server = createServer(models), writers = new Set();
   async function close({ preserve = false } = {}) {
     try {
       const results = await Promise.allSettled(Array.from(writers, writer => writer.close()));
@@ -93,7 +164,7 @@ async function createResumeFixture(omp, { testRuntime = true, reasoningModel } =
   try {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    const agent = writeModelFixture(root, server.address().port, { vision: true, reasoningModel });
+    const agent = writeModelFixture(root, server.address().port, { vision: true, reasoningModel, usageModels });
     const found = await probe(omp, { run: (bin, args, opts) => run(bin, args, { ...opts, env, cwd: root }) });
     if (found.status !== 'ready') throw new Error(found.message);
     async function cliWriter(cwd, file, profileName = 'qa') {

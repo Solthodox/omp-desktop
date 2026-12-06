@@ -19,6 +19,7 @@
   <script defer src="../../sessions/navigator.js"></script>
   <script defer src="../../sessions/session-search.js"></script>
   <script defer src="../../sessions/chat-drafts.js"></script>
+  <script defer src="../../chat/follow-up-queue.js"></script>
   <script defer src="../../git/renderer.js"></script>
   <script defer src="../../files/file-mentions.js"></script>
   <script defer src="../../files/renderer.js"></script>
@@ -193,6 +194,12 @@
             <p id="file-mention-count" role="status"></p>
             <ul id="file-mention-results" role="listbox" aria-label="Project file suggestions"></ul>
           </div>
+          <section id="follow-up-queue" aria-label="Queued follow-ups" hidden>
+            <ol id="follow-up-rows"></ol>
+            <p id="native-steering" class="scope-note" role="status" hidden></p>
+            <p id="queue-status" class="scope-note" role="status"></p>
+            <button id="resume-queue" type="button" hidden>Resume queue</button>
+          </section>
           <div class="composer-surface">
             <label class="visually-hidden" for="prompt-text">Message</label>
             <textarea id="prompt-text" rows="2" maxlength="10000" placeholder="Message OMP…" aria-controls="file-mention-results" disabled></textarea>
@@ -226,7 +233,7 @@
               <span class="compose-trailing">
                 <button id="jump-reply" class="icon-button" type="button" aria-label="View reply end" title="View reply end" disabled><svg class="icon" aria-hidden="true"><use href="#i-bottom"/></svg></button>
                 <button id="stop-prompt" type="button" disabled>Stop reply</button>
-                <button id="send-prompt" class="icon-button" type="button" aria-label="Send to OMP" title="Send to OMP" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
+                <button id="send-prompt" class="icon-button" type="button" aria-label="Send to OMP" title="Send to OMP" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg><span id="queue-send-label" hidden>Queue follow-up</span></button>
               </span>
             </div>
           </div>
@@ -301,6 +308,17 @@
     <form method="dialog" class="actions">
       <button value="cancel" autofocus>Cancel</button>
       <button value="discard">Discard parked drafts</button>
+    </form>
+  </dialog>
+  <dialog id="edit-follow-up" aria-labelledby="edit-follow-up-heading">
+    <h2 id="edit-follow-up-heading">Edit queued follow-up</h2>
+    <form method="dialog">
+      <label for="edit-follow-up-text">Message</label>
+      <textarea id="edit-follow-up-text" rows="5" maxlength="10000" autofocus></textarea>
+      <div class="actions">
+        <button value="cancel">Cancel</button>
+        <button id="save-follow-up" value="save">Save</button>
+      </div>
     </form>
   </dialog>
   <dialog id="image-dialog" aria-labelledby="image-full-label">

@@ -89,12 +89,16 @@ async function withChatWriter(event, owner, operation) {
   if (!writer || owner !== generation) return stale();
   try {
     const result = await operation(writer);
-    return connection === writer && owner === generation ? result : stale();
+    if (owner !== generation) return stale();
+    if (connection === writer) return result;
+    return result?.status === 'admitted' ?
+      { status: 'uncertain', message: 'The OMP connection closed after acknowledging the input. Check the chat before retrying.' } : stale();
   } catch (error) {
-    return connection === writer && owner === generation ? { status: 'error', message: error.message } : stale();
+    if (owner !== generation) return stale();
+    if (error.uncertain) return { status: 'uncertain', message: error.message };
+    return connection === writer ? { status: 'error', message: error.message } : stale();
   }
 }
-
 function writerDraftKey(writer, result) {
   if (result.continuation || writer.target?.id !== result.sessionId) return undefined;
   return catalog.draftKeyFor(writer.effectiveProfile, writer.target);
@@ -422,19 +426,19 @@ app.whenReady().then(() => {
     withChatWriter(event, owner, writer => writer.getChatOptions(query)));
   ipcMain.handle('omp:set-chat-option', (event, owner, choice) =>
     withChatWriter(event, owner, writer => writer.setChatOption(choice)));
-  ipcMain.handle('omp:prompt', async (event, owner, message, images) => {
-    trusted(event);
-    if (owner !== generation) return stale();
-    if (!connection) return { status: 'error', message: 'Connect to OMP before sending a prompt.' };
-    try { return await connection.prompt(message, images); }
-    catch (error) { return { status: 'error', message: error.message }; }
-  });
+  ipcMain.handle('omp:prompt', (event, owner, message, images) =>
+    withChatWriter(event, owner, writer => writer.prompt(message, images)));
+  ipcMain.handle('omp:steer', (event, owner, message, images) =>
+    withChatWriter(event, owner, writer => writer.steer(message, images)));
   ipcMain.handle('omp:abort-turn', async (event, owner) => {
     trusted(event);
     if (owner !== generation) return stale();
     if (!connection) return { status: 'idle' };
     try { return await connection.abortTurn(); }
-    catch (error) { return { status: 'error', message: error.message }; }
+    catch (error) {
+      if (owner !== generation) return stale();
+      return { status: error.uncertain ? 'uncertain' : 'error', message: error.message };
+    }
   });
   createWindow();
 });
