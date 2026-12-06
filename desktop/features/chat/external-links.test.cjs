@@ -53,3 +53,66 @@ test('favicon transport refuses local networks and accepts only bounded raster b
   }));
   assert.equal(chosen.path, '/favicon.ico');
 });
+test('a declared same-site icon is fetched only after the conventional icon is missing', async () => {
+  const png = blobSizedPng();
+  const paths = [];
+  const result = await siteFavicon('public.example.org', {
+    pagePath: '/story',
+    resolve: async () => [{ address: '93.184.216.34', family: 4 }],
+    request(options, respond) {
+      paths.push(options.path);
+      const req = new EventEmitter();
+      req.end = () => queueMicrotask(() => {
+        const response = new EventEmitter();
+        response.headers = {};
+        response.resume = () => {};
+        if (options.path === '/favicon.ico') response.statusCode = 404;
+        else if (options.path === '/story') {
+          response.statusCode = 200;
+          response.headers['content-length'] = '128';
+          respond(response);
+          response.emit('data', Buffer.from('<link rel="apple-touch-icon" href="/assets/site.png">'));
+          response.emit('end');
+          return;
+        } else {
+          response.statusCode = 200;
+          response.headers['content-length'] = String(png.length);
+        }
+        respond(response);
+        if (response.statusCode === 200) {
+          response.emit('data', png);
+          response.emit('end');
+        }
+      });
+      req.destroy = () => {};
+      return req;
+    },
+  });
+  assert.deepEqual(paths, ['/favicon.ico', '/story', '/assets/site.png']);
+  assert.deepEqual(result, { mimeType: 'image/png', data: png.toString('base64') });
+});
+
+test('declared remote icons and missing or invalid icons fail closed', async () => {
+  let requests = 0;
+  const result = await siteFavicon('public.example.org', {
+    resolve: async () => [{ address: '93.184.216.34', family: 4 }],
+    request(options, respond) {
+      requests++;
+      const req = new EventEmitter();
+      req.end = () => queueMicrotask(() => {
+        const response = new EventEmitter();
+        response.headers = {};
+        response.resume = () => {};
+        response.statusCode = options.path === '/favicon.ico' ? 404 : 200;
+        respond(response);
+        response.emit('data', Buffer.from(options.path === '/' ?
+          '<link rel="icon" href="https://icons.example.net/icon.png"><link rel="icon" href="/bad.png">' : '<svg/>'));
+        response.emit('end');
+      });
+      req.destroy = () => {};
+      return req;
+    },
+  });
+  assert.equal(result, null);
+  assert.equal(requests, 3, 'remote declarations are ignored, while the local declaration is attempted');
+});

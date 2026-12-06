@@ -110,6 +110,10 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   assert.equal(editCards.at(-1).summary.includes('edit'), true);
   await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 740, deviceScaleFactor: 1, mobile: false });
   if (await evaluate(`${node('#toggle-sessions')}.ariaExpanded === 'true'`)) await click('#toggle-sessions');
+  const activity = `Array.from(document.querySelectorAll('#turns li[data-tool-name="edit"]')).at(-1)?.closest('.processing-activity')`;
+  await until(() => evaluate(`!!${activity} && !turnBusy`));
+  if (!await evaluate(`${activity}.open`)) await evaluate(`${activity}.querySelector(':scope > summary').click()`);
+  await until(() => evaluate(`${activity}.open && ${activity}.querySelector('.tool-card-details summary').getClientRects().length > 0`));
   await evaluate(`Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1).querySelector('.tool-card-details summary').focus()`);
   assert.equal(await evaluate(`document.activeElement.matches('.tool-card-details summary')`), true,
     await evaluate(`(() => { const s=Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1).querySelector('summary'); return JSON.stringify({active:document.activeElement.tagName,rects:s.getClientRects().length,tab:s.tabIndex,rail:${node('#sessions-rail')}.hidden,preview:${node('#turn-preview')}.hidden,width:innerWidth}) })()`));

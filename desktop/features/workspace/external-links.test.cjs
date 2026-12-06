@@ -44,13 +44,14 @@ test('HTTP links render with site badges and open externally only on click; code
   await evaluate(`${node(`#sessions button[data-session-id=${q(chat.id)}]`)}.click()`);
   await until(() => evaluate(`document.querySelectorAll('#turns .message-body a.chat-link').length === 2`));
   const links = await evaluate(`Array.from(document.querySelectorAll('#turns .message-body a.chat-link'), a =>
-    ({href:a.href,label:a.querySelector('.chat-link-label').textContent,badge:a.querySelector('.site-favicon').textContent,
-      color:getComputedStyle(a).color,icon:!!a.querySelector('.site-favicon img')}))`);
+    ({href:a.href,label:a.querySelector('.chat-link-label').textContent,
+      globe:!!a.querySelector('.site-favicon svg'),color:getComputedStyle(a).color,
+      icon:!!a.querySelector('.site-favicon img')}))`);
   assert.deepEqual(links.map(link => [link.href, link.label]), [
     ['https://example.test/horse', 'The Horse'], ['https://example.test/plain', 'https://example.test/plain'],
   ]);
-  assert.ok(links.every(link => link.badge && !link.icon && link.color !== 'rgb(241, 240, 237)'),
-    'colored domain badges precede a user click; no remote icon was prefetched');
+  assert.ok(links.every(link => link.globe && !link.icon && link.color !== 'rgb(241, 240, 237)'),
+    'a local globe precedes the click; no remote icon was prefetched');
   assert.equal(await evaluate(`document.querySelectorAll('#turns code a, #turns pre a').length`), 0);
   assert.equal(await evaluate(`${node('#turns li[data-role=assistant] .message-body')}.textContent.includes('[unsafe](javascript:alert(1))')`), true);
   assert.equal(await evaluate(`${node('#turns li[data-role=assistant] .message-body')}.textContent.includes('<em>https://html.example/test</em>')`), true);

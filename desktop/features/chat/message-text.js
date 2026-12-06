@@ -125,13 +125,26 @@ function safeChatUrl(value) {
       url.href.length <= 2048 ? url : null;
   } catch { return null; }
 }
-function badgeLabel(host) { return host.replace(/^www\./iu, '')[0]?.toUpperCase() || '?'; }
+function setBadgeGlobe(badge) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const circle = document.createElementNS(svg.namespaceURI, 'circle');
+  circle.setAttribute('cx', '12');
+  circle.setAttribute('cy', '12');
+  circle.setAttribute('r', '9');
+  const vertical = document.createElementNS(svg.namespaceURI, 'path');
+  vertical.setAttribute('d', 'M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18');
+  svg.append(circle, vertical);
+  badge.replaceChildren(svg);
+}
 function setBadgeIcon(badge, host, icon) {
   const image = document.createElement('img');
   image.src = `data:${icon.mimeType};base64,${icon.data}`;
   image.alt = '';
   image.addEventListener('error', () => {
-    badge.textContent = badgeLabel(host);
+    setBadgeGlobe(badge);
     chatFavicons.delete(host);
   }, { once: true });
   badge.replaceChildren(image);
@@ -152,7 +165,7 @@ window.createSafeChatLink = function createSafeChatLink(value, label) {
   badge.setAttribute('aria-hidden', 'true');
   const icon = chatFavicons.get(link.dataset.siteHost);
   if (icon) setBadgeIcon(badge, link.dataset.siteHost, icon);
-  else badge.textContent = badgeLabel(url.hostname);
+  else setBadgeGlobe(badge);
   const title = document.createElement('span');
   title.className = 'chat-link-label';
   title.textContent = label;
@@ -160,7 +173,7 @@ window.createSafeChatLink = function createSafeChatLink(value, label) {
   return link;
 };
 window.rememberChatFavicon = function rememberChatFavicon(host, icon) {
-  if (typeof host !== 'string' || !icon || !['image/png', 'image/x-icon'].includes(icon.mimeType) ||
+  if (typeof host !== 'string' || !icon || !['image/png', 'image/x-icon', 'image/jpeg', 'image/webp'].includes(icon.mimeType) ||
       typeof icon.data !== 'string' || icon.data.length > Math.ceil(64 * 1024 / 3) * 4 ||
       !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(icon.data)) return;
   if (chatFavicons.size === 64) chatFavicons.delete(chatFavicons.keys().next().value);

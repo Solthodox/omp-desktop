@@ -185,6 +185,10 @@ test('first PNG prompt settles into visible media, recall, and a hover edit icon
   assert.match(await ui.evaluate(`${node('#turns > li[data-role="user"] img')}.src`), /^data:image\/webp;base64,/,
     'OMP persisted the original PNG as WebP under its normal image processing');
   assert.equal(await ui.evaluate(`${node('#turns > li[data-role="user"] .edit-resend-action')}.disabled`), false);
+  assert.equal(await ui.evaluate(`${node('#turns .activity-vision > summary')}.textContent`), 'Saw 1 image');
+  await ui.click('#turns .processing-activity > summary');
+  await ui.click('#turns .activity-vision > summary');
+  assert.match(await ui.evaluate(`${node('#turns .activity-vision img')}.src`), /^data:image\/webp;base64,/);
   assert.equal(await ui.evaluate(`${node('#chat-state')}.hidden`), true, 'idle writer label stays hidden');
   const rect = await ui.evaluate(`(() => { const r=${node('#turns > li[data-role="user"]')}.getBoundingClientRect();
     return { x: r.right - 8, y: r.top + 8 }; })()`);

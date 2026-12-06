@@ -547,9 +547,11 @@ app.whenReady().then(() => {
     let icon;
     if (faviconCache.has(host)) icon = faviconCache.get(host);
     else {
-      icon = await siteFavicon(host).catch(() => null);
-      if (faviconCache.size === 64) faviconCache.delete(faviconCache.keys().next().value);
-      faviconCache.set(host, icon);
+      icon = await siteFavicon(host, { pagePath: url.pathname }).catch(() => null);
+      if (icon) {
+        if (faviconCache.size === 64) faviconCache.delete(faviconCache.keys().next().value);
+        faviconCache.set(host, icon);
+      }
     }
     trusted(event);
     return { status: 'opened', ...(owner === generation && icon && { icon }) };

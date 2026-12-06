@@ -110,6 +110,12 @@ const imageComposer = window.createImageComposer({
   onChange: controls,
   enabled: () => !promptText.disabled,
 });
+const activity = window.createConversationActivity({
+  turns, onImage: (image, index) => imageComposer.showImage({
+    uri: `data:${image.mimeType};base64,${image.data}`, name: `Seen image ${index + 1}`,
+    width: image.width, height: image.height,
+  }),
+});
 const chatDrafts = window.createChatDrafts({
   editor: promptText, attachments: imageComposer, onOpen: key => navigate(undefined, undefined, key),
   hasPendingQueue: key => followUps.hasRows(key),
@@ -942,32 +948,54 @@ function putTool(update) {
     item.dataset.reply = '';
     item.dataset.toolCallId = update.toolCallId;
     item.dataset.toolName = update.name;
-    turns.append(item);
     toolCards.set(update.toolCallId, card = { item });
   }
   card.update = update;
   setToolState(card, update.state);
+  activity.tool(update, card.item);
+  if (update.images?.length) activity.vision(update.images, `tool:${update.toolCallId}`);
 }
 
 function installHistory(history, match, leafId) {
   const matched = match?.entryId && history.findLast(entry =>
     entry.entryId === match.entryId && searchView.matches(entry.text, match.query));
-  let target;
+  let target, groupStart, groupEnd;
   activeLeafId = leafId;
   displayedEntryIds = history.filter(entry => entry.entryId).map(entry => entry.entryId);
   clearChatImagePreviews();
   promptRecall.setHistory(history);
+  activity.reset();
   turns.replaceChildren();
   turnMessages.clear();
   toolView.clear();
   toolCards.clear();
-  for (const entry of history) {
-    if (entry.role === 'tool') { putTool(entry); continue; }
+  function finishGroup() {
+    if (!activity.current) return;
+    if (!activity.current.body.childElementCount && !activity.current.lastAssistant) activity.discard();
+    else activity.finish(Number.isFinite(groupStart) && Number.isFinite(groupEnd) && groupEnd >= groupStart ?
+      groupEnd - groupStart : undefined, true);
+  }
+  for (let index = 0; index < history.length; index++) {
+    const entry = history[index];
+    if (entry.role === 'user') finishGroup();
+    if (entry.role === 'tool') {
+      putTool(entry);
+      if (Number.isFinite(entry.at)) groupEnd = entry.at;
+      continue;
+    }
     const label = entry.role === 'user' ? 'You' : entry.role === 'notice' ? 'Session notice' : 'OMP';
     const assistant = entry.role === 'assistant';
     const content = addTurnMessage(label, assistant ? '' : entry.text);
     if (assistant) finishAssistantMessage(content, entry.text);
     renderAttachments(content.parentElement, entry, 'Saved image');
+    if (entry.role === 'user') {
+      groupStart = groupEnd = entry.at;
+      activity.start(content.parentElement, { startedAt: entry.at });
+      activity.vision(entry.images, `user:${entry.entryId || index}`);
+    } else if (assistant) {
+      activity.assistant(content.parentElement);
+      if (Number.isFinite(entry.at)) groupEnd = entry.at;
+    }
     if (entry.role === 'user' && entry.entryId) {
       const edit = document.createElement('button');
       edit.type = 'button';
@@ -987,6 +1015,7 @@ function installHistory(history, match, leafId) {
     }
     if (entry === matched) target = content.parentElement;
   }
+  finishGroup();
   followTail = !target;
   return target;
 }
@@ -1301,6 +1330,8 @@ function applyTurn(update) {
       content.parentElement.firstElementChild.append(badge);
     }
     renderAttachments(content.parentElement, update, 'Sent PNG');
+    activity.start(content.parentElement);
+    activity.vision(update.images, `user:${update.messageId}`);
   } else if (update.kind === 'tool') {
     putTool(update);
   } else if (update.kind === 'delta' || update.kind === 'message') {
@@ -1327,18 +1358,21 @@ function applyTurn(update) {
         }
       }
     }
+    if (content?.parentElement?.isConnected) activity.assistant(content.parentElement);
   } else if (update.kind === 'result') {
     if (update.settled) sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
     turnBusy = !update.settled || update.status === 'completed';
     turnStatus.className = update.status === 'completed' ? '' : 'error';
     turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
+    if (update.settled || update.status !== 'completed') activity.finish();
     if (update.settled && update.status === 'completed') requestSettledHistory(owner);
   } else if (update.kind === 'settled') {
     sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
     turnBusy = update.status === 'completed';
     turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
+    activity.finish();
     if (update.status === 'completed') requestSettledHistory(owner);
   } else if (update.kind === 'error') {
     queueReady = false;
@@ -1348,6 +1382,7 @@ function applyTurn(update) {
     turnBusy = false;
     turnStatus.className = 'error';
     turnStatus.textContent = update.message;
+    activity.finish();
   }
   controls();
 }
@@ -1386,6 +1421,10 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
     optimistic = addTurnMessage('You', text).parentElement;
     if (images.length) imageComposer.renderSent(optimistic, images);
   }
+  if (!steer) {
+    activity.start(optimistic);
+    if (!dailyWire) activity.vision(images, `draft:${current}`);
+  }
   controls();
   let result;
   const uncertain = { status: 'uncertain', message: 'OMP did not confirm admission. Check the chat before sending again.' };
@@ -1404,6 +1443,7 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
     didAdmit?.();
   } else {
     optimistic?.remove();
+    if (!steer) activity.discard();
     if (!steer) {
       turnBusy = false;
       queueReady = result.status !== 'uncertain' && wasReady && !identityBlocked;
@@ -1566,6 +1606,7 @@ function connectionClosed({ generation, message }) {
   for (const card of toolCards.values()) {
     if (['requested', 'running'].includes(card.item.dataset.toolState)) setToolState(card, 'interrupted');
   }
+  activity.finish();
   identityBlocked = accepting = admitting = aborting = false;
   acceptContinuation.hidden = true;
   if (turnBusy || unconfirmed) {
