@@ -1,6 +1,6 @@
 # OMP Desktop
 
-Unofficial Linux desktop client for the installed Oh My Pi CLI. The **0.9.0 review candidate** lists shared sessions, resumes verified chats, shows configured tools and their results, and follows the chat in its Git and Files tabs. These six contributions await a combined human run; earlier `Working` rows apply only to their named builds.
+Unofficial Linux desktop client for the installed Oh My Pi CLI. Browse shared sessions, resume a chat, inspect tool results, and open its Git and Files panes. The 0.9.2 workspace connects on launch and includes model and reasoning-effort controls in the composer. Previous human sign-offs apply only to their named builds.
 
 The target is the experience of using **your** `omp`, in a desktop window on Linux, macOS or Windows. If you signed in yesterday, installed a skill, changed a shortcut or branched a conversation in the CLI, those choices must be there when you open the app. Launching a second harness with similar features would not meet that goal.
 
@@ -15,18 +15,22 @@ npm ci
 npm run package:linux
 npm run test:package-linux
 npm run launcher:remove-linux  # remove the previous unpackaged menu entry, if present
-sudo apt install ./dist/omp-desktop-0.9.0-amd64.deb  # reviewed x86_64 candidate, disposable VM/account
+sudo apt install ./dist/omp-desktop-0.9.2-amd64.deb  # inspect first; use a disposable VM/account
 ```
 
-[Combined Linux test recipe](CONTRIBUTE.md#test-the-090-linux-workspace-candidate). Use the build attached to the top workspace PR and the checkout at its exact head; the app and its smoke launcher must match.
+For a local-model walkthrough after installation, run `node scripts/workspace-smoke.cjs "$(command -v omp)"` from the matching checkout. The earlier [0.9.0 review build and test recipe](https://github.com/Solthodox/omp-desktop/pull/46) remain separate.
 
 The package includes the source and license notices for the small [read-only metadata adapter](desktop/catalog/NOTICE.txt) and [saved-model selection rules](desktop/session-history-NOTICE.txt), not the OMP engine. History pages, tool execution and journal writes come from the installed executable.
 
 The package includes a root-owned Chromium sandbox helper and an AppArmor user-namespace policy; its install hooks choose setuid mode when namespaces are unavailable, otherwise enable the namespace path. The app-menu entry does **not** disable the sandbox. The package does **not** bundle or install the OMP CLI. Inspect the local package and its source before granting the package manager access. Removal with `sudo apt remove omp-desktop` must not remove your existing `omp` or its sessions. On Linux with an already functioning sandbox, `npm start` and the explicit `npm run launcher:install-linux` development menu entry remain available. Other platforms can run `npm start` until packaged launchers exist.
 
-In **Settings**, locate the installed `omp`, choose the project for a new chat, and select an inherited, default or named profile. **Inspect selected project** runs OMP’s config commands in that scope and may migrate legacy settings. Connecting starts the same executable in `rpc-ui` mode; disconnecting closes only the window’s own child. The desktop has no private session or credential store.
+On launch, the app detects your installed `omp`, opens a fresh **no-tools** chat in the launch folder using the inherited CLI profile, and lists your saved chats. It sends no startup prompt. There’s no path to type or Connect button to click. To work somewhere else, use **Settings → Choose folder**. Resuming a saved chat still uses its own recorded directory. **Disconnect** stops only this window’s writer and stays disconnected; **New chat** starts another. If detection fails, use **Locate existing omp** in Settings.
 
 **No-tools** passes `--no-tools` to this child only. Send plain text or up to four PNGs (8 MiB and 16 megapixels each) by picker, paste or drop. On resume, the timeline shows text and supported PNGs returned by OMP, not another copy of the journal; unsupported or missing attachments are marked. Ordinary v1 text preview reports its large-output limit. OMP’s own persisted truncation notices remain visible.
+
+**Model & effort** is in the composer of an open chat. Open it while the chat is idle, search by model or provider, then choose a model. The menu shows OMP’s confirmed selection and the reasoning levels available for that model. A change applies to this session, not the profile default. The next turn sends the conversation context to the selected provider. Press Escape to dismiss the menu without changing a selection. If OMP cannot list or confirm a choice, the desktop reports that rather than substituting another model. [Structured picker integration test](desktop/test/model-options.test.cjs).
+
+To try both selectors without an account, install this build in a disposable Linux VM/account, run the smoke launcher above, and resume its North chat under profile `qa`. Choose `localfixture/test-reasoning`, select **High**, then send a message. Switch back to `localfixture/test-local` and check that the effort choices update for the non-reasoning model. Neither action should discard an unsent draft or change the profile’s default.
 
 **Chat with configured tools** requires RPC v2 and a separate confirmation. OMP’s own policy governs execution and may allow operations without a prompt. When OMP asks, the desktop offers deny or approve **this call only** in a native dialog. Open a tool card for its bounded arguments/result and final status. Ordinary select/confirm dialogs are supported; custom forms, editors and secret input are canceled, not silently approved. [Real tool and native decision checks](desktop/test/rpc-tools.test.cjs).
 

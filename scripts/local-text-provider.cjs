@@ -40,14 +40,15 @@ function userText(message) {
   return Array.isArray(message?.content) ? message.content.filter(part => part.type === 'text').map(part => part.text).join('') : '';
 }
 
-function createServer() {
+function createServer(models = ['test-local']) {
   let calls = 0;
+  let lastCompletionModel;
   let lastImageHashes = [];
   const issued = new Map(), receipts = [];
   const server = http.createServer((request, response) => {
     if (request.method === 'GET' && request.url === '/v1/models') {
       response.writeHead(200, { 'content-type': 'application/json' });
-      response.end(JSON.stringify({ object: 'list', data: [{ id: 'test-local', object: 'model', owned_by: 'fixture' }] }));
+      response.end(JSON.stringify({ object: 'list', data: models.map(id => ({ id, object: 'model', owned_by: 'fixture' })) }));
       return;
     }
     if (request.method !== 'POST' || request.url !== '/v1/chat/completions') {
@@ -65,10 +66,13 @@ function createServer() {
       let input;
       let messages;
       let tools;
+      let model;
       try {
-        ({ messages, tools } = JSON.parse(Buffer.concat(chunks, size).toString('utf8')));
+        ({ messages, tools, model } = JSON.parse(Buffer.concat(chunks, size).toString('utf8')));
         input = JSON.stringify(messages.at(-1));
       } catch { response.writeHead(400).end(); return; }
+      if (!models.includes(model)) { response.writeHead(404).end(); return; }
+      lastCompletionModel = model;
       calls++;
       if (input.includes('provider failure')) {
         response.writeHead(400, { 'content-type': 'application/json' });
@@ -76,7 +80,7 @@ function createServer() {
         return;
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' });
-      const base = { id: `chatcmpl-${calls}`, object: 'chat.completion.chunk', created: 0, model: 'test-local' };
+      const base = { id: `chatcmpl-${calls}`, object: 'chat.completion.chunk', created: 0, model };
       const chunk = (delta, finish_reason = null) =>
         response.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
       const lastUser = messages.findLastIndex(message => message.role === 'user');
@@ -156,6 +160,7 @@ function createServer() {
     });
   });
   Object.defineProperty(server, 'completionCalls', { get: () => calls });
+  Object.defineProperty(server, 'lastCompletionModel', { get: () => lastCompletionModel });
   Object.defineProperty(server, 'lastImageHashes', { get: () => lastImageHashes });
   Object.defineProperty(server, 'toolReceipts', { get: () => receipts.slice() });
   return server;

@@ -1,4 +1,6 @@
 const path = require('node:path');
+const fs = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const { detect, probe } = require('./discovery.cjs');
@@ -8,7 +10,7 @@ const { RpcConnection } = require('./rpc-connection.cjs');
 const { inspectProjectFiles } = require('./project-files.cjs');
 const { SessionCatalog } = require('./session-catalog.cjs');
 const { prepareResume } = require('./session-resume.cjs');
-const { readChosenJournal, supportsAdapter } = require('./catalog/omp-metadata.cjs');
+const { readChosenJournal } = require('./catalog/omp-metadata.cjs');
 const { PanelScope } = require('./panel-scope.cjs');
 
 const page = path.join(__dirname, 'renderer', 'index.html');
@@ -22,9 +24,29 @@ let connection;
 let generation = 0;
 let highlightedHandle;
 let launchWarning;
+let project, proposedFolder, bootPending;
+
+function launchFolder() {
+  const cwd = process.cwd();
+  const install = path.dirname(process.execPath);
+  return cwd === path.parse(cwd).root || (app.isPackaged && (cwd === install || cwd.startsWith(install + path.sep))) ?
+    app.getPath('home') : cwd;
+}
+
+function detectionResult(result) {
+  const autoConnect = bootPending && result.status === 'ready';
+  if (autoConnect) bootPending = false;
+  return { ...result, project, autoConnect };
+}
+
+function panelRequest(request = {}) {
+  if (!request || typeof request !== 'object' || 'cwd' in request) return null;
+  return 'handle' in request ? request : { cwd: project };
+}
 
 function nextGeneration() {
   launchWarning?.abort();
+  proposedFolder = undefined;
   return ++generation;
 }
 
@@ -54,6 +76,18 @@ function invalidateScope() {
 }
 
 const stale = () => ({ status: 'unavailable', message: 'This selection changed. Refresh sessions and retry.' });
+
+async function withChatWriter(event, owner, operation) {
+  trusted(event);
+  const writer = connection;
+  if (!writer || owner !== generation) return stale();
+  try {
+    const result = await operation(writer);
+    return connection === writer && owner === generation ? result : stale();
+  } catch (error) {
+    return connection === writer && owner === generation ? { status: 'error', message: error.message } : stale();
+  }
+}
 
 async function startWriter(event, owner, selection, options) {
   if (owner !== generation || connection) return stale();
@@ -107,6 +141,8 @@ function trusted(event) {
 }
 
 function createWindow() {
+  project = launchFolder();
+  bootPending = true;
   catalog = new SessionCatalog();
   panels = new PanelScope(catalog);
   mainWindow = new BrowserWindow({
@@ -146,7 +182,7 @@ app.whenReady().then(() => {
     invalidateScope();
     selectedVersion = result.version;
     selectedExecutable = result.status === 'ready' ? result.path : undefined;
-    return result;
+    return detectionResult(result);
   });
   ipcMain.handle('omp:locate', async (event) => {
     trusted(event);
@@ -164,19 +200,41 @@ app.whenReady().then(() => {
       selectedExecutable = result.path;
       selectedVersion = result.version;
     }
-    return result;
+    return detectionResult(result);
   });
   ipcMain.handle('omp:choose-project', async (event) => {
     trusted(event);
+    const revision = generation;
+    proposedFolder = undefined;
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-      title: 'Choose a project directory', properties: ['openDirectory'],
+      title: 'Choose working folder', defaultPath: project, properties: ['openDirectory'],
     });
-    return canceled || !filePaths.length ? { status: 'canceled' } :
-      { status: 'selected', path: filePaths[0] };
+    trusted(event);
+    if (canceled || filePaths.length !== 1) return { status: 'canceled' };
+    if (revision !== generation) return stale();
+    proposedFolder = { token: randomUUID(), path: filePaths[0] };
+    return { status: 'selected', ...proposedFolder };
+  });
+  ipcMain.handle('omp:use-project', async (event, token) => {
+    trusted(event);
+    if (connection || !proposedFolder || proposedFolder.token !== token) return stale();
+    const chosen = proposedFolder.path;
+    proposedFolder = undefined;
+    const revision = generation;
+    try {
+      const dir = await fs.realpath(chosen);
+      if (!(await fs.stat(dir)).isDirectory()) throw new Error();
+      trusted(event);
+      if (revision !== generation || connection) return stale();
+      invalidateScope();
+      project = dir;
+      return { status: 'selected', path: project };
+    } catch { return { status: 'unavailable', message: 'That folder is no longer available. Choose another folder.' }; }
   });
   ipcMain.handle('omp:inspect-workspace', async (event, selection) => {
     trusted(event);
-    return inspectWorkspace(selectedExecutable, selection);
+    if (selection && (typeof selection !== 'object' || 'cwd' in selection)) return stale();
+    return inspectWorkspace(selectedExecutable, { cwd: project, profile: selection?.profile });
   });
   ipcMain.handle('omp:clear-session-selection', event => {
     trusted(event);
@@ -194,35 +252,33 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:list-sessions', (event, selection) => {
     trusted(event);
+    if (selection && (typeof selection !== 'object' || 'cwd' in selection)) return stale();
     return catalog.list({
-      cwd: selection?.cwd, profile: selection?.profile, cursor: selection?.cursor,
+      cwd: project, profile: selection?.profile, cursor: selection?.cursor,
       version: selectedVersion, env: process.env,
     });
   });
   ipcMain.handle('omp:inspect-git', async (event, selection) => {
     trusted(event);
-    return panels.inspect(selection, { file: selection?.file }, inspectGit);
+    return panels.inspect(panelRequest(selection), { file: selection?.file }, inspectGit);
   });
   ipcMain.handle('omp:project-files', async (event, selection) => {
     trusted(event);
-    return panels.inspect(selection, { relative: selection?.relative, action: selection?.action }, inspectProjectFiles);
+    return panels.inspect(panelRequest(selection), { relative: selection?.relative, action: selection?.action }, inspectProjectFiles);
   });
   ipcMain.handle('omp:connect', async (event, selection) => {
     trusted(event);
+    if (!selection || selection.newChat !== true || !['text', 'tools'].includes(selection.mode) ||
+        Object.keys(selection).some(key => !['newChat', 'mode', 'profile'].includes(key))) return stale();
     if (connection) return { status: 'error', message: 'Disconnect the active OMP session first.' };
-    if (highlightedHandle && selection?.newChat !== true) {
-      return { status: 'unavailable', message: 'Choose Resume this chat or New chat explicitly.' };
-    }
     const owner = nextGeneration();
-    if (selection?.mode === 'text' || selection?.mode === 'tools') panels.block();
-    else panels.project();
+    panels.block();
     if (!await confirmToolMode(event, owner, selection?.mode)) return declined();
     if (owner !== generation) return stale();
     highlightedHandle = undefined;
     return startWriter(event, owner, {
-      cwd: selection?.cwd, profile: selection?.profile, mode: selection?.mode,
-    }, { newSession: selection?.newChat === true || selection?.mode === 'tools' ||
-      (selection?.mode === 'text' && supportsAdapter(selectedVersion)), version: selectedVersion });
+      cwd: project, profile: selection?.profile, mode: selection?.mode,
+    }, { newSession: true, version: selectedVersion });
   });
   ipcMain.handle('omp:resume-session', async (event, request) => {
     trusted(event);
@@ -269,9 +325,28 @@ app.whenReady().then(() => {
     if (forSwitch && (connection?.activeTurn || connection?.checking)) {
       return { status: 'unavailable', message: 'Stop the current turn and wait for OMP to settle before switching chats.' };
     }
-    await connection?.stop();
+    const writer = connection;
+    const emptyNew = !forSwitch && writer?.newSession && writer.validated && !writer.activeTurn &&
+      !writer.firstWriteChecked && !writer.proposed && !writer.target?.identity;
+    await writer?.stop();
+    if (owner !== generation) return stale();
+    if (emptyNew) {
+      // Some OMP builds flush their new journal on EOF. Do not treat a filed
+      // chat as an unmaterialized draft merely because no turn was observed.
+      try { await fs.stat(writer.sessionFile); }
+      catch (error) {
+        if (error.code === 'ENOENT' && generation === owner && !connection) {
+          invalidateScope();
+          return { status: 'disconnected', projectScope: true };
+        }
+      }
+    }
     return { status: 'disconnected' };
   });
+  ipcMain.handle('omp:get-chat-options', (event, owner, query) =>
+    withChatWriter(event, owner, writer => writer.getChatOptions(query)));
+  ipcMain.handle('omp:set-chat-option', (event, owner, choice) =>
+    withChatWriter(event, owner, writer => writer.setChatOption(choice)));
   ipcMain.handle('omp:prompt', async (event, owner, message, images) => {
     trusted(event);
     if (owner !== generation) return stale();

@@ -76,8 +76,8 @@ test('fixture rejects a relative or non-OMP executable without leaving a workspa
 
 test('launcher refuses a missing or different installed package without starting Electron', { skip: !linux }, async t => {
   const installed = spawnSync('dpkg-query', ['-W', '-f=${Status}\t${Version}', 'omp-desktop'], { encoding: 'utf8' });
-  if (installed.stdout?.trim() === 'install ok installed\t0.9.0') return t.skip('requires a missing or different installed candidate');
-  await assert.rejects(async () => checkInstalledPackage(), /0\.9\.0|reviewed|package|dpkg/i);
+  if (installed.stdout?.trim() === `install ok installed\t${require('../../package.json').version}`) return t.skip('requires a missing or different installed candidate');
+  await assert.rejects(async () => checkInstalledPackage(), /reviewed|package|dpkg/i);
 });
 
 test('real workspace: isolated named chats, marker worktrees, owned release and printed CLI comparisons before cleanup',

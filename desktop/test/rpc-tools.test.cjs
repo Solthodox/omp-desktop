@@ -31,7 +31,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   fs.mkdirSync(bin, { recursive: true }); fs.symlinkSync(omp, path.join(bin, 'omp'));
   display = await privateDisplay(f.root, f.env);
   let leakedLog = false, carry = '';
-  ui = await fixtureWindow({ ...f.env, DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS, NO_AT_BRIDGE: '0', GTK_A11Y: 'atspi' }, display, text => {
+  ui = await fixtureWindow({ ...f.env, OMP_PROFILE: 'qa', DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd }, text => {
     const diagnostic = carry + text;
     leakedLog ||= diagnostic.includes(PRIVATE_TOOL_METADATA);
     carry = diagnostic.slice(1 - PRIVATE_TOOL_METADATA.length);
@@ -69,8 +69,8 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   }
   await until(() => evaluate(`${node('#status')}.textContent.includes('OMP is available')`));
   await evaluate(`window.toolEvents=[]; window.ompDesktop.onTurn(update => window.toolEvents.push(update))`);
+  await ready('#prompt-text');
   await click('#settings-summary');
-  await set('#project-path', cwd, 'input'); await set('#profile-mode', 'named', 'change'); await set('#profile-name', 'qa', 'input');
   await set('#chat-mode', 'tools', 'change'); await click('#refresh-sessions');
   const group = `#sessions [data-session-group=${q(cwd)}]`;
   await ready(group);

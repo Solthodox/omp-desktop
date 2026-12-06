@@ -7,25 +7,40 @@
   <title>OMP Desktop</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="image-attachments.js"></script>
+  <script defer src="model-options.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
+  <svg class="icon-definitions" aria-hidden="true" width="0" height="0" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="i-mark" viewBox="0 0 24 24"><path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4m-8 4v8"/></symbol>
+    <symbol id="i-sessions" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M9 5v14"/></symbol>
+    <symbol id="i-workspace" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M15 5v14"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h10m6 0h2"/><circle cx="10" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></symbol>
+    <symbol id="i-new" viewBox="0 0 24 24"><path d="M10 5H6a3 3 0 0 0-3 3v10a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-4M14 4l5 5m-9 6 3-1 8-8a2 2 0 0 0-4-4l-8 8-1 4z"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></symbol>
+    <symbol id="i-journal" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1-2-2zm0 13a2 2 0 0 1 2-2h12M9 7h6"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-git" viewBox="0 0 24 24"><circle cx="7" cy="5" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="7" cy="19" r="2"/><path d="M7 7v10m0-2c0-5 10 0 10-6"/></symbol>
+    <symbol id="i-attach" viewBox="0 0 24 24"><path d="m8 14 8-8a2.1 2.1 0 0 1 3 3l-9 9a4.2 4.2 0 0 1-6-6l9-9"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-bottom" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 20h14"/></symbol>
+  </svg>
   <header class="masthead">
     <div class="masthead-start">
-      <h1>OMP Desktop</h1>
+      <h1><svg class="brand-mark icon" aria-hidden="true"><use href="#i-mark"/></svg>OMP <span>Desktop</span></h1>
       <div class="view-switcher" aria-label="Workspace panels" role="group">
-        <button id="toggle-sessions" type="button" aria-controls="sessions-rail" aria-expanded="false">Sessions</button>
-        <button id="toggle-workspace" type="button" aria-controls="workspace-rail" aria-expanded="false">Workspace</button>
+        <button id="toggle-sessions" type="button" aria-controls="sessions-rail" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-sessions"/></svg>Sessions</button>
+        <button id="toggle-workspace" type="button" aria-controls="workspace-rail" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-workspace"/></svg>Workspace</button>
       </div>
     </div>
     <details id="settings">
-      <summary id="settings-summary">Settings</summary>
+      <summary id="settings-summary"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</summary>
       <div class="settings-body">
         <section aria-labelledby="project-heading">
           <h2 id="project-heading">Project directory</h2>
-          <div class="path-picker">
-            <input id="project-path" type="text" aria-label="Project directory" placeholder="Absolute project path" autocomplete="off" spellcheck="false">
-            <button id="choose-project" type="button">Browse…</button>
+          <div class="folder-picker">
+            <span id="project-folder">Finding project…</span>
+            <button id="choose-project" type="button" disabled>Choose folder…</button>
           </div>
           <p class="scope-note">Used for new chats and project previews. A saved chat keeps its recorded directory.</p>
           <h3 id="workspace-heading">OMP profile</h3>
@@ -38,8 +53,9 @@
           <label id="profile-name-field" for="profile-name" hidden>Profile name
             <input id="profile-name" type="text" placeholder="work" autocomplete="off" spellcheck="false">
           </label>
+          <p class="scope-note">Disconnect the active chat before inspecting or changing its profile.</p>
           <button id="inspect-workspace" type="button" disabled>Inspect selected project</button>
-          <p id="scope-status" role="status">Choose a project to inspect its CLI scope.</p>
+          <p id="scope-status" role="status"></p>
           <dl id="scope-details" hidden>
             <div><dt>Project directory</dt><dd id="scope-project"></dd></div>
             <div><dt>Profile selection</dt><dd id="scope-profile"></dd></div>
@@ -64,14 +80,12 @@
         <section aria-labelledby="rpc-heading">
           <h2 id="rpc-heading">OMP connection</h2>
           <p class="scope-note">OMP may initialize its normal journal and migrate legacy settings.</p>
-          <label for="chat-mode">Mode for the next connection</label>
+          <label for="chat-mode">Mode for new and resumed chats</label>
           <select id="chat-mode" aria-describedby="chat-mode-help">
-            <option value="startup">Check startup only</option>
             <option value="text">Chat without tools</option>
             <option value="tools">Chat with configured tools</option>
           </select>
           <p class="scope-note" id="chat-mode-help">New and resumed chats disable tools, extensions and memory unless you choose configured tools. OMP’s configured policy may allow operations without asking.</p>
-          <button id="connect-omp" type="button" disabled>Connect to OMP</button>
           <dl id="connection-details" hidden>
             <div><dt>Project</dt><dd id="connection-project"></dd></div>
             <div><dt>Profile</dt><dd id="connection-profile"></dd></div>
@@ -85,50 +99,78 @@
   </header>
   <main class="workspace-layout" aria-label="Chat workspace">
     <nav id="sessions-rail" class="rail" aria-labelledby="sessions-heading">
-      <h2 id="sessions-heading">Sessions</h2>
-      <div class="actions">
-        <button id="new-chat" class="primary" type="button" disabled>New chat</button>
-        <button id="refresh-sessions" type="button" disabled>Refresh sessions</button>
+      <div class="rail-heading">
+        <h2 id="sessions-heading">Sessions</h2>
+        <button id="refresh-sessions" class="icon-button" type="button" aria-label="Refresh sessions" title="Refresh sessions" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
       </div>
-      <p id="session-list-status" role="status">Choose a project and profile in Settings to list saved chats.</p>
+      <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
+      <h3 class="section-label">Projects</h3>
+      <p id="session-list-status" role="status">Looking for saved chats…</p>
       <ul id="sessions" aria-label="Saved chats by project"></ul>
       <button id="more-sessions" type="button" hidden>Load more</button>
       <div class="journal-inspector">
-        <button id="inspect-session-file" type="button" disabled>Inspect one journal…</button>
-        <p class="scope-note">Shows metadata only. Does not open the chat.</p>
+        <button id="inspect-session-file" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-journal"/></svg>Inspect a journal…</button>
+        <p class="scope-note">Inspect metadata without opening a chat.</p>
         <p id="external-session-status" role="status"></p>
       </div>
     </nav>
     <section class="conversation" aria-labelledby="chat-title">
       <header class="chat-overview">
-        <h2 id="chat-title" tabindex="-1">Conversation</h2>
+        <div class="conversation-heading">
+          <h2 id="chat-title" tabindex="-1">Conversation</h2>
+          <button id="disconnect-omp" class="quiet" type="button" disabled>Disconnect</button>
+        </div>
         <dl class="chat-facts">
           <div><dt>Project</dt><dd id="chat-project"></dd></div>
           <div><dt>Model</dt><dd id="chat-model"></dd></div>
           <div><dt>Access</dt><dd id="chat-state">No writer open</dd></div>
         </dl>
-        <p id="connection-status" role="status">Choose a project in Settings, then start a new chat or select a saved session.</p>
+        <p id="connection-status" role="status"></p>
         <p id="identity-status" role="status"></p>
         <p id="ui-limitation" role="status"></p>
         <div class="actions">
           <button id="resume-session" class="primary" type="button" disabled hidden>Resume this chat</button>
           <button id="accept-continuation" type="button" hidden>Continue in the new session</button>
-          <button id="disconnect-omp" type="button" disabled>Disconnect</button>
         </div>
       </header>
+      <section class="welcome" aria-labelledby="welcome-title">
+        <div class="welcome-inner">
+          <svg class="welcome-mark icon" aria-hidden="true"><use href="#i-mark"/></svg>
+          <h3 id="welcome-title">What are we working on?</h3>
+          <p>Work in the current folder, or pick up a saved conversation from Sessions.</p>
+          <button type="button" id="open-workspace-settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Open Settings</button>
+        </div>
+      </section>
       <section id="turn-preview" class="turn-preview" aria-labelledby="turn-heading" hidden>
         <h3 id="turn-heading" class="visually-hidden">Messages and composer</h3>
         <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
         <div class="composer">
-          <label for="prompt-text">Message</label>
-          <textarea id="prompt-text" rows="2" placeholder="Message the selected model" disabled></textarea>
-          <input id="png-picker" type="file" accept="image/png" multiple hidden>
-          <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
-          <div class="actions">
-            <button id="send-prompt" class="primary" type="button" disabled>Send to OMP</button>
-            <button id="attach-png" type="button" disabled>Attach PNG…</button>
-            <button id="stop-prompt" type="button" disabled>Stop reply</button>
-            <button id="jump-reply" type="button" disabled>View reply end</button>
+          <div class="composer-surface">
+            <label class="visually-hidden" for="prompt-text">Message</label>
+            <textarea id="prompt-text" rows="2" placeholder="Message OMP…" disabled></textarea>
+            <input id="png-picker" type="file" accept="image/png" multiple hidden>
+            <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
+            <div class="composer-actions">
+              <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG" title="Attach PNG" disabled><svg class="icon" aria-hidden="true"><use href="#i-attach"/></svg></button>
+              <span id="composer-policy" class="composer-policy"></span>
+              <button id="model-options-trigger" type="button" popovertarget="model-options" aria-haspopup="dialog" title="Model and effort for this chat" disabled><span id="model-options-label">Model &amp; effort</span></button>
+              <section id="model-options" popover="auto" role="dialog" aria-labelledby="model-options-heading">
+                <h4 id="model-options-heading">Chat options</h4>
+                <p class="scope-note">Your next turn uses this model and provider.</p>
+                <label for="model-search">Find a model</label>
+                <input id="model-search" type="search" placeholder="Search models…" autocomplete="off" spellcheck="false" autofocus>
+                <label for="model-choice">Model</label>
+                <select id="model-choice" disabled></select>
+                <label for="effort-choice">Thinking effort</label>
+                <select id="effort-choice" disabled></select>
+                <p id="model-options-status" role="status"></p>
+              </section>
+              <span class="compose-trailing">
+                <button id="jump-reply" class="icon-button" type="button" aria-label="View reply end" title="View reply end" disabled><svg class="icon" aria-hidden="true"><use href="#i-bottom"/></svg></button>
+                <button id="stop-prompt" type="button" disabled>Stop reply</button>
+                <button id="send-prompt" class="icon-button" type="button" aria-label="Send to OMP" title="Send to OMP" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
+              </span>
+            </div>
           </div>
           <p id="image-status" class="scope-note" role="status">Choose, paste or drop a PNG into this composer.</p>
           <p id="turn-status" role="status">Start or resume a chat to send a message.</p>
@@ -136,16 +178,20 @@
       </section>
     </section>
     <aside id="workspace-rail" class="rail git-panel" aria-labelledby="workspace-panel-heading">
-      <h2 id="workspace-panel-heading">Workspace</h2>
-      <p class="scope-note">Git and Files are read-only. They follow the selected chat’s recorded project, or the Settings project before a chat is selected.</p>
+      <div class="rail-heading">
+        <h2 id="workspace-panel-heading">Workspace</h2>
+        <span class="scope-badge">Read-only</span>
+      </div>
       <div class="panel-tabs" role="tablist" aria-label="Workspace views">
-        <button id="tab-git" role="tab" type="button" aria-controls="git-panel" aria-selected="true">Git</button>
-        <button id="tab-files" role="tab" type="button" aria-controls="files-panel" aria-selected="false" tabindex="-1">Files</button>
+        <button id="tab-git" role="tab" type="button" aria-controls="git-panel" aria-selected="true"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Git</button>
+        <button id="tab-files" role="tab" type="button" aria-controls="files-panel" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Files</button>
       </div>
       <section id="git-panel" role="tabpanel" aria-labelledby="tab-git" tabindex="0">
-        <h3 id="git-heading">Git changes · selected project</h3>
-        <button id="refresh-git" type="button" disabled>Refresh Git changes</button>
-        <p id="git-status" role="status">Choose a project to inspect its Git changes.</p>
+        <div class="tool-heading">
+          <h3 id="git-heading">Git changes · selected project</h3>
+          <button id="refresh-git" class="icon-button" type="button" aria-label="Refresh Git changes" title="Refresh Git changes" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
+        <p id="git-status" role="status">Finding project…</p>
         <p id="git-root" class="scope-note" hidden></p>
         <ul id="git-files" aria-label="Changed files"></ul>
         <div id="git-preview" hidden>
@@ -155,9 +201,11 @@
         </div>
       </section>
       <section id="files-panel" role="tabpanel" aria-labelledby="tab-files" tabindex="0" hidden>
-        <h3 id="files-heading">Files · selected project</h3>
-        <button id="refresh-files" type="button" disabled>Refresh files</button>
-        <p id="files-status" role="status">Choose a project to browse its files.</p>
+        <div class="tool-heading">
+          <h3 id="files-heading">Files · selected project</h3>
+          <button id="refresh-files" class="icon-button" type="button" aria-label="Refresh files" title="Refresh files" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
+        <p id="files-status" role="status">Finding project…</p>
         <p id="files-location" class="scope-note" hidden></p>
         <ul id="files-list" aria-label="Project files"></ul>
         <div id="file-preview" hidden>
@@ -167,6 +215,7 @@
           <p id="file-note" class="scope-note" hidden></p>
         </div>
       </section>
+      <p class="panel-footnote">Previews follow the selected chat’s project, or the project in Settings before a chat is selected.</p>
     </aside>
   </main>
   <dialog id="discard-draft" aria-labelledby="discard-heading" aria-describedby="discard-message">

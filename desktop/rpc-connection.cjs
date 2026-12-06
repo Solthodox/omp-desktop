@@ -7,8 +7,9 @@ const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs'
 const { RpcDialogs } = require('./rpc-dialogs.cjs');
 const { createToolFeed } = require('./tool-feed.cjs');
 const { validatePngImages } = require('./image-input.cjs');
-const { readChosenJournal, resolveScope } = require('./catalog/omp-metadata.cjs');
+const { readChosenJournal, newSessionDirectory } = require('./catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('./session-history.cjs');
+const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('./chat-options.cjs');
 
 const JOURNAL_CHANGED = 'The selected journal was removed, replaced, or no longer matches the OMP writer. Refresh sessions.';
 const SNAPSHOT_CHANGED = 'The OMP session changed while loading its history. Retry after it settles.';
@@ -16,15 +17,12 @@ class SnapshotChanged extends Error {
   constructor() { super(SNAPSHOT_CHANGED); }
 }
 
-function modelOf(model) {
-  const safe = value => typeof value === 'string' && /^[^\p{C}]{1,256}$/u.test(value) && value.trim() === value && !!value;
-  return safe(model?.provider) && safe(model?.id) ? { provider: model.provider, id: model.id } : null;
-}
+class CommandRejected extends Error {}
 
 function modelLabel(model) { return model ? `${model.provider}/${model.id}` : null; }
 
 function requireModel(expected, actual) {
-  if (!expected || !actual || expected.provider !== actual.provider || expected.id !== actual.id) {
+  if (!sameModel(expected, actual)) {
     throw new Error(`Saved model could not be verified. Expected: ${modelLabel(expected) ?? 'unverifiable'}; actual: ${
       modelLabel(actual) ?? 'unavailable'}. Repair the session model in the CLI before sending.`);
   }
@@ -48,6 +46,7 @@ class RpcConnection {
     this.revision = 0;
     this.verifiedRevision = 0;
     this.settlements = 0;
+    this.optionEpoch = 0;
     this.validated = false;
     this.checking = false;
     this.waiters = new Set();
@@ -130,6 +129,10 @@ class RpcConnection {
     if (frame.success !== true) {
       if ((type === 'get_messages_page' && ['stale_cursor', 'session_busy'].includes(frame.code)) ||
           (type === 'get_entries' && params.since !== undefined && frame.code === 'unknown_since')) throw new SnapshotChanged();
+      if (frame.success === false) {
+        throw new CommandRejected(frame.error === `Unknown command: ${type}` ?
+          `This OMP CLI does not support ${type}.` : message);
+      }
       throw new Error(message);
     }
     return frame.data;
@@ -141,7 +144,8 @@ class RpcConnection {
     // Never retain dumpTools, system prompts, queued messages, or model/provider configuration.
     this.toolCount = Array.isArray(state.dumpTools) ? state.dumpTools.length : null;
     return { sessionId: state.sessionId, sessionFile: typeof state.sessionFile === 'string' ? state.sessionFile : null,
-      model: modelOf(state.model), messageCount: state.messageCount, isSettled: state.isSettled };
+      model: modelOf(state.model), effort: effortOf(state.configuredThinkingLevel ?? state.thinkingLevel),
+      effectiveEffort: effortOf(state.thinkingLevel), messageCount: state.messageCount, isSettled: state.isSettled };
   }
 
   async #settledState() {
@@ -200,9 +204,11 @@ class RpcConnection {
       ...(this.proposed && { continuation: { from: this.target.id, to: this.proposed.id } }) };
   }
 
-  #ready(identity) {
+  #ready(identity, effort) {
+    this.sessionId = identity.sessionId;
     if (this.mode === 'tools') this.toolFeed = createToolFeed();
-    return { status: 'ready', cwd: this.cwd, protocolVersion: this.decoder.version, mode: this.mode, ...identity };
+    return { status: 'ready', cwd: this.cwd, protocolVersion: this.decoder.version, mode: this.mode, ...identity,
+      ...(this.mode !== 'startup' && typeof effort === 'string' && { effort }) };
   }
 
   async #snapshot(state) {
@@ -241,7 +247,7 @@ class RpcConnection {
         this.#assertOpen();
         if (this.persistenceFailed) throw new Error('OMP reported a session persistence failure. Check the journal in the CLI.');
         if (revision !== this.revision) throw new SnapshotChanged();
-        return { journal, model: expected, history: pager.finish(), revision };
+        return { journal, model: expected, effort: final.effort, history: pager.finish(), revision };
       } catch (error) {
         if (!(error instanceof SnapshotChanged) || attempt !== 0) throw error;
         state = await this.#settledState();
@@ -317,7 +323,7 @@ class RpcConnection {
       this.checking = false;
       const identity = this.#identity();
       this.onTurn({ kind: 'identity', ...identity });
-      return this.#ready({ ...identity, history: snapshot.history });
+      return this.#ready({ ...identity, history: snapshot.history }, snapshot.effort);
     } catch (error) { this.#identityFailure(error.message); throw error; }
     finally { this.checking = false; }
   }
@@ -467,39 +473,22 @@ class RpcConnection {
     }
   }
 
-  async #freshState(state) {
-    // The ordinary CLI can auto-resume. A genuinely unused OMP draft has
-    // zero messages and no materialized journal. Never put a prompt into an
-    // existing file merely because the launch did not include --resume.
-    const inspect = async (candidate, createdByCommand = false) => {
-      const file = candidate.sessionFile;
-      if (!file || !path.isAbsolute(file) || !Number.isSafeInteger(candidate.messageCount) || candidate.messageCount < 0) {
-        throw new Error('OMP could not prove it opened a new chat. No prompt was sent.');
-      }
-      let stat;
-      try { stat = await fs.lstat(file); }
-      catch (error) {
-        if (error.code !== 'ENOENT') throw new Error('OMP could not verify the new session file.');
-      }
-      if (!stat && candidate.messageCount === 0) return true;
-      if (!stat?.isFile()) throw new Error(JOURNAL_CHANGED);
-      const header = await readChosenJournal(file, this.version);
-      if (header.status !== 'ready' || header.id !== candidate.sessionId || header.cwd !== this.cwd) {
-        throw new Error('OMP automatically opened a different project or unsupported session. No prompt was sent.');
-      }
-      // new_session can materialize its header immediately. A matching header
-      // is valid only after the correlated create and a distinct ID/path.
-      return createdByCommand && candidate.messageCount === 0;
-    };
-    if (await inspect(state)) return state;
-    if (state.isSettled !== true) throw new Error('OMP automatically opened a busy session. No prompt was sent.');
-    const result = await this.#command('new_session', {}, 'OMP could not start a separate new chat.');
-    if (result?.cancelled !== false) throw new Error('OMP did not start a separate new chat.');
-    const fresh = await this.#state();
-    if (fresh.sessionId === state.sessionId || fresh.sessionFile === state.sessionFile || !(await inspect(fresh, true))) {
-      throw new Error('OMP did not return a distinct, empty new chat. No prompt was sent.');
+  async #verifyFresh(state, directory) {
+    // --session-dir instructs OMP itself to mint a fresh ID in this bucket,
+    // even when autoResume is enabled. Never switch away from an unexpected
+    // writer after opening it or silently use its conversation.
+    if (!state.sessionFile || path.dirname(state.sessionFile) !== directory || state.messageCount !== 0) {
+      throw new Error('OMP reported an unexpected session for this new chat. No prompt was sent.');
     }
-    return fresh;
+    try {
+      if (!(await fs.lstat(state.sessionFile)).isFile()) throw new Error(JOURNAL_CHANGED);
+    } catch (error) {
+      if (error.code === 'ENOENT') return undefined; // ordinary unwritten draft
+      throw new Error(JOURNAL_CHANGED);
+    }
+    const header = await readChosenJournal(state.sessionFile, this.version);
+    if (header.status !== 'ready' || header.id !== state.sessionId || header.cwd !== this.cwd) throw new Error(JOURNAL_CHANGED);
+    return header.identity;
   }
 
   async start() {
@@ -525,8 +514,7 @@ class RpcConnection {
       await this.#journal({ sessionId: this.resume.id, sessionFile: this.resume.path });
     } else if (this.newSession) {
       try {
-        const resolved = await resolveScope({ cwd, profile: scope.profile, version: this.version, env: this.env });
-        if (resolved.flat) sessionDir = resolved.root;
+        sessionDir = await newSessionDirectory({ cwd, profile: scope.profile, version: this.version, env: this.env });
       } catch { throw new Error('This OMP version or project scope cannot verify a new persistent chat.'); }
     }
     this.#assertOpen(); // stop() may invalidate ownership before the asynchronous preflight finishes.
@@ -577,7 +565,7 @@ class RpcConnection {
       if (mode === 'tools' && this.decoder.version !== 2) throw new Error('Chat with configured tools requires complete OMP RPC v2 framing.');
       if (this.resume && this.decoder.version !== 2) throw new Error('Resume requires OMP RPC v2 for complete saved history.');
       const startupRevision = this.revision;
-      let state = await this.#state('desktop-state-1');
+      const state = await this.#state('desktop-state-1');
       if (this.resume) {
         const snapshot = await this.#snapshot(state);
         this.#assertOpen();
@@ -586,24 +574,126 @@ class RpcConnection {
         this.model = snapshot.model;
         this.validated = true;
         this.verifiedRevision = snapshot.revision;
-        return this.#ready({ ...this.#identity(), history: snapshot.history });
+        return this.#ready({ ...this.#identity(), history: snapshot.history }, snapshot.effort);
       }
       if (this.newSession) {
-        state = await this.#freshState(state);
+        const identity = await this.#verifyFresh(state, sessionDir);
         this.#assertOpen();
         if (startupRevision !== this.revision) throw new Error('The OMP writer changed while opening a new chat. Retry.');
         if (this.persistenceFailed) throw new Error('OMP reported a session persistence failure. Check the journal in the CLI.');
-        this.target = { id: state.sessionId, path: state.sessionFile, cwd };
+        this.target = { id: state.sessionId, path: state.sessionFile, cwd, identity };
         requireModel(state.model, state.model);
         this.verifiedRevision = this.revision;
       }
       this.sessionFile = state.sessionFile;
       this.model = state.model;
       this.validated = true;
-      return this.#ready({ sessionId: state.sessionId, model: modelLabel(this.model) });
+      return this.#ready({ sessionId: state.sessionId, model: modelLabel(this.model) }, state.effort);
     } catch (error) {
       await this.stop();
       throw error;
+    }
+  }
+
+  #optionGate(locked = false) {
+    this.#assertOpen();
+    if (!this.validated || this.mode === 'startup') throw new Error('Connect to a live chat to choose its model or effort.');
+    if (this.activeTurn || this.dialogWaiting) throw new Error('Wait for this reply or OMP dialog to settle.');
+    if (this.proposed || this.verifiedRevision !== this.revision || (this.checking && !locked)) {
+      throw new Error('Wait for the OMP writer and its selection to be verified.');
+    }
+  }
+
+  async #models(query) {
+    return pickerCatalog(await this.#command('get_model_picker', { query, limit: PICKER_LIMIT },
+      'The installed OMP CLI could not provide its session model picker.'));
+  }
+
+  async #levels() {
+    return pickerLevels(await this.#command('get_available_thinking_levels', {},
+      'The installed OMP CLI could not report supported thinking levels.'));
+  }
+
+  #blockOptions(message) {
+    this.#identityFailure(message);
+    throw new Error(message);
+  }
+
+  #checkOptionState(state, expected, pendingMove = false) {
+    if (!sameModel(state.model, expected) || (!pendingMove &&
+        (state.sessionId !== this.sessionId || state.sessionFile !== this.sessionFile))) {
+      this.#blockOptions('The OMP writer or its model no longer matches this chat. Reconnect before sending.');
+    }
+    if (state.isSettled !== true) throw new Error('OMP could not confirm that this chat is idle. Retry after it settles.');
+    if (state.effort === undefined || state.effectiveEffort === undefined) throw new Error('OMP reported an unrecognized effort.');
+  }
+
+  async getChatOptions(query = '') {
+    this.#optionGate();
+    const epoch = this.optionEpoch, revision = this.revision;
+    const [catalog, levels] = await Promise.all([this.#models(pickerQuery(query)), this.#levels()]);
+    const state = await this.#state();
+    // Search requests may overlap each other. A turn, selection or persistence
+    // notice invalidates a pending read without holding the composer hostage.
+    this.#optionGate();
+    if (epoch !== this.optionEpoch || revision !== this.revision) throw new Error('This chat changed. Reopen its model picker.');
+    this.#checkOptionState(state, this.model);
+    return { status: 'ready', current: state.model, effort: state.effort, levels, ...catalog };
+  }
+
+  async setChatOption(value) {
+    this.#optionGate();
+    const choice = optionChoice(value);
+    const modelPick = Object.hasOwn(choice, 'id');
+    // Reserve the same fence used by prompt, continuation, approvals and
+    // writer switching before any await; #markDirty still records notices.
+    this.checking = true;
+    this.optionEpoch++;
+    try {
+      const [offers, oldLevels] = await Promise.all([this.#models(modelPick ? modelLabel(choice) : ''), this.#levels()]);
+      if (modelPick ? !offers.models.some(model => sameModel(model, choice)) : !oldLevels.includes(choice.effort)) {
+        throw new Error('That choice is not offered by this OMP session. Refresh its model picker.');
+      }
+      const before = await this.#state();
+      this.#optionGate(true);
+      this.#checkOptionState(before, this.model);
+
+      let refused, state, levels;
+      try {
+        let ack;
+        try {
+          ack = modelPick ?
+            await this.#command('set_model', { provider: choice.provider, modelId: choice.id }, 'OMP could not switch to that model.') :
+            await this.#command('set_thinking_level', { level: choice.effort }, 'OMP could not select that effort.');
+        } catch (error) {
+          if (!(error instanceof CommandRejected)) throw error;
+          refused = error;
+        }
+        // An error can follow a partial switch. Even an explicit rejection
+        // is recoverable only if the writer still reports the old selection.
+        levels = await this.#levels();
+        state = await this.#state();
+        const pendingMove = !!this.target && this.revision !== this.verifiedRevision;
+        this.#checkOptionState(state, !refused && modelPick ? choice : before.model, pendingMove);
+        const confirmed = refused ? state.effort === before.effort && state.effectiveEffort === before.effectiveEffort :
+          modelPick ? sameModel(modelOf(ack), choice) : ack === undefined && levels.includes(choice.effort) &&
+            state.effort === choice.effort && state.effectiveEffort === choice.effort;
+        if (!confirmed) throw new Error('Unconfirmed selection.');
+        // #checkWhenIdle must compare against the confirmed new model, not
+        // the launch model, even if a persistence notice raced set_model.
+        this.model = state.model;
+      } catch {
+        this.#assertOpen();
+        this.#blockOptions('OMP did not confirm the model or effort change. Reconnect and verify this chat before sending.');
+      }
+      if (refused) throw refused;
+      this.#optionGate(true);
+      const catalog = modelPick ? await this.#models('') : offers;
+      this.#optionGate(true);
+      return { status: 'ready', current: state.model, effort: state.effort, levels, ...catalog };
+    } finally {
+      this.checking = false;
+      this.#checkWhenIdle();
     }
   }
 
@@ -619,6 +709,7 @@ class RpcConnection {
       throw new Error('Enter plain text (no slash commands, shell shortcuts or file mentions; max 10000 characters).');
     }
     const id = `desktop-prompt-${++this.nextRequest}`;
+    this.optionEpoch++;
     this.activeTurn = { id, status: null };
     try {
       const data = await this.#command('prompt', { message, ...(validatedImages?.length && { images: validatedImages }) },

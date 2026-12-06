@@ -11,7 +11,9 @@ https://github.com/can1357/oh-my-pi/tree/cb67fc9fe65eda84e9c237e872c14e61d941cfc
 Modifications: Linux profile/data-directory resolution and journal listing have
 been ported to Node.js. The desktop reads bounded metadata through read-only
 file descriptors, skips symlinks and projects only display labels, header
-identity and timestamps. It does not port OMP's writer, migrations, title
+identity and timestamps. For a fresh writer it resolves the ordinary managed
+bucket using sessionDirForCwd's Linux naming rules and explicitly passes it to
+OMP to avoid auto-resume. It does not port OMP's writer, migrations, title
 index, full transcript scan, or session manager.
 
 MIT License

@@ -10,7 +10,7 @@ const { SessionCatalog } = require('../desktop/session-catalog.cjs');
 const run = promisify(execFile);
 const APP = '/opt/OMP Desktop/omp-desktop';
 const PACKAGE = 'omp-desktop';
-const CANDIDATE = '0.9.0';
+const CANDIDATE = require('../package.json').version;
 const MODEL = 'localfixture/test-local';
 const TITLE = 'Workspace comparison';
 
@@ -32,7 +32,7 @@ async function prepareWorkspace(omp) {
   if (typeof omp !== 'string' || !path.isAbsolute(omp)) throw new Error('Pass the absolute path of the installed omp.');
   omp = await fs.promises.realpath(omp);
   // Unlike isolated transport tests, use normal OMP ownership, startup and configuration rules.
-  const f = await createResumeFixture(omp, { testRuntime: false });
+  const f = await createResumeFixture(omp, { testRuntime: false, reasoningModel: 'test-reasoning' });
   try {
     const { root, env } = f;
     const bin = path.join(env.HOME, '.local', 'bin');
@@ -141,7 +141,7 @@ async function main(omp) {
     f = await prepareWorkspace(omp);
     stop.signal.throwIfAborted();
     const seeds = [f.north, f.south, f.held];
-    console.log(`Candidate ${PACKAGE} ${candidate}: ${APP}\nFixture: ${f.root}\nPrivate HOME: ${f.env.HOME}\nOMP ${f.version}: ${f.omp}\nProfile: named ${f.profile.name}\nModel: ${f.model}\nLoopback provider: http://127.0.0.1:${f.server.address().port}/v1\nSelect the North project for New chat; choose named qa and Chat with configured tools.`);
+    console.log(`Candidate ${PACKAGE} ${candidate}: ${APP}\nFixture: ${f.root}\nPrivate HOME: ${f.env.HOME}\nOMP ${f.version}: ${f.omp}\nProfile: inherited ${f.profile.name}\nModel: ${f.model}\nLoopback provider: http://127.0.0.1:${f.server.address().port}/v1\nDesktop starts a fresh no-tools chat in North. To test tools, choose Chat with configured tools for the next chat in Settings.`);
     printChat('North — Workspace comparison (NORTH-SAVED-REPLY)', f, f.north);
     printChat('South — Workspace comparison (SOUTH-SAVED-REPLY)', f, f.south);
     printChat('Held by fixture CLI', f, f.held);

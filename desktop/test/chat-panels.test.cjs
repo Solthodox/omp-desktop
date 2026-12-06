@@ -28,8 +28,8 @@ async function panelFixture(t) {
   fs.symlinkSync(omp, path.join(bin, 'omp'));
   async function open(project, entrypoint) {
     display = await privateDisplay(f.root, f.env);
-    window = await fixtureWindow({ ...f.env, PATH: `${bin}:${f.env.PATH}`, DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS },
-      { ...display, entrypoint });
+    window = await fixtureWindow({ ...f.env, OMP_PROFILE: 'qa', PATH: `${bin}:${f.env.PATH}`, DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS },
+      { ...display, cwd: project, entrypoint });
     const { evaluate } = window;
     const text = selector => evaluate(`${node(selector)}.textContent`);
     const see = (selector, value) => until(async () => (await text(selector)).includes(value));
@@ -50,9 +50,10 @@ async function panelFixture(t) {
       assert.equal(await text('#connection-session'), chat.id);
       assert.ok((await text('#turns')).includes(chat.marker));
     }
-    await see('#status', 'OMP is available');
-    await click('#settings-summary');
-    await set('#project-path', project, 'input'); await set('#profile-mode', 'named', 'change'); await set('#profile-name', 'qa', 'input');
+    await ready('#prompt-text');
+    assert.equal(await text('#connection-project'), project);
+    assert.equal(await text('#chat-model'), 'localfixture/test-local');
+    assert.equal(await evaluate(`!!${node('#connect-omp')}`), false);
     return { cdp: window.cdp, evaluate, text, see, ready, click, set, select, resume, bridge,
       native: (title, label, press) => display.button(window.pid, title, label, press) };
   }
@@ -116,25 +117,27 @@ test('Git follows the selected journal and writer, never the picker or a previou
     for (const id of ['#git-staged', '#git-unstaged']) assert.equal(await ui.text(id), '');
   };
   const primaryNames = ['split hunks.txt', 'new-name.txt', 'removed.txt', 'untracked.txt', magic, decoy];
+  // Boot is already a text chat, but has not yet written a journal to authorize Git.
+  assertRejected(await inspect({}));
+  await ui.click('#disconnect-omp'); await ui.see('#connection-status', 'Disconnected');
   await ui.click('#refresh-git');
   await expectRoot(linked, ['linked-only.txt']); await ui.see('#git-heading', 'project');
-  await ui.click('#connect-omp'); await ui.see('#connection-status', 'Connected to the installed OMP');
-  assert.equal((await inspect({ cwd: linked })).root, linked, 'startup-only inspection is still project-scoped');
-  await ui.click('#disconnect-omp'); await ui.see('#connection-status', 'Disconnected');
-
-  // The settings' no-tools Connect action isn't the New chat button. It still
-  // needs a chat scope and must be able to inspect the materialized first turn.
-  await ui.set('#chat-mode', 'text', 'change'); await ui.click('#connect-omp'); await ui.ready('#prompt-text');
-  await ui.see('#git-heading', 'chat'); assertRejected(await inspect({ cwd: primary }));
-  assertRejected(await inspect({ cwd: linked })); // Even the actual picker path needs a handle.
-  await ui.set('#prompt-text', 'Materialize the direct text connection', 'input'); await ui.click('#send-prompt');
+  assert.equal((await inspect({})).root, linked, 'pre-chat inspection uses the host launch folder');
   assertRejected(await inspect({ cwd: linked }));
+  assertRejected(await inspect({ cwd: primary }));
+
+  await ui.click('#new-chat'); await ui.ready('#prompt-text');
+  await ui.see('#git-heading', 'chat'); assertRejected(await inspect({}));
+  assertRejected(await inspect({ cwd: linked })); // Even the actual launch folder needs a handle.
+  await ui.set('#prompt-text', 'Materialize the new text chat', 'input'); await ui.click('#send-prompt');
+  assertRejected(await inspect({}));
   await ui.see('#turn-status', 'session settled'); await ui.click('#refresh-git');
   await expectRoot(linked, ['linked-only.txt']);
   assertRejected(await inspect({ cwd: linked }));
   await ui.click('#disconnect-omp'); await ui.see('#connection-status', 'Disconnected');
+  await ui.ready('#refresh-sessions');
 
-  const scope = { cwd: linked, profile: f.profile };
+  const scope = { profile: { mode: 'inherited' } };
   const catalog = await ui.bridge('listSessions', scope);
   assert.equal(catalog.status, 'ready', catalog.message);
   const handles = new Map(catalog.sessions.map(item => [item.id, item.handle]));
@@ -143,14 +146,16 @@ test('Git follows the selected journal and writer, never the picker or a previou
   await expectRoot(primary, primaryNames); await ui.see('#git-heading', 'chat');
   assert.match(await ui.text(file('new-name.txt')), /old-name\.txt → new-name\.txt/);
   assert.deepEqual([(await inspect({ handle: handles.get(a.id) })).cwd, await ui.text('#chat-project')], [nested, nested]);
-  for (const request of [{ cwd: linked }, { cwd: linked, handle: handles.get(a.id) }, { handle: handles.get(b.id) }]) {
+  for (const request of [{}, { cwd: linked }, { cwd: linked, handle: handles.get(a.id) }, { handle: handles.get(b.id) }]) {
     assertRejected(await inspect(request));
   }
 
   // Canceling a native warning while attempting to resume A must not silently
   // grant access to the picker's Linked project, even while the dialog is open.
+  await ui.click('#settings-summary');
   await ui.set('#chat-mode', 'tools', 'change'); await ui.click('#resume-session');
   await ui.native('Chat with configured tools', 'Cancel', false);
+  assertRejected(await inspect({}));
   assertRejected(await inspect({ cwd: linked }));
   await ui.native('Chat with configured tools', 'Cancel'); await ui.ready('#resume-session');
   assertRejected(await inspect({ cwd: linked }));
@@ -212,6 +217,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
   assert.equal((await ui.bridge('disconnect', generation)).status, 'disconnected');
   await ui.see('#connection-status', 'Disconnected');
   assertRejected(await inspect({ handle: writerHandle }));
+  assertRejected(await inspect({}));
   assertRejected(await inspect({ cwd: linked }));
 
   // Re-list the closed Plain journal before removing just its working directory,
@@ -222,7 +228,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
   assert.equal(await ui.evaluate(`${node('#refresh-git')}.disabled`), true);
   await emptyPanes(); assert.deepEqual(await paths(), []);
   assert.equal(await ui.evaluate(`${node('#git-root')}.hidden`), true);
-  for (const request of [{ handle: writerHandle }, { cwd: linked }, { cwd: linked, handle: handles.get(c.id) }]) assertRejected(await inspect(request));
+  for (const request of [{}, { handle: writerHandle }, { cwd: linked }, { cwd: linked, handle: handles.get(c.id) }]) assertRejected(await inspect(request));
 });
 
 // Delay only the completion of a real FileHandle.read on this fixture inode;
@@ -307,16 +313,20 @@ test('Files follows the recorded chat directory and discards old reads and image
     })()`), pixels);
   };
 
+  assertRejected(await inspect({}));
+  await ui.click('#disconnect-omp'); await ui.see('#connection-status', 'Disconnected');
   await ui.click('#tab-files'); await entry('picker.txt'); await ui.see('#file-text', 'PRE-CHAT-PICKER');
   await ui.see('#files-heading', 'project');
-  assert.equal((await inspect({ cwd: picker })).root, picker);
-  const catalog = await ui.bridge('listSessions', { cwd: picker, profile: f.profile });
+  assert.equal((await inspect({})).root, picker);
+  assertRejected(await inspect({ cwd: picker }));
+  assertRejected(await inspect({ cwd: south }));
+  const catalog = await ui.bridge('listSessions', { profile: { mode: 'inherited' } });
   assert.equal(catalog.status, 'ready', catalog.message);
   const handles = new Map(catalog.sessions.map(s => [s.id, s.handle]));
   await ui.click('#refresh-sessions'); await ui.select(a);
   await rootListing(north); await blankPreview(); await ui.see('#files-heading', 'chat');
   assert.equal((await inspect({ handle: handles.get(a.id) })).root, north);
-  for (const request of [{ cwd: picker }, { handle: handles.get(a.id), cwd: south }, { handle: handles.get(b.id) }]) {
+  for (const request of [{}, { cwd: picker }, { handle: handles.get(a.id), cwd: south }, { handle: handles.get(b.id) }]) {
     assertRejected(await inspect(request));
   }
   await entry('▸ empty'); await ui.see('#files-status', 'empty');
@@ -338,7 +348,7 @@ test('Files follows the recorded chat directory and discards old reads and image
   }
   await guide('NORTH'); await tile([255, 0, 0, 255, 0, 0, 0, 0]);
 
-  await ui.set('#chat-mode', 'text', 'change'); await ui.resume(a); await rootListing(north);
+  await ui.resume(a); await rootListing(north);
   // Observe the real capability issued to this renderer on resume, solely to
   // replay the hostile IPC inputs after changing the selected row.
   const writer = await ui.evaluate('writerPanelHandle');
@@ -408,7 +418,7 @@ test('Files follows the recorded chat directory and discards old reads and image
   await key(node('#toggle-workspace')); await blankPreview();
   assert.equal(await ui.evaluate(`${node('#refresh-files')}.disabled && ${node('#files-location')}.hidden`), true);
   assert.equal(await ui.text('#files-list'), '');
-  for (const request of [{ cwd: picker }, { handle: writer }, { handle: handles.get(a.id), cwd: picker }]) {
+  for (const request of [{}, { cwd: picker }, { handle: writer }, { handle: handles.get(a.id), cwd: picker }]) {
     assertRejected(await inspect(request));
   }
 });

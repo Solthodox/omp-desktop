@@ -16,12 +16,15 @@ async function privateDisplay(root, fixtureEnv) {
   }
   fs.writeFileSync(XAUTHORITY, Buffer.concat([Buffer.from([255, 255]), field(Buffer.alloc(0)), field(Buffer.alloc(0)),
     field(Buffer.from('MIT-MAGIC-COOKIE-1')), field(randomBytes(16))]), { mode: 0o600 });
-  const env = { ...fixtureEnv, PATH: process.env.PATH, XAUTHORITY };
+  const env = { ...fixtureEnv, PATH: process.env.PATH, XAUTHORITY, GIO_USE_VFS: 'local',
+    GIO_USE_VOLUME_MONITOR: 'unix', GSETTINGS_BACKEND: 'memory' };
   const jobs = [];
   async function launch(command, args) {
-    const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'inherit'] });
-    const closed = new Promise(resolve => child.once('close', resolve));
-    jobs.unshift(async () => { child.kill(); await closed; });
+    // Portal-activated processes can inherit the bus daemon's pipes. Never
+    // keep the test runner open while waiting for an unrelated helper's EOF.
+    const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'ignore'] });
+    const exited = new Promise(resolve => { child.once('exit', resolve); child.once('error', resolve); });
+    jobs.unshift(async () => { child.kill(); child.stdout.destroy(); await exited; });
     return new Promise((resolve, reject) => {
       let line = '';
       const timer = setTimeout(() => reject(new Error(`${command} did not start`)), 10000);

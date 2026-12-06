@@ -4,7 +4,8 @@ const executable = document.getElementById('executable');
 const version = document.getElementById('version');
 const rescan = document.getElementById('rescan');
 const locate = document.getElementById('locate');
-const projectPath = document.getElementById('project-path');
+const projectFolder = document.getElementById('project-folder');
+let project;
 const chooseProject = document.getElementById('choose-project');
 const profileMode = document.getElementById('profile-mode');
 const profileNameField = document.getElementById('profile-name-field');
@@ -39,7 +40,6 @@ let filesBusy = false;
 let filesRevision = 0;
 let filesNeedsRefresh = true;
 let filesRelative = '';
-const connectOmp = document.getElementById('connect-omp');
 const disconnectOmp = document.getElementById('disconnect-omp');
 const connectionStatus = document.getElementById('connection-status');
 const connectionDetails = document.getElementById('connection-details');
@@ -63,7 +63,7 @@ let gitRevision = 0;
 let gitNeedsRefresh = true;
 // Exactly one scope: a Settings project, or a host-validated chat handle.
 // A chat without a handle is unavailable, never a request to use Settings.
-let panelScope = { cwd: projectPath.value.trim() };
+let panelScope = {};
 let writerPanelHandle;
 let busy = false;
 let cliReady = false;
@@ -100,40 +100,63 @@ let accepting = false;
 let rowsLocked;
 let owner;
 let identityBlocked = false;
+let changingOptions = false;
+const modelOptions = window.createModelOptions({
+  onChanging: changing => { changingOptions = changing; controls(); },
+  onSelection: model => {
+    writerModel = model;
+    document.getElementById('connection-model').textContent = model;
+    showSummary();
+  },
+});
 const imageComposer = window.createImageComposer({
   onChange: controls,
   enabled: () => !promptText.disabled,
 });
 
 function cannotSwitch() {
-  return busy || accepting || admitting || turnBusy || (connected && identityBlocked);
+  return busy || accepting || admitting || turnBusy || changingOptions || (connected && identityBlocked);
+}
+
+function showProject(path) {
+  project = path;
+  projectFolder.textContent = path.slice(path.lastIndexOf('/') + 1) || '/';
+  projectFolder.title = path;
+}
+
+function currentProfile() {
+  return profileMode.value === 'named' ? { mode: 'named', name: profileName.value.trim() } : { mode: profileMode.value };
+}
+
+function panelAvailable() {
+  return Boolean('handle' in panelScope ? panelScope.handle : project);
 }
 
 function showSummary() {
   chatTitle.textContent = selected ? selected.title || 'Untitled chat' : connected ? 'OMP connection' : 'Conversation';
-  chatProject.textContent = selected ? selected.cwd || 'Project unavailable' : writerProject || projectPath.value.trim() || 'No project chosen';
+  chatProject.textContent = selected ? selected.cwd || 'Project unavailable' : writerProject || project || 'Project unavailable';
   chatModel.textContent = writerModel || (selected ? 'Unknown until resumed' : 'No model selected');
 }
 
 function controls() {
-  rescan.disabled = locate.disabled = chooseProject.disabled = busy || connected;
-  projectPath.disabled = profileMode.disabled = profileName.disabled = busy || connected;
+  rescan.disabled = locate.disabled = profileMode.disabled = profileName.disabled = busy || connected;
+  chooseProject.disabled = cannotSwitch() || catalogBusy;
   chatMode.disabled = cannotSwitch();
-  inspect.disabled = busy || connected || !cliReady || !projectPath.value.trim();
-  refreshSessions.disabled = busy || catalogBusy || !cliReady || !projectPath.value.trim();
+  inspect.disabled = busy || connected || !cliReady || !project;
+  refreshSessions.disabled = busy || catalogBusy || !cliReady || !project;
   moreSessions.disabled = refreshSessions.disabled || !nextCursor;
-  newChat.disabled = cannotSwitch() || catalogBusy || !cliReady || !projectPath.value.trim();
+  newChat.disabled = cannotSwitch() || catalogBusy || !cliReady || !project;
   inspectSessionFile.disabled = busy || !cliReady;
-  refreshGit.disabled = gitBusy || !(panelScope.cwd || panelScope.handle);
-  refreshFiles.disabled = filesBusy || !(panelScope.cwd || panelScope.handle);
-  connectOmp.disabled = busy || connected || Boolean(selected) || !cliReady || !projectPath.value.trim();
-  resumeSession.hidden = !selected;
+  refreshGit.disabled = gitBusy || !panelAvailable();
+  refreshFiles.disabled = filesBusy || !panelAvailable();
+  resumeSession.hidden = !selected?.id || connected;
   resumeSession.disabled = busy || catalogBusy || connected || !selected?.handle || Boolean(selectionProblem);
-  disconnectOmp.disabled = busy || !connected;
-  promptText.disabled = !connected || writerMode === 'startup' || cannotSwitch() || Boolean(selectionProblem);
+  disconnectOmp.disabled = busy || changingOptions || !connected;
+  modelOptions.enable(connected && !busy && !accepting && !admitting && !turnBusy && !identityBlocked && !selectionProblem);
+  promptText.disabled = !connected || cannotSwitch() || Boolean(selectionProblem);
   sendPrompt.disabled = promptText.disabled || imageComposer.busy() ||
     (!promptText.value.trim() && !imageComposer.count());
-  stopPrompt.disabled = !connected || writerMode === 'startup' || !turnBusy || aborting;
+  stopPrompt.disabled = !connected || !turnBusy || aborting;
   jumpReply.disabled = !turns.lastElementChild?.hasAttribute('data-reply');
   imageComposer.setEnabled(!promptText.disabled);
   acceptContinuation.disabled = busy || accepting || turnBusy || admitting;
@@ -145,7 +168,7 @@ function controls() {
   const state = connected ? identityBlocked ? 'Writer · waiting for verified identity'
     : turnBusy ? 'Writer · waiting for the reply to settle'
     : selectionProblem ? 'Writer · catalog selection unavailable'
-    : writerMode === 'startup' ? 'Connected · startup only' : writerMode === 'tools' ? 'Writer · configured tools' : 'Writer · connected'
+    : writerMode === 'tools' ? 'Writer · configured tools' : 'Writer · connected'
     : selected ? selectionProblem ? 'Read-only · unavailable' : 'Read-only · no writer' : 'No writer';
   if (chatState.textContent !== state) chatState.textContent = state;
 }
@@ -176,6 +199,7 @@ function addSessionRow(row) {
     toggle.type = 'button';
     toggle.dataset.sessionGroup = cwd;
     toggle.textContent = cwd || 'Project unavailable';
+    toggle.title = toggle.textContent;
     list = document.createElement('ul');
     list.id = `session-group-${groups.size}`;
     toggle.setAttribute('aria-controls', list.id);
@@ -195,7 +219,15 @@ function addSessionRow(row) {
   const button = document.createElement('button');
   button.type = 'button';
   button.dataset.sessionId = row.id;
-  button.textContent = `${row.title || 'Untitled chat'} · ${row.id}${row.unavailableReason ? ` · ${row.unavailableReason}` : ''}`;
+  const title = document.createElement('span');
+  title.className = 'session-title';
+  title.textContent = row.title || 'Untitled chat';
+  const id = document.createElement('span');
+  id.className = 'session-id';
+  id.textContent = row.id;
+  button.append(title, id);
+  if (row.unavailableReason) button.append(document.createTextNode(row.unavailableReason));
+  button.title = `${title.textContent} · ${row.id}`;
   button.disabled = rowsLocked;
   button.addEventListener('click', () => highlight(row));
   listed.set(row.handle, { row, button });
@@ -215,7 +247,8 @@ function setSelected(row, problem = '') {
 
 async function loadSessions(cursor) {
   const refresh = cursor === undefined;
-  const checkSelection = refresh && !connected && Boolean(selected);
+  const target = selected;
+  const checkSelection = refresh && !connected && Boolean(target);
   if (checkSelection) {
     highlightedHandle = undefined;
     setPanelScope({ handle: undefined });
@@ -228,26 +261,24 @@ async function loadSessions(cursor) {
   try {
     let match;
     do {
-      const result = await window.ompDesktop.listSessions({
-        cwd: projectPath.value.trim(), profile: { mode: profileMode.value, name: profileName.value.trim() }, cursor,
-      });
+      const result = await window.ompDesktop.listSessions({ profile: currentProfile(), cursor });
       if (revision !== catalogRevision) return;
       nextCursor = undefined;
       if (result.status !== 'ready') {
         sessionListStatus.textContent = result.message || 'Session metadata unavailable.';
-        if (refresh && selected?.handle) setSelected(selected, sessionListStatus.textContent);
+        if (refresh && target?.handle && target === selected) setSelected(target, sessionListStatus.textContent);
         return;
       }
       for (const row of result.sessions) {
         addSessionRow(row);
         // Never adopt a same-ID replacement for a catalog selection. Only a
         // newly materialized OMP identity lacks a previously pinned handle.
-        if (selected && (selected.handle ? selected.handle === row.handle :
-          !row.unavailableReason && row.id === selected.id && row.cwd === selected.cwd)) match = row;
+        if (target && (target.handle ? target.handle === row.handle :
+          !row.unavailableReason && row.id === target.id && row.cwd === target.cwd)) match = row;
       }
       cursor = nextCursor = result.nextCursor;
-    } while (refresh && selected?.id && !match && cursor);
-    if (match) {
+    } while (refresh && target?.id && target === selected && !match && cursor);
+    if (match && target === selected) {
       const hadProblem = Boolean(selectionProblem);
       setSelected(match);
       if (checkSelection && !connected && !selectionProblem) {
@@ -257,7 +288,7 @@ async function loadSessions(cursor) {
       } else if (hadProblem && connected && !selectionProblem && writerPanelHandle) {
         setPanelScope({ handle: writerPanelHandle });
       }
-    } else if (refresh && selected?.handle) {
+    } else if (refresh && target?.handle && target === selected) {
       setSelected(selected, 'The selected journal no longer matches this catalog. Select a current row.');
       identityStatus.textContent = selectionProblem;
     }
@@ -266,7 +297,7 @@ async function loadSessions(cursor) {
     if (revision === catalogRevision) {
       nextCursor = undefined;
       sessionListStatus.textContent = 'Session metadata unavailable.';
-      if (refresh && selected?.handle) setSelected(selected, sessionListStatus.textContent);
+      if (refresh && target?.handle && target === selected) setSelected(target, sessionListStatus.textContent);
     }
   } finally {
     if (revision === catalogRevision) {
@@ -309,6 +340,9 @@ function confirmDiscard() {
 }
 
 function clearConversation() {
+  changingOptions = false;
+  modelOptions.session(undefined);
+  document.getElementById('composer-policy').textContent = '';
   writerModel = writerProject = undefined;
   writerPanelHandle = undefined;
   identityBlocked = false;
@@ -332,15 +366,19 @@ function resetSelection() {
   clearConversation();
   setSelected(undefined);
   void window.ompDesktop.clearSessionSelection();
-  setPanelScope({ cwd: projectPath.value.trim() });
+  setPanelScope({});
   turnPreview.hidden = true;
   connectionStatus.className = '';
-  connectionStatus.textContent = 'Choose a saved chat, or connect in the selected project.';
+  connectionStatus.textContent = 'Start a new chat or resume a saved conversation.';
   document.getElementById('external-session-status').textContent = '';
 }
 
 refreshSessions.addEventListener('click', () => loadSessions());
 moreSessions.addEventListener('click', () => loadSessions(nextCursor));
+document.getElementById('open-workspace-settings').addEventListener('click', () => {
+  document.getElementById('settings').open = true;
+  (cliReady ? chooseProject : locate).focus();
+});
 
 inspectSessionFile.addEventListener('click', async () => {
   const status = document.getElementById('external-session-status');
@@ -365,7 +403,14 @@ function changedScope() {
 }
 
 function showCli(result) {
-  if (result.status === 'canceled') return;
+  if (result.project) showProject(result.project);
+  if (result.status === 'ready' && result.autoConnect) {
+    chatMode.value = 'text';
+    profileMode.value = 'inherited';
+    profileName.value = '';
+    profileNameField.hidden = true;
+    rememberScope();
+  }
   resetSelection();
   cliReady = result.status === 'ready';
   details.hidden = !cliReady;
@@ -383,7 +428,19 @@ function showCli(result) {
   } else {
     statusText.textContent = result.message || 'Could not check the OMP CLI. Try again.';
   }
+  if (!cliReady) {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = `${statusText.textContent} Open Settings to locate OMP or detect it again.`;
+    sessionListStatus.textContent = 'Session metadata unavailable until OMP is found.';
+  }
   controls();
+}
+
+function openProjectScope(startChat) {
+  if (!cliReady || !project) return;
+  // The catalog reads metadata independently of whether a writer can start.
+  if (startChat) void navigate('new');
+  void loadSessions();
 }
 
 async function runCli(action) {
@@ -392,22 +449,25 @@ async function runCli(action) {
   controls();
   const previous = statusText.textContent;
   statusText.textContent = 'Checking omp…';
+  let autoConnect;
   try {
     if (!await confirmDiscard()) { statusText.textContent = previous; return; }
     const result = await action();
-    if (result.status === 'canceled') statusText.textContent = previous;
-    else showCli(result);
+    if (result.status === 'canceled') { statusText.textContent = previous; return; }
+    showCli(result);
+    autoConnect = result.autoConnect;
   } catch {
     showCli({ status: 'error', message: 'Could not check the CLI. Try again.' });
   } finally {
     busy = false;
     controls();
   }
+  openProjectScope(autoConnect);
 }
 
 rescan.addEventListener('click', () => runCli(() => window.ompDesktop.detect()));
 locate.addEventListener('click', () => runCli(() => window.ompDesktop.locate()));
-const scopeInputs = [projectPath, profileMode, profileName];
+const scopeInputs = [profileMode, profileName];
 let previousScope;
 function rememberScope() { previousScope = scopeInputs.map(input => input.value); }
 rememberScope();
@@ -425,26 +485,41 @@ async function changeScopeInput() {
   }
   changedScope();
 }
-projectPath.addEventListener('input', changeScopeInput);
 profileMode.addEventListener('change', changeScopeInput);
 profileName.addEventListener('input', changeScopeInput);
 chooseProject.addEventListener('click', async () => {
-  if (busy) return;
+  if (chooseProject.disabled) return;
   busy = true;
   controls();
+  let reopen;
   try {
-    if (!await confirmDiscard()) return;
-    const result = await window.ompDesktop.chooseProject();
-    if (result.status === 'selected') {
-      projectPath.value = result.path;
-      changedScope();
+    const choice = await window.ompDesktop.chooseProject();
+    if (choice.status === 'canceled' || (choice.status === 'selected' && choice.path === project)) return;
+    if (choice.status !== 'selected') {
+      scopeStatus.className = 'error';
+      scopeStatus.textContent = choice.message || 'Could not choose this folder.';
+      return;
     }
+    if (!await confirmDiscard()) return;
+    reopen = connected;
+    if (!await closeWriter(true)) return;
+    const result = await window.ompDesktop.useProject(choice.token);
+    if (result.status !== 'selected') {
+      scopeStatus.className = 'error';
+      scopeStatus.textContent = result.message || 'Could not switch folders. Choose a folder again.';
+      return;
+    }
+    showProject(result.path);
+    changedScope();
   } catch {
-    scopeStatus.textContent = 'Could not open the folder chooser. Try entering an absolute path.';
+    scopeStatus.className = 'error';
+    scopeStatus.textContent = 'Could not switch folders. Choose a folder again.';
+    return;
   } finally {
     busy = false;
     controls();
   }
+  openProjectScope(reopen);
 });
 inspect.addEventListener('click', async () => {
   if (busy || inspect.disabled) return;
@@ -453,10 +528,7 @@ inspect.addEventListener('click', async () => {
   scopeDetails.hidden = true;
   scopeStatus.textContent = 'Asking the installed omp to inspect this project…';
   try {
-    const result = await window.ompDesktop.inspectWorkspace({
-      cwd: projectPath.value.trim(),
-      profile: { mode: profileMode.value, name: profileName.value.trim() },
-    });
+    const result = await window.ompDesktop.inspectWorkspace({ profile: currentProfile() });
     scopeStatus.className = result.status === 'ready' ? 'ready' : 'error';
     if (result.status === 'ready') {
       document.getElementById('scope-project').textContent = result.cwd;
@@ -521,12 +593,12 @@ function setPanelScope(scope) {
   filesHeading.textContent = chat ? 'Files · selected chat' : 'Files · selected project';
   gitStatus.className = '';
   gitStatus.textContent = chat && !scope.handle ? 'Git unavailable until the selected chat’s project is verified.' :
-    scope.handle || scope.cwd ? 'Refresh to inspect Git changes.' : 'Choose a project to inspect its Git changes.';
+    panelAvailable() ? 'Refresh to inspect Git changes.' : 'Project unavailable.';
   filesStatus.className = '';
   filesStatus.textContent = chat && !scope.handle ? 'Files unavailable until the selected chat’s project is verified.' :
-    scope.handle || scope.cwd ? 'Refresh to browse files.' : 'Choose a project to browse its files.';
-  if ((scope.handle || scope.cwd) && gitPanel.checkVisibility()) void loadGit();
-  else if ((scope.handle || scope.cwd) && filesPanel.checkVisibility()) void loadFiles('');
+    panelAvailable() ? 'Refresh to browse files.' : 'Project unavailable.';
+  if (panelAvailable() && gitPanel.checkVisibility()) void loadGit();
+  else if (panelAvailable() && filesPanel.checkVisibility()) void loadFiles('');
   else controls();
 }
 
@@ -538,7 +610,7 @@ function unbindUnavailableChat(result) {
 }
 
 async function loadGit(file) {
-  if (!panelScope.handle && !panelScope.cwd) return;
+  if (!panelAvailable()) return;
   const revision = ++gitRevision;
   gitBusy = true;
   gitNeedsRefresh = false;
@@ -662,7 +734,7 @@ function showFilesError(result) {
 }
 
 async function loadFiles(relative) {
-  if (!panelScope.handle && !panelScope.cwd) return;
+  if (!panelAvailable()) return;
   const revision = ++filesRevision;
   filesBusy = true;
   filesNeedsRefresh = false;
@@ -705,7 +777,7 @@ async function loadFiles(relative) {
 }
 
 async function previewFile(relative) {
-  if (!panelScope.handle && !panelScope.cwd) return;
+  if (!panelAvailable()) return;
   const revision = ++filesRevision;
   filesBusy = true;
   controls();
@@ -768,6 +840,7 @@ refreshFiles.addEventListener('click', () => {
 function addTurnMessage(label, text) {
   const item = document.createElement('li');
   item.tabIndex = 0;
+  item.dataset.role = label === 'You' ? 'user' : 'assistant';
   if (label === 'OMP') item.dataset.reply = '';
   const title = document.createElement('strong');
   title.textContent = label;
@@ -848,12 +921,8 @@ function showIdentity(result) {
     // OMP, not a renderer-chosen path, supplies the new/accepted identity.
     setSelected({ id: result.sessionId, cwd: writerProject, title: selected.title });
   }
-  if (writerMode !== 'startup') {
-    writerPanelHandle = result.continuation ? undefined : result.panelHandle;
-    setPanelScope({ handle: selectionProblem ? undefined : writerPanelHandle });
-  } else if ('handle' in panelScope) {
-    setPanelScope({ cwd: projectPath.value.trim() });
-  }
+  writerPanelHandle = result.continuation ? undefined : result.panelHandle;
+  setPanelScope({ handle: selectionProblem ? undefined : writerPanelHandle });
   document.getElementById('connection-session').textContent = result.sessionId;
 }
 
@@ -899,7 +968,6 @@ function applyTurn(update) {
     uiLimitation.textContent = update.message;
     return;
   }
-  if (writerMode === 'startup') return;
   if (update.kind === 'identity-check' || update.kind === 'identity-error') {
     writerPanelHandle = undefined;
     setPanelScope({ handle: undefined });
@@ -1007,6 +1075,9 @@ stopPrompt.addEventListener('click', async () => {
 function connectionClosed({ generation, message }) {
   if (generation !== owner) return;
   owner = undefined;
+  changingOptions = false;
+  modelOptions.session(undefined);
+  document.getElementById('composer-policy').textContent = '';
   for (const card of toolCards.values()) {
     if (['requested', 'running'].includes(card.item.dataset.toolState)) setToolState(card, 'interrupted');
   }
@@ -1018,10 +1089,8 @@ function connectionClosed({ generation, message }) {
     turnStatus.textContent = 'Connection closed before the reply settled. Check the CLI session.';
   }
   connected = false;
-  if (writerMode !== 'startup') {
-    highlightedHandle = writerPanelHandle = undefined;
-    setPanelScope({ handle: undefined });
-  }
+  highlightedHandle = writerPanelHandle = undefined;
+  setPanelScope({ handle: undefined });
   showSummary();
   connectionDetails.hidden = true;
   connectionStatus.className = message === 'Disconnected from OMP.' ? '' : 'error';
@@ -1044,7 +1113,7 @@ async function closeWriter(forSwitch) {
   }
   // The IPC resolves after EOF. Its close notification may already have run.
   if (owner === current) connectionClosed({ generation: current, message: 'Disconnected from OMP.' });
-  return true;
+  return result;
 }
 
 async function selectHandle(row) {
@@ -1062,7 +1131,7 @@ async function selectHandle(row) {
   return false;
 }
 
-async function startWriter(row, fresh) {
+async function startWriter(row) {
   connectionStatus.textContent = row ? 'Checking the saved file and writer lease…' : 'Starting the installed OMP in this project…';
   const item = listed.get(row?.handle);
   item?.error?.remove();
@@ -1070,11 +1139,9 @@ async function startWriter(row, fresh) {
   highlightedHandle = undefined;
   openingEvents = [];
   try {
-    const mode = (fresh || row) && chatMode.value === 'startup' ? 'text' : chatMode.value;
+    const mode = chatMode.value;
     const result = row ? await window.ompDesktop.resumeSession({ handle: row.handle, mode }) : await window.ompDesktop.connect({
-      cwd: projectPath.value.trim(),
-      profile: { mode: profileMode.value, name: profileName.value.trim() },
-      mode, newChat: fresh,
+      profile: currentProfile(), mode, newChat: true,
     });
     if (result.status !== 'ready') {
       connectionStatus.className = 'error';
@@ -1089,20 +1156,22 @@ async function startWriter(row, fresh) {
         item.error.textContent = result.message;
         item.button.after(item.error);
       }
-      turnStatus.textContent = row ? 'Read-only. No writer was opened.' : 'No writer was opened. Check the connection status before retrying.';
+      turnStatus.textContent = row ? 'Read-only. No writer was opened.' : 'No writer was opened. Choose New chat to retry, or select a saved session.';
       return;
     }
     owner = result.generation;
     writerModel = result.model;
+    modelOptions.session(owner, writerModel, result.effort);
     writerProject = result.cwd;
     connected = true;
     writerMode = result.mode;
+    document.getElementById('composer-policy').textContent = writerMode === 'tools' ? 'Configured tools' : 'Tools off';
     showIdentity(result);
     showSummary();
-    turnPreview.hidden = writerMode === 'startup';
+    turnPreview.hidden = false;
     installHistory(result.history || []);
     turnStatus.className = '';
-    turnStatus.textContent = writerMode === 'startup' ? 'Connected for startup inspection only. Sending is disabled.' : writerMode === 'tools' ?
+    turnStatus.textContent = writerMode === 'tools' ?
       'Connected with lossless RPC v2. OMP’s configured tools and approval policy are active.' : result.protocolVersion === 2 ?
       'Connected with lossless RPC v2. Send text or attach PNGs; tools and extensions are off for this child.' :
       'Connected with RPC v1: large replies may be elided. Tools and extensions are off for this child.';
@@ -1110,7 +1179,7 @@ async function startWriter(row, fresh) {
     document.getElementById('connection-profile').textContent = profileMode.value === 'named' ?
       profileName.value.trim() : profileMode.value === 'default' ? 'default' : 'inherited';
     document.getElementById('connection-model').textContent = result.model ?? 'No model selected';
-    const modeLabel = writerMode === 'tools' ? 'configured tools' : writerMode === 'text' ? 'text-only preview' : 'startup only';
+    const modeLabel = writerMode === 'tools' ? 'configured tools' : 'tools off';
     document.getElementById('connection-protocol').textContent = `v${result.protocolVersion} (${modeLabel})`;
     connectionDetails.hidden = false;
     connectionStatus.className = 'ready';
@@ -1123,7 +1192,7 @@ async function startWriter(row, fresh) {
 }
 
 async function navigate(action, row) {
-  if (cannotSwitch() || !cliReady || (catalogBusy && action !== 'connect')) return;
+  if (cannotSwitch() || !cliReady || catalogBusy || !project) return;
   if (row && !listed.has(row.handle)) return;
   if (action === 'highlight' && selected?.handle === row.handle && !selectionProblem &&
       (connected || panelScope.handle === row.handle)) {
@@ -1139,12 +1208,11 @@ async function navigate(action, row) {
     if (!await closeWriter(true)) return;
     // Commit the switch only after confirmation and the old writer's exit.
     clearConversation();
-    const fresh = action === 'new';
-    setSelected(row || (fresh ? { title: 'New chat', cwd: projectPath.value.trim() } : undefined));
-    if (row || fresh || chatMode.value !== 'startup') setPanelScope({ handle: undefined });
-    turnPreview.hidden = !selected;
+    setSelected(row || { title: 'New chat', cwd: project });
+    setPanelScope({ handle: undefined });
+    turnPreview.hidden = false;
     turnStatus.className = '';
-    turnStatus.textContent = 'Read-only. Resume this chat to send a message.';
+    turnStatus.textContent = row ? 'Read-only. Resume this chat to send a message.' : 'Opening a new chat…';
     connectionStatus.className = '';
     closeRail = true;
     if (row) {
@@ -1159,10 +1227,10 @@ async function navigate(action, row) {
         return;
       }
     }
-    await startWriter(row, fresh);
+    await startWriter(row);
   } catch {
     connectionStatus.className = 'error';
-    connectionStatus.textContent = 'Could not open the selected chat. Try again.';
+    connectionStatus.textContent = row ? 'Could not open the selected chat. Try resuming it again.' : 'Could not start OMP. Check Settings and choose New chat to retry.';
   } finally {
     busy = false;
     controls();
@@ -1175,9 +1243,6 @@ function highlight(row) { return navigate('highlight', row); }
 resumeSession.addEventListener('click', () => {
   if (!resumeSession.disabled) void navigate('resume', selected);
 });
-connectOmp.addEventListener('click', () => {
-  if (!connectOmp.disabled && !selected) void navigate('connect');
-});
 newChat.addEventListener('click', () => {
   if (!newChat.disabled) void navigate('new');
 });
@@ -1187,9 +1252,18 @@ disconnectOmp.addEventListener('click', async () => {
   busy = true;
   controls();
   try {
-    if (!await confirmDiscard() || !await closeWriter(false)) return;
-    promptText.value = '';
-    imageComposer.reset();
+    if (!await confirmDiscard()) return;
+    const result = await closeWriter(false);
+    if (!result) return;
+    if (result.projectScope) {
+      clearConversation();
+      setSelected(undefined);
+      turnPreview.hidden = true;
+      setPanelScope({});
+    } else {
+      promptText.value = '';
+      imageComposer.reset();
+    }
     // OMP may atomically rewrite its journal while flushing on EOF. Refresh
     // before offering Resume again; a changed inode requires a new row choice.
     if (selected) await loadSessions();

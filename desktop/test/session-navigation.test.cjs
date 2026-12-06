@@ -29,7 +29,7 @@ async function fixture(t) {
     const bin = path.join(f.env.HOME, '.local/bin');
     fs.mkdirSync(bin, { recursive: true });
     fs.symlinkSync(omp, path.join(bin, 'omp'));
-    window = await fixtureWindow(f.env);
+    window = await fixtureWindow({ ...f.env, OMP_PROFILE: 'qa', PATH: `${bin}:${f.env.PATH}` }, { cwd: north.cwd });
     const { evaluate, cdp } = window;
     const prop = (selector, property) => evaluate(`${node(selector)}.${property}`);
     const click = selector => prop(selector, 'click()');
@@ -67,9 +67,12 @@ async function fixture(t) {
       if (key === 'Enter') await cdp.send('Input.dispatchKeyEvent', { type: 'char', ...fields, text: '\r' });
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...fields });
     }
-    await see('#status', 'OMP is available');
-    await click('#settings-summary');
-    await evaluate(input('#project-path', north.cwd) + input('#profile-mode', 'named', 'change') + input('#profile-name', 'qa'));
+    await ready('#prompt-text');
+    assert.equal(await text('#connection-project'), north.cwd);
+    assert.equal(await text('#chat-model'), 'localfixture/test-local');
+    assert.equal(await evaluate(`!!${node('#connect-omp')}`), false);
+    await click('#disconnect-omp');
+    await see('#connection-status', 'Disconnected');
     await ready('#refresh-sessions');
     await click('#refresh-sessions');
     await ready(group(north.cwd));
@@ -82,12 +85,16 @@ async function fixture(t) {
 // launch RPC, and a switch is not complete just because the previous UI says "closed".
 function projectChildren(pid, fixtureRoot) {
   const base = `/proc/${pid}/task`, result = new Map();
+  const electronDir = path.dirname(fs.readlinkSync(`/proc/${pid}/exe`));
   for (const tid of fs.readdirSync(base)) {
     try {
       const children = fs.readFileSync(`${base}/${tid}/children`, 'utf8').trim();
       for (const child of children ? children.split(/\s+/) : []) {
         try {
-          // The real CLI sets process.title on Linux; its argv is not a durable oracle.
+          // Chromium helpers inherit Electron's physical launch cwd too. Exclude
+          // its own binaries rather than matching OMP's mutable Linux argv.
+          const exe = fs.readlinkSync(`/proc/${child}/exe`);
+          if (exe.startsWith(electronDir + path.sep) || path.basename(exe) === 'git') continue;
           const cwd = fs.readlinkSync(`/proc/${child}/cwd`);
           if (cwd.startsWith(fixtureRoot + path.sep)) result.set(child, cwd);
         } catch (err) { if (err.code !== 'ENOENT') throw err; }
@@ -173,23 +180,24 @@ test('grouped keyboard navigation, unseen page and stale catalog results stay re
   await ui.see('#chat-state', 'unavailable');
   assert.equal(await ui.enabled('#send-prompt'), false);
   assert.equal(ui.writers().size, 0);
-  const fallback = await ui.evaluate(`window.ompDesktop.connect(${q({ cwd: north.cwd, profile: f.profile, mode: 'text' })})`);
-  assert.equal(fallback.status, 'unavailable', 'failed revalidation may not start another writer in the picker cwd');
+  const selection = { profile: { mode: 'inherited' } };
+  const fallback = await ui.evaluate(`window.ompDesktop.connect(${q({ ...selection, mode: 'text', newChat: false })})`);
+  assert.equal(fallback.status, 'unavailable', 'failed revalidation may not implicitly start a writer in the launch cwd');
   await ui.key('#toggle-sessions');
   await ui.click('#refresh-sessions');
   await until(async () => await ui.enabled('#refresh-sessions') && !(await ui.enabled('#resume-session')));
   assert.equal(await ui.text('#chat-project'), south.cwd);
-  assert.equal(await ui.enabled('#connect-omp'), false);
+  assert.equal(await ui.evaluate(`!!${node('#connect-omp')}`), false);
   assert.equal(await ui.enabled('#send-prompt'), false);
 
-  const selection = { cwd: north.cwd, profile: f.profile };
   const oldPage = await ui.evaluate(`window.ompDesktop.listSessions(${q(selection)})`);
   assert.equal(oldPage.status, 'ready');
   assert.ok(oldPage.nextCursor);
   const handle = oldPage.sessions[0].handle;
   // Scope input races a real pending metadata refresh. Consume the new profile's
   // empty listing before testing stale opaque credentials against the host.
-  await ui.evaluate(`${node('#refresh-sessions')}.click(); ${input('#profile-name', 'other')}`);
+  await ui.click('#settings-summary');
+  await ui.evaluate(`${node('#refresh-sessions')}.click(); ${input('#profile-mode', 'named', 'change')} ${input('#profile-name', 'other')}`);
   await ui.ready('#refresh-sessions');
   await ui.click('#refresh-sessions');
   await until(async () => /no saved sessions|no sessions/i.test(await ui.text('#session-list-status')));
@@ -203,7 +211,7 @@ test('grouped keyboard navigation, unseen page and stale catalog results stay re
   assert.equal(ui.writers().size, 0);
   assert.equal(f.server.completionCalls, calls);
 
-  await ui.evaluate(input('#profile-name', 'qa'));
+  await ui.evaluate(input('#profile-mode', 'inherited', 'change'));
   await ui.ready('#refresh-sessions');
   await ui.click('#refresh-sessions');
   await ui.select(oldPage.sessions[0]);
@@ -211,7 +219,8 @@ test('grouped keyboard navigation, unseen page and stale catalog results stay re
   fs.unlinkSync(replacement); // Only this fixture's detector symlink, never its target.
   fs.writeFileSync(replacement, '#!/bin/sh\nprintf "omp/20.1.0\\n"\n', { mode: 0o700 });
   await ui.click('#rescan');
-  await ui.see('#executable', replacement);
+  await ui.see('#version', '20.1.0'); await ui.ready('#rescan');
+  assert.equal(await ui.text('#executable'), replacement);
   assert.equal(await ui.prop('#sessions', 'childElementCount'), 0);
   assert.equal(await ui.prop('#more-sessions', 'hidden'), true);
   assert.equal(await ui.prop('#resume-session', 'hidden'), true);
@@ -315,7 +324,7 @@ test('switching actual writers protects drafts and settlement, then retries held
   await until(async () => await ui.enabled('#prompt-text') && await ui.text('#connection-session') !== south.id);
   const fresh = await ui.text('#connection-session');
   assert.ok(fresh && fresh !== north.id);
-  assert.equal(await ui.text('#connection-project'), north.cwd, 'New chat uses picker, not last highlighted cwd');
+  assert.equal(await ui.text('#connection-project'), north.cwd, 'New chat uses the launch folder, not the last highlighted cwd');
   assert.equal(await ui.text('#turns'), '');
   writerPid(ui, north);
   await ui.send('Materialize the separate desktop chat');

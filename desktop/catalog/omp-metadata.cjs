@@ -111,6 +111,32 @@ async function resolveScope({ cwd, profile, version, env, sessionDir }) {
   return { profile: effective, anchor, parts, root: path.join(anchor, ...parts), flat: false };
 }
 
+// The pinned CLI bypasses autoResume when given an explicit session directory.
+// Use its normal sessionDirForCwd bucket, never a desktop-owned session store.
+async function newSessionDirectory(options) {
+  const scope = await resolveScope(options);
+  let parts = scope.parts, root = scope.root;
+  if (!scope.flat) {
+    const { cwd, env } = options; // cwd is the writer's verified realpath.
+    const canonical = async dir => {
+      try { return await fs.realpath(path.resolve(cwd, dir)); }
+      catch (error) { if (error.code === 'ENOENT') return path.resolve(cwd, dir); throw error; }
+    };
+    const home = await canonical(env.HOME || os.userInfo().homedir);
+    const tmp = await canonical(env.TMPDIR || env.TMP || env.TEMP || '/tmp');
+    const within = rel => !rel.startsWith('..') && !path.isAbsolute(rel);
+    const encode = rel => rel.replace(/[/\\:]/g, '-');
+    const fromTemp = path.relative(tmp, cwd), fromHome = path.relative(home, cwd);
+    const bucket = within(fromTemp) ? (fromTemp ? `-tmp-${encode(fromTemp)}` : '-tmp') :
+      within(fromHome) ? `-${encode(fromHome)}` : `--${encode(cwd.slice(1))}--`;
+    parts = [...parts, bucket];
+    root = path.join(root, bucket);
+  }
+  const existing = await openDirectory(scope.anchor, parts);
+  await existing?.close(); // missing is fine: only OMP creates it
+  return root;
+}
+
 function parseLine(bytes) {
   try { return JSON.parse(decoder.decode(bytes)); } catch { return undefined; }
 }
@@ -296,4 +322,4 @@ async function scan(scope, wantedId, checkCurrent) {
   return records;
 }
 
-module.exports = { CatalogError, supportsAdapter, resolveScope, scan, readSelected, readChosenJournal };
+module.exports = { CatalogError, supportsAdapter, resolveScope, newSessionDirectory, scan, readSelected, readChosenJournal };
