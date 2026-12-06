@@ -57,8 +57,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
   function render() {
     chips.replaceChildren(...images.map((image, index) => tile(image, true, index + 1)));
     status.className = '';
-    status.textContent = images.length ? `${images.length} PNG attachment(s) ready to send.` :
-      'Choose, paste or drop a PNG into this composer.';
+    status.textContent = images.length ? `${images.length} PNG attachment${images.length === 1 ? '' : 's'} ready to send.` : '';
     onChange();
   }
 

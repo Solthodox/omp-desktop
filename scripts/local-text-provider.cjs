@@ -11,6 +11,8 @@ const toolPrompts = new Map([
 const workspaceReplies = new Map([
   ['seed north workspace', 'NORTH-SAVED-REPLY'], ['seed south workspace', 'SOUTH-SAVED-REPLY'],
   ['desktop round trip', 'DESKTOP-ROUND-TRIP-REPLY'], ['new desktop chat', 'NEW-DESKTOP-CHAT-REPLY'],
+  ['What should I review in this workspace?', 'Start with the changes in `split hunks.txt`.\n\n1. Open **Git** to compare the staged and unstaged hunks.\n2. Open **Files** to read the version in the working folder.\n\n> Both previews are read-only. Inspecting a change does not stage it.'],
+  ['check literal markup', 'Examples stay **inert**:\n\n```html\n<img src=x onerror=alert(1)>\n```\n\n- A `code` span\n- Literal <script> text'],
 ]);
 
 // OMP prepends its date/cwd reminder to the first user turn. It is either a separate

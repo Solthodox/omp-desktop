@@ -95,7 +95,9 @@ test('Git follows the selected journal and writer, never the picker or a previou
   const linked = path.join(corpus, 'Linked project'), plain = path.join(corpus, 'Plain project');
   fs.mkdirSync(nested);
   const magic = ':(glob)*.panel', decoy = 'other.panel';
-  fs.writeFileSync(path.join(primary, magic), 'literal staged\n'); fs.writeFileSync(path.join(primary, decoy), 'decoy staged\n');
+  fs.writeFileSync(path.join(primary, magic), 'literal staged\n');
+  const markup = '<em>literal diff text</em>';
+  fs.writeFileSync(path.join(primary, decoy), `${markup}\n${'preview line\n'.repeat(1000)}end of long patch\n`);
   execFileSync('git', ['--literal-pathspecs', 'add', '--', magic, decoy], { cwd: primary, env: f.env });
   fs.appendFileSync(path.join(primary, magic), 'literal working\n'); fs.appendFileSync(path.join(primary, decoy), 'decoy working\n');
   const a = await f.seed(nested, 'History from nested Primary'), b = await f.seed(linked, 'History from Linked'), c = await f.seed(plain, 'History from Plain');
@@ -145,6 +147,9 @@ test('Git follows the selected journal and writer, never the picker or a previou
   await ui.click('#refresh-sessions'); await ui.select(a);
   await expectRoot(primary, primaryNames); await ui.see('#git-heading', 'chat');
   assert.match(await ui.text(file('new-name.txt')), /old-name\.txt → new-name\.txt/);
+  assert.match(await ui.evaluate(`${node(file('new-name.txt'))}.getAttribute('aria-label')`), /index: renamed/i);
+  assert.match(await ui.evaluate(`${node(file('split hunks.txt'))}.getAttribute('aria-label')`), /index: modified.*worktree: modified/i);
+  assert.match(await ui.evaluate(`${node(file('untracked.txt'))}.getAttribute('aria-label')`), /untracked/i);
   assert.deepEqual([(await inspect({ handle: handles.get(a.id) })).cwd, await ui.text('#chat-project')], [nested, nested]);
   for (const request of [{}, { cwd: linked }, { cwd: linked, handle: handles.get(a.id) }, { handle: handles.get(b.id) }]) {
     assertRejected(await inspect(request));
@@ -162,7 +167,13 @@ test('Git follows the selected journal and writer, never the picker or a previou
   await ui.set('#chat-mode', 'text', 'change'); await ui.resume(a);
   assertRejected(await inspect({ cwd: linked }));
   await ui.click('#refresh-git'); await expectRoot(primary, primaryNames);
+  await diff(decoy, markup);
+  assert.match(await ui.text('#git-staged'), /preview truncated/i);
+  assert.doesNotMatch(await ui.text('#git-staged'), /end of long patch/);
+  assert.equal(await ui.evaluate(`!!${node('#git-staged em')}`), false);
   assert.match(await diff('split hunks.txt', '+index: selected'), /^\+working: pending$/m);
+  assert.equal(await ui.evaluate(`${node(file('split hunks.txt'))}.getAttribute('aria-pressed')`), 'true');
+  assert.equal(await ui.evaluate(`${node(file(decoy))}.getAttribute('aria-pressed')`), 'false');
   assert.doesNotMatch(await ui.text('#git-staged'), /working: pending/);
   assert.doesNotMatch(await ui.text('#git-unstaged'), /index: selected/);
   await diff('new-name.txt', 'rename from old-name.txt'); await ui.see('#git-staged', 'rename to new-name.txt');
@@ -206,7 +217,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
     })(),
   ]);
   assert.ok(writerHandle);
-  await ui.see('#sessions', fresh); await ui.ready('#refresh-sessions');
+  await ui.ready(row(fresh)); await ui.ready('#refresh-sessions');
   assert.equal((await inspect({ handle: writerHandle })).root, linked);
   assertRejected(await inspect({ handle: writerHandle, cwd: primary }));
   assertRejected(await inspect({ cwd: linked }));
@@ -279,7 +290,7 @@ test('Files follows the recorded chat directory and discards old reads and image
   const northGuide = path.join(north, 'nested/guide.txt'), gate = fileReadGate(f.root, northGuide);
   const ui = await f.open(picker, gate.entrypoint);
   const inspect = request => ui.bridge('projectFiles', { action: 'list', relative: '', ...request });
-  const fileButton = label => `Array.from(document.querySelectorAll('#files-list button')).find(b => b.textContent === ${q(label)})`;
+  const fileButton = relative => node(`#files-list button[data-path=${q(relative)}]`);
   const entry = async label => {
     await until(() => ui.evaluate(`!!${fileButton(label)} && ${fileButton(label)}.checkVisibility()`));
     await ui.evaluate(`${fileButton(label)}.click()`);
@@ -287,7 +298,7 @@ test('Files follows the recorded chat directory and discards old reads and image
   const rootListing = async cwd => {
     await ui.see('#files-location', cwd);
     await until(() => ui.evaluate(`${node('#files-location')}.checkVisibility() && ${node('#files-location')}.textContent.endsWith(${q(cwd)}) &&
-      !${fileButton('↑ Parent directory')} && !!${fileButton('▸ nested')}`));
+      !${fileButton('')} && !!${fileButton('nested')}`));
     assert.doesNotMatch(await ui.text('#files-list'), /picker\.txt|worktree-root-only/);
   };
   const blankPreview = async () => {
@@ -296,14 +307,17 @@ test('Files follows the recorded chat directory and discards old reads and image
     assert.equal(await ui.evaluate(`${node('#file-image')}.alt`), '');
   };
   const guide = async region => {
-    await entry('guide.txt'); await ui.see('#file-text', `${region}-FILE-MARKER`);
+    await entry('nested/guide.txt'); await ui.see('#file-text', `${region}-FILE-MARKER`);
+    assert.equal(await ui.evaluate(`${fileButton('nested/guide.txt')}.getAttribute('aria-current')`), 'true');
     assert.equal(await ui.evaluate(`${node('#file-text')}.checkVisibility()`), true);
     assert.equal(await ui.evaluate(`${node('#file-text')}.childElementCount`), 0);
     assert.doesNotMatch(await ui.text('#file-text'), region === 'NORTH' ? /SOUTH/ : /NORTH/);
   };
   const tile = async pixels => {
-    await entry('tile.png');
+    await entry('nested/tile.png');
     await ui.see('#files-status', '2 × 1');
+    assert.equal(await ui.evaluate(`${fileButton('nested/tile.png')}.getAttribute('aria-current')`), 'true');
+    assert.equal(await ui.evaluate(`${fileButton('nested/guide.txt')}.hasAttribute('aria-current')`), false);
     assert.equal(await ui.evaluate(`${node('#file-image')}.checkVisibility()`), true);
     assert.match(await ui.evaluate(`${node('#file-image')}.alt`), /tile\.png/);
     assert.deepEqual(await ui.evaluate(`(() => {
@@ -329,20 +343,20 @@ test('Files follows the recorded chat directory and discards old reads and image
   for (const request of [{}, { cwd: picker }, { handle: handles.get(a.id), cwd: south }, { handle: handles.get(b.id) }]) {
     assertRejected(await inspect(request));
   }
-  await entry('▸ empty'); await ui.see('#files-status', 'empty');
-  await entry('↑ Parent directory'); await rootListing(north);
+  await entry('empty'); await ui.see('#files-status', 'empty');
+  await entry(''); await rootListing(north);
   // Disappear between listing and opening the directory; don't show a stale
   // listing or silently substitute the still-readable picker.
   fs.rmdirSync(empty);
-  await entry('▸ empty'); await ui.see('#files-status', 'no longer exists');
+  await entry('empty'); await ui.see('#files-status', 'no longer exists');
   assert.equal(await ui.text('#files-list'), '');
   await ui.click('#refresh-files'); await rootListing(north);
-  await entry('▸ nested'); await entry('escape-link (symlink)'); await ui.see('#files-status', 'Symlinks are not previewed');
+  await entry('nested'); await entry('nested/escape-link'); await ui.see('#files-status', 'Symlinks are not previewed');
   assert.doesNotMatch(await ui.text('#files-panel'), /OUTSIDE-PROJECT-SENTINEL/);
   if (process.getuid() !== 0) {
     fs.chmodSync(northGuide, 0);
     try {
-      await entry('guide.txt'); await ui.see('#files-status', 'Permission denied');
+      await entry('nested/guide.txt'); await ui.see('#files-status', 'Permission denied');
       assert.equal(await ui.evaluate(`${node('#file-preview')}.hidden`), true);
     } finally { fs.chmodSync(northGuide, 0o600); }
   }
@@ -355,14 +369,14 @@ test('Files follows the recorded chat directory and discards old reads and image
   assert.ok(writer && writer !== handles.get(a.id));
   assert.equal((await inspect({ handle: writer })).root, north);
   assertRejected(await inspect({ handle: writer, cwd: north }));
-  await entry('▸ nested');
+  await entry('nested');
   gate.arm();
   const pending = ui.evaluate(`previewFile('nested/guide.txt')`);
   const wire = inspect({ handle: writer, action: 'preview', relative: 'nested/guide.txt' });
   try {
     await gate.entered(2); await ui.select(b); await rootListing(south); await blankPreview();
     assertRejected(await inspect({ handle: writer }));
-    await entry('▸ nested'); await guide('SOUTH');
+    await entry('nested'); await guide('SOUTH');
   } finally { gate.release(); await pending; }
   assertRejected(await wire);
   // The old read has completed, including its renderer continuation.
@@ -388,7 +402,7 @@ test('Files follows the recorded chat directory and discards old reads and image
   try {
     await until(() => ui.evaluate('fileDecodeGate.entered'));
     await ui.select(a); await rootListing(north); await blankPreview();
-    await entry('▸ nested'); await guide('NORTH');
+    await entry('nested'); await guide('NORTH');
   } finally { await ui.evaluate('fileDecodeGate.release(); delete globalThis.fileDecodeGate'); await decoding; }
   assert.match(await ui.text('#files-status'), /text preview/i);
   assert.equal(await ui.evaluate(`${node('#file-image')}.hidden && !${node('#file-image')}.hasAttribute('src')`), true);
@@ -410,8 +424,8 @@ test('Files follows the recorded chat directory and discards old reads and image
   await until(async () => await ui.text('#chat-project') === south &&
     await ui.evaluate(`!${node('#resume-session')}.disabled && ${node('#toggle-sessions')}.getAttribute('aria-expanded') === 'false'`));
   await key(node('#toggle-workspace')); await rootListing(south); await blankPreview();
-  await key(fileButton('▸ nested')); await until(() => ui.evaluate(`!!${fileButton('guide.txt')}`));
-  await key(fileButton('guide.txt')); await ui.see('#file-text', 'SOUTH-FILE-MARKER');
+  await key(fileButton('nested')); await until(() => ui.evaluate(`!!${fileButton('nested/guide.txt')}`));
+  await key(fileButton('nested/guide.txt')); await ui.see('#file-text', 'SOUTH-FILE-MARKER');
   await key(node('#toggle-sessions'));
   fs.renameSync(north, path.join(path.dirname(north), 'removed app'));
   await key(node(row(a.id))); await ui.see('#chat-state', 'unavailable');

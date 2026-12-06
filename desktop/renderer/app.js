@@ -88,8 +88,15 @@ const cancelSwitch = document.getElementById('cancel-switch');
 const discardSwitch = document.getElementById('discard-switch');
 const toggleSessions = document.getElementById('toggle-sessions');
 const toggleWorkspace = document.getElementById('toggle-workspace');
+const compactLayout = matchMedia('(max-width: 960px)');
+const desktopRails = new Map([[toggleSessions, true], [toggleWorkspace, true]]);
+const expandWorkspace = document.getElementById('expand-workspace');
+const folderName = document.getElementById('chat-folder-name');
+const policyButton = document.getElementById('policy-button');
+const policyMenu = document.getElementById('policy-menu');
 const groups = new Map();
-const expandedGroups = new Set();
+const projectLabels = new Map();
+const expandedGroups = new Map();
 const listed = new Map();
 let selected, selectedButton, selectionProblem = '';
 let highlightedHandle;
@@ -135,6 +142,9 @@ function panelAvailable() {
 function showSummary() {
   chatTitle.textContent = selected ? selected.title || 'Untitled chat' : connected ? 'OMP connection' : 'Conversation';
   chatProject.textContent = selected ? selected.cwd || 'Project unavailable' : writerProject || project || 'Project unavailable';
+  const cwd = selected?.cwd || (!selected && (writerProject || project));
+  folderName.textContent = cwd ? cwd.split('/').filter(Boolean).pop() || '/' : 'Workspace';
+  folderName.title = cwd || 'Project unavailable';
   chatModel.textContent = writerModel || (selected ? 'Unknown until resumed' : 'No model selected');
 }
 
@@ -142,6 +152,8 @@ function controls() {
   rescan.disabled = locate.disabled = profileMode.disabled = profileName.disabled = busy || connected;
   chooseProject.disabled = cannotSwitch() || catalogBusy;
   chatMode.disabled = cannotSwitch();
+  policyButton.disabled = !connected || chatMode.disabled;
+  if (policyButton.disabled && policyMenu.matches(':popover-open')) policyMenu.hidePopover();
   inspect.disabled = busy || connected || !cliReady || !project;
   refreshSessions.disabled = busy || catalogBusy || !cliReady || !project;
   moreSessions.disabled = refreshSessions.disabled || !nextCursor;
@@ -176,6 +188,7 @@ function controls() {
 function clearRows() {
   nextCursor = undefined;
   groups.clear();
+  projectLabels.clear();
   listed.clear();
   selectedButton = undefined;
   sessionRows.replaceChildren();
@@ -190,6 +203,54 @@ function clearSessionList() {
   sessionListStatus.textContent = 'Refresh to list sessions in this profile.';
 }
 
+function explorerIcon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(ns, 'svg');
+  icon.setAttribute('class', 'icon');
+  icon.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(ns, 'use');
+  use.setAttribute('href', `#i-${name}`);
+  icon.append(use);
+  return icon;
+}
+
+function explorerText(className, text) {
+  const span = document.createElement('span');
+  span.className = className;
+  span.textContent = text;
+  return span;
+}
+
+function labelProject(toggle, cwd) {
+  const path = cwd.replace(/\/+$/, '');
+  const split = path.lastIndexOf('/') + 1;
+  const name = path.slice(split) || (cwd ? '/' : 'Project unavailable');
+  toggle.title = cwd || name;
+  toggle.setAttribute('aria-label', toggle.title);
+  toggle.append(explorerIcon('folder'), explorerText('project-name', name));
+  if (!path) return;
+
+  // Strip the shared parent prefix, not just the immediate parent: both
+  // /north/work/app and /south/work/app must be distinguishable after paging.
+  const parent = path.slice(0, split);
+  const hint = explorerText('project-context', '');
+  toggle.append(hint);
+  const peers = projectLabels.get(name);
+  if (!peers) {
+    projectLabels.set(name, { prefix: parent, hints: new Map([[hint, parent]]) });
+    return;
+  }
+  let prefix = peers.prefix;
+  while (!parent.startsWith(prefix)) prefix = prefix.slice(0, prefix.lastIndexOf('/', prefix.length - 2) + 1);
+  const context = dir => dir.slice(prefix.length, -1) || (dir === '/' ? '/' : '.');
+  if (peers.hints.size === 1 || prefix !== peers.prefix) {
+    for (const [label, dir] of peers.hints) label.textContent = context(dir);
+    peers.prefix = prefix;
+  }
+  hint.textContent = context(parent);
+  peers.hints.set(hint, parent);
+}
+
 function addSessionRow(row) {
   const cwd = row.cwd || '';
   let list = groups.get(cwd);
@@ -198,17 +259,15 @@ function addSessionRow(row) {
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.dataset.sessionGroup = cwd;
-    toggle.textContent = cwd || 'Project unavailable';
-    toggle.title = toggle.textContent;
+    labelProject(toggle, cwd);
     list = document.createElement('ul');
     list.id = `session-group-${groups.size}`;
     toggle.setAttribute('aria-controls', list.id);
-    list.hidden = !expandedGroups.has(cwd);
+    list.hidden = !(expandedGroups.get(cwd) ?? (cwd === (selected?.cwd || project)));
     toggle.setAttribute('aria-expanded', String(!list.hidden));
     toggle.addEventListener('click', () => {
       list.hidden = !list.hidden;
-      if (list.hidden) expandedGroups.delete(cwd);
-      else expandedGroups.add(cwd);
+      expandedGroups.set(cwd, !list.hidden);
       toggle.setAttribute('aria-expanded', String(!list.hidden));
     });
     groups.set(cwd, list);
@@ -219,15 +278,11 @@ function addSessionRow(row) {
   const button = document.createElement('button');
   button.type = 'button';
   button.dataset.sessionId = row.id;
-  const title = document.createElement('span');
-  title.className = 'session-title';
-  title.textContent = row.title || 'Untitled chat';
-  const id = document.createElement('span');
-  id.className = 'session-id';
-  id.textContent = row.id;
-  button.append(title, id);
-  if (row.unavailableReason) button.append(document.createTextNode(row.unavailableReason));
-  button.title = `${title.textContent} · ${row.id}`;
+  const title = row.title || 'Untitled chat';
+  button.append(explorerText('session-title', title));
+  if (row.unavailableReason) button.append(explorerText('entry-problem', row.unavailableReason));
+  button.title = `${title}\n${cwd || 'Project unavailable'}\n${row.id}${row.unavailableReason ? `\n${row.unavailableReason}` : ''}`;
+  button.setAttribute('aria-label', button.title);
   button.disabled = rowsLocked;
   button.addEventListener('click', () => highlight(row));
   listed.set(row.handle, { row, button });
@@ -310,14 +365,50 @@ async function loadSessions(cursor) {
 
 function toggleRail(toggle) {
   const open = toggle.getAttribute('aria-expanded') !== 'true';
-  toggleSessions.setAttribute('aria-expanded', String(toggle === toggleSessions && open));
-  toggleWorkspace.setAttribute('aria-expanded', String(toggle === toggleWorkspace && open));
+  if (compactLayout.matches) {
+    const other = toggle === toggleSessions ? toggleWorkspace : toggleSessions;
+    other.setAttribute('aria-expanded', 'false');
+  } else desktopRails.set(toggle, open);
+  toggle.setAttribute('aria-expanded', String(open));
 }
 toggleSessions.addEventListener('click', () => toggleRail(toggleSessions));
 toggleWorkspace.addEventListener('click', () => toggleRail(toggleWorkspace));
 
+function syncRails() {
+  for (const [toggle, open] of desktopRails) {
+    toggle.setAttribute('aria-expanded', String(!compactLayout.matches && open));
+  }
+}
+compactLayout.addEventListener('change', syncRails);
+syncRails();
+expandWorkspace.addEventListener('click', () => {
+  expandWorkspace.setAttribute('aria-pressed', String(expandWorkspace.getAttribute('aria-pressed') !== 'true'));
+});
+policyMenu.addEventListener('beforetoggle', event => {
+  if (event.newState === 'open') {
+    for (const input of policyMenu.querySelectorAll('input')) input.checked = input.value === chatMode.value;
+  }
+});
+policyMenu.addEventListener('change', event => {
+  const input = event.target;
+  if (policyButton.disabled || input.name !== 'next-mode' || !['text', 'tools'].includes(input.value)) return;
+  chatMode.value = input.value; // Only the existing next-chat preference, never a wire permission decision.
+  policyMenu.hidePopover();
+  policyButton.focus();
+});
+
+const settings = document.getElementById('settings');
+document.addEventListener('pointerdown', event => {
+  if (settings.open && !settings.contains(event.target)) settings.open = false;
+});
+settings.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !settings.open) return;
+  settings.open = false;
+  document.getElementById('settings-summary').focus();
+});
+
 function closeSessionsRail(focus) {
-  if (toggleSessions.getAttribute('aria-expanded') !== 'true') return;
+  if (!compactLayout.matches || toggleSessions.getAttribute('aria-expanded') !== 'true') return;
   toggleSessions.setAttribute('aria-expanded', 'false');
   if (toggleSessions.getClientRects().length) focus.focus();
 }
@@ -609,6 +700,54 @@ function unbindUnavailableChat(result) {
   return true;
 }
 
+const gitStates = { M: 'modified', T: 'type changed', A: 'added', D: 'deleted', R: 'renamed', C: 'copied', U: 'unmerged' };
+
+function gitRow(item) {
+  const li = document.createElement('li');
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.dataset.path = item.path;
+  const path = item.previousPath ? `${item.previousPath} → ${item.path}` : item.path;
+  const xy = item.index + item.worktree;
+  const conflict = xy.includes('U') || xy === 'AA' || xy === 'DD';
+  const status = conflict ? `Unmerged (${xy})` : xy === '??' ? 'Untracked' : xy === '!!' ? 'Ignored' :
+    [item.index !== ' ' && `Index: ${gitStates[item.index] || item.index}`,
+      item.worktree !== ' ' && `Worktree: ${gitStates[item.worktree] || item.worktree}`].filter(Boolean).join('; ');
+  const marker = explorerText('git-marker', xy);
+  marker.dataset.change = conflict ? 'U' : xy.trim()[0];
+  button.title = `${path}\n${status}`;
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-pressed', 'false');
+  button.append(marker, explorerText('entry-name', path));
+  button.addEventListener('click', () => loadGit(item.path));
+  li.append(button);
+  return li;
+}
+
+function paintDiff(pre, diff, empty) {
+  if (!diff) { pre.textContent = empty; return; }
+  // Bound both single-line patches (minified files) and alternating +/- runs.
+  // Copying the preview preserves the original line breaks and Git prefixes.
+  const text = diff.slice(0, 96 * 1024);
+  const fragment = document.createDocumentFragment();
+  let from = 0, run = 0, kind, inHunk = false;
+  for (let line = 0; line < 400 && from < text.length; line++) {
+    if (text.startsWith('diff --git ', from)) inHunk = false;
+    const header = text.startsWith('@@', from);
+    if (header) inHunk = true;
+    const next = header ? 'hunk' : !inHunk ? 'meta' : text[from] === '+' ? 'add' : text[from] === '-' ? 'remove' : 'context';
+    if (kind !== next) {
+      if (from > run) fragment.append(explorerText(`diff-${kind}`, text.slice(run, from)));
+      kind = next;
+      run = from;
+    }
+    from = text.indexOf('\n', from) + 1 || text.length;
+  }
+  fragment.append(explorerText(`diff-${kind}`, text.slice(run, from)));
+  if (from < diff.length) fragment.append(explorerText('diff-limit', '\n… Diff preview truncated.'));
+  pre.replaceChildren(fragment);
+}
+
 async function loadGit(file) {
   if (!panelAvailable()) return;
   const revision = ++gitRevision;
@@ -640,26 +779,15 @@ async function loadGit(file) {
     if (file !== undefined) {
       gitPreview.hidden = false;
       gitFile.textContent = file;
-      gitStaged.textContent = result.staged || 'No staged diff for this file.';
-      gitUnstaged.textContent = result.unstaged ||
-        (result.files.find(item => item.path === file)?.index === '?' ?
-          'Untracked file (no tracked diff).' : 'No unstaged diff for this file.');
-      for (const button of gitFiles.querySelectorAll('button')) {
-        button.setAttribute('aria-pressed', String(button.dataset.path === file));
-      }
+      paintDiff(gitStaged, result.staged, 'No staged diff for this file.');
+      paintDiff(gitUnstaged, result.unstaged, result.files.find(item => item.path === file)?.index === '?' ?
+        'Untracked file (no tracked diff).' : 'No unstaged diff for this file.');
+      gitFiles.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+      gitFiles.querySelector(`[data-path="${CSS.escape(file)}"]`)?.setAttribute('aria-pressed', 'true');
     } else {
-      for (const item of result.files) {
-        const li = document.createElement('li');
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.dataset.path = item.path;
-        button.textContent = `${item.index}${item.worktree} ${item.previousPath ?
-          `${item.previousPath} → ` : ''}${item.path}`;
-        button.setAttribute('aria-pressed', 'false');
-        button.addEventListener('click', () => loadGit(item.path));
-        li.append(button);
-        gitFiles.append(li);
-      }
+      const rows = document.createDocumentFragment();
+      for (const item of result.files) rows.append(gitRow(item));
+      gitFiles.append(rows);
     }
   } catch {
     if (revision === gitRevision) {
@@ -717,12 +845,17 @@ for (const tab of [tabGit, tabFiles]) {
   });
 }
 
-function fileButton(label, action) {
+const entryIcons = { directory: 'folder', symlink: 'symlink', parent: 'parent', file: 'file', unsupported: 'file' };
+
+function fileButton(kind, label, path) {
   const item = document.createElement('li');
   const button = document.createElement('button');
   button.type = 'button';
-  button.textContent = label;
-  button.addEventListener('click', action);
+  button.dataset.path = path;
+  button.append(explorerIcon(entryIcons[kind]), explorerText('entry-name', label));
+  button.title = kind === 'parent' ? `Parent directory: ${path || '.'}` : `${path} (${kind})`;
+  button.setAttribute('aria-label', button.title);
+  button.addEventListener('click', () => kind === 'directory' || kind === 'parent' ? loadFiles(path) : previewFile(path));
   item.append(button);
   filesList.append(item);
 }
@@ -741,6 +874,8 @@ async function loadFiles(relative) {
   controls();
   filesStatus.className = '';
   filesStatus.textContent = 'Reading project files…';
+  const navigating = filesList.contains(document.activeElement);
+  const previous = filesRelative;
   clearFilesView();
   try {
     const result = await window.ompDesktop.projectFiles({ ...panelScope, relative, action: 'list' });
@@ -756,12 +891,15 @@ async function loadFiles(relative) {
       `${result.entries.length} entries. Select a directory or file.` : 'This directory is empty.';
     if (filesRelative) {
       const parent = filesRelative.split('/').slice(0, -1).join('/');
-      fileButton('↑ Parent directory', () => loadFiles(parent));
+      fileButton('parent', 'Parent directory', parent);
     }
     for (const entry of result.entries) {
       const itemPath = filesRelative ? `${filesRelative}/${entry.name}` : entry.name;
-      fileButton(`${entry.kind === 'directory' ? '▸ ' : ''}${entry.name}${entry.kind === 'symlink' ? ' (symlink)' : ''}`,
-        () => entry.kind === 'directory' ? loadFiles(itemPath) : previewFile(itemPath));
+      fileButton(entry.kind, entry.name, itemPath);
+    }
+    if (navigating && document.activeElement === document.body) {
+      const back = filesList.querySelector(`[data-path="${CSS.escape(previous)}"]`);
+      (back || filesList.querySelector('button') || refreshFiles).focus();
     }
   } catch {
     if (revision === filesRevision) {
@@ -784,6 +922,8 @@ async function previewFile(relative) {
   filesStatus.className = '';
   filesStatus.textContent = 'Reading file preview…';
   clearFilePreview();
+  filesList.querySelector('[aria-current]')?.removeAttribute('aria-current');
+  filesList.querySelector(`[data-path="${CSS.escape(relative)}"]`)?.setAttribute('aria-current', 'true');
   try {
     const result = await window.ompDesktop.projectFiles({ ...panelScope, relative, action: 'preview' });
     if (revision !== filesRevision) return;
@@ -837,15 +977,17 @@ refreshFiles.addEventListener('click', () => {
   if (!refreshFiles.disabled) loadFiles(filesRelative);
 });
 
-function addTurnMessage(label, text) {
+function addTurnMessage(label, text, formatted = false) {
   const item = document.createElement('li');
   item.tabIndex = 0;
   item.dataset.role = label === 'You' ? 'user' : 'assistant';
   if (label === 'OMP') item.dataset.reply = '';
   const title = document.createElement('strong');
   title.textContent = label;
-  const content = document.createElement('span');
-  content.textContent = text;
+  const content = document.createElement('div');
+  content.className = 'message-body';
+  if (formatted) window.renderMessageText(content, text);
+  else content.textContent = text;
   item.append(title, content);
   turns.append(item);
   return content;
@@ -869,7 +1011,7 @@ function toolSection(details, title, className) {
 
 function setToolState(card, state) {
   card.item.dataset.toolState = state;
-  card.summary.textContent = `${card.item.dataset.toolName} · ${state}`;
+  card.badge.textContent = state;
 }
 
 function putTool(update) {
@@ -882,12 +1024,15 @@ function putTool(update) {
     item.dataset.toolName = update.name;
     const details = document.createElement('details');
     const summary = document.createElement('summary');
+    const badge = document.createElement('span');
+    badge.className = 'tool-badge';
+    summary.append(document.createTextNode(update.name + ' '), badge);
     details.append(summary);
     const args = toolSection(details, 'Arguments / preview', 'tool-arguments');
     const result = toolSection(details, 'Result', 'tool-result');
     item.append(details);
     turns.append(item);
-    toolCards.set(update.toolCallId, card = { item, summary, details, args, result });
+    toolCards.set(update.toolCallId, card = { item, badge, details, args, result });
   }
   setToolState(card, update.state);
   card.args.textContent = update.argumentsText || 'No displayable arguments.';
@@ -907,7 +1052,7 @@ function installHistory(history) {
   toolCards.clear();
   for (const entry of history) {
     if (entry.role === 'tool') { putTool(entry); continue; }
-    const content = addTurnMessage(entry.role === 'user' ? 'You' : 'OMP', entry.text);
+    const content = addTurnMessage(entry.role === 'user' ? 'You' : 'OMP', entry.text, entry.role === 'assistant');
     renderAttachments(content.parentElement, entry, 'Saved PNG');
   }
 }
@@ -987,10 +1132,10 @@ function applyTurn(update) {
         turnMessages.delete(update.messageId);
       }
     } else if (!content) {
-      content = addTurnMessage('OMP', update.text);
+      content = addTurnMessage('OMP', update.text, update.kind === 'message');
       turnMessages.set(update.messageId, content);
     } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
-    else content.textContent = update.text;
+    else window.renderMessageText(content, update.text);
   } else if (update.kind === 'result') {
     turnBusy = !update.settled;
     turnStatus.className = update.status === 'completed' ? '' : 'error';
@@ -1166,15 +1311,13 @@ async function startWriter(row) {
     connected = true;
     writerMode = result.mode;
     document.getElementById('composer-policy').textContent = writerMode === 'tools' ? 'Configured tools' : 'Tools off';
+    policyButton.dataset.tools = String(writerMode === 'tools');
     showIdentity(result);
     showSummary();
     turnPreview.hidden = false;
     installHistory(result.history || []);
     turnStatus.className = '';
-    turnStatus.textContent = writerMode === 'tools' ?
-      'Connected with lossless RPC v2. OMP’s configured tools and approval policy are active.' : result.protocolVersion === 2 ?
-      'Connected with lossless RPC v2. Send text or attach PNGs; tools and extensions are off for this child.' :
-      'Connected with RPC v1: large replies may be elided. Tools and extensions are off for this child.';
+    turnStatus.textContent = result.protocolVersion === 2 ? '' : 'RPC v1: large replies may be elided.';
     document.getElementById('connection-project').textContent = result.cwd;
     document.getElementById('connection-profile').textContent = profileMode.value === 'named' ?
       profileName.value.trim() : profileMode.value === 'default' ? 'default' : 'inherited';

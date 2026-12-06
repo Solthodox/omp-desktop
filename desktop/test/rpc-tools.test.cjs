@@ -44,7 +44,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   const click = async selector => { await ready(selector); await evaluate(`${node(selector)}.click()`); };
   const set = (selector, value, event) => evaluate(`${node(selector)}.value=${q(value)}; ${node(selector)}.dispatchEvent(new Event(${q(event)}, {bubbles:true}));`);
   const native = (title, button, press) => display.button(ui.pid, title, button, press);
-  const assistantTexts = () => evaluate(`Array.from(document.querySelectorAll('#turns > li:not([data-tool-call-id])')).filter(el => el.querySelector('strong')?.textContent === 'OMP').map(el => el.querySelector('span')?.textContent)`);
+  const assistantTexts = () => evaluate(`Array.from(document.querySelectorAll('#turns > li[data-role="assistant"] .message-body'), el => el.textContent)`);
   const cards = () => evaluate(`Array.from(document.querySelectorAll(${q(cardSelector)}), el => ({id:el.dataset.toolCallId, state:el.dataset.toolState, name:el.dataset.toolName, result:el.querySelector('.tool-result')?.textContent || ''}))`);
   async function send(prompt) {
     await ready('#prompt-text'); await set('#prompt-text', prompt, 'input'); await click('#send-prompt');

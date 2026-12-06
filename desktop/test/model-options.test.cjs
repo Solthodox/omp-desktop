@@ -90,7 +90,7 @@ function blocked(result) {
   assert.doesNotMatch(result.message, /MISSING_MODEL_SENTINEL|fixture-only|127\.0\.0\.1/);
 }
 
-test('actual Electron picker commits native selections, dismisses by keyboard, and fences busy, disconnected and replaced writers', uiOptions, async t => {
+test('Electron model and effort menus apply offered choices, preserve the draft, and fence busy and replaced writers', uiOptions, async t => {
   const f = await createResumeFixture(omp, { reasoningModel: reasoning.id });
   let display, window;
   t.after(async () => { try { await window?.close(); } finally { try { await display?.close(); } finally { await f.close(); } } });
@@ -115,19 +115,19 @@ test('actual Electron picker commits native selections, dismisses by keyboard, a
   const inputEnv = { ...env, PATH: process.env.PATH }; // Test driver tooling, never the OMP child's PATH.
   const keys = (...names) => run('xdotool', ['key', '--clearmodifiers', ...names], { env: inputEnv, timeout: 5000 });
   const popupOpen = () => prop('model-options', "matches(':popover-open')");
-  // Exercise native <select> menus, not an injected value/change handler. X input is private to this one Electron fixture.
-  async function pointer(id) {
-    const point = await evaluate(`(() => { const el = ${node(id)}; el.scrollIntoView({block:'nearest'});
+  const focused = id => evaluate(`document.activeElement === ${node(id)}`);
+  const menu = node('model-options-list');
+  const items = `${menu}.querySelectorAll('[role="menuitemradio"]')`;
+  const names = () => evaluate(`Array.from(${items}, button => button.textContent)`);
+  const checked = () => evaluate(`${menu}.querySelector('[aria-checked="true"]')?.textContent`);
+  const typeSearch = text => cdp.send('Input.insertText', { text });
+  // Use trusted mouse/keyboard input in the private Electron display, including for menu choices.
+  async function pressElement(expression) {
+    const point = await evaluate(`(() => { const el = ${expression}; el.scrollIntoView({block:'nearest'});
       const r = el.getBoundingClientRect(); return {x:r.x+r.width/2, y:r.y+r.height/2}; })()`);
     for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, button: 'left', clickCount: 1, ...point });
   }
-  async function choose(id, value) {
-    const values = await evaluate(`Array.from(${node(id)}.options).filter(o => !o.disabled).map(o => o.value)`);
-    const index = values.indexOf(value);
-    assert.notEqual(index, -1, `expected offered ${id} choice ${value}`);
-    await pointer(id);
-    await keys(...(index === values.length - 1 ? ['End'] : ['Home', ...Array(index).fill('Down')]), 'Return');
-  }
+  const pointer = id => pressElement(node(id));
   await until(async () => (await text('status')).includes('OMP is available'));
   await run('xdotool', ['search', '--sync', '--onlyvisible', '--all', '--pid', String(window.pid), '--name', '^OMP Desktop$', 'windowfocus', '--sync'], { env: inputEnv, timeout: 5000 });
   await enabled('model-options-trigger');
@@ -148,28 +148,65 @@ test('actual Electron picker commits native selections, dismisses by keyboard, a
   assert.ok((await text('turns')).includes('NORTH-SAVED-REPLY'));
   await set('prompt-text', 'unsent while searching', 'input');
   await pointer('model-options-trigger');
-  await until(popupOpen); await enabled('model-choice');
-  await pointer('model-search'); await cdp.send('Input.insertText', { text: 'no-such-fixture-model-59b4' });
+  await until(() => focused('browse-models'));
+  assert.equal(await text('model-summary-value'), plain.id);
+  assert.equal(await prop('model-search', 'checkVisibility()'), false, 'the first stage is a summary, not a search form');
+  await keys('End', 'Return');
+  await until(async () => (await names()).length > 0);
+  assert.ok(!(await names()).includes('High'), 'nonreasoning model does not offer unsupported effort');
+  await pointer('model-options-back');
+  await until(() => focused('browse-efforts'));
+  await keys('Home', 'Right');
+  await until(() => focused('model-search'));
+  await typeSearch(plain.provider);
+  await until(async () => (await checked())?.includes(selector(plain)) && (await names()).some(name => name.includes(selector(reasoning))));
+  await keys('ctrl+a'); await typeSearch(reasoning.id);
+  await until(async () => { const results = await names(); return results.length === 1 && results[0].includes('Test Reasoning'); });
+  // Enter while a replacement search is pending must never accept the old result.
+  await keys('ctrl+a'); await typeSearch('no-such-fixture-model-59b4'); await keys('Return');
   await until(async () => (await text('model-options-status')).includes('No matching models'));
+  assert.deepEqual(await names(), []);
+  await keys('ctrl+a'); await typeSearch('x'.repeat(257));
+  await until(async () => (await text('model-options-status')).includes('up to 256 characters'));
+  assert.equal(await text('model-summary-value'), plain.id, 'a rejected search did not change the selection');
+  await keys('Escape'); await until(() => focused('browse-models'));
+  assert.equal(await popupOpen(), true);
   await keys('Escape'); await until(async () => !await popupOpen());
   assert.equal(await prop('prompt-text', 'value'), 'unsent while searching');
   assert.equal(await text('chat-model'), selector(plain));
-  assert.equal(await evaluate(`document.activeElement === ${node('model-options-trigger')}`), true);
-  await keys('Return'); await until(popupOpen);
-  await until(() => evaluate(`document.activeElement === ${node('model-search')}`));
-  await cdp.send('Input.insertText', { text: reasoning.id });
-  const optionValue = q([reasoning.provider, reasoning.id]);
-  await until(() => evaluate(`!${node('model-choice')}.disabled && Array.from(${node('model-choice')}.options).some(o => o.value === ${q(optionValue)})`));
-  await choose('model-choice', optionValue);
+  assert.equal(await focused('model-options-trigger'), true);
+  await keys('Return'); await until(() => focused('browse-models'));
+  await keys('Return'); await until(() => focused('model-search'));
+  await typeSearch(reasoning.id);
+  await until(async () => { const results = await names(); return results.length === 1 && results[0].includes(selector(reasoning)); });
+  await keys('Down', 'Return');
   await until(async () => await text('chat-model') === selector(reasoning));
   assert.ok((await text('model-options-label')).includes(reasoning.id));
-  await enabled('effort-choice');
-  const effort = await prop('effort-choice', 'value') === 'high' ? 'low' : 'high';
-  await choose('effort-choice', effort);
-  await until(async () => (await text('model-options-label')).toLowerCase().includes(effort));
-  assert.equal(await popupOpen(), true);
-  await keys('Escape'); await until(async () => !await popupOpen());
+  await until(() => focused('browse-models'));
+  await keys('Down', 'Return');
+  await until(async () => (await names()).includes('High'));
+  const effort = (await text('effort-summary-value')) === 'High' ? 'low' : 'high';
+  const effortName = effort === 'high' ? 'High' : 'Low';
+  await pressElement(`Array.from(${items}).find(button => button.textContent === ${q(effortName)})`);
+  await until(async () => (await text('model-options-label')).endsWith(` · ${effortName}`));
+  assert.equal(await text('effort-summary-value'), effortName);
+  await pointer('browse-efforts');
+  assert.equal(await checked(), effortName);
+  await keys('Left'); await until(() => focused('browse-efforts'));
+  await pointer('browse-models');
+  await until(() => focused('model-search'));
+  await typeSearch(plain.provider);
+  await until(async () => (await checked())?.includes(selector(reasoning)));
+  await keys('Down', 'End');
+  assert.equal(await evaluate(`document.activeElement === ${menu}.lastElementChild`), true);
+  await keys('Home');
+  assert.equal(await evaluate(`document.activeElement === ${menu}.firstElementChild`), true);
+  await pointer('model-options-back');
+  await pointer('turns'); // Native popover light-dismiss, without submitting the draft.
+  await until(async () => !await popupOpen());
+  assert.equal(await prop('prompt-text', 'value'), 'unsent while searching');
   assert.equal(await text('connection-session'), original);
+  assert.equal(f.server.completionCalls, 1, 'browsing and applying choices never sent the draft');
 
   const send = async message => { await enabled('prompt-text'); await set('prompt-text', message, 'input'); await click('send-prompt'); };
   const [owner] = await Promise.all([
@@ -177,12 +214,16 @@ test('actual Electron picker commits native selections, dismisses by keyboard, a
   ]);
   await until(() => f.server.lastCompletionModel === reasoning.id);
   assert.equal(await prop('model-options-trigger', 'disabled'), true);
+  await pointer('model-options-trigger');
+  assert.equal(await popupOpen(), false, 'a busy writer cannot open the menu');
   blocked(await bridge('getChatOptions', owner)); blocked(await bridge('setChatOption', owner, plain));
   await click('stop-prompt'); await enabled('model-options-trigger');
   for (const choice of [{ ...reasoning, id: 'MISSING_MODEL_SENTINEL' }, { effort: 'unsupported' }, { ...plain, effort }]) {
     blocked(await bridge('setChatOption', owner, choice));
   }
   assert.equal(ready(await bridge('getChatOptions', owner), reasoning).effort, effort);
+  assert.equal(await text('model-summary-value'), reasoning.id);
+  assert.equal(await text('effort-summary-value'), effortName);
   await send('desktop round trip');
   await until(async () => (await text('turns')).includes('DESKTOP-ROUND-TRIP-REPLY'));
   await enabled('model-options-trigger');

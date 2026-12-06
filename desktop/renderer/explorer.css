@@ -1,0 +1,98 @@
+.rail li button {
+  width: 100%;
+  min-width: 0;
+  min-height: 1.95rem;
+  justify-content: flex-start;
+  gap: .52rem;
+  padding: .28rem .55rem;
+  border: 1px solid transparent;
+  border-radius: .45rem;
+  background: transparent;
+  color: var(--secondary);
+  text-align: start;
+}
+.rail li button:enabled:hover { background: var(--hover); color: var(--ink); }
+.rail li button:is([aria-current="true"], [aria-pressed="true"]) { background: var(--surface); color: var(--ink); }
+.rail li button .icon { width: 1.04rem; height: 1.04rem; color: var(--muted); }
+.project-name, .project-context, .session-title, .entry-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#sessions [data-session-group] { color: var(--secondary); font-weight: 530; }
+#sessions [data-session-group]::after {
+  content: "";
+  flex: none;
+  width: .37rem;
+  height: .37rem;
+  margin-inline: auto .22rem;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+#sessions [data-session-group][aria-expanded="true"]::after { transform: translateY(-.08rem) rotate(45deg); }
+.project-name { flex: 0 1 auto; }
+.project-context { flex: 0 3 auto; color: var(--muted); font-size: .78rem; font-weight: 400; }
+.project-context:empty { display: none; }
+#sessions ul { margin: .04rem 0 .45rem .98rem; padding-inline-start: .47rem; border-inline-start: 1px solid var(--line); }
+#sessions [data-session-id] { display: block; padding-inline: .62rem; font-weight: 420; }
+.session-title, .entry-problem { display: block; }
+.entry-problem { margin-top: .14rem; color: var(--negative); font-size: .78rem; line-height: 1.4; }
+
+#git-root, #files-location { margin-block: .55rem; color: var(--muted); font: .76rem/1.5 var(--mono); }
+#files-list:not(:empty), #git-files:not(:empty) { margin: .7rem 0; }
+#files-list li button, #git-files li button { font-size: .89rem; }
+#git-files li button { column-gap: .62rem; }
+.git-marker {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 2.35em;
+  min-height: 1.55em;
+  border: 1px solid var(--line);
+  border-radius: .3rem;
+  font: 560 .75rem/1.2 var(--mono);
+  color: var(--secondary);
+  white-space: pre;
+}
+.git-marker:is([data-change="?"], [data-change="A"], [data-change="C"]) { color: var(--positive); }
+.git-marker:is([data-change="D"], [data-change="U"]) { color: var(--negative); }
+.git-marker:is([data-change="M"], [data-change="R"], [data-change="T"]) { color: var(--accent); }
+#git-preview, #file-preview { min-width: 0; padding-block-start: .85rem; border-block-start: 1px solid var(--line); }
+#git-preview h4 { margin-block: .8rem .35rem; color: var(--muted); font-size: .79rem; font-weight: 520; }
+#file-preview > :not(:first-child) { margin-block-start: .55rem; }
+.git-panel pre {
+  max-width: 100%;
+  max-height: 26rem;
+  margin: 0;
+  padding: .65rem .75rem;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--canvas);
+  color: var(--secondary);
+  font: .84rem/1.55 var(--mono);
+  white-space: pre;
+  tab-size: 4;
+}
+.diff-meta, .diff-limit { color: var(--muted); }
+.diff-hunk { color: #a4bbe0; }
+.diff-add { color: var(--positive); background: color-mix(in srgb, var(--positive) 7%, transparent); }
+.diff-remove { color: var(--negative); background: color-mix(in srgb, var(--negative) 7%, transparent); }
+#file-image { display: block; width: min(100%, 320px); max-height: 420px; object-fit: contain; background: var(--checks); }
+
+@container workspace (min-width: 30rem) {
+  #files-panel:has(#file-preview:not([hidden])) {
+    display: grid;
+    grid-template-columns: minmax(9rem, .7fr) minmax(0, 1.3fr);
+    column-gap: .8rem;
+    align-items: start;
+  }
+  #files-panel > :is(.tool-heading, #files-status, #files-location) { grid-column: 1 / -1; }
+  #files-panel:has(#file-preview:not([hidden])) #files-list { margin-block: 0; }
+  #files-panel #file-preview { padding: .28rem 0 .3rem .85rem; border-block-start: none; border-inline-start: 1px solid var(--line); }
+}
+@media (forced-colors: active) {
+  .rail li button:is([aria-current="true"], [aria-pressed="true"]) { border-color: Highlight; }
+}

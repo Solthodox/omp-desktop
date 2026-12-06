@@ -6,6 +6,9 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>OMP Desktop</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="explorer.css">
+  <link rel="stylesheet" href="model-options.css">
+  <script defer src="message-text.js"></script>
   <script defer src="image-attachments.js"></script>
   <script defer src="model-options.js"></script>
   <script defer src="app.js"></script>
@@ -21,17 +24,20 @@
     <symbol id="i-journal" viewBox="0 0 24 24"><path d="M5 5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1-2-2zm0 13a2 2 0 0 1 2-2h12M9 7h6"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-git" viewBox="0 0 24 24"><circle cx="7" cy="5" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="7" cy="19" r="2"/><path d="M7 7v10m0-2c0-5 10 0 10-6"/></symbol>
-    <symbol id="i-attach" viewBox="0 0 24 24"><path d="m8 14 8-8a2.1 2.1 0 0 1 3 3l-9 9a4.2 4.2 0 0 1-6-6l9-9"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4"/></symbol>
+    <symbol id="i-parent" viewBox="0 0 24 24"><path d="M19 17h-9a3 3 0 0 1-3-3V5m-4 4 4-4 4 4"/></symbol>
+    <symbol id="i-symlink" viewBox="0 0 24 24"><path d="m9 14-2 2a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0m2 2 3-3a3 3 0 1 1 4 4l-4 4a3 3 0 0 1-4 0M8 16l8-8"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4-3 8-7 10-4-2-7-6-7-10V6z"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M14 4h6v6m-7 1 7-7M10 20H4v-6m7-1-7 7"/></symbol>
     <symbol id="i-bottom" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M5 20h14"/></symbol>
   </svg>
   <header class="masthead">
     <div class="masthead-start">
       <h1><svg class="brand-mark icon" aria-hidden="true"><use href="#i-mark"/></svg>OMP <span>Desktop</span></h1>
-      <div class="view-switcher" aria-label="Workspace panels" role="group">
-        <button id="toggle-sessions" type="button" aria-controls="sessions-rail" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-sessions"/></svg>Sessions</button>
-        <button id="toggle-workspace" type="button" aria-controls="workspace-rail" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-workspace"/></svg>Workspace</button>
-      </div>
+      <button id="toggle-sessions" class="panel-toggle" type="button" aria-controls="sessions-rail" aria-expanded="true" title="Show or hide sessions"><svg class="icon" aria-hidden="true"><use href="#i-sessions"/></svg><span>Sessions</span></button>
     </div>
     <details id="settings">
       <summary id="settings-summary"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</summary>
@@ -96,6 +102,7 @@
         </section>
       </div>
     </details>
+    <button id="toggle-workspace" class="panel-toggle" type="button" aria-controls="workspace-rail" aria-expanded="true" title="Show or hide workspace"><svg class="icon" aria-hidden="true"><use href="#i-workspace"/></svg><span>Workspace</span></button>
   </header>
   <main class="workspace-layout" aria-label="Chat workspace">
     <nav id="sessions-rail" class="rail" aria-labelledby="sessions-heading">
@@ -117,14 +124,22 @@
     <section class="conversation" aria-labelledby="chat-title">
       <header class="chat-overview">
         <div class="conversation-heading">
-          <h2 id="chat-title" tabindex="-1">Conversation</h2>
-          <button id="disconnect-omp" class="quiet" type="button" disabled>Disconnect</button>
+          <div class="chat-breadcrumb">
+            <svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>
+            <span id="chat-folder-name"></span><span class="crumb-divider" aria-hidden="true">/</span>
+            <h2 id="chat-title" tabindex="-1">Conversation</h2>
+          </div>
+          <span id="chat-state">No writer open</span>
+          <button id="chat-info-trigger" class="icon-button" type="button" popovertarget="chat-info" aria-label="Chat details and connection controls" title="Chat details"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
+          <section id="chat-info" popover="auto" role="dialog" aria-labelledby="chat-info-heading">
+            <h3 id="chat-info-heading">Chat details</h3>
+            <dl class="chat-facts">
+              <div><dt>Project</dt><dd id="chat-project"></dd></div>
+              <div><dt>Model</dt><dd id="chat-model"></dd></div>
+            </dl>
+            <button id="disconnect-omp" type="button" popovertarget="chat-info" popovertargetaction="hide" disabled>Disconnect</button>
+          </section>
         </div>
-        <dl class="chat-facts">
-          <div><dt>Project</dt><dd id="chat-project"></dd></div>
-          <div><dt>Model</dt><dd id="chat-model"></dd></div>
-          <div><dt>Access</dt><dd id="chat-state">No writer open</dd></div>
-        </dl>
         <p id="connection-status" role="status"></p>
         <p id="identity-status" role="status"></p>
         <p id="ui-limitation" role="status"></p>
@@ -136,9 +151,9 @@
       <section class="welcome" aria-labelledby="welcome-title">
         <div class="welcome-inner">
           <svg class="welcome-mark icon" aria-hidden="true"><use href="#i-mark"/></svg>
-          <h3 id="welcome-title">What are we working on?</h3>
-          <p>Work in the current folder, or pick up a saved conversation from Sessions.</p>
-          <button type="button" id="open-workspace-settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Open Settings</button>
+          <h3 id="welcome-title">What would you like to work on?</h3>
+          <p>Message OMP or pick up a conversation from Sessions.</p>
+          <button type="button" id="open-workspace-settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Workspace settings</button>
         </div>
       </section>
       <section id="turn-preview" class="turn-preview" aria-labelledby="turn-heading" hidden>
@@ -151,18 +166,28 @@
             <input id="png-picker" type="file" accept="image/png" multiple hidden>
             <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
             <div class="composer-actions">
-              <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG" title="Attach PNG" disabled><svg class="icon" aria-hidden="true"><use href="#i-attach"/></svg></button>
-              <span id="composer-policy" class="composer-policy"></span>
+              <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG" title="Attach a PNG, or paste or drop one into your message" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+              <button id="policy-button" class="policy-indicator" type="button" popovertarget="policy-menu" aria-haspopup="dialog" title="Tool mode for new and resumed chats" disabled><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span id="composer-policy" class="composer-policy"></span></button>
+              <section id="policy-menu" popover="auto" role="dialog" aria-labelledby="policy-title">
+                <fieldset>
+                  <legend id="policy-title">Mode for the next chat</legend>
+                  <label><input type="radio" name="next-mode" value="text"><span>Without tools<small>Messages and images only</small></span></label>
+                  <label><input type="radio" name="next-mode" value="tools"><span>Configured tools<small>Ask before starting a tool-enabled chat</small></span></label>
+                </fieldset>
+                <p>The current chat is unchanged. OMP’s own policy governs tool execution.</p>
+              </section>
               <button id="model-options-trigger" type="button" popovertarget="model-options" aria-haspopup="dialog" title="Model and effort for this chat" disabled><span id="model-options-label">Model &amp; effort</span></button>
               <section id="model-options" popover="auto" role="dialog" aria-labelledby="model-options-heading">
-                <h4 id="model-options-heading">Chat options</h4>
-                <p class="scope-note">Your next turn uses this model and provider.</p>
-                <label for="model-search">Find a model</label>
-                <input id="model-search" type="search" placeholder="Search models…" autocomplete="off" spellcheck="false" autofocus>
-                <label for="model-choice">Model</label>
-                <select id="model-choice" disabled></select>
-                <label for="effort-choice">Thinking effort</label>
-                <select id="effort-choice" disabled></select>
+                <h4 id="model-options-heading" class="visually-hidden">Model and effort</h4>
+                <div id="model-options-summary" role="menu" aria-label="Chat options">
+                  <button id="browse-models" type="button" role="menuitem" aria-controls="model-options-detail">Model<span id="model-summary-value"></span></button>
+                  <button id="browse-efforts" type="button" role="menuitem" aria-controls="model-options-detail">Effort<span id="effort-summary-value"></span></button>
+                </div>
+                <div id="model-options-detail" hidden>
+                  <button id="model-options-back" type="button" aria-label="Back to model and effort"><span id="model-options-title"></span></button>
+                  <input id="model-search" type="search" aria-label="Search models" placeholder="Search models…" autocomplete="off" spellcheck="false">
+                  <div id="model-options-list" role="menu" aria-labelledby="model-options-title"></div>
+                </div>
                 <p id="model-options-status" role="status"></p>
               </section>
               <span class="compose-trailing">
@@ -172,7 +197,7 @@
               </span>
             </div>
           </div>
-          <p id="image-status" class="scope-note" role="status">Choose, paste or drop a PNG into this composer.</p>
+          <p id="image-status" class="scope-note" role="status"></p>
           <p id="turn-status" role="status">Start or resume a chat to send a message.</p>
         </div>
       </section>
@@ -180,7 +205,7 @@
     <aside id="workspace-rail" class="rail git-panel" aria-labelledby="workspace-panel-heading">
       <div class="rail-heading">
         <h2 id="workspace-panel-heading">Workspace</h2>
-        <span class="scope-badge">Read-only</span>
+        <span class="rail-tools"><span class="scope-badge">Read-only</span><button id="expand-workspace" class="icon-button" type="button" aria-pressed="false" aria-label="Wide workspace" title="Toggle wide workspace"><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></button></span>
       </div>
       <div class="panel-tabs" role="tablist" aria-label="Workspace views">
         <button id="tab-git" role="tab" type="button" aria-controls="git-panel" aria-selected="true"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Git</button>
@@ -215,7 +240,6 @@
           <p id="file-note" class="scope-note" hidden></p>
         </div>
       </section>
-      <p class="panel-footnote">Previews follow the selected chat’s project, or the project in Settings before a chat is selected.</p>
     </aside>
   </main>
   <dialog id="discard-draft" aria-labelledby="discard-heading" aria-describedby="discard-message">

@@ -149,10 +149,18 @@ test('grouped keyboard navigation, unseen page and stale catalog results stay re
   await ui.ready(group(south.cwd));
   for (const chat of [north, south]) {
     const selector = group(chat.cwd);
-    assert.ok((await ui.text(selector)).includes(chat.cwd));
+    const visible = await ui.prop(selector, 'innerText');
+    assert.ok(visible.includes(path.basename(chat.cwd)) && visible.includes(path.basename(path.dirname(chat.cwd))));
+    assert.ok(!visible.includes(f.root), 'the shared absolute prefix is not repeated on each row');
+    assert.equal(await ui.prop(selector, 'title'), chat.cwd);
+    assert.equal(await ui.prop(selector, "getAttribute('aria-label')"), chat.cwd);
     if (await ui.prop(selector, "getAttribute('aria-expanded')") !== 'true') await ui.key(selector);
     assert.equal(await ui.prop(row(chat.id), 'checkVisibility()'), true);
-    assert.ok((await ui.text(row(chat.id))).includes(title));
+    assert.equal(await ui.prop(row(chat.id), 'innerText'), title);
+    for (const prop of ['title', "getAttribute('aria-label')"]) {
+      const identity = await ui.prop(row(chat.id), prop);
+      assert.ok(identity.includes(chat.id) && identity.includes(chat.cwd));
+    }
   }
   await ui.key(row(south.id));
   await ui.ready('#resume-session');
@@ -329,7 +337,7 @@ test('switching actual writers protects drafts and settlement, then retries held
   writerPid(ui, north);
   await ui.send('Materialize the separate desktop chat');
   await ui.see('#turn-status', 'session settled');
-  await until(async () => (await ui.text('#sessions')).includes(fresh));
+  await ui.ready(row(fresh));
   await ui.expand(north.cwd);
   assert.equal(await ui.evaluate(`document.querySelectorAll(${q(row(fresh))}).length`), 1);
   assert.equal(await ui.evaluate(`${node(row(fresh))}.closest('ul') === ${node(row(north.id))}.closest('ul')`), true);

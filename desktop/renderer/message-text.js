@@ -1,0 +1,53 @@
+// Format only final assistant text. No HTML parser, links, remote images or executable markup.
+window.renderMessageText = function renderMessageText(body, text) {
+  if (text.length > 65536 || !/\n|\*\*|`/.test(text)) { body.textContent = text; return; }
+  const lines = text.split('\n');
+  if (lines.length > 512) { body.textContent = text; return; }
+  const fragment = document.createDocumentFragment();
+  function block(tag) {
+    const el = document.createElement(tag);
+    fragment.append(el);
+    return el;
+  }
+  function inline(el, value) {
+    let offset = 0;
+    for (const match of value.matchAll(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g)) {
+      el.append(value.slice(offset, match.index));
+      const mark = document.createElement(match[1] === undefined ? 'strong' : 'code');
+      mark.textContent = match[1] ?? match[2];
+      el.append(mark);
+      offset = match.index + match[0].length;
+    }
+    el.append(value.slice(offset));
+  }
+  let paragraph, list;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) { paragraph = list = null; continue; }
+    if (/^```[\w.+#-]*\s*$/.test(line)) {
+      const start = ++i;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) i++;
+      const code = document.createElement('code');
+      code.textContent = lines.slice(start, i).join('\n');
+      block('pre').append(code);
+      paragraph = list = null;
+      continue;
+    }
+    const bullet = /^([-*]|\d{1,6}\.)\s+(.+)$/.exec(line);
+    if (bullet) {
+      const tag = bullet[1].endsWith('.') ? 'ol' : 'ul';
+      if (list?.localName !== tag) {
+        list = block(tag);
+        if (tag === 'ol') list.start = Number.parseInt(bullet[1], 10);
+      }
+      const item = document.createElement('li'); inline(item, bullet[2]); list.append(item);
+      paragraph = null;
+      continue;
+    }
+    list = null;
+    if (line.startsWith('> ')) { inline(block('blockquote'), line.slice(2)); paragraph = null; continue; }
+    if (!paragraph) paragraph = block('p'); else paragraph.append('\n');
+    inline(paragraph, line);
+  }
+  body.replaceChildren(fragment);
+};
