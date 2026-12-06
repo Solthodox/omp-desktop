@@ -268,6 +268,11 @@ label { display: block; font-size: .9rem; font-weight: 550; }
   padding: .55rem var(--gutter) .7rem;
   overflow: auto;
 }
+.file-mentions { margin-bottom: .4rem; padding: .4rem; background: var(--surface); border: 1px solid var(--edge); border-radius: .75rem; }
+.file-mentions p { margin: .15rem .35rem; color: var(--muted); font-size: .8rem; }
+.file-mentions ul { max-height: 9rem; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.file-mentions li { padding: .35rem .5rem; border-radius: .4rem; overflow-wrap: anywhere; cursor: pointer; }
+.file-mentions li:is(:hover, [aria-selected="true"]) { background: var(--hover); color: var(--ink); }
 .composer-surface {
   anchor-name: --compose-box;
   padding: .78rem .72rem .55rem;

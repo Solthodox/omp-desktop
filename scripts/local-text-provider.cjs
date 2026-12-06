@@ -87,6 +87,13 @@ function createServer(models = ['test-local']) {
         response.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
       const lastUser = messages.findLastIndex(message => message.role === 'user');
       const prompt = fixturePrompt(messages[lastUser]?.content);
+      if (messages.some(message => userText(message).includes('file mention fixture'))) {
+        const markers = ['MENTION-NORTH', 'MENTION-SOUTH', 'MENTION-LAUNCH', 'MENTION-OUTSIDE']
+          .filter(marker => messages.some(message => userText(message).includes(marker)));
+        chunk({ role: 'assistant', content: `Fixture file context: ${markers.join(', ') || 'none'}` }, 'stop');
+        response.end('data: [DONE]\n\n');
+        return;
+      }
       const workspaceReply = workspaceReplies.get(prompt);
       if (workspaceReply) {
         chunk({ role: 'assistant', content: workspaceReply }, 'stop');

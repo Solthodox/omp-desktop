@@ -8,6 +8,7 @@ const { inspectWorkspace } = require('./features/workspace/workspace.cjs');
 const { inspectGit } = require('./features/git/git-panel.cjs');
 const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
 const { inspectProjectFiles } = require('./features/files/project-files.cjs');
+const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
 const { SessionCatalog } = require('./features/sessions/session-catalog.cjs');
 const { prepareResume } = require('./features/sessions/session-resume.cjs');
 const { PanelScope } = require('./features/workspace/panel-scope.cjs');
@@ -335,6 +336,23 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:project-files', async (event, selection) => {
     trusted(event);
     return panels.inspect(panelRequest(selection), { relative: selection?.relative, action: selection?.action }, inspectProjectFiles);
+  });
+  ipcMain.handle('omp:complete-project-files', async (event, request, ...extra) => {
+    trusted(event);
+    const unavailable = { status: 'unavailable', message: FILE_ERROR };
+    if (process.platform !== 'linux' || selectedVersion !== '19.4.5' || extra.length ||
+        typeof request?.query !== 'string' || request.query.length > 120 || Object.keys(request).length !== 2) return unavailable;
+    if (isHandle(request.handle) && !connection) {
+      const owner = generation;
+      const result = await panels.inspect({ handle: request.handle }, { query: request.query }, completeProjectFiles);
+      return owner === generation && !connection ? result : unavailable;
+    }
+    const writer = connection;
+    if (!Number.isSafeInteger(request.owner) || request.owner !== generation || !writer?.hasVerifiedProject()) return unavailable;
+    const revision = writer.verifiedRevision;
+    const result = await completeProjectFiles({ cwd: writer.cwd, query: request.query });
+    return writer === connection && request.owner === generation && writer.hasVerifiedProject() &&
+      revision === writer.verifiedRevision ? result : unavailable;
   });
   ipcMain.handle('omp:connect', async (event, selection) => {
     trusted(event);

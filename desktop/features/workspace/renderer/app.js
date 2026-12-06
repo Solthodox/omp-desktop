@@ -102,6 +102,10 @@ const searchDialog = document.getElementById('search-chats-dialog');
 document.getElementById('search-chats').addEventListener('click', () => chatDrafts.holdSelection(), { capture: true });
 searchDialog.addEventListener('close', controls);
 
+const fileMentions = window.createFileMentions({ editor: promptText, complete: window.ompDesktop.completeProjectFiles });
+for (const panel of [policyMenu, document.getElementById('model-options'), searchDialog]) {
+  panel.addEventListener('beforetoggle', fileMentions.invalidate);
+}
 function draftScope() {
   const { mode, name } = currentProfile();
   return JSON.stringify([project, mode, name]);
@@ -174,6 +178,8 @@ function controls() {
   disconnectOmp.disabled = busy || accepting || admitting || changingOptions || !connected;
   modelOptions.enable(connected && !busy && !accepting && !admitting && !turnBusy && !identityBlocked && !selectionProblem);
   chatDrafts.setEditorDisabled((!connected && !preview) || cannotSwitch() || Boolean(selectionProblem), searchDialog.open);
+  fileMentions.setScope(promptText.disabled ? undefined :
+    connected && !identityBlocked ? { owner } : highlightedHandle ? { handle: highlightedHandle } : undefined);
   sendPrompt.disabled = promptText.disabled || imageComposer.busy() ||
     (!promptText.value.trim() && !imageComposer.count());
   stopPrompt.disabled = !connected || !turnBusy || aborting;
@@ -579,6 +585,7 @@ inspect.addEventListener('click', async () => {
 });
 
 function setPanelScope(scope) {
+  fileMentions.invalidate();
   // A chat without a host-validated handle is unavailable, never a request to use Settings.
   workspacePanels.setScope(scope, Boolean('handle' in scope ? scope.handle : project));
   controls();

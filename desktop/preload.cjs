@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   acceptContinuation: generation => ipcRenderer.invoke('omp:accept-continuation', generation),
   inspectGit: (selection) => ipcRenderer.invoke('omp:inspect-git', selection),
   projectFiles: (selection) => ipcRenderer.invoke('omp:project-files', selection),
+  completeProjectFiles: request => ipcRenderer.invoke('omp:complete-project-files', request),
   connect: (selection) => ipcRenderer.invoke('omp:connect', selection),
   getChatOptions: (owner, query) => ipcRenderer.invoke('omp:get-chat-options', owner, query),
   setChatOption: (owner, choice) => ipcRenderer.invoke('omp:set-chat-option', owner, choice),

@@ -66,7 +66,7 @@ async function setup(t) {
     await cdp.send('DOM.setFileInputFiles', { nodeId, files: [png] });
   }
   await ready(editor);
-  return { fixture, north, south, png, bytes, evaluate, prop, text, click, ready, search, choose, openRail, attach, type };
+  return { fixture, launch, north, south, png, bytes, evaluate, prop, text, click, ready, search, choose, openRail, attach, type };
 }
 
 test('drafts restore text, selection and PNGs only for the original saved chat or local unsent composer', options, async t => {
@@ -149,4 +149,73 @@ test('drafts restore text, selection and PNGs only for the original saved chat o
   assert.deepEqual(fixture.server.lastImageHashes, [createHash('sha256').update(ui.bytes).digest('hex')]);
   await ui.choose(south);
   assert.equal(await ui.prop('#prompt-text', 'value'), 'South only');
+});
+
+test('project file mentions expand only the verified chat file and retain refused drafts', options, async t => {
+  const ui = await setup(t), { fixture, launch, north, south } = ui;
+  const relative = 'nested/quoted ü test.txt', reference = `@"./${relative}" `;
+  const outside = path.join(fixture.root, 'outside.txt');
+  fs.writeFileSync(outside, 'MENTION-OUTSIDE');
+  for (const [cwd, marker] of [[north.cwd, 'NORTH'], [south.cwd, 'SOUTH'], [launch, 'LAUNCH']]) {
+    fs.mkdirSync(path.join(cwd, 'nested'));
+    fs.writeFileSync(path.join(cwd, relative), `MENTION-${marker}`);
+  }
+  fs.writeFileSync(path.join(north.cwd, 'nested', 'auth.json'), 'MENTION-OUTSIDE');
+  fs.symlinkSync(outside, path.join(north.cwd, 'nested', 'link.txt'));
+  const calls = fixture.server.completionCalls;
+  const editor = node('#prompt-text');
+  const fill = async value => {
+    await ui.evaluate(`${editor}.focus()`);
+    await ui.type(value);
+    await ui.evaluate(`${editor}.setSelectionRange(${value.length}, ${value.length})`);
+  };
+  const key = name => ui.evaluate(`${editor}.dispatchEvent(new KeyboardEvent('keydown', { key: ${q(name)}, bubbles: true, cancelable: true }))`);
+  async function insert() {
+    await fill('file mention fixture @nested/quo');
+    await ui.text('#file-mention-results', relative);
+    await key('ArrowDown');
+    await key('Enter');
+    assert.equal(await ui.prop('#prompt-text', 'value'), `file mention fixture ${reference}`);
+  }
+  async function sendAndCheck(marker, count) {
+    await ui.click('#send-prompt');
+    await ui.text('#turn-status', 'session settled');
+    await ui.ready('#prompt-text');
+    assert.equal(fixture.server.completionCalls, calls + count);
+    assert.equal(await ui.evaluate(`Array.from(document.querySelectorAll('#turns .message-body')).at(-1).textContent`),
+      `Fixture file context: MENTION-${marker}`);
+  }
+  await insert();
+  assert.equal(fixture.server.completionCalls, calls, 'accepting the autocomplete does not send');
+  await sendAndCheck('LAUNCH', 1);
+  await ui.choose(north);
+  await fill('name@example.test');
+  assert.equal(await ui.prop('#file-mentions', 'hidden'), true);
+  for (const input of [`@${outside}`, '@../outside.txt', '@nested/auth.json', '@nested/link.txt', '@s:example', '@\"unfinished']) {
+    await fill(input);
+    await ui.click('#send-prompt');
+    await ui.text('#turn-status', 'Choose an available file');
+    await ui.ready('#prompt-text');
+    assert.equal(await ui.prop('#prompt-text', 'value'), input);
+    assert.equal(fixture.server.completionCalls, calls + 1);
+  }
+  const filename = path.join(north.cwd, relative);
+  for (const replaceWithLink of [true, false]) {
+    await insert();
+    fs.renameSync(filename, `${filename}.original`);
+    if (replaceWithLink) fs.symlinkSync(path.join(south.cwd, relative), filename);
+    await ui.click('#send-prompt');
+    await ui.text('#turn-status', 'Choose an available file');
+    await ui.ready('#prompt-text');
+    assert.equal(await ui.prop('#prompt-text', 'value'), `file mention fixture ${reference}`);
+    assert.equal(fixture.server.completionCalls, calls + 1);
+    fs.renameSync(`${filename}.original`, filename);
+  }
+  await insert();
+  await sendAndCheck('NORTH', 2);
+  await ui.choose(south);
+  await fill('@nested/quo');
+  await fill('no mention here');
+  await insert();
+  await sendAndCheck('SOUTH', 3);
 });
