@@ -106,9 +106,10 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
           break;
         }
         images.push({ name: file.name || 'pasted.png', uri, data: uri.slice('data:image/png;base64,'.length),
-          width: decoded.naturalWidth, height: decoded.naturalHeight });
+          width: decoded.naturalWidth, height: decoded.naturalHeight, bytes: file.size });
         render();
       } catch {
+        if (current !== revision) return;
         status.className = 'error';
         status.textContent = 'Could not decode this PNG. Nothing was attached.';
       }
@@ -141,7 +142,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
   return {
     busy: () => loading > 0,
     count: () => images.length,
-    payload: () => images.map(image => ({ type: 'image', mimeType: 'image/png', data: image.data })),
+    payload: snapshot => snapshot.map(image => ({ type: 'image', mimeType: 'image/png', data: image.data })),
     snapshot: () => images.slice(),
     renderSent: (container, sent) => {
       const gallery = document.createElement('div');
@@ -149,10 +150,11 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
       gallery.append(...sent.map((image, index) => tile(image, false, index + 1)));
       container.append(gallery);
     },
-    reset: () => {
+    replace: replacement => {
       loading = 0;
       revision++;
-      images.length = 0;
+      images.splice(0, images.length, ...replacement);
+      if (dialog.open) dialog.close();
       render();
     },
     setEnabled: active => { attach.disabled = !active; },

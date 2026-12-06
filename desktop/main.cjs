@@ -94,6 +94,11 @@ async function withChatWriter(event, owner, operation) {
   }
 }
 
+function writerDraftKey(writer, result) {
+  if (result.continuation || writer.target?.id !== result.sessionId) return undefined;
+  return catalog.draftKeyFor(writer.effectiveProfile, writer.target);
+}
+
 async function startWriter(event, owner, selection, options) {
   if (owner !== generation || connection) return stale();
   if (management) return { status: 'unavailable', message: 'Wait for the saved chat operation to finish.' };
@@ -119,7 +124,7 @@ async function startWriter(event, owner, selection, options) {
     if (!current()) return;
     if (update.kind === 'identity-check' || update.kind === 'identity-error') panels.block();
     if (update.kind === 'identity') {
-      update = { ...update, panelHandle: panels.writer(candidate, update, selectedVersion) };
+      update = { ...update, panelHandle: panels.writer(candidate, update, selectedVersion), draftKey: writerDraftKey(candidate, update) };
     }
     mainWindow.webContents.send('omp:turn-event', { ...update, generation: owner });
   };
@@ -127,7 +132,7 @@ async function startWriter(event, owner, selection, options) {
     const result = await candidate.start();
     if (current()) {
       const panelHandle = result.mode === 'startup' ? null : panels.writer(candidate, result, selectedVersion);
-      return { ...result, generation: owner, panelHandle };
+      return { ...result, generation: owner, panelHandle, draftKey: writerDraftKey(candidate, result) };
     }
     await candidate.stop();
     return stale();
@@ -270,7 +275,8 @@ app.whenReady().then(() => {
     panels.select(highlightedHandle);
     const result = await catalog.resolve(highlightedHandle);
     if (owner !== generation) return stale();
-    return result.status === 'ready' ? { status: 'selected', handle: highlightedHandle } : result;
+    if (result.status !== 'ready') return result;
+    return { status: 'selected', handle: highlightedHandle, draftKey: result.draftKey };
   });
   ipcMain.handle('omp:list-sessions', (event, selection) => {
     trusted(event);
@@ -366,7 +372,7 @@ app.whenReady().then(() => {
     try {
       const result = await candidate.acceptContinuation();
       return owner === generation && connection === candidate ?
-        { ...result, panelHandle: panels.handle } : stale();
+        { ...result, panelHandle: panels.handle, draftKey: writerDraftKey(candidate, result) } : stale();
     }
     catch (error) { return { status: 'error', message: error.message }; }
   });

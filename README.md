@@ -48,7 +48,7 @@ Select a saved chat to read its active conversation without starting a writer. D
 
 The preview follows the active branch, including turns before compaction and after the last explicit clear. Unsupported media is labeled. A malformed journal, journal over 64 MiB, or branch that cannot be verified yields an explanation rather than a partial transcript presented as complete.
 
-The Sessions rail groups chats by the **full recorded project path**. Expanding a group or highlighting a row does not open a writer. To change chats during a turn, stop and wait for settlement; if an unsent draft is present, cancel the switch to keep it, or discard it explicitly. New chat uses the project selected in Settings, not the last highlighted chat’s directory.
+The Sessions rail groups chats by the **full recorded project path**. Expanding a group or highlighting a row does not open a writer. To change chats during a turn, stop and wait for settlement. Switching between settled chats keeps each verified chat’s unsent text, selection and attached PNGs in this window. **Unsent chats** reopens drafts that do not have a saved journal, without starting a writer until Send. Drafts do not survive closing or reloading the window. New chat uses the project selected in Settings, not the last highlighted chat’s directory. [Draft switching test](desktop/features/workspace/daily-chat-workflow.test.cjs).
 
 Use the **…** beside a chat or workspace to **Archive** or **Delete**. A workspace action applies to its saved chats in this profile, not the folder on disk. Read the scope and count in the native confirmation; Cancel makes no changes. Archive keeps a restorable OMP package. Delete removes the saved history. Neither action deletes project files.
 
