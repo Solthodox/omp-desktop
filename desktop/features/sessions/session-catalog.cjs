@@ -58,6 +58,9 @@ class SessionCatalog {
     this.#snapshot = undefined;
   }
 
+  // Trusted host only. Object identity fences dialogs and maintenance workers.
+  currentScope() { return this.#snapshot; }
+
   async list(options = {}) {
     const previous = this.#snapshot;
     const refresh = options.cursor === undefined;
@@ -100,7 +103,7 @@ class SessionCatalog {
         byHandle.set(row.handle, row);
         byPath.set(row.path, row);
       }
-      this.#snapshot = { key, request, scope, records, byHandle, byPath, cursors: new Map() };
+      this.#snapshot = { key, request, scope, tempRoot: canonicalTemp, records, byHandle, byPath, cursors: new Map() };
       return pageOf(this.#snapshot, { offset: 0 });
     } catch (error) { return listFailure(error); }
   }

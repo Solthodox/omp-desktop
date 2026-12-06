@@ -73,7 +73,7 @@ const workspacePanels = window.createWorkspacePanels({ git: gitView, files: file
 const sessionNavigator = window.createSessionNavigator({
   icon: explorerIcon, text: explorerText,
   onRefresh: () => loadSessions(), onMore: () => loadSessions(nextCursor),
-  onNavigate: navigate, onManage: manageSessions,
+  onNavigate: navigate, onManage: manageSessions, onRestore: restoreSessionArchive,
 });
 const modelOptions = window.createModelOptions({
   onChanging: changing => { changingOptions = changing; controls(); },
@@ -189,6 +189,22 @@ async function manageSessions(action, scope, row) {
     sessionNavigator.showActionResult(result.message, result.status !== 'done');
   } catch {
     sessionNavigator.showActionResult('Could not complete the action. Refresh sessions before retrying.', true);
+  } finally {
+    busy = false;
+    controls();
+  }
+}
+
+async function restoreSessionArchive() {
+  busy = true;
+  controls();
+  try {
+    const result = await window.ompDesktop.restoreSessionArchive();
+    if (result.status === 'canceled') return;
+    if (result.status === 'done' || result.status === 'partial') await loadSessions();
+    sessionNavigator.showActionResult(result.message, result.status !== 'done');
+  } catch {
+    sessionNavigator.showActionResult('Could not complete the restore. Refresh sessions before retrying.', true);
   } finally {
     busy = false;
     controls();

@@ -1,7 +1,8 @@
-window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNavigate, onManage }) {
+window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNavigate, onManage, onRestore }) {
   const refresh = document.getElementById('refresh-sessions');
   const more = document.getElementById('more-sessions');
   const newChat = document.getElementById('new-chat');
+  const restore = document.getElementById('restore-session-archive');
   const rows = document.getElementById('sessions');
   const status = document.getElementById('session-list-status');
   const menu = document.getElementById('session-actions');
@@ -15,6 +16,7 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
   refresh.addEventListener('click', () => onRefresh());
   more.addEventListener('click', () => onMore());
   newChat.addEventListener('click', () => { if (!newChat.disabled) onNavigate(); });
+  restore.addEventListener('click', () => onRestore());
   menu.addEventListener('click', event => {
     const action = event.target.closest('button')?.dataset.action;
     if (!action || !actionTarget || rowsLocked) return;
@@ -145,7 +147,7 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
       }
     },
     setControls(locked, available, hasMore) {
-      newChat.disabled = refresh.disabled = locked || !available;
+      newChat.disabled = refresh.disabled = restore.disabled = locked || !available;
       more.disabled = refresh.disabled || !hasMore;
       more.hidden = !hasMore;
       if (locked === rowsLocked) return;
