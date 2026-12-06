@@ -8,6 +8,32 @@ const toolPrompts = new Map([
   ['fixture missing', [['read', { path: 'missing-marker.txt' }]]],
   ['fixture pair', [['read', { path: 'marker.txt' }], ['read', { path: 'missing-marker.txt' }]]],
 ]);
+const workspaceReplies = new Map([
+  ['seed north workspace', 'NORTH-SAVED-REPLY'], ['seed south workspace', 'SOUTH-SAVED-REPLY'],
+  ['desktop round trip', 'DESKTOP-ROUND-TRIP-REPLY'], ['new desktop chat', 'NEW-DESKTOP-CHAT-REPLY'],
+]);
+
+// OMP prepends its date/cwd reminder to the first user turn. It is either a separate
+// text part or (for a string message) the exact reminder plus two newlines. Only a
+// complete fixture command can match, never a substring of a reminder, image or prose.
+const dateReminder = /^<system-reminder>\nToday: [^\n]+; current working directory: '[^\n]*'\. Do not repeat this information in your reply\.\n<\/system-reminder>\n\n/;
+function fixturePrompt(content) {
+  const match = text => {
+    const candidate = text.replace(dateReminder, '');
+    return toolPrompts.has(candidate) || workspaceReplies.has(candidate) ? candidate : undefined;
+  };
+  if (typeof content === 'string') return match(content);
+  if (!Array.isArray(content)) return;
+  let prompt;
+  for (const part of content) {
+    if (part.type !== 'text' || typeof part.text !== 'string') continue;
+    const candidate = match(part.text);
+    if (!candidate) continue;
+    if (prompt) return; // Ambiguous: do not choose a tool on the caller's behalf.
+    prompt = candidate;
+  }
+  return prompt;
+}
 
 function userText(message) {
   if (typeof message?.content === 'string') return message.content;
@@ -54,7 +80,13 @@ function createServer() {
       const chunk = (delta, finish_reason = null) =>
         response.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
       const lastUser = messages.findLastIndex(message => message.role === 'user');
-      const prompt = userText(messages[lastUser]);
+      const prompt = fixturePrompt(messages[lastUser]?.content);
+      const workspaceReply = workspaceReplies.get(prompt);
+      if (workspaceReply) {
+        chunk({ role: 'assistant', content: workspaceReply }, 'stop');
+        response.end('data: [DONE]\n\n');
+        return;
+      }
       const specs = toolPrompts.get(prompt);
       if (specs) {
         const end = () => response.end('data: [DONE]\n\n');
