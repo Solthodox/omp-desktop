@@ -273,6 +273,24 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .file-mentions ul { max-height: 9rem; overflow: auto; margin: 0; padding: 0; list-style: none; }
 .file-mentions li { padding: .35rem .5rem; border-radius: .4rem; overflow-wrap: anywhere; cursor: pointer; }
 .file-mentions li:is(:hover, [aria-selected="true"]) { background: var(--hover); color: var(--ink); }
+#follow-up-queue { margin-bottom: .45rem; padding: .35rem .5rem; background: var(--surface); border: 1px solid var(--edge); border-radius: .9rem; }
+#follow-up-rows { max-height: 13rem; overflow: auto; margin: 0; padding: 0; list-style: none; }
+.follow-up-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .45rem; align-items: start; padding: .35rem 0; }
+.follow-up-row + .follow-up-row { border-top: 1px solid var(--edge); }
+.follow-up-grip { align-self: center; color: var(--muted); cursor: grab; user-select: none; }
+.follow-up-text { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; margin: .2rem 0; }
+.follow-up-images { display: flex; flex-wrap: wrap; gap: .25rem; }
+.follow-up-images span { max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: .12rem .3rem; border: 1px solid var(--edge); border-radius: .35rem; }
+.follow-up-images, .follow-up-note { font-size: .78rem; color: var(--muted); }
+.follow-up-note { margin: .2rem 0 0; }
+.follow-up-actions { display: flex; gap: .25rem; }
+.follow-up-actions button { padding: .25rem .55rem; }
+.follow-up-steer { color: var(--accent); }
+.follow-up-menu { position: fixed; top: auto; left: auto; position-area: bottom span-left; position-try-fallbacks: flip-block; margin: .2rem 0; padding: .25rem; background: var(--surface); border: 1px solid var(--edge); border-radius: .6rem; }
+.follow-up-menu button { display: block; width: 100%; text-align: start; }
+#queue-status:empty { display: none; }
+#send-prompt:has(#queue-send-label:not([hidden])) { width: auto; gap: .3rem; padding-inline: .55rem; }
+.steered-label { margin-inline-start: .45rem; color: var(--accent); font-size: .75rem; }
 .composer-surface {
   anchor-name: --compose-box;
   padding: .78rem .72rem .55rem;

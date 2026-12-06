@@ -1,4 +1,4 @@
-window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpen }) {
+window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpen, hasPendingQueue }) {
   const parked = new Map();
   const maxDrafts = 24;
   const maxBytes = 64 * 1024 * 1024;
@@ -6,6 +6,7 @@ window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpe
   const list = document.getElementById('unsent-chats');
   const discard = document.getElementById('discard-parked-drafts');
   const dialog = document.getElementById('discard-parked-dialog');
+  let renderedScope;
   let revision = 0;
   let pendingSelection;
   editor.addEventListener('input', () => { revision++; });
@@ -27,8 +28,8 @@ window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpe
     attachments.replace(snapshot?.images ?? []);
   }
 
-  function canPark(key, snapshot, opening) {
-    if (!snapshot.text && !snapshot.images.length) return true;
+  function canPark(key, snapshot, opening, unfiled) {
+    if (!snapshot.text && !snapshot.images.length && !(unfiled && hasPendingQueue(key))) return true;
     if (parked.has(key)) return false;
     let count = 1, bytes = imageBytes(snapshot.images);
     for (const [key, draft] of parked) {
@@ -44,15 +45,17 @@ window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpe
   }
 
   function render(scope) {
+    renderedScope = scope;
     list.replaceChildren();
     for (const [key, { snapshot, metadata }] of parked) {
-      if (!metadata.unfiled || metadata.scope !== scope) continue;
+      if (!metadata.unfiled || metadata.scope !== scope || (!snapshot.text && !snapshot.images.length && !hasPendingQueue(key))) continue;
       const row = document.createElement('li');
       const button = document.createElement('button');
       button.type = 'button';
       const summary = document.createElement('span');
       summary.className = 'session-title';
-      summary.textContent = snapshot.text.trim().split(/\r?\n/u, 1)[0].slice(0, 120) || 'Image draft';
+      summary.textContent = snapshot.text.trim().split(/\r?\n/u, 1)[0].slice(0, 120) ||
+        (snapshot.images.length ? 'Image draft' : 'Queued follow-ups');
       button.append(summary);
       button.addEventListener('click', () => onOpen(key));
       row.append(button);
@@ -67,9 +70,12 @@ window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpe
   });
   dialog.addEventListener('close', () => {
     if (dialog.returnValue !== 'discard') return;
-    parked.clear();
-    list.replaceChildren();
-    section.hidden = discard.hidden = true;
+    for (const [key, draft] of parked) {
+      if (draft.metadata.unfiled && hasPendingQueue(key)) draft.snapshot = { text: '', images: [] };
+      else parked.delete(key);
+    }
+    discard.hidden = true;
+    render(renderedScope);
   });
 
   return {
@@ -87,7 +93,7 @@ window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpe
     setEnabled(enabled) { for (const row of list.children) row.firstChild.disabled = !enabled; },
     offerDiscard() { discard.hidden = !parked.size; },
     park(key, metadata, snapshot) {
-      if (snapshot.text || snapshot.images.length) parked.set(key, { snapshot, metadata });
+      if (snapshot.text || snapshot.images.length || metadata.unfiled && hasPendingQueue(key)) parked.set(key, { snapshot, metadata });
     },
     restore(key) {
       const stored = parked.get(key);

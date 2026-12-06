@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const { test } = require('node:test');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -46,7 +47,7 @@ test('installed executable starts in the selected profile/cwd and closes by EOF'
     const connection = new RpcConnection(executable, { cwd: project, profile: { mode: 'named', name: 'work' } }, { env });
     const result = await connection.start();
     assert.deepEqual(result, { status: 'ready', cwd: project, protocolVersion: 1, mode: 'startup',
-      sessionId: 'fixture-session', model: 'fixture/local' });
+      sessionId: 'fixture-session', model: 'fixture/local', dailyWire: false });
     assert.deepEqual(JSON.parse(fs.readFileSync(env.RPC_ARGV_FILE)), {
       argv: ['--profile', 'work', '--mode', 'rpc-ui'], cwd: project,
     });
@@ -85,7 +86,7 @@ test('provider error projection shows safe status but never raw provider text', 
   const connection = new RpcConnection('/unused/omp', {});
   const events = [];
   connection.onTurn = event => events.push(event);
-  connection.activeTurn = { id: 'req-1', status: null };
+  connection.activeTurn = { tickets: new Map([['req-1', { kind: 'ordinary' }]]), pendingAdmissions: 0 };
   connection.turnFrame({ type: 'prompt_result', id: 'req-1', status: 'error', agentInvoked: true,
     sessionSettled: false, error: { httpStatus: 404, message: 'PRIVATE_SERVER_SENTINEL' } });
   connection.turnFrame({ type: 'session_settled' });
@@ -95,6 +96,44 @@ test('provider error projection shows safe status but never raw provider text', 
   ]);
   assert.equal(connection.activeTurn, null);
   assert.equal(JSON.stringify(events).includes('PRIVATE_SERVER_SENTINEL'), false);
+});
+
+test('correlates overlapping prompt tickets and ignores stale, duplicate, and malformed outcomes', () => {
+  const connection = new RpcConnection('/unused/omp', {});
+  const events = [];
+  connection.decoder.version = 2;
+  connection.version = '19.4.5';
+  connection.onTurn = event => events.push(event);
+  const first = { id: 'ordinary-1', kind: 'ordinary', result: null };
+  const second = { id: 'steer-2', kind: 'steer', result: null };
+  connection.activeTurn = { tickets: new Map([[first.id, first], [second.id, second]]),
+    pendingAdmissions: 0, quiescent: false, aborting: false, streamedMessages: new Set() };
+  connection.turnFrame({ type: 'prompt_result', id: second.id, status: 'completed', sessionSettled: false });
+  connection.turnFrame({ type: 'prompt_result', id: 'stale-ticket', status: 'error', sessionSettled: true });
+  connection.turnFrame({ type: 'prompt_result', id: second.id, status: 'error', sessionSettled: true });
+  assert.equal(connection.activeTurn.tickets.get(second.id).result.status, 'completed');
+  connection.turnFrame({ type: 'message_end', messageId: 'echo-1',
+    message: { role: 'user', steering: true, content: [{ type: 'text', text: 'steered input' }] } });
+  connection.turnFrame({ type: 'message_end', messageId: 'echo-1',
+    message: { role: 'user', steering: false, content: [{ type: 'text', text: 'duplicate' }] } });
+  connection.turnFrame({ type: 'queue_update', steering: ['one', 'two'] });
+  connection.turnFrame({ type: 'prompt_result', id: first.id, status: 'error', sessionSettled: true });
+  assert.deepEqual(events.filter(event => ['result', 'user', 'steering-count', 'settled'].includes(event.kind))
+    .map(({ kind, status, text, steered, count }) => [kind, status, text, steered, count]), [
+    ['result', 'completed', undefined, undefined, undefined],
+    ['user', undefined, 'steered input', true, undefined],
+    ['steering-count', undefined, undefined, undefined, 2],
+    ['steering-count', undefined, undefined, undefined, 0],
+    ['result', 'error', undefined, undefined, undefined],
+  ]);
+  assert.equal(connection.activeTurn, null);
+
+  const malformed = new RpcConnection('/unused/omp', {});
+  malformed.activeTurn = { tickets: new Map([['ticket', { id: 'ticket', result: null }]]),
+    pendingAdmissions: 0, quiescent: false, aborting: false, streamedMessages: new Set() };
+  malformed.turnFrame({ type: 'prompt_result', id: 'ticket', status: 'unknown' });
+  assert.equal(malformed.activeTurn, null);
+  assert.match(malformed.failure, /invalid prompt outcome/i);
 });
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
@@ -118,3 +157,43 @@ test('real installed OMP answers get_state in a disposable profile and exits on 
       assert.equal(connection.closed, true);
     });
   });
+
+test('an early terminal, an explicit local refusal and lost admission cannot release the wrong ticket', async () => {
+  const writer = new RpcConnection('/unused/omp', {}, { version: '19.4.5' });
+  const wire = [], events = [];
+  writer.validated = true;
+  writer.mode = 'text';
+  writer.decoder.version = 2;
+  writer.onTurn = event => events.push(event);
+  writer.child = new EventEmitter();
+  writer.child.stdin = { write: record => wire.push(JSON.parse(record)), end: () => writer.child.emit('close') };
+  const ack = (request, data) => writer.frame({ type: 'response', command: 'prompt', id: request.id, success: true, data });
+  const first = writer.prompt('ordinary');
+  const parent = wire.at(-1);
+  ack(parent);
+  await first;
+  const steering = writer.steer('selected row');
+  const selected = wire.at(-1);
+  assert.equal(selected.streamingBehavior, 'steer');
+  writer.frame({ type: 'prompt_result', id: parent.id, status: 'completed', sessionSettled: false, agentInvoked: true });
+  writer.frame({ type: 'prompt_result', id: selected.id, status: 'completed', sessionSettled: true, agentInvoked: true });
+  assert.equal(events.some(event => event.settled), false);
+  ack(selected);
+  await steering;
+  assert.equal(events.filter(event => event.settled).length, 1);
+  assert.equal(writer.activeTurn, null);
+  await assert.rejects(writer.steer('already settled'), /unavailable/i);
+  assert.equal(wire.length, 2);
+
+  const local = writer.prompt('local-only handling');
+  ack(wire.at(-1), { agentInvoked: false });
+  await assert.rejects(local, /no model turn started/);
+  assert.equal(writer.activeTurn, null);
+
+  const unknown = writer.prompt('maybe admitted');
+  writer.fail('Connection disappeared after writing the prompt');
+  await assert.rejects(unknown, error => error.uncertain === true);
+  await assert.rejects(writer.prompt('must not write'), /connect/i);
+  assert.equal(wire.length, 4);
+  await writer.stop();
+});

@@ -60,10 +60,10 @@ async function setup(t) {
     await click(`[data-search-session-id=${q(chat.id)}][data-match-kind=${q(kind)}]`);
     await ready(editor);
   }
-  async function attach() {
+  async function attach(file = png) {
     const { root } = await cdp.send('DOM.getDocument');
     const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#png-picker' });
-    await cdp.send('DOM.setFileInputFiles', { nodeId, files: [png] });
+    await cdp.send('DOM.setFileInputFiles', { nodeId, files: [file] });
   }
   await ready(editor);
   return { fixture, launch, north, south, png, bytes, evaluate, prop, text, click, ready, search, choose, openRail, attach, type };
@@ -218,4 +218,100 @@ test('project file mentions expand only the verified chat file and retain refuse
   await fill('no mention here');
   await insert();
   await sendAndCheck('SOUTH', 3);
+});
+
+test('follow-up rows edit and drain in order, steer the selected duplicate and restore on Stop', options, async t => {
+  const ui = await setup(t), { fixture } = ui;
+  const second = path.join(ui.launch, 'second.png');
+  const pixel = await ui.evaluate(`(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 2; canvas.height = 1;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#abc123'; context.fillRect(0, 0, 2, 1);
+    return canvas.toDataURL('image/png').split(',')[1];
+  })()`);
+  fs.writeFileSync(second, Buffer.from(pixel, 'base64'));
+  fs.writeFileSync(path.join(ui.launch, 'queue marker.txt'), 'MENTION-LAUNCH');
+  const duplicate = 'queue-duplicate file mention fixture @"./queue marker.txt"';
+  const steeredDuplicate = 'queue-duplicate file mention fixture "./queue marker.txt"';
+  const send = async text => { await ui.type(text); await ui.click('#send-prompt'); };
+  const add = async (text, image) => {
+    await ui.type(text);
+    if (image) { await ui.attach(image); await ui.text('#image-status', 'PNG attachment ready'); }
+    await ui.click('#send-prompt');
+    await until(() => ui.evaluate(`${node('#prompt-text')}.value === ''`));
+  };
+  const queueTexts = () => ui.evaluate(`Array.from(document.querySelectorAll('.follow-up-text'), node => node.textContent)`);
+  const action = async (row, name) => {
+    const locator = `.follow-up-row:nth-child(${row})`;
+    await ui.click(`${locator} button[popovertarget]`);
+    await ui.evaluate(`Array.from(${node(`${locator} .follow-up-menu`)}.querySelectorAll('button')).find(b => b.textContent === ${q(name)}).click()`);
+  };
+  const steer = row => ui.click(`.follow-up-row:nth-child(${row}) .follow-up-steer`);
+  const calls = fixture.server.completionCalls;
+  const before = fixture.server.requestObservations.length;
+  const running = fixture.server.holdNextReply();
+  await send('queue-parent-one');
+  await running.entered;
+  await until(() => ui.evaluate(`${node('#send-prompt')}.ariaLabel === 'Queue follow-up'`));
+  await add('queue-alpha');
+  await add('queue-beta');
+  await add('queue-gamma');
+  await add(duplicate, ui.png);
+  await add(duplicate, second);
+  await action(1, 'Edit message');
+  await ui.evaluate(`${node('#edit-follow-up-text')}.value = 'queue-alpha edited'`);
+  await ui.click('#save-follow-up');
+  await until(() => ui.evaluate(`!${node('#edit-follow-up')}.open`));
+  await action(2, 'Move up');
+  await action(3, 'Remove');
+  assert.deepEqual(await queueTexts(), ['queue-beta', 'queue-alpha edited', duplicate, duplicate]);
+  assert.equal(fixture.server.completionCalls, calls + 1, 'held follow-ups never reach the provider');
+  await steer(4);
+  await ui.text('#native-steering', '1 pending');
+  assert.deepEqual(await queueTexts(), ['queue-beta', 'queue-alpha edited', duplicate]);
+  assert.equal(fixture.server.completionCalls, calls + 1);
+  await action(1, 'Edit message');
+  running.release();
+  await ui.text('#turn-status', 'session settled');
+  assert.equal(fixture.server.completionCalls, calls + 2, 'the FIFO waits while a held row is being edited');
+  await ui.click('#edit-follow-up button[value=cancel]');
+  await until(() => fixture.server.completionCalls === calls + 5, 18000);
+  await ui.text('#turn-status', 'session settled');
+  await until(async () => (await queueTexts()).length === 0);
+  const transcriptUsers = () => ui.evaluate(`Array.from(document.querySelectorAll('#turns [data-role=user] .message-body'), node => node.textContent)`);
+  assert.deepEqual(await transcriptUsers(), ['queue-parent-one', steeredDuplicate, 'queue-beta', 'queue-alpha edited', duplicate]);
+  assert.deepEqual(await ui.evaluate(`Array.from(document.querySelectorAll('#turns [data-role=assistant] .message-body'), node => node.textContent)
+    .filter(text => text.startsWith('Fixture file context:')).filter((text, index, all) => index === 0 || index === all.length - 1)`),
+    ['Fixture file context: none', 'Fixture file context: MENTION-LAUNCH']);
+  assert.equal(await ui.evaluate(`document.querySelectorAll('.steered-label').length`), 1);
+  const received = await ui.prop('#turns [data-role=user]:nth-child(n+2):has(.steered-label) img', 'src');
+  assert.equal(createHash('sha256').update(Buffer.from(received.split(',')[1], 'base64')).digest('hex'),
+    createHash('sha256').update(fs.readFileSync(second)).digest('hex'));
+  assert.ok(fixture.server.requestObservations.slice(before + 1, before + 2)
+    .some(request => request.imageHashes.includes(createHash('sha256').update(fs.readFileSync(second)).digest('hex'))));
+
+  const held = fixture.server.holdNextReply();
+  await send('queue-parent-stop');
+  await held.entered;
+  await add('queue-after-stop');
+  await add('queue-gamma');
+  await steer(2);
+  await ui.text('#native-steering', '1 pending');
+  await ui.type('independent composer draft');
+  const stopCalls = fixture.server.completionCalls;
+  await ui.click('#stop-prompt');
+  await ui.text('#queue-status', 'Queue paused');
+  await until(async () => (await queueTexts()).length === 2);
+  held.release();
+  await ui.ready('#resume-queue');
+  assert.deepEqual(await queueTexts(), ['queue-gamma', 'queue-after-stop']);
+  assert.equal((await transcriptUsers()).includes('queue-gamma'), false);
+  assert.equal(fixture.server.completionCalls, stopCalls);
+  assert.equal(await ui.prop('#prompt-text', 'value'), 'independent composer draft');
+  await ui.click('#resume-queue');
+  await until(() => fixture.server.completionCalls === stopCalls + 2);
+  await ui.text('#turn-status', 'session settled');
+  assert.deepEqual((await transcriptUsers()).slice(-3), ['queue-parent-stop', 'queue-gamma', 'queue-after-stop']);
+  assert.equal(await ui.prop('#prompt-text', 'value'), 'independent composer draft');
 });

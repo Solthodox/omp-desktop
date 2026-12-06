@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   disconnect: (generation, forSwitch = false) => ipcRenderer.invoke('omp:disconnect', generation, forSwitch),
   prompt: (generation, message, images) => ipcRenderer.invoke('omp:prompt', generation, message, images),
   abortTurn: generation => ipcRenderer.invoke('omp:abort-turn', generation),
+  steer: (owner, message, images) => ipcRenderer.invoke('omp:steer', owner, message, images),
   onTurn: (callback) => {
     ipcRenderer.on('omp:turn-event', (_event, update) => callback(update));
   },
