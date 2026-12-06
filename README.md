@@ -54,6 +54,8 @@ Type `@` and a file prefix to complete a reference within the selected chat’s 
 
 While OMP is replying, **Queue follow-up** adds the message and any PNGs to that chat’s pending list (Linux, OMP 19.4.5 RPC v2). Edit, reorder or remove pending rows before they are sent. **Steer** submits the chosen row to the same OMP writer without stopping it; OMP decides when to deliver it. Steered file mentions send paths, not file contents. **Stop** pauses the list and recovers undelivered input when OMP returns it. Check the pending rows, then choose **Resume queue**. [Native steering and queue integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
 
+When the latest assistant reply fails, **Retry reply** asks OMP to recover that turn without sending your original message again (Linux, OMP 19.4.5 RPC v2). The current draft stays intact and the follow-up queue stays paused until you resume it. Configured-tools conversations ask before retrying; OMP may retry failed tools under its normal policy. [Retry integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
+
 Use the **…** beside a chat or workspace to **Archive** or **Delete**. A workspace action applies to its saved chats in this profile, not the folder on disk. Read the scope and count in the native confirmation; Cancel makes no changes. Archive keeps a restorable OMP package. Delete removes the saved history. Neither action deletes project files.
 
 In the **0.9.7 candidate**, the Sessions rail also supports the following saved-chat actions:

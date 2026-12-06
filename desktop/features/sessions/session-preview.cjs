@@ -6,6 +6,7 @@ const { setImmediate: yieldToWindow } = require('node:timers/promises');
 const { CatalogError, READ, fdPath, openDirectory, withSelectedPath, resolveScope } = require('./catalog/omp-metadata.cjs');
 const { MAX_IMAGE_BYTES, MAX_IMAGES } = require('../attachments/image-input.cjs');
 const { historyProjection } = require('./session-history.cjs');
+const { latestFailedAssistant } = require('./session-failure.cjs');
 const { messageSnippet } = require('./session-search.cjs');
 const { WITHHELD } = require('../tools/tool-feed.cjs');
 
@@ -226,8 +227,16 @@ async function readBranch(scope, row, check, project) {
 
 async function readSessionPreview(scope, request, row, check) {
   const blobs = blobReader(scope, request, check);
-  try { return await readBranch(scope, row, check, (bytes, branch) => projectBranch(bytes, branch, blobs, check)); }
-  finally { await blobs.close(); }
+  try {
+    return await readBranch(scope, row, check, async (bytes, branch) => {
+      const history = await projectBranch(bytes, branch, blobs, check);
+      function* newestFirst() {
+        for (let i = branch.length - 1; i >= 0; i--) yield parse(bytes, branch[i].start, branch[i].end);
+      }
+      const failedEntryId = latestFailedAssistant(newestFirst());
+      return { history, ...(failedEntryId && { failedEntryId }) };
+    });
+  } finally { await blobs.close(); }
 }
 
 async function searchSavedMessages(scope, row, query, check) {

@@ -39,7 +39,7 @@ process.stdin.on('end', () => { fs.writeFileSync(process.env.RPC_CLOSED, 'closed
     const env = { PATH: '/usr/bin:/bin', HOME: path.join(root, 'home'),
       RPC_ARGV_FILE: path.join(root, 'argv.json'), RPC_CLOSED: path.join(root, 'closed') };
     return await fn({ root, project, executable, env });
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
 }
 
 test('installed executable starts in the selected profile/cwd and closes by EOF', async () => {
@@ -196,4 +196,23 @@ test('an early terminal, an explicit local refusal and lost admission cannot rel
   await assert.rejects(writer.prompt('must not write'), /connect/i);
   assert.equal(wire.length, 4);
   await writer.stop();
+});
+
+test('retry refuses a clean tail or a command that is not the installed builtin', async () => {
+  const writer = new RpcConnection('/unused/omp', {}, { version: '19.4.5' });
+  writer.validated = true;
+  writer.mode = 'text';
+  writer.decoder.version = 2;
+  writer.target = { id: 'chat', identity: 'pinned' };
+  writer.cwd = '/fixture';
+  const written = [];
+  writer.child = { stdin: { write(record) {
+    const request = JSON.parse(record);
+    written.push(request.type);
+    queueMicrotask(() => writer.frame({ type: 'response', command: request.type, id: request.id,
+      success: true, data: { commands: [{ name: 'retry', source: 'extension' }] } }));
+  } } };
+  await assert.rejects(writer.retry(), /failed reply changed/i);
+  await assert.rejects(writer.retry('known-id'), /no available built-in/i);
+  assert.deepEqual(written, ['get_available_commands']);
 });

@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   prompt: (generation, message, images) => ipcRenderer.invoke('omp:prompt', generation, message, images),
   abortTurn: generation => ipcRenderer.invoke('omp:abort-turn', generation),
   steer: (owner, message, images) => ipcRenderer.invoke('omp:steer', owner, message, images),
+  retryReply: (owner, expectedFailedEntryId) => ipcRenderer.invoke('omp:retry-reply', owner, expectedFailedEntryId),
   onTurn: (callback) => {
     ipcRenderer.on('omp:turn-event', (_event, update) => callback(update));
   },

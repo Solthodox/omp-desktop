@@ -61,6 +61,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
       throw new Error(`${prompt}: no matching provider tool receipt; status=${await evaluate(`${node('#turn-status')}.textContent`)}; ` +
         `card states=${(await cards()).map(card => `${card.name}:${card.state}`).join(',')}; assistant=${(await assistantTexts()).at(-1)}`);
     });
+    await until(() => evaluate(`${node('#turn-status')}.textContent.includes('session settled')`));
     await ready('#prompt-text');
     const received = f.server.toolReceipts.slice(before), current = await cards();
     assert.equal(current.length, prior + states.length);

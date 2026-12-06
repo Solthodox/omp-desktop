@@ -229,12 +229,12 @@ class SessionCatalog {
     const run = this.#filesystemSerial.then(async () => {
       try {
         check();
-        const history = await readSessionPreview(snapshot.scope, snapshot.request, row, check);
+        const preview = await readSessionPreview(snapshot.scope, snapshot.request, row, check);
         check();
         const verified = await this.resolve(handle);
         if (verified.status !== 'ready') return verified;
         check();
-        return { status: 'ready', history };
+        return { status: 'ready', ...preview };
       } catch (error) {
         return unavailable(error instanceof CatalogError ? error.message : 'Could not read the saved conversation. Refresh sessions and retry.');
       }
