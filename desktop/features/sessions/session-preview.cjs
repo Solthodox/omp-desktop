@@ -1,0 +1,217 @@
+// Read-only Linux v3 display adapter. Source pin and license: session-history-NOTICE.txt.
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { setImmediate: yieldToWindow } = require('node:timers/promises');
+const { CatalogError, READ, fdPath, openDirectory, withSelectedPath, resolveScope } = require('./catalog/omp-metadata.cjs');
+const { MAX_IMAGE_BYTES, MAX_IMAGES } = require('../attachments/image-input.cjs');
+const { historyProjection } = require('./session-history.cjs');
+
+const MiB = 1024 * 1024;
+const MAX_JOURNAL = 64 * MiB;
+const MAX_RECORD = 16 * MiB;
+const MAX_ENTRIES = 50_000;
+const MAX_BLOCKS = 100_000;
+const MAX_PICTURES = 256;
+const MEDIA_BUDGET = 32 * MiB;
+const BLOB = /^blob:sha256:([a-f0-9]{64})$/;
+const decoder = new TextDecoder('utf-8', { fatal: true });
+const changed = () => new CatalogError('The saved chat changed while it was being read. Refresh sessions and retry.');
+const malformed = () => new CatalogError('The saved conversation contains an incomplete or invalid journal record. No partial history was shown.');
+const privateRoles = new Set(['system', 'developer']);
+const metadata = new Set(['model_usage', 'model_change', 'thinking_level_change', 'service_tier_change', 'sampling_change',
+  'custom', 'label', 'title_change', 'ttsr_injection', 'session_init', 'mode_change', 'credential_pin']);
+
+// Fixed-size positional reads: a growing live file cannot bypass the size observed by fstat.
+async function readBytes(file, size, check) {
+  const bytes = Buffer.allocUnsafe(size);
+  for (let offset = 0; offset < size;) {
+    check();
+    const { bytesRead } = await file.read(bytes, offset, Math.min(MiB, size - offset), offset);
+    if (!bytesRead) return null;
+    offset += bytesRead;
+  }
+  return bytes;
+}
+
+function parse(bytes, start, end) {
+  if (end - start > MAX_RECORD) throw new CatalogError('One saved record exceeds the 16 MiB passive preview limit. No partial history was shown.');
+  try {
+    const text = decoder.decode(bytes.subarray(start, end));
+    if (!text.trim()) return;
+    const value = JSON.parse(text);
+    if (!value || typeof value.type !== 'string') throw malformed();
+    return value;
+  } catch { throw malformed(); }
+}
+
+// Index byte ranges, not provider payloads or expanded images from abandoned branches.
+// The last record may be late usage on an unrelated branch, or carry an explicit null leaf.
+async function activeBranch(bytes, row, check) {
+  const index = new Map();
+  let slot = false, header = false, leaf = null, self = null, nextYield = MiB;
+  for (let pos = 0; pos < bytes.length;) {
+    const start = pos, nl = bytes.indexOf(10, start), end = nl < 0 ? bytes.length : nl;
+    pos = end + 1;
+    if (pos >= nextYield) { await yieldToWindow(); check(); nextYield = pos + MiB; }
+    const entry = parse(bytes, start, end);
+    if (!entry) continue;
+    if (!header) {
+      if (!slot && entry.type === 'title' && entry.v === 1) { slot = true; continue; }
+      if (entry.type !== 'session' || entry.version !== 3 || entry.id !== row.id || entry.cwd !== row.cwd || entry.origin === 'chrome') throw changed();
+      header = true;
+      continue;
+    }
+    const { id, parentId, activeLeafId } = entry;
+    if (typeof id !== 'string' || !id || index.has(id) || entry.type === 'session' || entry.type === 'title' ||
+        !(parentId === null || typeof parentId === 'string' && parentId) ||
+        !(activeLeafId === undefined || activeLeafId === null || typeof activeLeafId === 'string' && activeLeafId)) throw malformed();
+    if (index.size >= MAX_ENTRIES) throw new CatalogError('This chat exceeds the passive preview limit of 50,000 saved entries.');
+    index.set(id, { parentId, start, end, reset: entry.type === 'reset_boundary' });
+    leaf = activeLeafId === undefined ? id : activeLeafId;
+    if (leaf === id) self = id;
+  }
+  if (!header) throw malformed();
+  if (leaf !== null && !index.has(leaf)) leaf = self; // OMP's rollback/rewrite fallback.
+  const branch = [];
+  while (leaf !== null) {
+    const entry = index.get(leaf);
+    if (!entry) throw malformed();
+    index.delete(leaf); // a cycle is a corrupt path, not a reason to show a partial branch
+    branch.push(entry);
+    if (entry.reset) break;
+    leaf = entry.parentId;
+  }
+  return branch.reverse();
+}
+
+function blobReader(scope, request, check) {
+  let directory, initialized = false, count = 0, remaining = MEDIA_BUDGET, limited = false;
+  async function openStore() {
+    // A CLI --session-dir/PI_CODING_AGENT_SESSION_DIR changes journals, never blobs.
+    const data = scope.flat ? await resolveScope({ ...request, sessionDir: '' }) : scope;
+    return openDirectory(data.anchor, [...data.parts.slice(0, -1), 'blobs']);
+  }
+  return {
+    async hydrate(block) {
+      if (block.mimeType !== 'image/png' || typeof block.data !== 'string') return;
+      const hash = BLOB.exec(block.data)?.[1];
+      if (!hash && block.data.startsWith('blob:')) return; // never resolve a path or URL
+      if (++count > MAX_PICTURES) { limited = true; block.data = undefined; return; }
+      if (!hash) {
+        const size = Buffer.byteLength(block.data, 'base64');
+        if (size > MAX_IMAGE_BYTES) return; // savedPng reports unavailable
+        if (size > remaining) { limited = true; block.data = undefined; }
+        else remaining -= size;
+        return;
+      }
+      let file;
+      try {
+        if (!initialized) { initialized = true; directory = await openStore(); }
+        if (!directory) return;
+        file = await fs.open(path.join(fdPath(directory), hash), READ);
+        const stat = await file.stat();
+        if (!stat.isFile() || !stat.size || stat.size > MAX_IMAGE_BYTES) return;
+        if (stat.size > remaining) { limited = true; return; }
+        remaining -= stat.size;
+        const bytes = await readBytes(file, stat.size, check);
+        if (bytes && createHash('sha256').update(bytes).digest('hex') === hash) block.data = bytes.toString('base64');
+      } catch (error) {
+        if (!['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM', 'ENXIO'].includes(error.code)) throw error;
+      } finally { await file?.close(); }
+    },
+    get limited() { return limited; },
+    close: () => directory?.close(),
+  };
+}
+
+function skillPrompt(details) {
+  const text = key => typeof details?.[key] === 'string' ? details[key].trim() : '';
+  const name = text('name'), args = text('args');
+  return text('__queueChipText') || text('prompt') || (name ? `/skill:${name}${args ? ` ${args}` : ''}` : args);
+}
+
+async function projectBranch(bytes, branch, blobs, check) {
+  const projection = historyProjection();
+  let blocks = 0, nextYield = MiB, work = 0;
+  for (const { start, end } of branch) {
+    work += end - start;
+    if (work >= nextYield) { await yieldToWindow(); check(); nextYield = work + MiB; }
+    const entry = parse(bytes, start, end);
+    let message;
+    switch (entry.type) {
+      case 'message': message = entry.message; break;
+      case 'custom_message': message = entry; message.role = 'custom'; break;
+      case 'reset_boundary': projection.notice('OMP cleared the conversation before this point.'); continue;
+      case 'compaction': case 'branch_summary': {
+        const label = entry.type === 'compaction' ? 'OMP compacted the model context.' : 'Branch summary';
+        projection.notice(typeof entry.summary === 'string' && entry.summary ? `${label}\n${entry.summary}` : label);
+        continue;
+      }
+      default:
+        if (!metadata.has(entry.type)) projection.notice('A saved OMP event cannot be displayed in this desktop preview.');
+        continue;
+    }
+    if (!message || typeof message.role !== 'string') throw malformed();
+    if (message.synthetic === true || privateRoles.has(message.role) || message.role === 'user' && message.attribution === 'agent') continue;
+    if (message.role === 'custom' && message.customType === 'skill-prompt') {
+      if (message.attribution !== 'user') continue;
+      // Show the user's invocation, never the private expansion used to instruct the model.
+      const prompt = skillPrompt(message.details);
+      if (prompt) projection.add([{ role: 'user', content: prompt }]);
+      else projection.notice('The saved skill invocation has no displayable prompt.');
+      continue;
+    }
+    if (message.role === 'custom' && message.display !== true) continue;
+    if (!['user', 'assistant', 'toolResult', 'custom'].includes(message.role)) {
+      projection.notice('A saved OMP message cannot be displayed in this desktop preview.');
+      continue;
+    }
+    const content = message.content;
+    let unsupported = false;
+    if (Array.isArray(content)) {
+      blocks += content.length;
+      if (blocks > MAX_BLOCKS) throw new CatalogError('This conversation exceeds the passive preview limit of 100,000 content blocks.');
+      let images = 0;
+      for (const block of content) {
+        if (block?.type === 'image') {
+          if (message.role !== 'toolResult' || ++images <= MAX_IMAGES) await blobs.hydrate(block);
+        } else if (block?.type === 'text') unsupported ||= typeof block.text !== 'string';
+        else if (block?.type === 'toolCall') unsupported ||= message.role !== 'assistant' || typeof block.name !== 'string' || typeof block.id !== 'string';
+        else if (block?.type !== 'thinking' && block?.type !== 'redactedThinking') unsupported = true;
+      }
+    } else if (typeof content !== 'string') unsupported = true;
+    // A synthetic API failure may contain the provider's raw error body, not an answer.
+    if (!(message.role === 'assistant' && message.stopReason === 'error' && message.model === '<synthetic>')) projection.add([message]);
+    if (unsupported) projection.notice('This saved message contains content the desktop cannot display.');
+    if (message.role === 'assistant') {
+      if (message.stopReason === 'error') projection.notice('The saved model request failed.');
+      if (message.stopReason === 'aborted') projection.notice('The saved model request was interrupted.');
+    }
+  }
+  if (blobs.limited) projection.notice('Additional saved images exceed the passive preview limit of 256 PNGs or 32 MiB.');
+  return projection.finish(false);
+}
+
+async function readSessionPreview(scope, request, row, check) {
+  const result = await withSelectedPath(scope, row, async selected => {
+    const file = await fs.open(selected, READ);
+    const blobs = blobReader(scope, request, check);
+    try {
+      const before = await file.stat({ bigint: true });
+      if (!before.isFile() || `${before.dev}:${before.ino}:${before.birthtimeNs}` !== row.identity) throw changed();
+      if (before.size > MAX_JOURNAL) throw new CatalogError('This chat exceeds the 64 MiB passive journal preview limit. No partial history was shown.');
+      check();
+      const bytes = await readBytes(file, Number(before.size), check);
+      if (!bytes) throw changed();
+      const history = await projectBranch(bytes, await activeBranch(bytes, row, check), blobs, check);
+      const after = await file.stat({ bigint: true });
+      if (after.size !== before.size || after.ctimeNs !== before.ctimeNs) throw changed();
+      return history;
+    } finally { try { await blobs.close(); } finally { await file.close(); } }
+  });
+  if (!result) throw changed();
+  return result;
+}
+
+module.exports = { readSessionPreview };

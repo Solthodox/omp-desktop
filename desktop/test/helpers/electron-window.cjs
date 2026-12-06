@@ -42,12 +42,14 @@ async function until(action, timeout = 10000) {
     await new Promise(resolve => setTimeout(resolve, 75));
   }
 }
-async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = process.env.XAUTHORITY || '', entrypoint } = {}, observeLog) {
+async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = process.env.XAUTHORITY || '',
+  binary, entrypoint, cwd = env.HOME } = {}, observeLog) {
   const root = path.resolve(__dirname, '../../..');
+  if (!path.isAbsolute(cwd)) throw new Error('Choose an absolute fixture launch directory.');
   const number = await port();
-  const child = spawn(require('electron'), [`--remote-debugging-port=${number}`,
-    `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', entrypoint ?? root], {
-    cwd: root, env: { ...env, DISPLAY, XAUTHORITY }, stdio: observeLog ? ['ignore', 'pipe', 'pipe'] : 'ignore',
+  const child = spawn(binary ?? require('electron'), [`--remote-debugging-port=${number}`,
+    `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', ...(binary ? [] : [path.resolve(root, entrypoint ?? '.')])], {
+    cwd, env: { ...env, DISPLAY, XAUTHORITY }, stdio: observeLog ? ['ignore', 'pipe', 'pipe'] : 'ignore',
   });
   if (observeLog) {
     for (const stream of [child.stdout, child.stderr]) {
@@ -57,10 +59,16 @@ async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = 
   }
   const exited = new Promise(resolve => child.once('close', resolve));
   let cdp;
-  async function close() { cdp?.close(); child.kill(); await exited; }
+  async function close() {
+    cdp?.close();
+    child.kill();
+    // A modal GTK/portal chooser may outlive a failed UI assertion.
+    const force = setTimeout(() => child.kill('SIGKILL'), 4000);
+    try { await exited; } finally { clearTimeout(force); }
+  }
   try {
     const target = await until(async () => (await (await fetch(`http://127.0.0.1:${number}/json/list`)).json())
-      .find(item => item.type === 'page' && item.url.endsWith('/desktop/renderer/index.html')));
+      .find(item => item.type === 'page' && item.url.endsWith('/desktop/features/workspace/renderer/index.html')));
     cdp = await connect(target.webSocketDebuggerUrl, observeLog && (msg => {
       if (msg.method === 'Log.entryAdded' || msg.method === 'Runtime.consoleAPICalled' || msg.method === 'Runtime.exceptionThrown') {
         observeLog(JSON.stringify(msg.params));

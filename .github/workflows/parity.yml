@@ -21,11 +21,17 @@ jobs:
       - run: npm test
       - run: npm run package:linux
       - run: npm run test:package-linux
-      - name: Attach the reviewed Linux workspace candidate
-        if: github.event_name == 'push' && github.ref == 'refs/heads/basic/chat-files'
+      - name: Identify the Linux review build
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/basic/chat-files' || github.ref == 'refs/heads/workspace/composer-model-controls')
+        id: candidate
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "stem=omp-desktop-${version}-amd64" >> "$GITHUB_OUTPUT"
+      - name: Attach the Linux review build
+        if: steps.candidate.outputs.stem != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: omp-desktop-0.9.0-amd64-${{ github.sha }}
-          path: dist/omp-desktop-0.9.0-amd64.deb
+          name: ${{ steps.candidate.outputs.stem }}-${{ github.sha }}
+          path: dist/${{ steps.candidate.outputs.stem }}.deb
           if-no-files-found: error
           retention-days: 90

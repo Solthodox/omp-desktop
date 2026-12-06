@@ -38,13 +38,18 @@ function inspect(file) {
     assert.match(launcher, /^Exec=.*\/omp-desktop\"?(?:\s|$)/m,
       'app-menu entry must launch the packaged binary');
     assert.doesNotMatch(launcher, /--no-sandbox|--disable-setuid-sandbox/);
+    assert.match(launcher, /^Icon=omp-desktop$/m);
+    assert.ok(fs.statSync(path.join(temp, 'usr/share/icons/hicolor/512x512/apps/omp-desktop.png')).isFile(),
+      'the installed menu icon must resolve in the hicolor theme');
     const asar = path.join(temp, 'opt', 'OMP Desktop', 'resources', 'app.asar');
     const files = listPackage(asar);
-    assert.ok(files.includes('/desktop/main.cjs') && files.includes('/desktop/renderer/index.html'),
+    assert.ok(files.includes('/desktop/main.cjs') && files.includes('/desktop/features/workspace/renderer/index.html'),
       'the packaged window must contain its host and renderer');
-    assert.ok(files.includes('/desktop/catalog/NOTICE.txt') && files.includes('/desktop/session-history-NOTICE.txt'),
+    assert.ok(files.includes('/desktop/features/sessions/catalog/NOTICE.txt') && files.includes('/desktop/features/sessions/session-history-NOTICE.txt'),
       'the installed metadata and history adapters must ship their upstream MIT notices');
-    assert.ok(!files.some(name => /^\/(?:references|node_modules|sessions|desktop\/test)(?:\/|$)/.test(name)),
+    assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'sessions', 'omp-manage.mjs')).isFile(),
+      'the installed CLI must be able to open the trusted saved-chat management helper outside ASAR');
+    assert.ok(!files.some(name => name.endsWith('.test.cjs') || /^\/(?:references|node_modules|sessions|desktop\/test)(?:\/|$)/.test(name)),
       'the package must not include OMP CLI checkout, test fixtures, or a second session store');
     const policy = fs.readFileSync(path.join(temp, 'opt', 'OMP Desktop', 'resources',
       'apparmor-profile'), 'utf8');

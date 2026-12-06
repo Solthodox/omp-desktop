@@ -6,9 +6,12 @@ module.exports = {
   productName: 'OMP Desktop',
   artifactName: 'omp-desktop-${version}-${arch}.${ext}',
   directories: { output: 'dist' },
-  files: ['desktop/**/*', '!desktop/test/**/*', 'package.json', 'LICENSE'],
+  files: ['desktop/**/*', '!desktop/test/**/*', '!desktop/features/**/*.test.cjs', '!desktop/features/linux-integration/**/*', 'package.json', 'LICENSE'],
+  asarUnpack: ['desktop/features/sessions/omp-manage.mjs'],
   linux: {
     target: ['deb'],
+    icon: 'desktop/features/workspace/brand/512x512.png',
+    desktop: { entry: { Name: 'OMP desktop' } },
     category: 'Development',
     executableName: 'omp-desktop',
     syncDesktopName: true,

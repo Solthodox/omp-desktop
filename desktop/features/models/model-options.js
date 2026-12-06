@@ -1,0 +1,245 @@
+window.createModelOptions = function createModelOptions({ onChanging, onSelection }) {
+  const byId = id => document.getElementById(id);
+  const trigger = byId('model-options-trigger'), label = byId('model-options-label');
+  const popup = byId('model-options'), summary = byId('model-options-summary'), detail = byId('model-options-detail');
+  const modelButton = byId('browse-models'), effortButton = byId('browse-efforts');
+  const modelValue = byId('model-summary-value'), effortValue = byId('effort-summary-value');
+  const back = byId('model-options-back'), title = byId('model-options-title'), search = byId('model-search');
+  const list = byId('model-options-list'), status = byId('model-options-status');
+  let owner, enabled = false, revision = 0, timer, choices, unfiltered, pending = false, view = 'summary';
+  const open = () => popup.matches(':popover-open');
+  const usable = () => enabled && owner !== undefined && open();
+  const levelName = value => value === 'xhigh' ? 'Extra high' : value[0].toUpperCase() + value.slice(1);
+
+  function values(model, effort, identity) {
+    modelValue.textContent = model || 'Not reported';
+    modelValue.title = identity || '';
+    effortValue.textContent = effort ? levelName(effort) : 'Not reported';
+    label.textContent = [model || 'Model & effort', effort && effortValue.textContent].filter(Boolean).join(' · ');
+    trigger.setAttribute('aria-label', `Model and effort: ${label.textContent}`);
+  }
+  function accept(result, fullCatalog) {
+    choices = result;
+    if (fullCatalog) unfiltered = result;
+    const { provider, id } = result.current;
+    values(id, result.effort, `${provider}/${id}`);
+    onSelection(`${provider}/${id}`);
+  }
+  function invalidate() { ++revision; clearTimeout(timer); }
+
+  function item(index, checked) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.setAttribute('role', 'menuitemradio');
+    button.setAttribute('aria-checked', String(checked));
+    button.tabIndex = -1;
+    button.value = index;
+    return button;
+  }
+  function modelItem(model, index, checked) {
+    const button = item(index, checked);
+    const name = document.createElement('span'), identity = document.createElement('small');
+    name.textContent = model.name || model.id;
+    identity.textContent = `${model.provider}/${model.id}`;
+    button.title = `${name.textContent} · ${identity.textContent}`;
+    button.append(name, identity);
+    return button;
+  }
+  function render() {
+    list.replaceChildren();
+    if (!choices) return;
+    status.textContent = '';
+    if (view === 'summary') return;
+    const { current, models, levels, effort, total } = choices;
+    const rows = document.createDocumentFragment();
+    if (view === 'model') {
+      let hasCurrent = false;
+      for (const [index, model] of models.entries()) {
+        const checked = model.provider === current.provider && model.id === current.id;
+        hasCurrent ||= checked;
+        rows.append(modelItem(model, index, checked));
+      }
+      if (!hasCurrent && !search.value.trim()) {
+        // The RPC caps the catalog. Display the verified model without inventing a selectable offer.
+        const pinned = modelItem(current, -1, true);
+        pinned.disabled = true;
+        pinned.setAttribute('aria-description', 'Current model, not in the returned list.');
+        rows.prepend(pinned);
+      }
+      if (!models.length) status.textContent = search.value.trim() ? 'No matching models.' : 'No models offered.';
+      else if (total > models.length) status.textContent = `Showing ${models.length} of ${total}. Search to narrow the list.`;
+    } else {
+      for (const [index, level] of levels.entries()) {
+        const button = item(index, level === effort);
+        button.textContent = levelName(level);
+        rows.append(button);
+      }
+    }
+    list.append(rows);
+    const active = list.querySelector('[aria-checked="true"]:enabled') || list.querySelector(':enabled');
+    if (active) active.tabIndex = 0;
+    list.scrollTop = 0;
+  }
+  function request(debounce = false) {
+    invalidate();
+    const token = revision, currentOwner = owner, query = search.value.trim();
+    const fresh = () => token === revision && currentOwner === owner && usable();
+    choices = undefined;
+    list.replaceChildren();
+    status.textContent = 'Loading choices from OMP…';
+    async function load() {
+      try {
+        const result = await window.ompDesktop.getChatOptions(currentOwner, query);
+        if (!fresh()) return;
+        if (result.status !== 'ready') { status.textContent = result.message; return; }
+        accept(result, !query);
+        render();
+      } catch {
+        if (fresh()) status.textContent = 'Could not load choices from OMP. Reopen to retry.';
+      }
+    }
+    if (debounce) timer = setTimeout(load, 150);
+    else void load();
+  }
+
+  function stage(next) {
+    view = next;
+    summary.hidden = next !== 'summary';
+    detail.hidden = next === 'summary';
+    search.hidden = next !== 'model';
+    title.textContent = next === 'effort' ? 'Effort' : 'Model';
+  }
+  function enter(next) {
+    if (!usable()) return;
+    stage(next);
+    render();
+    (next === 'model' && !pending ? search : list.querySelector('[tabindex="0"]') || back).focus();
+  }
+  function goBack() {
+    const from = view === 'model' ? modelButton : effortButton;
+    stage('summary');
+    from.focus();
+    if (search.value && !pending) {
+      search.value = '';
+      invalidate();
+      choices = unfiltered;
+      if (!choices) { request(); return; }
+    }
+    render();
+  }
+  async function apply(choice) {
+    if (!usable() || pending || !choices) return;
+    const currentOwner = owner;
+    pending = true;
+    invalidate();
+    choices = unfiltered = undefined;
+    back.focus();
+    list.replaceChildren();
+    search.disabled = true;
+    onChanging(true);
+    status.textContent = 'Applying to this chat…';
+    try {
+      const result = await window.ompDesktop.setChatOption(currentOwner, choice);
+      if (currentOwner !== owner) return;
+      if (result.status !== 'ready') {
+        status.textContent = result.message || 'OMP did not confirm the change. Reopen to refresh.';
+        return;
+      }
+      accept(result, true); // A verified receipt still updates the pill after a light-dismiss.
+      search.value = '';
+      if (usable()) {
+        const restore = detail.contains(document.activeElement);
+        stage('summary');
+        if (restore) (Object.hasOwn(choice, 'effort') ? effortButton : modelButton).focus();
+        status.textContent = '';
+      }
+    } catch {
+      if (currentOwner === owner) status.textContent = 'Could not confirm the change. Reopen to refresh.';
+    } finally {
+      if (currentOwner === owner) {
+        pending = false;
+        search.disabled = false;
+        onChanging(false);
+      }
+    }
+  }
+  modelButton.addEventListener('click', () => enter('model'));
+  effortButton.addEventListener('click', () => enter('effort'));
+  back.addEventListener('click', goBack);
+  search.addEventListener('input', () => { if (usable() && !pending) request(true); });
+  list.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button || !choices) return;
+    if (button.getAttribute('aria-checked') === 'true') { goBack(); return; }
+    if (view === 'model') {
+      const { provider, id } = choices.models[button.value];
+      void apply({ provider, id });
+    } else void apply({ effort: choices.levels[button.value] });
+  });
+
+  // One tab stop per menu; keep pointer and keyboard focus in sync.
+  modelButton.tabIndex = 0;
+  effortButton.tabIndex = -1;
+  popup.addEventListener('focusin', event => {
+    const group = event.target.parentElement;
+    if ((group === summary || group === list) && event.target.tabIndex !== 0) {
+      const previous = group.querySelector('[tabindex="0"]');
+      if (previous) previous.tabIndex = -1;
+      event.target.tabIndex = 0;
+    }
+  });
+  popup.addEventListener('keydown', event => {
+    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    const { key, target } = event;
+    if (key === 'Escape' || (key === 'ArrowLeft' && view !== 'summary' && target !== search)) {
+      event.preventDefault();
+      if (view !== 'summary') goBack();
+      else { popup.hidePopover(); trigger.focus(); }
+      return;
+    }
+    if (key === 'ArrowRight' && view === 'summary') { event.preventDefault(); target.click(); return; }
+    if (target === search) {
+      if (key === 'Enter') { event.preventDefault(); list.querySelector(':enabled')?.click(); return; }
+      if (key !== 'ArrowUp' && key !== 'ArrowDown') return; // Preserve normal search-field editing.
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return;
+    event.preventDefault();
+    const rows = view === 'summary' ? summary.children : list.querySelectorAll('button:enabled');
+    if (!rows.length) return;
+    const i = Array.prototype.indexOf.call(rows, target);
+    const next = key === 'Home' ? 0 : key === 'End' ? rows.length - 1 :
+      key === 'ArrowDown' ? (i + 1) % rows.length : (i <= 0 ? rows.length : i) - 1;
+    rows[next].focus();
+  });
+  popup.addEventListener('beforetoggle', event => {
+    invalidate();
+    choices = unfiltered = undefined;
+    list.replaceChildren();
+    if (event.newState === 'closed') return;
+    if (!enabled || owner === undefined) { event.preventDefault(); return; }
+    stage('summary');
+    search.value = '';
+    status.textContent = pending ? 'Applying to this chat…' : 'Loading choices from OMP…';
+  });
+  popup.addEventListener('toggle', () => {
+    if (!usable()) return;
+    modelButton.focus();
+    if (!pending) request();
+  });
+  return {
+    session(generation, model, effort) {
+      if (owner !== generation) {
+        owner = generation;
+        invalidate();
+        popup.hidePopover();
+        if (pending) { pending = false; search.disabled = false; onChanging(false); }
+      }
+      values(model?.replace(/^[^/]+\//, ''), effort, model);
+    },
+    enable(value) {
+      enabled = value;
+      trigger.disabled = !value;
+      if (!value && open()) popup.hidePopover();
+    },
+  };
+};

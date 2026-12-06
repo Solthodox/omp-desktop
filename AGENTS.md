@@ -1,6 +1,8 @@
 # Contributing as an agent
 
-Read [the roadmap and named catalogs](README.md) and [the contribution and evidence contract](CONTRIBUTE.md) first. This repo has an installed-CLI detection window and a Linux project/profile inspector, contributor checks and a Debian package—not conversations, an OMP installer or broad app parity. A passing fixture is not evidence that a desktop feature works.
+Read [the roadmap and named catalogs](README.md) and [the contribution and evidence contract](CONTRIBUTE.md) first. The Linux workspace uses the installed CLI for chats, shared sessions, model selection and tools; its Git and Files panels are read-only. It is not an OMP installer or a claim of broad parity. A passing fixture is not evidence that a desktop feature works.
+
+Use the [feature map and trust boundaries](docs/architecture.md) before placing code. Extend the owning `desktop/features/<feature>/` folder and its colocated tests; several contributions and roadmap IDs can belong to one feature. `main.cjs` and `preload.cjs` are explicit integration boundaries, not places to accumulate feature implementations.
 
 ## Take one issue
 

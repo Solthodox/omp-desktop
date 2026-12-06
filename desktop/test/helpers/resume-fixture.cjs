@@ -5,7 +5,7 @@ const { once } = require('node:events');
 const { execFile, spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { promisify } = require('node:util');
-const { probe } = require('../../discovery.cjs');
+const { probe } = require('../../features/installation/discovery.cjs');
 const { createServer } = require('../../../scripts/local-text-provider.cjs');
 const { writeModelFixture } = require('./model-fixture.cjs');
 
@@ -75,11 +75,11 @@ async function openCli(omp, env, cwd, file, profileName) {
   } catch (err) { await close(); throw err; }
 }
 
-async function createResumeFixture(omp, { testRuntime = true } = {}) {
+async function createResumeFixture(omp, { testRuntime = true, reasoningModel } = {}) {
   if (!path.isAbsolute(omp)) throw new Error('The fixture requires an absolute installed OMP executable');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp resume '));
   const env = environment(root, testRuntime), profile = { mode: 'named', name: 'qa' };
-  const server = createServer(), writers = new Set();
+  const server = createServer(reasoningModel ? ['test-local', reasoningModel] : undefined), writers = new Set();
   async function close({ preserve = false } = {}) {
     try {
       const results = await Promise.allSettled(Array.from(writers, writer => writer.close()));
@@ -93,7 +93,7 @@ async function createResumeFixture(omp, { testRuntime = true } = {}) {
   try {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    const agent = writeModelFixture(root, server.address().port, { vision: true });
+    const agent = writeModelFixture(root, server.address().port, { vision: true, reasoningModel });
     const found = await probe(omp, { run: (bin, args, opts) => run(bin, args, { ...opts, env, cwd: root }) });
     if (found.status !== 'ready') throw new Error(found.message);
     async function cliWriter(cwd, file, profileName = 'qa') {

@@ -1,12 +1,12 @@
 ## Issue and scope
 
-Issue / README ID / dependencies:
+Issue / README ID / owning feature folder / dependencies:
 
 OMP pin and source; desktop revision/build and platforms:
 
 User-visible change, chosen surface and relevant refusal/error case:
 
-[Ledger](../README.md#feature-ledger) · [Contributor workflow](../CONTRIBUTE.md) · [Agent rules](../AGENTS.md)
+[Ledger](../README.md#feature-ledger) · [Feature map](../docs/architecture.md) · [Contributor workflow](../CONTRIBUTE.md) · [Agent rules](../AGENTS.md)
 
 ## Evidence
 
