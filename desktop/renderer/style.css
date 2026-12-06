@@ -80,8 +80,6 @@ label { display: block; font-weight: 600; }
   border-top: 1px solid var(--line);
 }
 .settings-body section > * + *, .settings-body dl > div + div { margin-top: .6rem; }
-.checkbox-field { display: flex; align-items: baseline; gap: .45rem; font-weight: normal; }
-.checkbox-field input { flex: none; margin: 0; }
 
 .workspace-layout {
   display: grid;
@@ -134,6 +132,11 @@ label { display: block; font-weight: 600; }
 }
 #turns li + li { margin-top: .7rem; }
 #turns li strong { display: block; margin-bottom: .25rem; }
+#turns li[data-tool-call-id] { border-left-color: var(--accent); }
+#turns li:is([data-tool-state="denied"], [data-tool-state="failed"], [data-tool-state="interrupted"]) { border-left-color: light-dark(#9e2638, #ffa0a5); }
+#turns summary { cursor: pointer; font-weight: 650; }
+#turns details h4 { margin-top: .6rem; }
+#turns details pre { margin: .2rem 0; font: .88rem/1.45 monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer { min-height: 0; max-height: 40dvh; overflow: auto; padding: .7rem 1.2rem; border-top: 1px solid var(--line); }
 .composer textarea { display: block; min-height: 2.5rem; max-height: 14dvh; resize: vertical; margin: .25rem 0 .55rem; }
 .composer p:not(:empty) { margin-top: .35rem; }

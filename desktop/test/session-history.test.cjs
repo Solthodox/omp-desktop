@@ -54,6 +54,28 @@ test('only user-facing text and original valid PNG bytes cross the history bound
   ]);
 });
 
+test('replays interleaved calls across page boundaries in first-seen order, with only the saved result media', () => {
+  const pager = historyPager();
+  const call = (id, name, args) => ({ type: 'toolCall', id, name, arguments: args });
+  pager.add({ totalMessages: 4, messages: [
+    { role: 'assistant', content: [{ type: 'text', text: 'Looking' }, call('a', 'read', { path: 'tile.png' }),
+      call('b', 'read', { path: 'marker.txt' })] },
+    { role: 'toolResult', toolCallId: 'b', toolName: 'read', isError: false, content: [{ type: 'text', text: 'marker' }] },
+  ], nextCursor: 'opaque' });
+  pager.add({ totalMessages: 4, messages: [
+    { role: 'toolResult', toolCallId: 'a', toolName: 'read', isError: false, content: [
+      { ...image, url: 'https://private.invalid', providerFile: { id: 'PRIVATE' } }, { ...image, data: 'blob:PRIVATE' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'Finished.' }] },
+  ] });
+  const rows = pager.finish();
+  assert.deepEqual(rows.map(row => row.role === 'tool' ? row.toolCallId : row.text), ['Looking', 'a', 'b', 'Finished.']);
+  assert.deepEqual(rows[1].images, [{ mimeType: 'image/png', data, width: 2, height: 1 }]);
+  assert.equal(rows[1].unavailableAttachments, 1);
+  assert.equal(rows[1].state, 'completed');
+  assert.equal(rows[2].resultText, 'marker');
+  assert.doesNotMatch(JSON.stringify(rows), /PRIVATE|private.invalid/);
+});
+
 test('opaque cursor advances even when that entire raw page projects to nothing', () => {
   const pager = historyPager();
   const nextCursor = 'not-an-offset';

@@ -4,6 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { profileArgs } = require('./workspace.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
+const { RpcDialogs } = require('./rpc-dialogs.cjs');
+const { createToolFeed } = require('./tool-feed.cjs');
 const { validatePngImages } = require('./image-input.cjs');
 const { readChosenJournal, resolveScope } = require('./catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('./session-history.cjs');
@@ -31,7 +33,9 @@ function requireModel(expected, actual) {
 class RpcConnection {
   // Only the host can provide these options. selection may come from the document;
   // it NEVER supplies resume/new-session flags, an existing journal or a writer cwd.
-  constructor(executable, selection, { env = process.env, launch = spawn, resume, newSession = false, version } = {}) {
+  constructor(executable, selection, {
+    env = process.env, launch = spawn, resume, newSession = false, version, showDialog, isOwner = () => true,
+  } = {}) {
     this.executable = executable;
     this.selection = selection;
     this.env = env;
@@ -46,7 +50,8 @@ class RpcConnection {
     this.settlements = 0;
     this.validated = false;
     this.checking = false;
-    this.waiters = [];
+    this.waiters = new Set();
+    this.dialogWaiting = false;
     this.decoder = new RpcFrameDecoder();
     this.maxPhysical = MAX_PHYSICAL;
     this.buffer = '';
@@ -56,23 +61,52 @@ class RpcConnection {
     this.onTurn = () => {};
     this.nextRequest = 0;
     this.activeTurn = null;
+    this.isOwner = isOwner;
+    this.dialogs = new RpcDialogs({
+      showDialog,
+      isOwner: () => !this.closed && !this.stopping && !this.failure && this.isOwner(),
+      mayApprove: () => this.mode === 'tools' && this.decoder.version === 2 && !this.activeTurn?.aborting &&
+        !this.proposed && (!this.resume && !this.newSession || this.validated && !this.checking && this.revision === this.verifiedRevision),
+      send: reply => this.child.stdin.write(JSON.stringify(reply) + '\n'),
+      onWaiting: waiting => this.#setDialogWaiting(waiting),
+      onLimitation: message => this.onTurn({ kind: 'limitation', message }),
+    });
   }
 
   waitFor(matches, timeout = 12000) {
     if (this.failure) return Promise.reject(new Error(this.failure));
     if (this.closed) return Promise.reject(new Error('OMP connection closed.'));
     return new Promise((resolve, reject) => {
-      const waiter = { matches, resolve, reject };
-      waiter.timer = setTimeout(() => {
-        this.waiters = this.waiters.filter(item => item !== waiter);
-        reject(new Error('OMP did not respond in time.'));
-      }, timeout);
-      this.waiters.push(waiter);
+      const waiter = { matches, resolve, reject, remaining: timeout };
+      this.waiters.add(waiter);
+      if (!this.dialogWaiting) this.#armDeadline(waiter, performance.now());
     });
   }
 
+  #armDeadline(waiter, now) {
+    waiter.deadline = now + waiter.remaining;
+    waiter.timer = setTimeout(() => {
+      this.waiters.delete(waiter);
+      waiter.reject(new Error('OMP did not respond in time.'));
+    }, waiter.remaining);
+  }
+
+  // Human decision time is not RPC latency. Preserve the remaining budget
+  // across native prompts, including a waiter registered while one is open.
+  #setDialogWaiting(waiting) {
+    if (this.dialogWaiting === waiting) return;
+    this.dialogWaiting = waiting;
+    const now = performance.now();
+    for (const waiter of this.waiters) {
+      if (waiting) {
+        clearTimeout(waiter.timer);
+        waiter.remaining = Math.max(0, waiter.deadline - now);
+      } else this.#armDeadline(waiter, now);
+    }
+  }
+
   #assertOpen() {
-    if (this.failure || this.closed || this.stopping) throw new Error(this.failure || 'OMP connection closed.');
+    if (this.failure || this.closed || this.stopping || !this.isOwner()) throw new Error(this.failure || 'OMP connection closed.');
   }
 
   // Never expose a generic RPC to the document. Discard (possibly private) wire
@@ -167,7 +201,8 @@ class RpcConnection {
   }
 
   #ready(identity) {
-    return { status: 'ready', cwd: this.cwd, protocolVersion: this.decoder.version, textOnly: this.textOnly, ...identity };
+    if (this.mode === 'tools') this.toolFeed = createToolFeed();
+    return { status: 'ready', cwd: this.cwd, protocolVersion: this.decoder.version, mode: this.mode, ...identity };
   }
 
   async #snapshot(state) {
@@ -257,6 +292,7 @@ class RpcConnection {
   }
 
   #finishTurn(invoked) {
+    this.#interruptTools();
     this.activeTurn = null;
     if (this.target && invoked && !this.firstWriteChecked) {
       this.firstWriteChecked = true;
@@ -287,15 +323,18 @@ class RpcConnection {
   }
 
   fail(message) {
+    this.failure ??= message;
+    this.#interruptTools();
     if (this.activeTurn) {
-      this.onTurn({ kind: 'error', message });
+      if (!this.stopping) this.onTurn({ kind: 'error', message });
       this.activeTurn = null;
     }
-    this.failure ??= message;
-    for (const waiter of this.waiters.splice(0)) {
+    for (const waiter of this.waiters) {
       clearTimeout(waiter.timer);
       waiter.reject(new Error(message));
     }
+    this.waiters.clear();
+    this.dialogs.close();
   }
 
   frame(frame) {
@@ -304,7 +343,7 @@ class RpcConnection {
       void this.stop();
       return;
     }
-    if (this.stopping) return;
+    if (this.stopping || this.failure) return;
     if (frame.type === 'session_settled') this.settlements++;
     if (frame.type === 'notice' && frame.source === 'session-model-restore') {
       const expected = typeof frame.message === 'string' &&
@@ -324,19 +363,19 @@ class RpcConnection {
       void this.stop();
       return;
     }
-    if (frame.type === 'extension_ui_request' &&
-        !['notify', 'setStatus', 'setWidget', 'setTitle', 'set_editor_text', 'cancel'].includes(frame.method)) {
-      this.fail('OMP requested a dialog this preview cannot render. The connection was closed.');
-      void this.stop();
+    if (frame.type === 'extension_ui_request') {
+      // Startup hooks and extensions can ask independently of any admitted
+      // prompt. Only the owning native dialog can produce the wire response.
+      this.dialogs.handle(frame);
+      if (this.activeTurn?.aborting) this.dialogs.cancelAll();
       return;
     }
-    if (frame.type === 'extension_ui_request') return; // Nonblocking presentation or cancelled dialog.
     if (frame.type === 'response' && frame.command === 'negotiate_protocol' &&
         this.negotiating && frame.id === 'desktop-protocol-1' && frame.success === true &&
         frame.data?.protocolVersion === 2) this.decoder.version = 2;
     for (const waiter of this.waiters) {
       if (!waiter.matches(frame)) continue;
-      this.waiters = this.waiters.filter(item => item !== waiter);
+      this.waiters.delete(waiter);
       clearTimeout(waiter.timer);
       waiter.resolve(frame);
       break;
@@ -344,21 +383,45 @@ class RpcConnection {
     this.turnFrame(frame);
   }
 
+  #emitTools(cards) {
+    for (const card of cards) this.onTurn({ kind: 'tool', ...card });
+  }
+
+  #interruptTools() {
+    if (this.toolFeed) this.#emitTools(this.toolFeed.interrupt());
+  }
+
   turnFrame(frame) {
     const turn = this.activeTurn;
     if (!turn) return;
     if (frame.type === 'message_update' && frame.message?.role === 'assistant' &&
         frame.assistantMessageEvent?.type === 'text_delta' &&
-        typeof frame.assistantMessageEvent.delta === 'string' && typeof frame.messageId === 'string') {
+        typeof frame.assistantMessageEvent.delta === 'string' && frame.assistantMessageEvent.delta &&
+        typeof frame.messageId === 'string') {
+      (turn.streamedMessages ??= new Set()).add(frame.messageId);
       this.onTurn({ kind: 'delta', messageId: frame.messageId, text: frame.assistantMessageEvent.delta });
     }
     if (frame.type === 'message_end' && frame.message?.role === 'assistant' &&
         typeof frame.messageId === 'string' && Array.isArray(frame.message.content)) {
-      const text = frame.message.content.filter(block => block.type === 'text' && typeof block.text === 'string')
+      const text = frame.message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
         .map(block => block.text).join('');
-      this.onTurn({ kind: 'message', messageId: frame.messageId, text });
+      // An empty authoritative final can retract speculative text, but a
+      // tool-only message with no text stream needs no assistant bubble.
+      const streamed = turn.streamedMessages?.delete(frame.messageId);
+      if (text || streamed) this.onTurn({ kind: 'message', messageId: frame.messageId, text });
     }
+    if (this.toolFeed && !turn.aborting) this.#emitTools(this.toolFeed.accept(frame));
     if (frame.type === 'prompt_result' && frame.id === turn.id) {
+      if (!['completed', 'aborted', 'error'].includes(frame.status)) {
+        this.fail('OMP returned an invalid prompt outcome.');
+        void this.stop();
+        return;
+      }
+      if (frame.status !== 'completed') this.#interruptTools();
+      if (frame.status === 'aborted') {
+        turn.aborting = true;
+        this.dialogs.cancelAll();
+      }
       turn.status = frame.status;
       turn.errorHint = frame.status === 'error' ?
         frame.error?.code === 'cost_cap' ? 'OMP session cost cap reached.' :
@@ -448,10 +511,9 @@ class RpcConnection {
       throw new Error('Choose an existing project directory.');
     }
     const profile = profileArgs(scope.profile);
-    if (this.selection.textOnly !== undefined && typeof this.selection.textOnly !== 'boolean') {
-      throw new Error('Choose a valid connection mode.');
-    }
-    this.textOnly = this.selection.textOnly === true;
+    const { mode = 'startup' } = this.selection;
+    if (!['startup', 'text', 'tools'].includes(mode)) throw new Error('Choose a valid connection mode.');
+    this.mode = mode;
     let cwd;
     try { cwd = await fs.realpath(scope.cwd); }
     catch { throw new Error('Choose an existing project directory.'); }
@@ -468,7 +530,7 @@ class RpcConnection {
       } catch { throw new Error('This OMP version or project scope cannot verify a new persistent chat.'); }
     }
     this.#assertOpen(); // stop() may invalidate ownership before the asynchronous preflight finishes.
-    this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui', ...(this.textOnly ? ['--no-tools'] : []),
+    this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui', ...(mode === 'text' ? ['--no-tools'] : []),
       ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(this.resume ? ['--resume', this.resume.path] : [])], {
       cwd, env: this.env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -488,7 +550,7 @@ class RpcConnection {
       this.closed = true;
       this.fail(this.missingModel ?
         'No default OMP model is selected in this profile. Configure one with the CLI, then retry.' :
-        'OMP connection closed before it became ready.');
+        this.validated ? 'OMP connection closed.' : 'OMP connection closed before it became ready.');
       this.onClose(this.terminalReason || (this.stopping ? 'Disconnected from OMP.' : 'OMP connection closed unexpectedly.'));
     });
     try {
@@ -512,6 +574,7 @@ class RpcConnection {
           throw new Error('OMP advertised RPC v2 but did not negotiate it.');
         }
       }
+      if (mode === 'tools' && this.decoder.version !== 2) throw new Error('Chat with configured tools requires complete OMP RPC v2 framing.');
       if (this.resume && this.decoder.version !== 2) throw new Error('Resume requires OMP RPC v2 for complete saved history.');
       const startupRevision = this.revision;
       let state = await this.#state('desktop-state-1');
@@ -545,7 +608,7 @@ class RpcConnection {
   }
 
   async prompt(message, images) {
-    if (!this.textOnly) throw new Error('Enable text-only preview before connecting to send a prompt.');
+    if (this.mode === 'startup') throw new Error('Choose a chat mode before connecting to send a prompt.');
     if (!this.validated || this.closed || this.failure || this.stopping) throw new Error('Connect to OMP before sending a prompt.');
     if (this.proposed) throw new Error('Accept the verified continuation before sending another prompt.');
     if (this.checking || this.verifiedRevision !== this.revision) throw new Error('Wait for the OMP writer identity to be verified.');
@@ -573,7 +636,12 @@ class RpcConnection {
   }
 
   async abortTurn() {
-    if (!this.activeTurn || this.closed || this.stopping) return { status: 'idle' };
+    if (this.closed || this.stopping) return { status: 'idle' };
+    const turn = this.activeTurn;
+    if (turn) turn.aborting = true;
+    this.#interruptTools();
+    this.dialogs.cancelAll();
+    if (!turn) return { status: 'idle' };
     await this.#command('abort', {}, 'OMP could not abort this reply.');
     return { status: 'aborting' };
   }
@@ -581,6 +649,8 @@ class RpcConnection {
   async stop() {
     if (this.stopping) return this.closePromise;
     this.stopping = true;
+    this.dialogs.close();
+    this.#interruptTools();
     if (!this.child || this.closed) return;
     this.closePromise = new Promise(resolve => {
       const graceful = setTimeout(() => this.child.kill(), 5000);

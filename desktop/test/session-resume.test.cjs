@@ -37,7 +37,7 @@ async function fixture(t) {
     return result.resume;
   }
   function desktop(cwd, opts) {
-    const c = new RpcConnection(omp, { cwd, profile: f.profile, textOnly: true }, { env: f.env, ...opts });
+    const c = new RpcConnection(omp, { cwd, profile: f.profile, mode: 'text' }, { env: f.env, ...opts });
     connections.add(c);
     return c;
   }
@@ -299,7 +299,7 @@ test('stale cursor restarts from zero; repeatedly busy and incomplete v1 cannot 
 
 test('disconnect during asynchronous cwd preflight never spawns a writer', async () => {
   let launches = 0;
-  const c = new RpcConnection(process.execPath, { cwd: __dirname, profile: { mode: 'default' }, textOnly: true },
+  const c = new RpcConnection(process.execPath, { cwd: __dirname, profile: { mode: 'default' }, mode: 'text' },
     { launch() { launches++; throw new Error('Unexpected launch after disconnection'); } });
   const starting = c.start();
   await c.stop();

@@ -20,7 +20,7 @@ if (process.env.RPC_MODE === 'early') process.exit(1);
 if (process.env.RPC_MODE === 'no-model') { process.stderr.write('No default model selected\\n'); process.exit(1); }
 process.stdout.write(JSON.stringify({ type: 'ready', protocolVersion: 1, supportedProtocolVersions: [1] }) + '\\n');
 process.stdout.write(JSON.stringify({ type: 'extension_ui_request', method: 'setWidget', id: 'widget-1' }) + '\\n');
-if (process.env.RPC_MODE === 'dialog') process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id: 'dialog-1' }) + '\\n');
+if (process.env.RPC_MODE === 'malformed') process.stdout.write(JSON.stringify({ type: 'extension_ui_request', id: 'dialog-1' }) + '\\n');
 if (process.env.RPC_MODE === 'overflow') process.stdout.write(JSON.stringify({ type: 'rpc_frame_error', error: 'PRIVATE_STDERR_SENTINEL' }) + '\\n');
 let buffer = '';
 process.stdin.on('data', chunk => {
@@ -45,7 +45,7 @@ test('installed executable starts in the selected profile/cwd and closes by EOF'
   await fixture(async ({ project, executable, env }) => {
     const connection = new RpcConnection(executable, { cwd: project, profile: { mode: 'named', name: 'work' } }, { env });
     const result = await connection.start();
-    assert.deepEqual(result, { status: 'ready', cwd: project, protocolVersion: 1, textOnly: false,
+    assert.deepEqual(result, { status: 'ready', cwd: project, protocolVersion: 1, mode: 'startup',
       sessionId: 'fixture-session', model: 'fixture/local' });
     assert.deepEqual(JSON.parse(fs.readFileSync(env.RPC_ARGV_FILE)), {
       argv: ['--profile', 'work', '--mode', 'rpc-ui'], cwd: project,
@@ -57,7 +57,7 @@ test('installed executable starts in the selected profile/cwd and closes by EOF'
   });
 });
 
-test('invalid scope never starts the child; early exit and startup dialog fail closed', async () => {
+test('invalid scope never starts the child; early exit, v1 tools and framing errors fail closed', async () => {
   await fixture(async ({ project, executable, env }) => {
     const invalid = new RpcConnection(executable, { cwd: project, profile: { mode: 'named', name: '../bad' } }, { env });
     await assert.rejects(invalid.start(), /valid OMP profile/);
@@ -65,12 +65,14 @@ test('invalid scope never starts the child; early exit and startup dialog fail c
     const missing = new RpcConnection(executable, { cwd: path.join(project, 'absent') }, { env });
     await assert.rejects(missing.start(), /existing project/);
     assert.equal(fs.existsSync(env.RPC_ARGV_FILE), false);
-    for (const mode of ['early', 'no-model', 'dialog', 'failure', 'overflow']) {
+    for (const mode of ['early', 'no-model', 'malformed', 'tools', 'failure', 'overflow']) {
       fs.rmSync(env.RPC_CLOSED, { force: true });
-      const connection = new RpcConnection(executable, { cwd: project }, { env: { ...env, RPC_MODE: mode } });
+      const connection = new RpcConnection(executable, { cwd: project, mode: mode === 'tools' ? 'tools' : 'startup' },
+        { env: { ...env, RPC_MODE: mode } });
       await assert.rejects(connection.start(), error => {
         assert.equal(error.message.includes('PRIVATE_'), false);
         if (mode === 'no-model') assert.match(error.message, /No default OMP model/);
+        if (mode === 'tools') assert.match(error.message, /v2/);
         return true;
       });
       assert.equal(connection.closed, true);

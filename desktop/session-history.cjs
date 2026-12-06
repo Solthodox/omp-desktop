@@ -1,32 +1,5 @@
-const { crc32 } = require('node:zlib');
-const { MAX_IMAGE_BYTES } = require('./image-input.cjs');
-
-const PNG = Buffer.from('89504e470d0a1a0a', 'hex');
-
-// Saved attachments can be blob references, partial payloads or omitted data.
-// Check chunk boundaries and checksums before advertising IHDR dimensions.
-function savedPng({ data, mimeType }) {
-  if (mimeType !== 'image/png' || typeof data !== 'string' || data.length < 60 ||
-      data.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 || data.length % 4 !== 0) return;
-  const bytes = Buffer.from(data, 'base64');
-  if (bytes.length < 45 || bytes.length > MAX_IMAGE_BYTES || !bytes.subarray(0, 8).equals(PNG) ||
-      bytes.readUInt32BE(8) !== 13 || bytes.readUInt32BE(12) !== 0x49484452 ||
-      bytes.toString('base64') !== data) return;
-  const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
-  if (!width || !height || width * height > 16 * 1024 * 1024) return;
-  let hasData = false;
-  for (let pos = 8; pos + 12 <= bytes.length;) {
-    const size = bytes.readUInt32BE(pos), end = pos + 8 + size;
-    if (end + 4 > bytes.length || crc32(bytes.subarray(pos + 4, end)) !== bytes.readUInt32BE(end)) return;
-    const type = bytes.readUInt32BE(pos + 4);
-    pos = end + 4;
-    if (type === 0x49444154 && size) hasData = true; // IDAT
-    if (type === 0x49454e44) { // IEND
-      if (hasData && size === 0 && pos === bytes.length) return { mimeType, data, width, height };
-      return;
-    }
-  }
-}
+const { savedPng } = require('./image-input.cjs');
+const { createToolFeed } = require('./tool-feed.cjs');
 
 function invalidModel() {
   throw new Error('Saved primary model is unverifiable; repair the session in the CLI.');
@@ -67,33 +40,72 @@ function expectedModel({ entries, leafId }) {
 }
 
 // Pages, not raw journal entries, are authoritative for the visible conversation.
-function projectMessages(messages) {
-  if (!Array.isArray(messages)) throw new Error('Invalid saved messages page.');
-  const rows = [];
-  for (const message of messages) {
-    if (!message || (message.role !== 'user' && message.role !== 'assistant') ||
-        message.synthetic === true || (message.role === 'user' && message.attribution === 'agent')) continue;
-    const images = [], texts = [];
-    let unavailableAttachments = 0;
-    if (typeof message.content === 'string' && message.role === 'user') texts.push(message.content);
-    else if (Array.isArray(message.content)) {
-      for (const block of message.content) {
-        if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text);
-        else if (block?.type === 'image') {
-          const image = savedPng(block);
-          if (image) images.push(image);
-          else unavailableAttachments++;
-        }
-      }
-    }
-    const text = texts.join('\n');
-    if (text || images.length || unavailableAttachments) rows.push({ role: message.role, text, images, unavailableAttachments });
+function historyProjection() {
+  const rows = [], positions = new Map(), tools = createToolFeed();
+  function put(card) {
+    const row = { role: 'tool', ...card };
+    const index = positions.get(card.toolCallId);
+    if (index === undefined) {
+      positions.set(card.toolCallId, rows.length);
+      rows.push(row);
+    } else rows[index] = row;
   }
-  return rows;
+  return {
+    add(messages) {
+      if (!Array.isArray(messages)) throw new Error('Invalid saved messages page.');
+      for (const message of messages) {
+        if (!message || message.synthetic === true) continue;
+        if (message.role === 'toolResult') {
+          const card = tools.result(message);
+          if (card) put(card);
+          continue;
+        }
+        if ((message.role !== 'user' && message.role !== 'assistant') ||
+            (message.role === 'user' && message.attribution === 'agent')) continue;
+        let images = [], texts = [], unavailableAttachments = 0;
+        function flush() {
+          const text = texts.join('\n');
+          if ((message.role === 'assistant' ? /\S/u.test(text) : Boolean(text)) || images.length || unavailableAttachments) {
+            rows.push({ role: message.role, text, images, unavailableAttachments });
+          }
+        }
+        if (typeof message.content === 'string' && message.role === 'user') texts.push(message.content);
+        else if (Array.isArray(message.content)) {
+          for (const block of message.content) {
+            if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text);
+            else if (block?.type === 'image') {
+              const image = savedPng(block);
+              if (image) images.push(image);
+              else unavailableAttachments++;
+            } else if (message.role === 'assistant' && block?.type === 'toolCall') {
+              const card = tools.request(block);
+              if (!card) continue;
+              flush();
+              images = []; texts = []; unavailableAttachments = 0;
+              put(card);
+            }
+          }
+        }
+        flush();
+      }
+    },
+    finish() {
+      // The host fences this snapshot on a settled session: an unpaired call
+      // has no recorded completion, even if OMP resumes it in a later turn.
+      for (const card of tools.interrupt()) put(card);
+      return rows;
+    },
+  };
+}
+
+function projectMessages(messages) {
+  const projection = historyProjection();
+  projection.add(messages);
+  return projection.finish();
 }
 
 function historyPager() {
-  const history = [], cursors = new Set();
+  const projection = historyProjection(), cursors = new Set();
   let count = 0, total, done = false;
   function invalid() { throw new Error('Incomplete or inconsistent saved messages page. Retry resume.'); }
   return {
@@ -107,13 +119,13 @@ function historyPager() {
         if (typeof cursor !== 'string' || !cursor || !page.messages.length || cursors.has(cursor)) invalid();
         cursors.add(cursor);
       }
-      for (const row of projectMessages(page.messages)) history.push(row);
+      projection.add(page.messages);
       done = cursor === undefined;
       return cursor;
     },
     finish() {
       if (!done) invalid();
-      return history;
+      return projection.finish();
     },
   };
 }
