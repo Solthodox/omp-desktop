@@ -123,4 +123,4 @@ async function inspectProjectFiles(selection) {
   }
 }
 
-module.exports = { inspectProjectFiles, imageMime };
+module.exports = { inspectProjectFiles, imageMime, withProjectEntry };

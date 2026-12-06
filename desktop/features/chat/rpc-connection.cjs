@@ -7,6 +7,7 @@ const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs'
 const { RpcDialogs } = require('../tools/rpc-dialogs.cjs');
 const { createToolFeed } = require('../tools/tool-feed.cjs');
 const { validatePngImages } = require('../attachments/image-input.cjs');
+const { fileMentions, validateMentionFiles, FILE_ERROR } = require('../files/file-mentions.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
 const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('../models/chat-options.cjs');
@@ -699,16 +700,40 @@ class RpcConnection {
     }
   }
 
-  async prompt(message, images) {
+  get dailyWire() {
+    return process.platform === 'linux' && this.version === '19.4.5' && this.decoder.version === 2;
+  }
+
+  hasVerifiedProject() {
+    return this.dailyWire && this.target && this.cwd && this.mode !== 'startup' && this.validated &&
+      !this.stopping && !this.closed && !this.failure && this.isOwner() && !this.proposed &&
+      !this.checking && this.verifiedRevision === this.revision;
+  }
+
+  #promptGate() {
     if (this.mode === 'startup') throw new Error('Choose a chat mode before connecting to send a prompt.');
-    if (!this.validated || this.closed || this.failure || this.stopping) throw new Error('Connect to OMP before sending a prompt.');
+    if (!this.validated || this.closed || this.failure || this.stopping || !this.isOwner()) throw new Error('Connect to OMP before sending a prompt.');
     if (this.proposed) throw new Error('Accept the verified continuation before sending another prompt.');
     if (this.checking || this.verifiedRevision !== this.revision) throw new Error('Wait for the OMP writer identity to be verified.');
-    if (this.activeTurn) throw new Error('Wait for this reply to settle before sending another prompt.');
+    if (this.activeTurn || this.dialogWaiting) throw new Error('Wait for this reply or OMP dialog to settle before sending another prompt.');
+  }
+
+  async prompt(message, images) {
+    this.#promptGate();
     const validatedImages = validatePngImages(images);
     if (typeof message !== 'string' || (!message.trim() && !validatedImages?.length) || message.length > 10000 ||
-        /^[\/!$^@]/.test(message.trimStart()) || /(^|\s)@\S/.test(message)) {
-      throw new Error('Enter plain text (no slash commands, shell shortcuts or file mentions; max 10000 characters).');
+        /^[\/!$^]/.test(message.trimStart())) {
+      throw new Error('Enter plain text (no slash commands, shell shortcuts or delegated input; max 10000 characters).');
+    }
+    const mentions = fileMentions(message);
+    if (mentions.length) {
+      if (!this.hasVerifiedProject()) throw new Error(`${FILE_ERROR} File mentions require a verified OMP 19.4.5 RPC v2 chat.`);
+      const epoch = this.optionEpoch, revision = this.revision;
+      await validateMentionFiles(this.cwd, mentions);
+      this.#promptGate();
+      if (epoch !== this.optionEpoch || revision !== this.revision) throw new Error(FILE_ERROR);
+    } else if (/^@\S/.test(message.trimStart())) {
+      throw new Error(FILE_ERROR);
     }
     const id = `desktop-prompt-${++this.nextRequest}`;
     this.optionEpoch++;

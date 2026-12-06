@@ -20,6 +20,7 @@
   <script defer src="../../sessions/session-search.js"></script>
   <script defer src="../../sessions/chat-drafts.js"></script>
   <script defer src="../../git/renderer.js"></script>
+  <script defer src="../../files/file-mentions.js"></script>
   <script defer src="../../files/renderer.js"></script>
   <script defer src="../panels.js"></script>
   <script defer src="./app.js"></script>
@@ -188,9 +189,13 @@
         <h3 id="turn-heading" class="visually-hidden">Messages and composer</h3>
         <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
         <div class="composer">
+          <div id="file-mentions" class="file-mentions" hidden title="OMP reads mentioned project files when the prompt is sent.">
+            <p id="file-mention-count" role="status"></p>
+            <ul id="file-mention-results" role="listbox" aria-label="Project file suggestions"></ul>
+          </div>
           <div class="composer-surface">
             <label class="visually-hidden" for="prompt-text">Message</label>
-            <textarea id="prompt-text" rows="2" maxlength="10000" placeholder="Message OMP…" disabled></textarea>
+            <textarea id="prompt-text" rows="2" maxlength="10000" placeholder="Message OMP…" aria-controls="file-mention-results" disabled></textarea>
             <input id="png-picker" type="file" accept="image/png" multiple hidden>
             <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
             <div class="composer-actions">
