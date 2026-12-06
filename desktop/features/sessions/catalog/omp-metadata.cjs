@@ -75,26 +75,28 @@ async function resolveScope({ cwd, profile, version, env, sessionDir }) {
   else if (mode === 'named' && typeof profile.name === 'string' && profile.name.trim()) name = normalizeProfile(profile.name);
   else if (mode !== 'default') throw new CatalogError('Choose a valid OMP profile name.');
   const effective = name ? { mode: 'named', name } : { mode: 'default' };
+  const home = env.HOME || os.userInfo().homedir;
+  const base = path.resolve(project, path.join(home, env.PI_CONFIG_DIR || '.omp'));
+  const profileParts = name ? ['profiles', name] : [];
+  const defaultAgent = path.join(base, ...profileParts, 'agent');
+  const override = env.PI_CODING_AGENT_DIR;
+  let agentRoot = defaultAgent;
+  if (!name && override) {
+    const source = safeProfile(env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE) ?? safeProfile(env.PI_PROFILE);
+    const propagated = source && override === path.join(base, 'profiles', source, 'agent');
+    const resolved = path.resolve(project, override);
+    if (!propagated && resolved !== defaultAgent) agentRoot = resolved;
+  }
+  const agentConfig = { root: agentRoot, anchor: path.dirname(agentRoot), parts: [path.basename(agentRoot)] };
 
   const flatDir = sessionDir ?? env.PI_CODING_AGENT_SESSION_DIR;
   if (flatDir) {
     const root = path.resolve(project, flatDir);
-    return { profile: effective, root, anchor: root, parts: [], flat: true };
+    return { profile: effective, root, anchor: root, parts: [], flat: true, agentConfig };
   }
-  const home = env.HOME || os.userInfo().homedir;
-  const base = path.resolve(project, path.join(home, env.PI_CONFIG_DIR || '.omp'));
-  const profileParts = name ? ['profiles', name] : [];
-  const agent = path.join(base, ...profileParts, 'agent');
-  const override = env.PI_CODING_AGENT_DIR;
-  if (!name && override) {
-    // setProfile(default) drops a parent-propagated named agent dir but restores
-    // a genuine user override. OMP_PROFILE, even when empty, shadows PI_PROFILE.
-    const source = safeProfile(env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE) ?? safeProfile(env.PI_PROFILE);
-    const propagated = source && override === path.join(base, 'profiles', source, 'agent');
-    const resolved = path.resolve(project, override);
-    if (!propagated && resolved !== agent) {
-      return { profile: effective, root: path.join(resolved, 'sessions'), anchor: resolved, parts: ['sessions'], flat: false };
-    }
+  const agent = defaultAgent;
+  if (agentRoot !== defaultAgent) {
+    return { profile: effective, root: path.join(agentRoot, 'sessions'), anchor: agentRoot, parts: ['sessions'], flat: false, agentConfig };
   }
   let anchor = base;
   let parts = [...profileParts, 'agent', 'sessions'];
@@ -108,7 +110,7 @@ async function resolveScope({ cwd, profile, version, env, sessionDir }) {
       parts = [...components, 'sessions'];
     }
   }
-  return { profile: effective, anchor, parts, root: path.join(anchor, ...parts), flat: false };
+  return { profile: effective, anchor, parts, root: path.join(anchor, ...parts), flat: false, agentConfig };
 }
 
 // The pinned CLI bypasses autoResume when given an explicit session directory.
@@ -212,9 +214,10 @@ function decode(prefix, eof, stat, wantedId) {
   if (wantedId !== undefined && wantedId !== header.id) return null;
   if (header.origin === 'chrome') return { id: header.id, foreign: true };
   const cwd = typeof header.cwd === 'string' && path.isAbsolute(header.cwd) && !header.cwd.includes('\0') ? header.cwd : null;
+  const savedTitle = singleLine(slot ? slot.title : header.title);
   const title = displayName(header, slot, prefix, start, eof, stat.mtime);
   if (title === INCOMPLETE) return INCOMPLETE;
-  return { id: header.id, cwd, title, mtimeNs: stat.mtimeNs, updatedAt: stat.mtime.toISOString(),
+  return { id: header.id, cwd, title, savedTitle: savedTitle || undefined, mtimeNs: stat.mtimeNs, updatedAt: stat.mtime.toISOString(),
     identity: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
     ...(typeof header.parentSession === 'string' && { parentSession: header.parentSession }),
     ...(typeof header.continuationOf === 'string' && { continuationOf: header.continuationOf }) };
@@ -279,7 +282,7 @@ async function readSelected(scope, row) {
 
 // Keep only metadata; never open an artifact subtree, a backup, an index, or a
 // custom-file registry. Return foreign IDs for collision checks, not for display.
-async function scan(scope, wantedId, checkCurrent) {
+async function scan(scope, wantedId, checkCurrent, onSkipped) {
   const records = [];
   const root = await openDirectory(scope.anchor, scope.parts);
   if (!root) return records;
@@ -296,8 +299,11 @@ async function scan(scope, wantedId, checkCurrent) {
           if (record) {
             record.path = path.join(directoryPath, entry.name);
             records.push(record);
-          }
-        } catch (error) { failure = error; }
+          } else onSkipped?.();
+        } catch (error) {
+          if (onSkipped && (error.code === 'EACCES' || error.code === 'EPERM')) onSkipped();
+          else failure = error;
+        }
       }
     }
     // Keep directories pinned until all in-flight fd-relative opens finish,

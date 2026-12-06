@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   inspectWorkspace: (selection) => ipcRenderer.invoke('omp:inspect-workspace', selection),
   clearSessionSelection: () => ipcRenderer.invoke('omp:clear-session-selection'),
   listSessions: selection => ipcRenderer.invoke('omp:list-sessions', selection),
+  searchSessions: request => ipcRenderer.invoke('omp:search-sessions', request),
   manageSessions: request => ipcRenderer.invoke('omp:manage-sessions', request),
   restoreSessionArchive: () => ipcRenderer.invoke('omp:restore-session-archive'),
   previewSession: handle => ipcRenderer.invoke('omp:preview-session', handle),

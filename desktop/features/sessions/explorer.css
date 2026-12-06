@@ -55,6 +55,15 @@
 .session-title, .entry-problem { display: block; }
 .entry-problem { margin-top: .14rem; color: var(--negative); font-size: .78rem; line-height: 1.4; }
 
+#search-chats-dialog { width: min(90vw, 34rem); max-width: none; }
+#session-search-query { display: block; width: 100%; margin-top: .35rem; }
+#session-search-results { max-height: 52dvh; overflow: auto; padding: .2rem; }
+#session-search-results:empty { display: none; }
+#session-search-results li + li { margin-top: .35rem; }
+#session-search-results button { display: block; width: 100%; text-align: start; overflow-wrap: anywhere; }
+#session-search-results span { display: block; }
+.search-context, .search-snippet { color: var(--secondary); font-size: .82rem; }
+
 @media (forced-colors: active) {
   .rail li button:is([aria-current="true"], [aria-pressed="true"]) { border-color: Highlight; }
 }

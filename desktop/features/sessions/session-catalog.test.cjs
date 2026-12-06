@@ -6,6 +6,7 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
+const { resolveScope } = require('./catalog/omp-metadata.cjs');
 const { SessionCatalog } = require('./session-catalog.cjs');
 const { probe } = require('../installation/discovery.cjs');
 const { RpcConnection } = require('../chat/rpc-connection.cjs');
@@ -262,3 +263,112 @@ test('actual CLI writer remains owner while passive metadata matches its journal
       assert.deepEqual([actual[0].id, actual[0].cwd, actual[0].title], [header.id, header.cwd, header.title || greeting]);
     } finally { await connection.stop(); await new Promise(resolve => server.close(resolve)); }
   });
+
+test('saved search orders explicit titles, normalizes literal queries, and pages message reads by eight', async t => {
+  const root = scratch(t), opts = { ...scope(root), sessionDir: 'flat' }, dir = path.join(root, 'flat');
+  const catalog = new SessionCatalog();
+  for (let i = 0; i < 27; i++) {
+    const title = i === 0 ? 'Needle' : i === 1 ? 'prefix   needle 01' : `prefix needle ${String(i).padStart(2, '0')}`;
+    journal(dir, root, 'body has needle phrase', { slot: { type: 'title', v: 1, title, updatedAt: stamp, pad: '' } });
+  }
+  const rowsPage = await catalog.list(opts);
+  assert.equal(rowsPage.sessions.length, 27);
+  const first = await catalog.search({ query: '  NEEDLE   ' });
+  assert.equal(first.status, 'ready');
+  assert.equal(first.hits.length, 24);
+  assert.equal(first.hits[0].row.title, 'Needle');
+  assert.ok(first.nextCursor);
+  assert.equal(first.hits.every(hit => hit.kind === 'title'), true);
+  const restarted = await catalog.search({ query: 'needle' });
+  assert.deepEqual(restarted.hits, first.hits);
+  assert.equal((await catalog.search({ query: 'needle', cursor: first.nextCursor })).status, 'unavailable');
+  const contains = await catalog.search({ query: 'needle', cursor: restarted.nextCursor });
+  assert.equal(contains.hits.length, 3);
+  assert.ok(contains.nextCursor);
+  const bodies = await catalog.search({ query: 'needle', cursor: contains.nextCursor });
+  assert.equal(bodies.hits.length, 8);
+  assert.ok(bodies.nextCursor);
+  const secondBodies = await catalog.search({ query: 'needle', cursor: bodies.nextCursor });
+  assert.equal(secondBodies.hits.length, 8);
+  assert.equal(secondBodies.hits.every(hit => hit.kind === 'message' && hit.entryId && hit.snippet.length <= 160), true);
+  assert.ok(secondBodies.nextCursor);
+  const thirdBodies = await catalog.search({ query: 'needle', cursor: secondBodies.nextCursor });
+  assert.equal(thirdBodies.hits.length, 8);
+  assert.ok(thirdBodies.nextCursor);
+  const tail = await catalog.search({ query: 'needle', cursor: thirdBodies.nextCursor });
+  assert.equal(tail.hits.length, 3);
+  assert.equal(tail.hits.every(hit => hit.kind === 'message'), true);
+  assert.equal(tail.nextCursor, undefined);
+  assert.equal((await catalog.search({ query: 'needle', cursor: thirdBodies.nextCursor })).status, 'unavailable');
+  const normalizedTitle = await catalog.search({ query: ' PREFIX needle 01 ' });
+  assert.equal(normalizedTitle.hits[0].row.title, 'prefix   needle 01');
+  assert.equal(normalizedTitle.hits[0].kind, 'title');
+  const refreshed = await catalog.list(opts);
+  assert.equal(refreshed.status, 'ready');
+  assert.equal((await catalog.search({ query: 'needle', cursor: first.nextCursor })).status, 'unavailable');
+  assert.deepEqual(await catalog.search({ query: '   ' }), { status: 'ready', hits: [], skipped: 0 });
+});
+
+test('saved search reads only visible text and counts ambiguous journals as skipped', async t => {
+  const root = scratch(t), opts = { ...scope(root), sessionDir: 'flat' }, dir = path.join(root, 'flat');
+  const id = randomUUID(), duplicateId = randomUUID(), file = path.join(dir, `${id}.jsonl`);
+  fs.mkdirSync(dir, { recursive: true });
+  const records = [
+    { type: 'session', version: 3, id, cwd: root, timestamp: stamp },
+    { type: 'message', id: 'user-visible', parentId: null, message: { role: 'user', content: 'visible  literal !!! phrase' } },
+    { type: 'message', id: 'assistant-visible', parentId: 'user-visible', activeLeafId: 'assistant-visible',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'answer includes visible literal !!! phrase' }, { type: 'thinking', thinking: 'hidden private phrase' }] } },
+    { type: 'message', id: 'agent-private', parentId: null, activeLeafId: 'assistant-visible',
+      message: { role: 'user', attribution: 'agent', content: 'agent prompt hidden phrase' } },
+    { type: 'message', id: 'other-branch', parentId: null, activeLeafId: 'assistant-visible',
+      message: { role: 'assistant', content: 'abandoned branch hidden phrase' } },
+  ];
+  fs.writeFileSync(file, records.map(record => JSON.stringify(record)).join(String.fromCharCode(10)) + String.fromCharCode(10));
+  journal(dir, root, 'duplicate id one', { id: duplicateId, name: 'duplicate-one.jsonl' });
+  journal(dir, root, 'duplicate id two', { id: duplicateId, name: 'duplicate-two.jsonl' });
+  journal(dir, root, 'ordinary', { slot: { type: 'title', v: 1, title: 'literal unrelated', updatedAt: stamp, pad: '' } });
+  fs.writeFileSync(path.join(dir, 'invalid.jsonl'), '{invalid header}\n');
+  const catalog = new SessionCatalog();
+  await catalog.list(opts);
+  const first = await catalog.search({ query: 'literal unrelated' });
+  assert.equal(first.hits[0].kind, 'title');
+  let cursor = first.nextCursor, skipped = first.skipped;
+  while (cursor) {
+    const page = await catalog.search({ query: 'literal unrelated', cursor });
+    assert.equal(page.status, 'ready');
+    skipped = page.skipped;
+    cursor = page.nextCursor;
+  }
+  assert.equal(skipped, 3);
+  async function hitsFor(query) {
+    let page = await catalog.search({ query }), hits = [...page.hits];
+    while (page.nextCursor) {
+      page = await catalog.search({ query, cursor: page.nextCursor });
+      hits.push(...page.hits);
+    }
+    return hits;
+  }
+  const found = await hitsFor('visible   literal !!!');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].kind, 'message');
+  assert.equal(found[0].entryId, 'assistant-visible');
+  for (const privateQuery of ['hidden private phrase', 'agent prompt hidden', 'abandoned branch hidden']) {
+    assert.deepEqual(await hitsFor(privateQuery), []);
+  }
+});
+
+test('effective agent config resolution stays separate from flat and XDG session roots', async t => {
+  const root = scratch(t), opts = scope(root), { env } = opts;
+  const ordinary = await resolveScope({ ...opts, env });
+  assert.deepEqual(ordinary.agentConfig, {
+    root: path.join(env.HOME, '.omp/agent'), anchor: path.join(env.HOME, '.omp'), parts: ['agent'],
+  });
+  const qaScope = await resolveScope({ ...opts, profile: qa, env });
+  assert.deepEqual(qaScope.agentConfig, {
+    root: path.join(env.HOME, '.omp/profiles/qa/agent'),
+    anchor: path.join(env.HOME, '.omp/profiles/qa'), parts: ['agent'],
+  });
+  const flat = await resolveScope({ ...opts, sessionDir: 'flat', env });
+  assert.equal(flat.flat, true);
+  assert.deepEqual(flat.agentConfig, ordinary.agentConfig);
+});

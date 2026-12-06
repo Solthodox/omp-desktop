@@ -54,6 +54,8 @@ Use the **…** beside a chat or workspace to **Archive** or **Delete**. A works
 
 **Restore archive…** in the Sessions rail imports an OMP tar into a chosen workspace in the current profile. It keeps the source tar and refuses to replace any existing chat with the same ID, even an older copy. Cancel leaves saved chats unchanged. Restore does not open the chat or change the launch workspace. [Native restore comparison](desktop/features/sessions/session-library.test.cjs).
 
+**Search chats…** looks across the current profile, not just the visible page. Search is case-insensitive and literal; **Search more** continues through saved active-branch text. Choose a message result to jump to it in a read-only preview. Search does not start a writer, and a changed result will not jump to another turn. [Saved-message search comparison](desktop/features/sessions/session-library.test.cjs).
+
 Before choosing a chat, **Git** inspects the selected project. After highlighting or opening a chat, it shows that chat’s worktree, including staged and unstaged changes outside a nested working directory. A missing project, stale handle or plain non-Git directory never falls back to the project picker. Git is read-only: it does not stage, commit or grant OMP permissions.
 
 **Files** follows the same chat selection as Git but starts at the chat’s recorded directory, not the worktree root. Before a chat is selected it previews the Settings project. Switching clears the previous listing, text and picture before the next preview loads. Open nested folders, UTF-8 text/code or PNG, JPEG, GIF and WebP images. Symlinks, oversized or binary files and missing paths are refused; HTML and SVG are never executed.

@@ -278,6 +278,17 @@ app.whenReady().then(() => {
       version: selectedVersion, env: process.env,
     });
   });
+  ipcMain.handle('omp:search-sessions', async (event, request, ...extra) => {
+    trusted(event);
+    if (extra.length || typeof request?.query !== 'string' ||
+        Object.keys(request).some(key => key !== 'query' && key !== 'cursor')) return stale();
+    const query = request.query.trim(), { cursor } = request;
+    if (query.length > 120 || ('cursor' in request && (typeof cursor !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(cursor)))) return stale();
+    const owner = generation;
+    const result = await catalog.search({ query, cursor });
+    return owner === generation ? result : stale();
+  });
   ipcMain.handle('omp:preview-session', async (event, handle) => {
     trusted(event);
     if (typeof handle !== 'string') return stale();

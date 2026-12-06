@@ -1,12 +1,12 @@
 const assert = require('node:assert/strict');
 const { execFile, execFileSync } = require('node:child_process');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { test } = require('node:test');
-const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
+const { createResumeFixture, OFF_BRANCH } = require('../../test/helpers/resume-fixture.cjs');
 const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
 const { privateDisplay } = require('../../test/helpers/private-display.cjs');
 const { blobSizedPng } = require('../../test/helpers/png-fixture.cjs');
@@ -306,3 +306,172 @@ function activeEntries(entries) {
   }
   return active.reverse();
 }
+
+test('saved-chat search pages titles and active-branch messages without writers, and rejects stale navigation',
+  { skip: !enabled, timeout: 180000 }, async t => {
+    const ui = await createLibraryFixture(t), { f } = ui;
+    const target = await f.seedChat(f.project('search target'), {
+      text: 'Seed a searchable active conversation', title: 'Explicit Saved Search Title', branched: true,
+    });
+    const other = await f.seedChat(f.project('search other'), {
+      text: 'A separate saved conversation', title: 'Explicit Saved Search Title',
+    });
+    const targetLines = fs.readFileSync(target.file, 'utf8').trimEnd().split('\n').map(JSON.parse);
+    const assistant = targetLines.findLast(entry => entry.message?.role === 'assistant');
+    assert.ok(assistant, 'the real OMP fixture wrote an assistant entry');
+    assistant.message.content = [
+      { type: 'thinking', thinking: 'PRIVATE SEARCH MARKER' },
+      { type: 'text', text: '**Markdown** Needle [now]. Rendered across Markdown fragments.' },
+    ];
+    const user = targetLines.findLast(entry => entry.message?.role === 'user');
+    const padding = { type: 'text', text: 'Earlier saved context. '.repeat(3600) };
+    if (Array.isArray(user.message.content)) user.message.content.push(padding);
+    else user.message.content = [{ type: 'text', text: user.message.content }, padding];
+    fs.writeFileSync(target.file, `${targetLines.map(entry => JSON.stringify(entry)).join('\n')}\n`);
+    fs.utimesSync(target.file, new Date('2000-01-01'), new Date('2000-01-01'));
+
+    // These are valid OMP v3 session headers, deliberately without bodies. They
+    // force both title pagination and the bounded journal-by-journal body walk.
+    const paddingDir = path.join(f.agent, 'sessions', 'search-pagination');
+    fs.mkdirSync(paddingDir, { recursive: true });
+    for (let index = 0; index < 55; index++) {
+      const id = randomUUID(), cwd = f.project(`search padding ${index}`);
+      const header = { type: 'session', version: 3, id, cwd, timestamp: new Date(1_700_000_000_000 + index).toISOString(),
+        title: `Pagination fixture ${String(index).padStart(2, '0')}` };
+      fs.writeFileSync(path.join(paddingDir, `${id}.jsonl`), `${JSON.stringify(header)}\n`);
+    }
+    copyFixtureProfile(f, 'different');
+    await f.seedChat(f.project('out of scope'), { text: 'OTHER PROFILE MATCH', title: 'OTHER PROFILE MATCH', profileName: 'different' });
+
+    const calls = f.server.completionCalls;
+    const inventory = () => fs.readdirSync(path.join(f.agent, 'sessions'), { recursive: true }).sort().map(name => {
+      const file = path.join(f.agent, 'sessions', name);
+      return [name, fs.statSync(file).isFile() ? digest(fs.readFileSync(file)) : null];
+    });
+    await ui.click('#refresh-sessions');
+    await until(() => ui.evaluate(`${node('#refresh-sessions')}.disabled === false`));
+    const resultButtons = () => ui.evaluate(`${node('#session-search-results')}.querySelectorAll('button').length`);
+    const setQuery = async (query, runNow = false) => ui.evaluate(`(() => {
+      const input = ${node('#session-search-query')};
+      input.value = ${q(query)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      if (${runNow}) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    })()`);
+    const resultButton = (id, kind) => `#session-search-results [data-search-session-id=${q(id)}][data-match-kind=${q(kind)}]`;
+    const titleResult = id => resultButton(id, 'title');
+
+    const openSearch = async () => {
+      if (await ui.evaluate(`${node('#toggle-sessions')}.ariaExpanded === 'false'`)) await ui.click('#toggle-sessions');
+      await ui.click('#search-chats');
+    };
+    await openSearch();
+    assert.equal(await ui.present('#search-chats-dialog'), true);
+    await until(() => ui.evaluate(`document.activeElement === ${node('#session-search-query')}`));
+    const writerState = await ui.evaluate(`${node('#chat-state')}.textContent`);
+    const filesBeforeSearch = inventory();
+    await setQuery('Pagination');
+    await until(async () => await resultButtons() === 24);
+    await ui.click('#session-search-more');
+    await until(async () => await resultButtons() > 24);
+    assert.ok(await ui.evaluate(`${node('#session-search-results')}.innerText.includes('Pagination fixture')`));
+
+    // A replacement query must not leave any title result from the old query.
+    await setQuery('Pagination fixture 00', true);
+    await setQuery('Explicit Saved Search Title', true);
+    await until(() => ui.present(titleResult(target.id)));
+    assert.equal(await resultButtons(), 2);
+    assert.ok(await ui.present(titleResult(other.id)));
+    assert.doesNotMatch(await ui.evaluate(`${node('#session-search-results')}.innerText`), /Pagination fixture/);
+    assert.equal(await ui.evaluate(`${node('#chat-state')}.textContent`), writerState, 'search does not close or open the current writer');
+    assert.deepEqual(inventory(), filesBeforeSearch);
+    await ui.click(titleResult(target.id));
+    await until(async () => await ui.evaluate(`${node('#chat-title')}.textContent.includes('Explicit Saved Search Title')`));
+    await until(() => ui.evaluate(`${node('#turns')}.textContent.includes('Markdown Needle [now].')`));
+    const treeBefore = inventory();
+
+    // Body phase advances across the entire snapshot, not just the 50-row
+    // navigator page; the old chat is reached only after multiple continuations.
+    await ui.win.cdp.send('Emulation.setDeviceMetricsOverride', { width: 640, height: 740, deviceScaleFactor: 1, mobile: false });
+    await until(() => ui.evaluate(`matchMedia('(max-width: 960px)').matches && ${node('#toggle-sessions')}.ariaExpanded === 'false'`));
+    const bodyResult = resultButton(target.id, 'message');
+    async function findBody() {
+      await openSearch();
+      await setQuery('  markdown**  \t needle [now].  ');
+      let pages = 0;
+      while (!(await ui.present(bodyResult))) {
+        await until(async () => await ui.present(bodyResult) || await ui.evaluate(`${node('#session-search-more')}.checkVisibility() && !${node('#session-search-more')}.disabled`));
+        if (await ui.present(bodyResult)) break;
+        await ui.click('#session-search-more');
+        assert.ok(++pages < 20, 'body search progresses through bounded journal batches');
+      }
+      return pages;
+    }
+    assert.ok(await findBody() > 1, 'the target lies beyond the initial bounded journal batch');
+    await ui.click(bodyResult);
+    await until(() => ui.evaluate(`document.activeElement.matches('#turns > li') &&
+      document.activeElement.textContent.includes('Markdown Needle')`));
+    assert.equal(await ui.evaluate(`document.activeElement.dataset.role`), 'assistant');
+    assert.equal(await ui.evaluate(`${node('#toggle-sessions')}.getAttribute('aria-expanded')`), 'false');
+
+    // A draft is not silently discarded when a different saved-chat hit is
+    // chosen. Cancelling the standard confirmation keeps the verified chat.
+    await ui.evaluate(`${node('#prompt-text')}.value = 'keep this draft'; ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }))`);
+    await openSearch();
+    await setQuery('Explicit Saved Search Title');
+    await ui.click(titleResult(other.id));
+    await until(() => ui.evaluate(`${node('#discard-draft')}.open`));
+    await ui.click('#cancel-switch');
+    await until(() => ui.evaluate(`!${node('#discard-draft')}.open`));
+    assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), 'keep this draft');
+    assert.equal(await ui.evaluate(`${node('#chat-folder-name')}.title`), target.cwd);
+    assert.deepEqual(inventory(), treeBefore, 'search does not create or rewrite session files');
+    assert.equal(f.server.completionCalls, calls, 'passive searching never invokes the provider');
+
+    // The same hit cannot jump after a live OMP writer changes the active leaf.
+    await findBody();
+    const writer = await f.cliWriter(target.cwd, target.file);
+    try {
+      await writer.command('navigate_tree', { entryId: user.id, summarize: false });
+      // OMP only persists an ordinary tree switch on the next journal append.
+      await writer.prompt('Persist the new fixture branch');
+      await ui.click(bodyResult);
+      await until(() => ui.evaluate(`${node('#connection-status')}.textContent === 'This match changed. Search again.'`));
+      assert.equal(await ui.evaluate(`${node('#turns')}.textContent.includes('Markdown Needle')`), false);
+      assert.match(await ui.evaluate(`${node('#turns')}.textContent`), /Persist the new fixture branch/);
+      assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), 'keep this draft');
+      assert.deepEqual(await f.lease(target.cwd, target.id), { held: [target.id], unknown: [] });
+    } finally { await writer.close(); }
+
+    await openSearch();
+    await setQuery('Pagination', true);
+    await ui.win.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await ui.win.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await until(() => ui.evaluate(`!${node('#search-chats-dialog')}.open`));
+
+    // Exercise an expired cursor against the narrow preload API after another
+    // query has replaced it. Neither call touches the selected conversation.
+    const first = await ui.evaluate(`window.ompDesktop.searchSessions({ query: 'Pagination' })`);
+    assert.equal(first.status, 'ready');
+    assert.ok(first.nextCursor);
+    await ui.evaluate(`window.ompDesktop.searchSessions({ query: 'Explicit Saved Search Title' })`);
+    const stale = await ui.evaluate(`window.ompDesktop.searchSessions({ query: 'Pagination', cursor: ${q(first.nextCursor)} })`);
+    assert.equal(stale.status, 'unavailable');
+    assert.match(stale.message, /expired|current|search/i);
+    const beforeRefresh = await ui.evaluate(`window.ompDesktop.searchSessions({ query: 'Pagination' })`);
+    await ui.evaluate(`window.ompDesktop.listSessions({ profile: { mode: 'named', name: 'qa' } })`);
+    assert.equal((await ui.evaluate(`window.ompDesktop.searchSessions({ query: 'Pagination', cursor: ${q(beforeRefresh.nextCursor)} })`)).status, 'unavailable');
+    for (const phrase of [OFF_BRANCH, 'PRIVATE SEARCH MARKER', 'OTHER PROFILE MATCH']) {
+      let cursor;
+      do {
+        const response = await ui.evaluate(`window.ompDesktop.searchSessions(${q({ query: phrase, cursor })})`);
+        assert.equal(response.status, 'ready', response.message);
+        assert.deepEqual(response.hits, []);
+        cursor = response.nextCursor;
+      } while (cursor);
+    }
+    assert.deepEqual(await ui.evaluate(`window.ompDesktop.searchSessions({query:'   '})`), { status: 'ready', hits: [], skipped: 0 });
+
+    assert.equal(f.server.completionCalls, calls + 1, 'only the independent CLI branch update invokes the provider');
+    assert.deepEqual(await f.lease(target.cwd, target.id), { held: [], unknown: [] });
+    assert.deepEqual(await f.lease(other.cwd, other.id), { held: [], unknown: [] });
+  });

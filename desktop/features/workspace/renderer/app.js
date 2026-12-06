@@ -75,6 +75,8 @@ const sessionNavigator = window.createSessionNavigator({
   onRefresh: () => loadSessions(), onMore: () => loadSessions(nextCursor),
   onNavigate: navigate, onManage: manageSessions, onRestore: restoreSessionArchive,
 });
+const canNavigate = () => !cannotSwitch() && cliReady && !catalogBusy && project;
+const searchView = window.createSessionSearch({ search: window.ompDesktop.searchSessions, canOpen: canNavigate, onOpen: navigate });
 const modelOptions = window.createModelOptions({
   onChanging: changing => { changingOptions = changing; controls(); },
   onSelection: model => {
@@ -124,6 +126,7 @@ function controls() {
   if (policyButton.disabled && policyMenu.matches(':popover-open')) policyMenu.hidePopover();
   inspect.disabled = busy || connected || !cliReady || !project;
   sessionNavigator.setControls(cannotSwitch() || catalogBusy, cliReady && project, Boolean(nextCursor));
+  searchView.setEnabled(cliReady && project && !catalogBusy && !busy);
   disconnectOmp.disabled = busy || accepting || admitting || changingOptions || !connected;
   modelOptions.enable(connected && !busy && !accepting && !admitting && !turnBusy && !identityBlocked && !selectionProblem);
   promptText.disabled = (!connected && !preview) || cannotSwitch() || Boolean(selectionProblem);
@@ -146,6 +149,7 @@ function controls() {
 
 function clearSessionList() {
   ++catalogRevision;
+  searchView.invalidate();
   catalogBusy = false;
   nextCursor = undefined;
   sessionNavigator.reset();
@@ -233,6 +237,7 @@ async function loadSessions(cursor) {
   }
   if (refresh) {
     ++catalogRevision;
+    searchView.invalidate();
     nextCursor = undefined;
     sessionNavigator.clearRows();
   }
@@ -607,7 +612,10 @@ function putTool(update) {
   }
 }
 
-function installHistory(history) {
+function installHistory(history, match) {
+  const matched = match?.entryId && history.findLast(entry =>
+    entry.entryId === match.entryId && searchView.matches(entry.text, match.query));
+  let target;
   turns.replaceChildren();
   turnMessages.clear();
   toolCards.clear();
@@ -616,7 +624,9 @@ function installHistory(history) {
     const label = entry.role === 'user' ? 'You' : entry.role === 'notice' ? 'Session notice' : 'OMP';
     const content = addTurnMessage(label, entry.text, entry.role === 'assistant');
     renderAttachments(content.parentElement, entry, 'Saved PNG');
+    if (entry === matched) target = content.parentElement;
   }
+  return target;
 }
 
 function showIdentity(result) {
@@ -858,7 +868,7 @@ async function closeWriter(forSwitch) {
   return result;
 }
 
-async function openPreview(row) {
+async function openPreview(row, match) {
   const revision = catalogRevision;
   const current = () => revision === catalogRevision && selected === row && !connected;
   let message;
@@ -870,14 +880,15 @@ async function openPreview(row) {
       const preview = await window.ompDesktop.previewSession(row.handle);
       if (!current()) return;
       if (preview.status === 'ready') {
-        installHistory(preview.history);
+        const anchor = installHistory(preview.history, match);
         highlightedHandle = row.handle;
         setPanelScope({ handle: row.handle });
         identityStatus.textContent = '';
         connectionStatus.className = '';
-        connectionStatus.textContent = 'Viewing saved conversation. Sending a message connects to this chat.';
+        connectionStatus.textContent = match?.entryId && !anchor ? 'This match changed. Search again.' :
+          'Viewing saved conversation. Sending a message connects to this chat.';
         turnStatus.textContent = '';
-        return;
+        return anchor;
       }
       message = preview.message;
     }
@@ -966,17 +977,17 @@ async function startWriter(row) {
   } finally { openingEvents = undefined; }
 }
 
-async function navigate(row) {
-  if (cannotSwitch() || !cliReady || catalogBusy || !project) return;
-  if (row && !sessionNavigator.has(row.handle)) return;
+async function navigate(row, match) {
+  if (!canNavigate()) return;
+  if (row && !match && !sessionNavigator.has(row.handle)) return;
   const sameChat = row && selected?.handle === row.handle;
-  if (sameChat && !selectionProblem && (connected || highlightedHandle === row.handle)) {
+  if (!match && sameChat && !selectionProblem && (connected || highlightedHandle === row.handle)) {
     closeSessionsRail(promptText);
     promptText.focus();
     return;
   }
   const trigger = document.activeElement;
-  let closeRail = false;
+  let closeRail = false, anchor;
   busy = true;
   controls();
   try {
@@ -995,7 +1006,7 @@ async function navigate(row) {
     closeRail = true;
     if (row) {
       connectionStatus.textContent = 'Reading saved conversation…';
-      await openPreview(row);
+      anchor = await openPreview(row, match);
     } else await startWriter();
   } catch {
     connectionStatus.className = 'error';
@@ -1004,7 +1015,7 @@ async function navigate(row) {
     busy = false;
     controls();
     if (closeRail) {
-      const focus = promptText.disabled ? chatTitle : promptText;
+      const focus = anchor ?? (promptText.disabled ? chatTitle : promptText);
       closeSessionsRail(focus);
       if (row) focus.focus();
     } else if (trigger?.isConnected) trigger.focus();
