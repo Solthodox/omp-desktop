@@ -34,7 +34,9 @@ async function setup(t) {
   const ready = selector => until(() => evaluate(`!!${node(selector)} && !${node(selector)}.disabled`));
   async function click(selector) { await ready(selector); await evaluate(`${node(selector)}.click()`); }
   const prop = (selector, value) => evaluate(`${node(selector)}?.${value}`);
-  const text = (selector, value) => until(() => evaluate(`${node(selector)}.textContent.includes(${q(value)})`));
+  const text = (selector, value) => until(() => evaluate(`${node(selector)}.textContent.includes(${q(value)})`)).catch(async () => {
+    throw new Error(`Expected ${selector} to contain ${q(value)}; actual: ${await prop(selector, 'textContent')}`);
+  });
   const editor = '#prompt-text';
   async function type(value) {
     await ready(editor);
@@ -66,7 +68,8 @@ async function setup(t) {
     await cdp.send('DOM.setFileInputFiles', { nodeId, files: [file] });
   }
   await ready(editor);
-  return { fixture, launch, north, south, png, bytes, evaluate, prop, text, click, ready, search, choose, openRail, attach, type };
+  return { fixture, launch, north, south, png, bytes, evaluate, prop, text, click, ready, search, choose, openRail, attach, type,
+    native: (title, label) => display.button(win.pid, title, label), cdp, win, display };
 }
 
 test('drafts restore text, selection and PNGs only for the original saved chat or local unsent composer', options, async t => {
@@ -314,4 +317,101 @@ test('follow-up rows edit and drain in order, steer the selected duplicate and r
   await ui.text('#turn-status', 'session settled');
   assert.deepEqual((await transcriptUsers()).slice(-3), ['queue-parent-stop', 'queue-gamma', 'queue-after-stop']);
   assert.equal(await ui.prop('#prompt-text', 'value'), 'independent composer draft');
+});
+
+test('retry recovers a live or saved failed reply without replaying input or draining the queue', options, async t => {
+  const ui = await setup(t), { fixture, north, south } = ui;
+  const send = async text => { await ui.type(text); await ui.click('#send-prompt'); };
+  const users = () => ui.evaluate(`Array.from(document.querySelectorAll('#turns [data-role=user] .message-body'), row => row.textContent)`);
+  const waitRetry = async () => {
+    await ui.ready('#retry-reply');
+    assert.equal(await ui.prop('#retry-reply', 'hidden'), false);
+  };
+  const held = fixture.server.holdNextReply();
+  const before = fixture.server.completionCalls;
+  await send('retry-once live');
+  await held.entered;
+  await send('queue-after-stop');
+  await ui.type('Draft survives Retry');
+  await ui.attach();
+  await ui.text('#image-status', 'PNG attachment ready');
+  held.release();
+  await ui.text('#turn-status', 'error; session settled');
+  await waitRetry();
+  await ui.text('#queue-status', 'Queue paused');
+  await ui.click('#retry-reply');
+  await ui.text('#turn-status', 'completed; session settled');
+  await ui.ready('#prompt-text');
+  assert.deepEqual(await users(), ['retry-once live']);
+  assert.equal(await ui.prop('#retry-reply', 'hidden'), true);
+  assert.equal(await ui.prop('#prompt-text', 'value'), 'Draft survives Retry');
+  assert.equal(await ui.prop('#draft-images', 'childElementCount'), 1);
+  assert.equal(await ui.prop('.follow-up-text', 'textContent'), 'queue-after-stop');
+  assert.equal(fixture.server.completionCalls, before + 2);
+
+  for (const [chat, marker] of [[north, 'retry-once saved'], [south, 'retry-once stale']]) {
+    const writer = await fixture.cliWriter(chat.cwd, chat.file);
+    assert.equal((await writer.promptOutcome(marker)).result.status, 'error');
+    await writer.close();
+  }
+  await ui.choose(north);
+  await waitRetry();
+  assert.equal(await ui.prop('#connection-details', 'hidden'), true);
+  assert.deepEqual(await fixture.lease(north.cwd, north.id), { held: [], unknown: [] });
+  const beforeSaved = fixture.server.completionCalls;
+  const deniedOwner = await ui.evaluate('window.ompDesktop.retryReply(-1)');
+  assert.equal(deniedOwner.status, 'unavailable');
+  await ui.type('Saved preview draft');
+  await ui.click('#retry-reply');
+  await ui.text('#turn-status', 'completed; session settled');
+  assert.deepEqual(await users(), ['seed north workspace', 'retry-once saved']);
+  assert.equal(await ui.prop('#prompt-text', 'value'), 'Saved preview draft');
+  assert.equal(fixture.server.completionCalls, beforeSaved + 1);
+
+  await ui.choose(south);
+  await waitRetry();
+  const newer = await fixture.cliWriter(south.cwd, south.file);
+  await newer.prompt('Valid newer turn');
+  await newer.close();
+  const beforeStale = fixture.server.completionCalls;
+  await ui.click('#retry-reply');
+  await ui.text('#turn-status', 'The failed reply changed');
+  assert.equal(fixture.server.completionCalls, beforeStale);
+  assert.deepEqual(await users(), ['seed south workspace', 'retry-once stale', 'Valid newer turn']);
+
+  await ui.click('#settings-summary');
+  await ui.evaluate(`${node('#chat-mode')}.value = 'tools'; ${node('#chat-mode')}.dispatchEvent(new Event('change', {bubbles:true}))`);
+  await ui.click('#settings-summary');
+  fs.writeFileSync(path.join(ui.launch, 'marker.txt'), 'Completed fixture read');
+  await ui.openRail();
+  await ui.click('#new-chat');
+  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
+  await send('fixture read');
+  await ui.text('#turn-status', 'completed; session settled');
+  const completedTools = fixture.server.toolReceipts.length;
+  assert.equal(completedTools, 1);
+  await send('retry-once tools');
+  await ui.text('#turn-status', 'error; session settled');
+  await waitRetry();
+  const toolsCalls = fixture.server.completionCalls;
+
+  await ui.click('#retry-reply');
+  await ui.native('Retry failed OMP reply', 'Cancel');
+  await ui.text('#turn-status', 'Retry canceled');
+  assert.equal(fixture.server.completionCalls, toolsCalls);
+  await ui.click('#retry-reply');
+  await ui.native('Retry failed OMP reply', 'Retry reply');
+  await ui.text('#turn-status', 'completed; session settled');
+  assert.equal(fixture.server.completionCalls, toolsCalls + 1);
+  assert.equal(fixture.server.toolReceipts.length, completedTools);
+  assert.deepEqual(await users(), ['fixture read', 'retry-once tools']);
+
+  await ui.choose(north);
+  const oracle = await fixture.cliWriter(north.cwd, north.file);
+  const entries = (await oracle.command('get_entries')).entries;
+  await oracle.close();
+  const original = entries.filter(entry => entry.message?.role === 'user')
+    .filter(entry => JSON.stringify(entry.message.content).includes('retry-once saved'));
+  assert.equal(original.length, 1, 'OMP retains exactly one original user entry');
+  assert.equal(entries.some(entry => entry.message?.role === 'user' && JSON.stringify(entry.message.content).includes('/retry')), false);
 });

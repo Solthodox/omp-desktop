@@ -25,6 +25,8 @@ const sendPrompt = document.getElementById('send-prompt');
 const stopPrompt = document.getElementById('stop-prompt');
 const queueSendLabel = document.getElementById('queue-send-label');
 const turnStatus = document.getElementById('turn-status');
+const retryReply = document.getElementById('retry-reply');
+let retryOffer = false, savedRetryEntry;
 const jumpReply = document.getElementById('jump-reply');
 const turnMessages = new Map();
 const toolCards = new Map();
@@ -229,6 +231,10 @@ function controls() {
       (connected ? dailyWire && queueReady : preview && version.textContent === '19.4.5'),
     edit: !queueMutationBlocked(),
   });
+  const retryCandidate = connected ? dailyWire && (retryOffer || Boolean(savedRetryEntry)) :
+    preview && version.textContent === '19.4.5' && Boolean(savedRetryEntry);
+  retryReply.hidden = !retryCandidate || identityBlocked || Boolean(selectionProblem) || turnBusy;
+  retryReply.disabled = retryReply.hidden || queueMutationBlocked();
   tryDrain();
   stopPrompt.disabled = !connected || !turnBusy || aborting;
   jumpReply.disabled = !turns.lastElementChild?.hasAttribute('data-reply');
@@ -452,6 +458,8 @@ function clearConversation() {
   for (const value of connectionDetails.querySelectorAll('dd')) value.textContent = '';
   turnBusy = admitting = aborting = false;
   dailyWire = dialogWaiting = queueReady = false;
+  retryOffer = false;
+  savedRetryEntry = undefined;
   highlightedHandle = pendingSendTo = undefined;
   installHistory([]);
   pendingDraftKey = undefined;
@@ -768,6 +776,7 @@ acceptContinuation.addEventListener('click', async () => {
       return;
     }
     showIdentity(result);
+    savedRetryEntry = result.failedEntryId;
     if (result.history) installHistory(result.history);
     const sendAfterConsent = consentedSend === result.sessionId && !identityBlocked;
     pendingSendTo = undefined;
@@ -796,6 +805,11 @@ jumpReply.addEventListener('click', () => {
 promptText.addEventListener('input', controls);
 function applyTurn(update) {
   if (owner === undefined || update.generation !== owner) return;
+  if (update.kind === 'retry-available') {
+    retryOffer = update.available;
+    controls();
+    return;
+  }
   if (update.kind === 'queue-ready') {
     queueReady = true;
     controls();
@@ -824,6 +838,8 @@ function applyTurn(update) {
     identityStatus.textContent = update.message || 'Checking the saved session identity…';
   } else if (update.kind === 'identity') {
     if (update.continuation) {
+      retryOffer = false;
+      savedRetryEntry = undefined;
       queueReady = false;
       followUps.pause();
     }
@@ -866,6 +882,8 @@ function applyTurn(update) {
   } else if (update.kind === 'error') {
     queueReady = false;
     followUps.pause('', true);
+    retryOffer = false;
+    savedRetryEntry = undefined;
     turnBusy = false;
     turnStatus.className = 'error';
     turnStatus.textContent = update.message;
@@ -920,8 +938,10 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
     return;
   }
   if (row) followUps.complete(key, row, result.status, result.message);
-  if (result.status === 'admitted') didAdmit?.();
-  else {
+  if (result.status === 'admitted') {
+    savedRetryEntry = undefined;
+    didAdmit?.();
+  } else {
     optimistic?.remove();
     if (!steer) {
       turnBusy = false;
@@ -997,6 +1017,52 @@ promptText.addEventListener('keydown', event => {
   void dispatchComposer();
 });
 
+retryReply.addEventListener('click', async () => {
+  if (retryReply.disabled) return;
+  const expected = savedRetryEntry;
+  const row = connected ? undefined : selected;
+  let current = owner, wasReady = queueReady;
+  busy = true;
+  controls();
+  try {
+    if (row) {
+      current = await startWriter(row);
+      if (current === undefined || owner !== current || identityBlocked) return;
+      if (!await refreshWriterHistory(current)) return;
+      wasReady = queueReady;
+    }
+    followUps.pause();
+    admitting = turnBusy = true;
+    queueReady = false;
+    controls();
+    turnStatus.className = '';
+    turnStatus.textContent = 'Checking the failed reply…';
+    const result = await window.ompDesktop.retryReply(current, expected);
+    if (current !== owner) return;
+    if (result.status === 'admitted') {
+      savedRetryEntry = undefined;
+    } else {
+      turnBusy = false;
+      queueReady = wasReady && result.status !== 'uncertain';
+      turnStatus.className = result.status === 'canceled' ? '' : 'error';
+      turnStatus.textContent = result.status === 'canceled' ? 'Retry canceled.' : result.message;
+    }
+  } catch {
+    if (current !== owner) return;
+    turnBusy = false;
+    turnStatus.className = 'error';
+    turnStatus.textContent = 'Could not confirm the retry. Check the chat before trying again.';
+  } finally {
+    if (current === owner) {
+      admitting = false;
+      adoptWriterDraftKey(pendingDraftKey);
+      pendingDraftKey = undefined;
+    }
+    busy = false;
+    controls();
+  }
+});
+
 stopPrompt.addEventListener('click', async () => {
   if (stopPrompt.disabled) return;
   const current = owner;
@@ -1024,6 +1090,8 @@ function connectionClosed({ generation, message }) {
   followUps.pause('', true);
   followUps.count(0);
   dailyWire = dialogWaiting = queueReady = false;
+  retryOffer = false;
+  savedRetryEntry = undefined;
   owner = undefined;
   pendingSendTo = undefined;
   pendingDraftKey = undefined;
@@ -1095,6 +1163,7 @@ async function openPreview(row, match) {
         }
         if (draftKey !== selection.draftKey) switchDraft(selection.draftKey, true);
         const anchor = installHistory(preview.history, match);
+        savedRetryEntry = preview.failedEntryId;
         highlightedHandle = row.handle;
         setPanelScope({ handle: row.handle });
         identityStatus.textContent = '';

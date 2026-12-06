@@ -430,6 +430,20 @@ app.whenReady().then(() => {
     withChatWriter(event, owner, writer => writer.prompt(message, images)));
   ipcMain.handle('omp:steer', (event, owner, message, images) =>
     withChatWriter(event, owner, writer => writer.steer(message, images)));
+  ipcMain.handle('omp:retry-reply', (event, owner, failedEntryId, ...extra) =>
+    withChatWriter(event, owner, writer => {
+      if (extra.length) return stale();
+      return writer.retry(failedEntryId, async () => {
+        trusted(event);
+        if (connection !== writer || owner !== generation) return false;
+        const { response } = await dialog.showMessageBox(mainWindow, {
+          type: 'warning', title: 'Retry failed OMP reply',
+          message: 'OMP may retry failed tools. Completed calls aren’t replayed by this action.',
+          buttons: ['Cancel', 'Retry reply'], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        return response === 1 && connection === writer && owner === generation;
+      });
+    }));
   ipcMain.handle('omp:abort-turn', async (event, owner) => {
     trusted(event);
     if (owner !== generation) return stale();

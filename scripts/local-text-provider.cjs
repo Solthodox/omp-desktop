@@ -109,12 +109,12 @@ function createServer(models = ['test-local']) {
         barrier.enteredResolve(observation);
         await barrier.released;
       }
-      const retryKey = markers.includes('retry-once') ? 'retry-once' : undefined;
+      const retryKey = /\bretry-once(?: (?:live|saved|stale|tools))?\b/u.exec(userContent)?.[0];
       if (retryKey) {
         const count = (retryCounts.get(retryKey) || 0) + 1;
         retryCounts.set(retryKey, count);
         if (count === 1) {
-          response.writeHead(503, { 'content-type': 'application/json' });
+          response.writeHead(503, { 'content-type': 'application/json', 'x-should-retry': 'false' });
           response.end(JSON.stringify({ error: { message: 'LOCAL_TEST_PRIVATE' } }));
           return;
         }

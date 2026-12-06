@@ -10,6 +10,7 @@ const { validatePngImages, savedPng } = require('../attachments/image-input.cjs'
 const { fileMentions, validateMentionFiles, FILE_ERROR } = require('../files/file-mentions.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
+const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
 const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('../models/chat-options.cjs');
 
 const JOURNAL_CHANGED = 'The selected journal was removed, replaced, or no longer matches the OMP writer. Refresh sessions.';
@@ -263,7 +264,8 @@ class RpcConnection {
         this.#assertOpen();
         if (this.persistenceFailed) throw new Error('OMP reported a session persistence failure. Check the journal in the CLI.');
         if (revision !== this.revision) throw new SnapshotChanged();
-        return { journal, model: expected, effort: final.effort, history: pager.finish(), revision };
+        return { journal, model: expected, effort: final.effort, history: pager.finish(), revision,
+          failedEntryId: this.dailyWire && this.proposed ? canonicalFailedAssistant(entries) : undefined };
       } catch (error) {
         if (!(error instanceof SnapshotChanged) || attempt !== 0) throw error;
         state = await this.#settledState();
@@ -303,6 +305,7 @@ class RpcConnection {
           if (this.persistenceFailed) throw new Error('OMP reported a session persistence failure. Check the journal in the CLI.');
           if (revision !== this.revision) continue;
           this.#installJournal(journal);
+          if (this.proposed) this.#setRetryEligible(false);
           this.verifiedRevision = revision;
           this.checking = false;
           this.onTurn({ kind: 'identity', ...this.#identity() });
@@ -324,7 +327,10 @@ class RpcConnection {
   }
 
   #queueReady() {
-    if (!this.activeTurn && this.hasVerifiedProject()) this.onTurn({ kind: 'queue-ready' });
+    if (!this.activeTurn && this.hasVerifiedProject()) {
+      this.onTurn({ kind: 'queue-ready' });
+      if (this.retryEligible) void this.#publishRetryOffer();
+    }
   }
 
   async acceptContinuation() {
@@ -339,6 +345,7 @@ class RpcConnection {
       this.#assertOpen();
       if (snapshot.revision !== this.revision) throw new SnapshotChanged();
       this.echoIds.clear();
+      this.#setRetryEligible(false);
       this.target = snapshot.journal;
       this.proposed = null;
       this.verifiedRevision = snapshot.revision;
@@ -346,7 +353,9 @@ class RpcConnection {
       const identity = this.#identity();
       this.onTurn({ kind: 'identity', ...identity });
       this.#queueReady();
-      return this.#ready({ ...identity, history: snapshot.history }, snapshot.effort);
+      const { failedEntryId } = snapshot;
+      const retryAvailable = failedEntryId && await this.#hasRetryBuiltin().catch(() => false);
+      return this.#ready({ ...identity, history: snapshot.history, ...(retryAvailable && { failedEntryId }) }, snapshot.effort);
     } catch (error) { this.#identityFailure(error.message); throw error; }
     finally { this.checking = false; }
   }
@@ -446,6 +455,7 @@ class RpcConnection {
     }
     if (frame.type === 'message_end' && frame.message?.role === 'assistant' &&
         typeof frame.messageId === 'string' && Array.isArray(frame.message.content)) {
+      turn.assistantFailed = frame.message.stopReason === 'error' && frame.message.model !== '<synthetic>';
       const text = frame.message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
         .map(block => block.text).join('');
       const streamed = turn.streamedMessages?.delete(frame.messageId);
@@ -479,6 +489,7 @@ class RpcConnection {
           `Model request failed (HTTP ${frame.error.httpStatus}). Check the selected model and provider endpoint.` :
           'OMP model request failed. Check the selected model and provider endpoint.' : null;
     const result = { status: frame.status, invoked: frame.agentInvoked !== false, errorHint, errorCode, promptKind: ticket.kind };
+    turn.latestMayRetry = result.status === 'error' && !errorCode && result.invoked && turn.assistantFailed;
     ticket.result = result;
     turn.lastResult = result;
     if (result.invoked) turn.invoked = true;
@@ -496,6 +507,7 @@ class RpcConnection {
     if (!turn || !turn.quiescent || turn.pendingAdmissions || !turn.lastResult) return false;
     for (const ticket of turn.tickets.values()) if (!ticket.result) return false;
     const outcome = turn.failed ?? turn.lastResult;
+    this.#setRetryEligible(this.dailyWire && !turn.aborting && turn.latestMayRetry === true);
     this.#finishTurn(turn.invoked);
     if (turn.steeringCount) this.onTurn({ kind: 'steering-count', count: 0 });
     this.onTurn({ kind: result ? 'result' : 'settled', ...outcome, settled: true });
@@ -778,6 +790,60 @@ class RpcConnection {
     }
   }
 
+  #setRetryEligible(eligible) {
+    if (eligible === this.retryEligible) return;
+    this.retryEligible = eligible;
+    if (!eligible && this.dailyWire) this.onTurn({ kind: 'retry-available', available: false });
+  }
+
+  async #hasRetryBuiltin() {
+    const result = await this.#command('get_available_commands', {}, 'This OMP writer cannot verify its built-in Retry command.');
+    return Array.isArray(result?.commands) && result.commands.some(command => command?.name === 'retry' && command.source === 'builtin');
+  }
+
+  async #publishRetryOffer() {
+    if (this.retryProbePending) return;
+    this.retryProbePending = true;
+    const epoch = this.optionEpoch, revision = this.revision;
+    try {
+      const available = await this.#hasRetryBuiltin();
+      if (this.retryEligible && this.optionEpoch === epoch && this.revision === revision &&
+          !this.activeTurn && this.hasVerifiedProject()) this.onTurn({ kind: 'retry-available', available });
+    } catch { /* No verified command, no offer. Optional metadata cannot stop the writer. */ }
+    finally { this.retryProbePending = false; }
+  }
+
+  async retry(expected, confirm) {
+    const staleFailure = 'The failed reply changed. Reopen the chat and try again.';
+    if (expected !== undefined && !validFailedEntryId(expected)) throw new Error(staleFailure);
+    const epoch = this.optionEpoch, revision = this.revision;
+    const gate = () => {
+      this.#promptGate();
+      if (!this.hasVerifiedProject()) throw new Error('Retry reply requires a verified OMP 19.4.5 RPC v2 chat.');
+      if ((!expected && !this.retryEligible) || this.optionEpoch !== epoch || this.revision !== revision) throw new Error(staleFailure);
+    };
+    const verify = async () => {
+      gate();
+      if (!await this.#hasRetryBuiltin()) throw new Error('This OMP writer has no available built-in Retry command.');
+      const entries = await this.#command('get_entries', {}, staleFailure);
+      const state = await this.#state();
+      const journal = await this.#journal(state);
+      gate();
+      if (state.isSettled !== true || journal.id !== this.target.id || journal.identity !== this.target.identity) throw new Error(staleFailure);
+      requireModel(modelOf(expectedModel(entries)), state.model);
+      requireModel(this.model, state.model);
+      const actual = canonicalFailedAssistant(entries);
+      if (!actual || (expected && actual !== expected)) throw new Error(staleFailure);
+    };
+    await verify();
+    if (this.mode === 'tools') {
+      if (!await confirm()) return { status: 'canceled' };
+      await verify();
+    }
+    gate();
+    return this.#submitPrompt('retry', { message: '/retry' });
+  }
+
   async #submitPrompt(kind, payload) {
     let turn = this.activeTurn;
     if (!turn) {
@@ -790,6 +856,7 @@ class RpcConnection {
     turn.pendingAdmissions++;
     turn.quiescent = false;
     this.optionEpoch++;
+    this.#setRetryEligible(false);
     if (kind === 'steer') turn.steerSent = true;
     try {
       const data = await this.#command('prompt', { message: payload.message,
@@ -799,8 +866,9 @@ class RpcConnection {
           typeof data.agentInvoked !== 'boolean')) throw this.#uncertainInput();
       if (data?.agentInvoked === false) {
         if (ticket.result) throw this.#uncertainInput();
-        throw new CommandRejected('OMP handled the input locally; no model turn started.');
+        throw new CommandRejected(kind === 'retry' ? 'OMP did not start a retry.' : 'OMP handled the input locally; no model turn started.');
       }
+      if (kind === 'retry' && data?.agentInvoked !== true) throw this.#uncertainInput();
     } catch (error) {
       if (this.activeTurn === turn) {
         if (ticket.result) throw this.#uncertainInput();
