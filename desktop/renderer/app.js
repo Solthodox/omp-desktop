@@ -12,11 +12,15 @@ const profileName = document.getElementById('profile-name');
 const inspect = document.getElementById('inspect-workspace');
 const scopeStatus = document.getElementById('scope-status');
 const scopeDetails = document.getElementById('scope-details');
+const gitHeading = document.getElementById('git-heading');
 const refreshGit = document.getElementById('refresh-git');
 const gitStatus = document.getElementById('git-status');
 const gitRoot = document.getElementById('git-root');
 const gitFiles = document.getElementById('git-files');
 const gitPreview = document.getElementById('git-preview');
+const gitFile = document.getElementById('git-file');
+const gitStaged = document.getElementById('git-staged');
+const gitUnstaged = document.getElementById('git-unstaged');
 const tabGit = document.getElementById('tab-git');
 const tabFiles = document.getElementById('tab-files');
 const gitPanel = document.getElementById('git-panel');
@@ -53,6 +57,11 @@ let writerMode;
 let connected = false;
 let gitBusy = false;
 let gitRevision = 0;
+let gitNeedsRefresh = true;
+// Exactly one scope: a Settings project, or a host-validated chat handle.
+// A chat without a handle is unavailable, never a request to use Settings.
+let panelScope = { cwd: projectPath.value.trim() };
+let writerPanelHandle;
 let busy = false;
 let cliReady = false;
 const refreshSessions = document.getElementById('refresh-sessions');
@@ -112,7 +121,7 @@ function controls() {
   moreSessions.disabled = refreshSessions.disabled || !nextCursor;
   newChat.disabled = cannotSwitch() || catalogBusy || !cliReady || !projectPath.value.trim();
   inspectSessionFile.disabled = busy || !cliReady;
-  refreshGit.disabled = gitBusy || !projectPath.value.trim();
+  refreshGit.disabled = gitBusy || !(panelScope.cwd || panelScope.handle);
   refreshFiles.disabled = filesBusy || !projectPath.value.trim();
   connectOmp.disabled = busy || connected || Boolean(selected) || !cliReady || !projectPath.value.trim();
   resumeSession.hidden = !selected;
@@ -198,10 +207,16 @@ function setSelected(row, problem = '') {
   selectedButton = listed.get(row?.handle)?.button;
   selectedButton?.setAttribute('aria-current', 'true');
   showSummary();
+  if (selectionProblem) setPanelScope({ handle: undefined });
 }
 
 async function loadSessions(cursor) {
   const refresh = cursor === undefined;
+  const checkSelection = refresh && !connected && Boolean(selected);
+  if (checkSelection) {
+    highlightedHandle = undefined;
+    setPanelScope({ handle: undefined });
+  }
   if (refresh) { ++catalogRevision; clearRows(); }
   const revision = catalogRevision;
   catalogBusy = true;
@@ -229,8 +244,17 @@ async function loadSessions(cursor) {
       }
       cursor = nextCursor = result.nextCursor;
     } while (refresh && selected?.id && !match && cursor);
-    if (match) setSelected(match);
-    else if (refresh && selected?.handle) {
+    if (match) {
+      const hadProblem = Boolean(selectionProblem);
+      setSelected(match);
+      if (checkSelection && !connected && !selectionProblem) {
+        const valid = await selectHandle(match);
+        if (revision !== catalogRevision) return;
+        if (valid) setPanelScope({ handle: match.handle });
+      } else if (hadProblem && connected && !selectionProblem && writerPanelHandle) {
+        setPanelScope({ handle: writerPanelHandle });
+      }
+    } else if (refresh && selected?.handle) {
       setSelected(selected, 'The selected journal no longer matches this catalog. Select a current row.');
       identityStatus.textContent = selectionProblem;
     }
@@ -283,6 +307,7 @@ function confirmDiscard() {
 
 function clearConversation() {
   writerModel = writerProject = undefined;
+  writerPanelHandle = undefined;
   identityBlocked = false;
   identityStatus.textContent = '';
   acceptContinuation.hidden = true;
@@ -303,6 +328,8 @@ function resetSelection() {
   clearSessionList();
   clearConversation();
   setSelected(undefined);
+  void window.ompDesktop.clearSessionSelection();
+  setPanelScope({ cwd: projectPath.value.trim() });
   turnPreview.hidden = true;
   connectionStatus.className = '';
   connectionStatus.textContent = 'Choose a saved chat, or connect in the selected project.';
@@ -327,12 +354,6 @@ inspectSessionFile.addEventListener('click', async () => {
 function changedScope() {
   resetSelection();
   rememberScope();
-  void window.ompDesktop.clearSessionSelection();
-  gitRevision++;
-  gitBusy = false;
-  gitFiles.replaceChildren();
-  gitRoot.hidden = gitPreview.hidden = true;
-  gitStatus.textContent = 'Selection changed. Refresh to inspect this project’s Git changes.';
   filesRevision++;
   filesBusy = false;
   filesRelative = '';
@@ -461,27 +482,58 @@ inspect.addEventListener('click', async () => {
   }
 });
 
+function clearGitDiff() {
+  gitPreview.hidden = true;
+  gitFile.textContent = gitStaged.textContent = gitUnstaged.textContent = '';
+}
+
+function clearGitView() {
+  clearGitDiff();
+  gitRoot.hidden = true;
+  gitRoot.textContent = '';
+  gitFiles.replaceChildren();
+}
+
+function setPanelScope(scope) {
+  panelScope = scope;
+  ++gitRevision;
+  gitBusy = false;
+  gitNeedsRefresh = true;
+  clearGitView();
+  const chat = 'handle' in scope;
+  gitHeading.textContent = chat ? 'Git changes · selected chat' : 'Git changes · selected project';
+  gitStatus.className = '';
+  gitStatus.textContent = chat && !scope.handle ? 'Git unavailable until the selected chat’s project is verified.' :
+    scope.handle || scope.cwd ? 'Refresh to inspect Git changes.' : 'Choose a project to inspect its Git changes.';
+  if ((scope.handle || scope.cwd) && gitPanel.checkVisibility()) void loadGit();
+  else controls();
+}
+
 async function loadGit(file) {
+  if (!panelScope.handle && !panelScope.cwd) return;
   const revision = ++gitRevision;
   gitBusy = true;
+  gitNeedsRefresh = false;
   controls();
   gitStatus.className = '';
   gitStatus.textContent = 'Reading Git changes…';
-  if (file === undefined) {
-    gitFiles.replaceChildren();
-    gitRoot.hidden = gitPreview.hidden = true;
-  }
+  if (file === undefined) clearGitView();
+  else clearGitDiff();
   try {
-    const result = await window.ompDesktop.inspectGit({ cwd: projectPath.value.trim(), file });
+    const result = await window.ompDesktop.inspectGit(file === undefined ? panelScope : { ...panelScope, file });
     if (revision !== gitRevision) return;
     if (result.status === 'not-repository') {
+      clearGitView();
       gitStatus.textContent = 'This directory is not a Git repository.';
       return;
     }
     if (result.status !== 'ready') {
+      if (result.status === 'unavailable' && panelScope.handle) {
+        highlightedHandle = writerPanelHandle = undefined;
+        setPanelScope({ handle: undefined });
+      } else clearGitView();
       gitStatus.className = 'error';
       gitStatus.textContent = result.message;
-      gitPreview.hidden = true;
       return;
     }
     gitRoot.hidden = false;
@@ -490,9 +542,9 @@ async function loadGit(file) {
       `${result.files.length} changed file(s). Select one to preview its diff.` : 'No Git changes in this worktree.';
     if (file !== undefined) {
       gitPreview.hidden = false;
-      document.getElementById('git-file').textContent = file;
-      document.getElementById('git-staged').textContent = result.staged || 'No staged diff for this file.';
-      document.getElementById('git-unstaged').textContent = result.unstaged ||
+      gitFile.textContent = file;
+      gitStaged.textContent = result.staged || 'No staged diff for this file.';
+      gitUnstaged.textContent = result.unstaged ||
         (result.files.find(item => item.path === file)?.index === '?' ?
           'Untracked file (no tracked diff).' : 'No unstaged diff for this file.');
       for (const button of gitFiles.querySelectorAll('button')) {
@@ -514,6 +566,7 @@ async function loadGit(file) {
     }
   } catch {
     if (revision === gitRevision) {
+      clearGitView();
       gitStatus.className = 'error';
       gitStatus.textContent = 'Could not read Git changes. Try again.';
     }
@@ -528,6 +581,12 @@ async function loadGit(file) {
 refreshGit.addEventListener('click', () => {
   if (!refreshGit.disabled) loadGit();
 });
+
+// The selected tab can also become visible by opening the narrow workspace
+// rail or widening the window, without a tab change.
+new ResizeObserver(([entry]) => {
+  if (gitNeedsRefresh && entry.contentRect.width > 0) void loadGit();
+}).observe(gitPanel);
 
 function showWorkspaceTab(tab) {
   const files = tab === 'files';
@@ -762,6 +821,12 @@ function showIdentity(result) {
     // OMP, not a renderer-chosen path, supplies the new/accepted identity.
     setSelected({ id: result.sessionId, cwd: writerProject, title: selected.title });
   }
+  if (writerMode !== 'startup') {
+    writerPanelHandle = result.continuation ? undefined : result.panelHandle;
+    setPanelScope({ handle: selectionProblem ? undefined : writerPanelHandle });
+  } else if ('handle' in panelScope) {
+    setPanelScope({ cwd: projectPath.value.trim() });
+  }
   document.getElementById('connection-session').textContent = result.sessionId;
 }
 
@@ -772,12 +837,21 @@ acceptContinuation.addEventListener('click', async () => {
   try {
     const result = await window.ompDesktop.acceptContinuation(current);
     if (current !== owner) return;
-    if (result.status !== 'ready') { identityStatus.textContent = result.message; return; }
+    if (result.status !== 'ready') {
+      writerPanelHandle = undefined;
+      setPanelScope({ handle: undefined });
+      identityStatus.textContent = result.message;
+      return;
+    }
     showIdentity(result);
     if (result.history) installHistory(result.history);
     void loadSessions();
   } catch {
-    if (owner === current) identityStatus.textContent = 'Could not accept the verified continuation.';
+    if (owner === current) {
+      writerPanelHandle = undefined;
+      setPanelScope({ handle: undefined });
+      identityStatus.textContent = 'Could not accept the verified continuation.';
+    }
   } finally {
     if (owner === current) accepting = false;
     controls();
@@ -800,6 +874,8 @@ function applyTurn(update) {
   }
   if (writerMode === 'startup') return;
   if (update.kind === 'identity-check' || update.kind === 'identity-error') {
+    writerPanelHandle = undefined;
+    setPanelScope({ handle: undefined });
     identityBlocked = true;
     acceptContinuation.hidden = true;
     identityStatus.textContent = update.message || 'Checking the saved session identity…';
@@ -915,6 +991,10 @@ function connectionClosed({ generation, message }) {
     turnStatus.textContent = 'Connection closed before the reply settled. Check the CLI session.';
   }
   connected = false;
+  if (writerMode !== 'startup') {
+    highlightedHandle = writerPanelHandle = undefined;
+    setPanelScope({ handle: undefined });
+  }
   showSummary();
   connectionDetails.hidden = true;
   connectionStatus.className = message === 'Disconnected from OMP.' ? '' : 'error';
@@ -941,7 +1021,9 @@ async function closeWriter(forSwitch) {
 }
 
 async function selectHandle(row) {
+  const revision = catalogRevision;
   const result = await window.ompDesktop.selectSession({ handle: row.handle });
+  if (revision !== catalogRevision || selected !== row) return false;
   if (result.status === 'selected' && result.handle === row.handle) {
     highlightedHandle = row.handle;
     return true;
@@ -958,7 +1040,7 @@ async function startWriter(row, fresh) {
   const item = listed.get(row?.handle);
   item?.error?.remove();
   if (item) item.error = undefined;
-  if (fresh) highlightedHandle = undefined;
+  highlightedHandle = undefined;
   openingEvents = [];
   try {
     const mode = (fresh || row) && chatMode.value === 'startup' ? 'text' : chatMode.value;
@@ -1016,7 +1098,8 @@ async function startWriter(row, fresh) {
 async function navigate(action, row) {
   if (cannotSwitch() || !cliReady || (catalogBusy && action !== 'connect')) return;
   if (row && !listed.has(row.handle)) return;
-  if (action === 'highlight' && selected?.handle === row.handle && !selectionProblem) {
+  if (action === 'highlight' && selected?.handle === row.handle && !selectionProblem &&
+      (connected || panelScope.handle === row.handle)) {
     closeSessionsRail(connected ? chatTitle : resumeSession);
     return;
   }
@@ -1031,6 +1114,7 @@ async function navigate(action, row) {
     clearConversation();
     const fresh = action === 'new';
     setSelected(row || (fresh ? { title: 'New chat', cwd: projectPath.value.trim() } : undefined));
+    if (row || fresh || chatMode.value !== 'startup') setPanelScope({ handle: undefined });
     turnPreview.hidden = !selected;
     turnStatus.className = '';
     turnStatus.textContent = 'Read-only. Resume this chat to send a message.';
@@ -1043,6 +1127,7 @@ async function navigate(action, row) {
       // always revalidates the journal and checks the lease.
       if (highlightedHandle !== row.handle && !await selectHandle(row)) return;
       if (action === 'highlight') {
+        setPanelScope({ handle: highlightedHandle });
         connectionStatus.textContent = 'Selected for reading. Resume this chat to load its saved conversation.';
         return;
       }

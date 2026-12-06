@@ -52,8 +52,12 @@ async function openDirectory(anchor, parts) {
   }
 }
 
+function supportsAdapter(version) {
+  return process.platform === 'linux' && (version === '19.4.4' || version === '19.4.5');
+}
+
 function requireAdapter(version) {
-  if (process.platform !== 'linux' || (version !== '19.4.4' && version !== '19.4.5')) {
+  if (!supportsAdapter(version)) {
     throw new CatalogError('Passive session listing is unavailable for this OMP version or platform.');
   }
 }
@@ -292,4 +296,4 @@ async function scan(scope, wantedId, checkCurrent) {
   return records;
 }
 
-module.exports = { CatalogError, resolveScope, scan, readSelected, readChosenJournal };
+module.exports = { CatalogError, supportsAdapter, resolveScope, scan, readSelected, readChosenJournal };
