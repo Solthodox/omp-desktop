@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -8,6 +10,7 @@ const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs
 const { privateDisplay } = require('../../test/helpers/private-display.cjs');
 const { blobSizedPng } = require('../../test/helpers/png-fixture.cjs');
 
+const { MAX_LOGICAL } = require('../chat/rpc-frame.cjs');
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 const options = { skip: process.platform !== 'linux' || process.env.OMP_DESKTOP_UI_TEST !== '1' || !omp, timeout: 90000 };
 const q = JSON.stringify;
@@ -414,4 +417,71 @@ test('retry recovers a live or saved failed reply without replaying input or dra
     .filter(entry => JSON.stringify(entry.message.content).includes('retry-once saved'));
   assert.equal(original.length, 1, 'OMP retains exactly one original user entry');
   assert.equal(entries.some(entry => entry.message?.role === 'user' && JSON.stringify(entry.message.content).includes('/retry')), false);
+});
+
+test('copy reply and code use the real clipboard for live and saved exact source text', options, async t => {
+  const ui = await setup(t);
+  const body = '  const word = "λ";  \n\n';
+  const reply = 'Keep **Unicode 世界** and `punctuation`.\n\n```js\n' + body + '```\n\n> A final line.';
+  const xdotool = promisify(execFile);
+  const { DISPLAY, XAUTHORITY } = ui.display;
+  const xenv = { ...ui.fixture.env, PATH: process.env.PATH, DISPLAY, XAUTHORITY };
+  const { stdout: windowId } = await xdotool('xdotool', ['search', '--sync', '--onlyvisible', '--pid', String(ui.win.pid),
+    '--name', '^OMP desktop$'], { env: xenv, timeout: 5000 });
+  assert.match(windowId.trim(), /^\d+$/u);
+  await ui.evaluate(`(() => {
+    const scratch = document.createElement('textarea');
+    scratch.id = 'clipboard-scratch';
+    scratch.setAttribute('aria-label', 'Fixture clipboard scratchpad');
+    document.body.append(scratch);
+  })()`);
+  async function paste() {
+    await ui.evaluate(`${node('#clipboard-scratch')}.value = ''; ${node('#clipboard-scratch')}.focus()`);
+    await xdotool('xdotool', ['windowfocus', '--sync', windowId.trim(), 'key', 'ctrl+v'], { env: xenv, timeout: 5000 });
+    await until(() => ui.prop('#clipboard-scratch', 'value'));
+    return ui.prop('#clipboard-scratch', 'value');
+  }
+  async function copy(selector, label, expected) {
+    await ui.evaluate(`${node(selector)}.focus(); ${node(selector)}.click()`);
+    await ui.text('#clipboard-status', `Copied ${label}.`);
+    assert.equal(await ui.evaluate(`document.activeElement === ${node(selector)}`), true);
+    assert.equal(await paste(), expected);
+  }
+
+  await ui.choose(ui.north);
+  await ui.type('slow reply');
+  await ui.click('#send-prompt');
+  const liveRow = '#turns > li:last-child[data-role=assistant]';
+  await ui.text(`${liveRow} .message-body`, 'Hello ');
+  assert.equal(await ui.evaluate(`!!${node(`${liveRow} .chat-copy`)}`), false, 'a speculative delta has no copy action');
+  await ui.click('#stop-prompt');
+  await ui.text('#turn-status', 'session settled');
+
+  await ui.type('copy markdown fixture');
+  await ui.click('#send-prompt');
+  await ui.text('#turn-status', 'completed; session settled');
+  const replyButton = `${liveRow} > .chat-copy-reply`, codeButton = `${liveRow} .fenced-code > .chat-copy-code`;
+  assert.equal(await ui.prop(`${liveRow} pre code`, 'textContent'), body);
+  await copy(replyButton, 'reply', reply);
+  await copy(codeButton, 'code', body);
+
+  await ui.click('#disconnect-omp');
+  await ui.text('#connection-status', 'Viewing saved conversation');
+  assert.equal(await ui.prop('#connection-details', 'hidden'), true);
+  await copy(replyButton, 'reply', reply);
+  await copy(codeButton, 'code', body);
+  assert.equal(await ui.evaluate(`!!document.querySelector('#turns [data-role=user] .chat-copy')`), false);
+
+  // Exercise an actual host refusal through the action on the same X display.
+  // The input fits in fewer than MAX_LOGICAL JavaScript characters but not UTF-8 bytes.
+  await ui.evaluate(`(() => {
+    const button = window.createChatCopyButton('界'.repeat(${Math.floor(MAX_LOGICAL / 3) + 1}), 'reply');
+    button.id = 'oversized-clipboard-fixture';
+    document.body.append(button);
+    button.focus();
+    button.click();
+  })()`);
+  await ui.text('#clipboard-status', 'Could not copy text.');
+  assert.equal(await ui.evaluate(`document.activeElement.id`), 'oversized-clipboard-fixture');
+  assert.equal(await paste(), body, 'a refused write did not replace the clipboard');
 });

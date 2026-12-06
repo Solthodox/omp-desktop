@@ -13,6 +13,7 @@ const workspaceReplies = new Map([
   ['desktop round trip', 'DESKTOP-ROUND-TRIP-REPLY'], ['new desktop chat', 'NEW-DESKTOP-CHAT-REPLY'],
   ['What should I review in this workspace?', 'Start with the changes in `split hunks.txt`.\n\n1. Open **Git** to compare the staged and unstaged hunks.\n2. Open **Files** to read the version in the working folder.\n\n> Both previews are read-only. Inspecting a change does not stage it.'],
   ['check literal markup', 'Examples stay **inert**:\n\n```html\n<img src=x onerror=alert(1)>\n```\n\n- A `code` span\n- Literal <script> text'],
+  ['copy markdown fixture', 'Keep **Unicode 世界** and `punctuation`.\n\n```js\n  const word = "λ";  \n\n```\n\n> A final line.'],
 ]);
 
 // OMP prepends its date/cwd reminder to the first user turn. It is either a separate

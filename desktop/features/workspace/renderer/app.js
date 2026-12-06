@@ -654,7 +654,7 @@ function unbindUnavailableChat() {
   setPanelScope({ handle: undefined });
 }
 
-function addTurnMessage(label, text, formatted = false) {
+function addTurnMessage(label, text = '') {
   const item = document.createElement('li');
   item.tabIndex = 0;
   item.dataset.role = label === 'You' ? 'user' : label === 'OMP' ? 'assistant' : 'notice';
@@ -663,11 +663,16 @@ function addTurnMessage(label, text, formatted = false) {
   title.textContent = label;
   const content = document.createElement('div');
   content.className = 'message-body';
-  if (formatted) window.renderMessageText(content, text);
-  else content.textContent = text;
+  content.textContent = text;
   item.append(title, content);
   turns.append(item);
   return content;
+}
+
+function finishAssistantMessage(content, text) {
+  content.parentElement.querySelector('.chat-copy-reply')?.remove();
+  window.renderMessageText(content, text);
+  if (/\S/u.test(text)) content.parentElement.append(window.createChatCopyButton(text, 'reply'));
 }
 
 function renderAttachments(container, entry, name) {
@@ -733,7 +738,9 @@ function installHistory(history, match) {
   for (const entry of history) {
     if (entry.role === 'tool') { putTool(entry); continue; }
     const label = entry.role === 'user' ? 'You' : entry.role === 'notice' ? 'Session notice' : 'OMP';
-    const content = addTurnMessage(label, entry.text, entry.role === 'assistant');
+    const assistant = entry.role === 'assistant';
+    const content = addTurnMessage(label, assistant ? '' : entry.text);
+    if (assistant) finishAssistantMessage(content, entry.text);
     renderAttachments(content.parentElement, entry, 'Saved PNG');
     if (entry === matched) target = content.parentElement;
   }
@@ -862,10 +869,11 @@ function applyTurn(update) {
         turnMessages.delete(update.messageId);
       }
     } else if (!content) {
-      content = addTurnMessage('OMP', update.text, update.kind === 'message');
+      content = addTurnMessage('OMP', update.kind === 'delta' ? update.text : '');
+      if (update.kind === 'message') finishAssistantMessage(content, update.text);
       turnMessages.set(update.messageId, content);
     } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
-    else window.renderMessageText(content, update.text);
+    else finishAssistantMessage(content, update.text);
   } else if (update.kind === 'result') {
     if (update.status !== 'completed') followUps.pause();
     turnBusy = !update.settled;

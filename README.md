@@ -30,7 +30,7 @@ Use the split-panel icons in the top-left and top-right corners to hide and reop
 
 The folder breadcrumb identifies the active project; the **…** button holds the full project path, model and Disconnect action. Assistant replies support basic emphasis, lists, quotes and fenced code; HTML is displayed as text, never executed.
 
-**No-tools** passes `--no-tools` to this child only. Send plain text or up to four PNGs (8 MiB and 16 megapixels each) by picker, paste or drop. On resume, the timeline shows text and supported PNGs returned by OMP, not another copy of the journal; unsupported or missing attachments are marked. Ordinary v1 text preview reports its large-output limit. OMP’s own persisted truncation notices remain visible.
+**No-tools** passes `--no-tools` to this child only. Send plain text or up to four PNGs (8 MiB and 16 megapixels each) by picker, paste or drop. The timeline shows text and supported PNGs returned by OMP, not another copy of the journal. If OMP re-encodes an image in an unsupported format, the timeline marks the attachment unavailable. Ordinary v1 text preview reports its large-output limit. OMP’s own persisted truncation notices remain visible.
 
 Open the composer’s **Model & effort** menu while the chat is idle. Choose **Model** to search available models, or **Effort** to see only that model’s levels. The checked choice is confirmed by OMP. A change applies to this session, not the profile default; the next turn sends the conversation context to the selected provider. The shield beside the attachment button sets the mode for the *next* chat, without granting tools to this one. [Structured picker integration test](desktop/features/models/model-options.test.cjs).
 
@@ -55,6 +55,8 @@ Type `@` and a file prefix to complete a reference within the selected chat’s 
 While OMP is replying, **Queue follow-up** adds the message and any PNGs to that chat’s pending list (Linux, OMP 19.4.5 RPC v2). Edit, reorder or remove pending rows before they are sent. **Steer** submits the chosen row to the same OMP writer without stopping it; OMP decides when to deliver it. Steered file mentions send paths, not file contents. **Stop** pauses the list and recovers undelivered input when OMP returns it. Check the pending rows, then choose **Resume queue**. [Native steering and queue integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
 
 When the latest assistant reply fails, **Retry reply** asks OMP to recover that turn without sending your original message again (Linux, OMP 19.4.5 RPC v2). The current draft stays intact and the follow-up queue stays paused until you resume it. Configured-tools conversations ask before retrying; OMP may retry failed tools under its normal policy. [Retry integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
+
+Use **Copy reply** on a finished assistant answer to copy its Markdown, or **Copy code** to copy just a fenced block’s contents, including its whitespace. Both actions write plain text to the system clipboard. [Clipboard integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
 
 Use the **…** beside a chat or workspace to **Archive** or **Delete**. A workspace action applies to its saved chats in this profile, not the folder on disk. Read the scope and count in the native confirmation; Cancel makes no changes. Archive keeps a restorable OMP package. Delete removes the saved history. Neither action deletes project files.
 

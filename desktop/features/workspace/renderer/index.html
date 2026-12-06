@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="../../git/renderer.css">
   <link rel="stylesheet" href="../../files/renderer.css">
   <link rel="stylesheet" href="../../models/model-options.css">
+  <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/message-text.js"></script>
   <script defer src="../../attachments/image-attachments.js"></script>
   <script defer src="../../models/model-options.js"></script>
@@ -189,6 +190,7 @@
       <section id="turn-preview" class="turn-preview" aria-labelledby="turn-heading" hidden>
         <h3 id="turn-heading" class="visually-hidden">Messages and composer</h3>
         <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
+        <p id="clipboard-status" class="scope-note" role="status"></p>
         <div class="composer">
           <div id="file-mentions" class="file-mentions" hidden title="OMP reads mentioned project files when the prompt is sent.">
             <p id="file-mention-count" role="status"></p>

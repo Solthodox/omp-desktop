@@ -2,11 +2,12 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain } = require('electron');
 const { detect, probe } = require('./features/installation/discovery.cjs');
 const { inspectWorkspace } = require('./features/workspace/workspace.cjs');
 const { inspectGit } = require('./features/git/git-panel.cjs');
 const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
+const { MAX_LOGICAL } = require('./features/chat/rpc-frame.cjs');
 const { inspectProjectFiles } = require('./features/files/project-files.cjs');
 const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
 const { SessionCatalog } = require('./features/sessions/session-catalog.cjs');
@@ -430,6 +431,16 @@ app.whenReady().then(() => {
     withChatWriter(event, owner, writer => writer.prompt(message, images)));
   ipcMain.handle('omp:steer', (event, owner, message, images) =>
     withChatWriter(event, owner, writer => writer.steer(message, images)));
+  ipcMain.handle('omp:copy-chat-text', (event, ...args) => {
+    trusted(event);
+    const [text] = args;
+    const unavailable = { status: 'unavailable', message: 'Could not copy text.' };
+    if (args.length !== 1 || typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_LOGICAL) return unavailable;
+    try {
+      clipboard.writeText(text);
+      return { status: 'done' };
+    } catch { return unavailable; }
+  });
   ipcMain.handle('omp:retry-reply', (event, owner, failedEntryId, ...extra) =>
     withChatWriter(event, owner, writer => {
       if (extra.length) return stale();
