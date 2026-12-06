@@ -128,6 +128,17 @@ test('restore imports a verified archive without changing it, its branches, atta
     await chooseArchive(ui, archive, destination);
     await confirmRestore(ui, false);
     assert.equal(findJournal(f.agent, seeded.id, destination), undefined);
+    await chooseArchive(ui, archive, f.env.TMPDIR);
+    await until(() => ui.evaluate(`!${node('#refresh-sessions')}.disabled`));
+    assert.match(await ui.status(), /temporary directory itself/i);
+
+    const oversized = path.join(f.root, 'oversized.tar');
+    fs.closeSync(fs.openSync(oversized, 'wx', 0o600));
+    fs.truncateSync(oversized, 128 * 1024 * 1024 + 1);
+    await ui.click('#restore-session-archive');
+    await nativeChooser(chooserEnv, 'Choose OMP session archive', oversized);
+    await until(() => ui.evaluate(`!${node('#refresh-sessions')}.disabled`));
+    assert.match(await ui.status(), /no larger than 128 MiB/i);
     await ui.click('#refresh-sessions');
     await ui.click(`[data-session-group=${q(source)}]`);
     await ui.click(`[data-session-id=${q(seeded.id)}] + .row-actions`);
@@ -474,4 +485,144 @@ test('saved-chat search pages titles and active-branch messages without writers,
     assert.equal(f.server.completionCalls, calls + 1, 'only the independent CLI branch update invokes the provider');
     assert.deepEqual(await f.lease(target.cwd, target.id), { held: [], unknown: [] });
     assert.deepEqual(await f.lease(other.cwd, other.id), { held: [], unknown: [] });
+  });
+
+async function cliPins(f, profile, change) {
+  const root = fs.mkdtempSync(path.join(f.root, 'pin oracle '));
+  const helper = path.join(root, 'pin.mjs'), result = path.join(root, 'result.json');
+  try {
+    fs.writeFileSync(helper, `
+import fs from 'node:fs';
+import { loadPinnedSessionIds, setSessionPinned } from '@oh-my-pi/pi-coding-agent/session/session-pins';
+export default async function () {
+  ${change ? `await setSessionPinned(${q(change.id)}, ${q(change.pinned)});` : ''}
+  fs.writeFileSync(${q(result)}, JSON.stringify([...await loadPinnedSessionIds()]));
+}
+`);
+    const child = run(omp, ['--profile', profile, '--no-session', '--mode', 'rpc', '--no-ui', '--offline',
+      '--no-prewalk', '--no-skills', '--no-rules', '--no-context-files', '--no-lsp', '--trusted-extension', helper],
+    { cwd: f.root, env: f.env, timeout: 10000 });
+    child.child.stdin.end();
+    await child;
+    return new Set(JSON.parse(fs.readFileSync(result, 'utf8')));
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
+
+test('session pins are shared with CLI across concurrent changes, pagination, and a restored search result',
+  { skip: !enabled, timeout: 90000 }, async t => {
+    const ui = await createLibraryFixture(t), { f } = ui;
+    const old = await f.seedChat(f.project('older pinned'), { text: 'seed north workspace', title: 'An older pinned chat', expectedReply: 'NORTH-SAVED-REPLY' });
+    const live = await f.seedChat(f.project('live pin'), { text: 'Pin while another writer holds this journal', title: 'Live pin test' });
+    const peer = await f.seedChat(f.project('concurrent pin'), { text: 'Separate pin entry', title: 'Concurrent CLI change' });
+    const inert = randomUUID();
+    await cliPins(f, 'qa', { id: old.id, pinned: true });
+    await cliPins(f, 'qa', { id: inert, pinned: true });
+    copyFixtureProfile(f, 'another');
+    const other = await f.seedChat(f.project('other profile'), { text: 'Another profile only', profileName: 'another' });
+    await cliPins(f, 'another', { id: other.id, pinned: true });
+    const data = path.join(f.agent, 'sessions', 'pin-padding');
+    const paddingProject = f.project('unpinned controls'), padding = new Map();
+    fs.mkdirSync(data);
+    for (let index = 0; index < 54; index++) {
+      const id = randomUUID(), file = path.join(data, id + '.jsonl');
+      fs.writeFileSync(file, JSON.stringify({ type: 'session', version: 3, id, cwd: paddingProject,
+        timestamp: '2026-01-01T00:00:00.000Z', title: `Unpinned control ${index}` }) + '\n');
+      padding.set(id, file);
+    }
+    fs.utimesSync(old.file, 946684800, 946684800);
+    for (const chat of [live, peer]) fs.utimesSync(chat.file, 1900000000, 1900000000);
+    const row = id => `[data-session-id=${q(id)}]`;
+    const pinnedRow = id => `#pinned-sessions ${row(id)}`;
+    const group = cwd => `[data-session-group=${q(cwd)}]`;
+    const pinButton = '#session-actions [data-action=pin]';
+    const refresh = async () => {
+      await ui.click('#refresh-sessions');
+      await until(() => ui.evaluate(`!${node('#refresh-sessions')}.disabled`));
+    };
+    const togglePin = async (selector, label) => {
+      await ui.click(`${selector} + .row-actions`);
+      assert.equal(await ui.evaluate(`${node(pinButton)}.textContent`), label);
+      await ui.click(pinButton);
+      await until(() => ui.evaluate(`!${node('#refresh-sessions')}.disabled`));
+      assert.equal(await ui.status(), label === 'Pin chat' ? 'Chat pinned.' : 'Chat unpinned.');
+    };
+    const firstPage = await ui.evaluate(`window.ompDesktop.listSessions({ profile: { mode: 'named', name: 'qa' } })`);
+    assert.equal(firstPage.sessions[0].id, old.id);
+    assert.ok(firstPage.nextCursor);
+    await refresh();
+    await until(() => ui.present(pinnedRow(old.id)));
+    assert.equal(await ui.evaluate(`document.querySelectorAll(${q(row(old.id))}).length`), 1);
+    assert.equal(await ui.present(`#sessions ${row(old.id)}`), false);
+    await ui.click(group(old.cwd));
+    assert.equal(await ui.evaluate(`${node(`${group(old.cwd)} + .row-actions`)}.parentElement.nextElementSibling.textContent`), 'Pinned chats are listed above.');
+    await ui.click(`${group(old.cwd)} + .row-actions`);
+    assert.equal(await ui.evaluate(`${node(pinButton)}.hidden`), true, 'workspace menus do not offer a pin mutation');
+    await ui.evaluate(`${node('#session-actions')}.hidePopover()`);
+    await ui.click(pinnedRow(old.id));
+    await until(() => ui.evaluate(`${node('#turns')}.textContent.includes('NORTH-SAVED-REPLY')`));
+    await ui.evaluate(`${node('#prompt-text')}.value = 'keep the pin draft'; ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }))`);
+
+    const writer = await f.cliWriter(live.cwd, live.file);
+    try {
+      const before = fs.readFileSync(live.file);
+      assert.deepEqual(await f.lease(live.cwd, live.id), { held: [live.id], unknown: [] });
+      await ui.click(group(live.cwd));
+      await Promise.all([togglePin(row(live.id), 'Pin chat'), cliPins(f, 'qa', { id: peer.id, pinned: true })]);
+      assert.deepEqual(await cliPins(f, 'qa'), new Set([old.id, inert, live.id, peer.id]));
+      assert.ok(await ui.present(pinnedRow(live.id)));
+      assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), 'keep the pin draft');
+      assert.equal(await ui.evaluate(`${node(pinnedRow(old.id))}.getAttribute('aria-current')`), 'true');
+      await cliPins(f, 'qa', { id: live.id, pinned: false });
+      await refresh();
+      assert.equal(await ui.present(pinnedRow(live.id)), false);
+      const controls = await ui.evaluate(`Array.from(${node('#sessions')}.querySelectorAll('[data-session-id]'), button => button.dataset.sessionId)`);
+      assert.ok(controls.some(id => padding.has(id)), 'unpinned project rows remain available');
+      await togglePin(pinnedRow(peer.id), 'Unpin chat');
+      assert.deepEqual(await cliPins(f, 'qa'), new Set([old.id, inert]));
+      assert.deepEqual(fs.readFileSync(live.file), before);
+      assert.deepEqual(await f.lease(live.cwd, live.id), { held: [live.id], unknown: [] });
+      assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), 'keep the pin draft');
+    } finally { await writer.close(); }
+    assert.deepEqual(await cliPins(f, 'another'), new Set([other.id]));
+
+    const archive = path.join(f.root, 'pinned-chat.tar'), restoredCwd = f.project('restored pin');
+    pack(f, 'qa', old.file, archive);
+    const hash = digest(fs.readFileSync(archive));
+    await ui.click(`${pinnedRow(old.id)} + .row-actions`);
+    await ui.click('#session-actions [data-action=archive]');
+    await ui.click('#discard-switch');
+    await ui.display.button(ui.win.pid, 'Archive saved chats', 'Archive');
+    await until(async () => !(await ui.present(pinnedRow(old.id))) && !fs.existsSync(old.file));
+    assert.deepEqual(await cliPins(f, 'qa'), new Set([old.id, inert]), 'archiving leaves unrelated and absent IDs in the shared store');
+    await chooseArchive(ui, archive, restoredCwd);
+    await confirmRestore(ui);
+    assert.equal(await ui.status(), 'Chat restored.');
+    assert.equal(digest(fs.readFileSync(archive)), hash);
+    assert.ok(await ui.present(pinnedRow(old.id)));
+    await ui.click('#search-chats');
+    await ui.evaluate(`${node('#session-search-query')}.value = 'NORTH-SAVED-REPLY'; ${node('#session-search-query')}.dispatchEvent(new Event('input', { bubbles: true }))`);
+    await ui.click(`[data-search-session-id=${q(old.id)}][data-match-kind=message]`);
+    await until(() => ui.evaluate(`document.activeElement.matches('#turns > li') && document.activeElement.textContent.includes('NORTH-SAVED-REPLY')`));
+    assert.equal(await ui.evaluate(`${node('#chat-folder-name')}.title`), restoredCwd);
+
+    const page = await ui.evaluate(`window.ompDesktop.listSessions({ profile: { mode: 'named', name: 'qa' } })`);
+    const staleRow = page.sessions.find(session => padding.has(session.id));
+    assert.equal((await ui.evaluate(`window.ompDesktop.setSessionPinned(${q({ handle: staleRow.handle, pinned: true, profile: 'another' })})`)).status, 'unavailable');
+    const gone = padding.get(staleRow.id);
+    fs.renameSync(gone, `${gone}.gone`);
+    assert.equal((await ui.evaluate(`window.ompDesktop.setSessionPinned(${q({ handle: staleRow.handle, pinned: true })})`)).status, 'unavailable');
+    assert.deepEqual(await cliPins(f, 'qa'), new Set([old.id, inert]));
+
+    const pins = path.join(f.agent, 'session-pins.json');
+    fs.writeFileSync(pins, 'corrupt pins must never be replaced');
+    const restoredHandle = page.sessions.find(session => session.id === old.id).handle;
+    const refused = await ui.evaluate(`window.ompDesktop.setSessionPinned(${q({ handle: restoredHandle, pinned: false })})`);
+    assert.equal(refused.status, 'unavailable');
+    assert.match(refused.message, /pins are unreadable, invalid, or unsafe/i);
+    await refresh();
+    assert.ok(await ui.present('#pinned-section[hidden]'));
+    await ui.click(`${row(old.id)} + .row-actions`);
+    assert.equal(await ui.evaluate(`${node(pinButton)}.disabled`), true);
+    assert.match(await ui.evaluate(`${node('#pin-unavailable')}.textContent`), /session pins are unavailable/i);
+    assert.equal(fs.readFileSync(pins, 'utf8'), 'corrupt pins must never be replaced');
   });

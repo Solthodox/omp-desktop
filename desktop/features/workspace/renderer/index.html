@@ -126,12 +126,18 @@
       <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
       <button id="restore-session-archive" type="button" disabled>Restore archive…</button>
       <button id="search-chats" type="button" aria-haspopup="dialog" disabled>Search chats…</button>
+      <section id="pinned-section" aria-labelledby="pinned-heading" hidden>
+        <h3 id="pinned-heading" class="section-label">Pinned</h3>
+        <ul id="pinned-sessions" aria-labelledby="pinned-heading"></ul>
+      </section>
       <h3 class="section-label">Projects</h3>
       <p id="session-list-status" role="status">Looking for saved chats…</p>
       <ul id="sessions" aria-label="Saved chats by project"></ul>
       <button id="more-sessions" type="button" hidden>Load more</button>
       <p id="management-status" role="status"></p>
       <div id="session-actions" popover="auto" aria-label="Saved chat actions">
+        <button type="button" data-action="pin" aria-describedby="pin-unavailable" hidden>Pin chat</button>
+        <p id="pin-unavailable" class="entry-problem" hidden></p>
         <button type="button" data-action="archive">Archive…</button>
         <button type="button" data-action="delete">Delete…</button>
       </div>

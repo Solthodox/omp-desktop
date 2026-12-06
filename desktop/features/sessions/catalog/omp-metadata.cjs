@@ -82,19 +82,20 @@ async function resolveScope({ cwd, profile, version, env, sessionDir }) {
   const override = env.PI_CODING_AGENT_DIR;
   let agentRoot = defaultAgent;
   if (!name && override) {
+    // Resetting a named profile drops its propagated override, not a genuine user override.
     const source = safeProfile(env.OMP_PROFILE !== undefined ? env.OMP_PROFILE : env.PI_PROFILE) ?? safeProfile(env.PI_PROFILE);
     const propagated = source && override === path.join(base, 'profiles', source, 'agent');
     const resolved = path.resolve(project, override);
     if (!propagated && resolved !== defaultAgent) agentRoot = resolved;
   }
-  const agentConfig = { root: agentRoot, anchor: path.dirname(agentRoot), parts: [path.basename(agentRoot)] };
+  const configAnchor = path.parse(agentRoot).root;
+  const agentConfig = { root: agentRoot, anchor: configAnchor, parts: agentRoot.slice(configAnchor.length).split(path.sep).filter(Boolean) };
 
   const flatDir = sessionDir ?? env.PI_CODING_AGENT_SESSION_DIR;
   if (flatDir) {
     const root = path.resolve(project, flatDir);
     return { profile: effective, root, anchor: root, parts: [], flat: true, agentConfig };
   }
-  const agent = defaultAgent;
   if (agentRoot !== defaultAgent) {
     return { profile: effective, root: path.join(agentRoot, 'sessions'), anchor: agentRoot, parts: ['sessions'], flat: false, agentConfig };
   }
@@ -111,6 +112,30 @@ async function resolveScope({ cwd, profile, version, env, sessionDir }) {
     }
   }
   return { profile: effective, anchor, parts, root: path.join(anchor, ...parts), flat: false, agentConfig };
+}
+
+async function readSessionPins({ anchor, parts }) {
+  let dir, file;
+  try {
+    dir = await openDirectory(anchor, parts);
+    if (!dir) return new Set();
+    try { file = await fs.open(path.join(fdPath(dir), 'session-pins.json'), READ); }
+    catch (error) { if (error.code === 'ENOENT') return new Set(); throw error; }
+    const stat = await file.stat({ bigint: true });
+    if (!stat.isFile() || stat.nlink !== 1n || stat.size > 1024n * 1024n) return;
+    const bytes = Buffer.allocUnsafe(Number(stat.size) + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const { bytesRead } = await file.read(bytes, size, bytes.length - size, size);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    const after = await file.stat({ bigint: true });
+    if (BigInt(size) !== stat.size || after.size !== stat.size || after.mtimeNs !== stat.mtimeNs) return;
+    const ids = JSON.parse(decoder.decode(bytes.subarray(0, size)));
+    if (Array.isArray(ids) && ids.every(id => typeof id === 'string')) return new Set(ids);
+  } catch { /* An unsafe or unreadable pin file does not hide journal rows. */ }
+  finally { try { await file?.close(); } finally { await dir?.close(); } }
 }
 
 // The pinned CLI bypasses autoResume when given an explicit session directory.
@@ -332,4 +357,4 @@ async function scan(scope, wantedId, checkCurrent, onSkipped) {
 }
 
 module.exports = { CatalogError, supportsAdapter, resolveScope, newSessionDirectory, scan, readSelected, readChosenJournal,
-  withSelectedPath, openDirectory, fdPath, READ };
+  readSessionPins, withSelectedPath, openDirectory, fdPath, READ };

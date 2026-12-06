@@ -6,7 +6,6 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
-const { resolveScope } = require('./catalog/omp-metadata.cjs');
 const { SessionCatalog } = require('./session-catalog.cjs');
 const { probe } = require('../installation/discovery.cjs');
 const { RpcConnection } = require('../chat/rpc-connection.cjs');
@@ -357,18 +356,113 @@ test('saved search reads only visible text and counts ambiguous journals as skip
   }
 });
 
-test('effective agent config resolution stays separate from flat and XDG session roots', async t => {
-  const root = scratch(t), opts = scope(root), { env } = opts;
-  const ordinary = await resolveScope({ ...opts, env });
-  assert.deepEqual(ordinary.agentConfig, {
-    root: path.join(env.HOME, '.omp/agent'), anchor: path.join(env.HOME, '.omp'), parts: ['agent'],
+test('pins come from the effective config agent, not XDG data or the custom journal directory', async t => {
+  const root = scratch(t), opts = scope(root), { env } = opts, catalog = new SessionCatalog();
+  const xdg = path.join(env.XDG_DATA_HOME, 'omp/profiles/qa');
+  const qaAgent = path.join(env.HOME, '.omp/profiles/qa/agent');
+  const { id } = journal(path.join(xdg, 'sessions/bucket'), root, 'config pin');
+  const decoy = journal(path.join(xdg, 'sessions/bucket'), root, 'data is not config').id;
+  fs.writeFileSync(path.join(xdg, 'session-pins.json'), JSON.stringify([decoy]));
+  const named = { ...opts, profile: qa };
+  await passive(root, async () => {
+    const missing = await catalog.list(named);
+    assert.equal(missing.pinsAvailable, true);
+    assert.equal(missing.sessions.some(row => row.pinned), false);
+    assert.equal(fs.existsSync(qaAgent), false);
   });
-  const qaScope = await resolveScope({ ...opts, profile: qa, env });
-  assert.deepEqual(qaScope.agentConfig, {
-    root: path.join(env.HOME, '.omp/profiles/qa/agent'),
-    anchor: path.join(env.HOME, '.omp/profiles/qa'), parts: ['agent'],
+  fs.mkdirSync(qaAgent, { recursive: true });
+  const pinFile = path.join(qaAgent, 'session-pins.json');
+  fs.writeFileSync(pinFile, JSON.stringify([id, 'unlisted-id']));
+  await passive(root, async () => {
+    const page = await catalog.list(named);
+    assert.equal(page.pinsAvailable, true);
+    assert.deepEqual(page.sessions.map(row => [row.id, row.pinned]), [[id, true], [decoy, false]]);
   });
-  const flat = await resolveScope({ ...opts, sessionDir: 'flat', env });
-  assert.equal(flat.flat, true);
-  assert.deepEqual(flat.agentConfig, ordinary.agentConfig);
+
+  const flat = journal(path.join(root, 'flat'), root, 'flat pin');
+  const override = path.join(root, 'override');
+  const regular = journal(path.join(override, 'sessions/bucket'), root, 'overridden pin');
+  fs.writeFileSync(path.join(override, 'session-pins.json'), JSON.stringify([flat.id, regular.id]));
+  const overridden = { ...opts, profile: { mode: 'default' }, env: { ...env, PI_CODING_AGENT_DIR: 'override' } };
+  for (const [selection, expected] of [[overridden, regular.id], [{ ...overridden, sessionDir: 'flat' }, flat.id]]) {
+    const page = await catalog.list(selection);
+    assert.equal(page.pinsAvailable, true);
+    assert.deepEqual(page.sessions.map(row => [row.id, row.pinned]), [[expected, true]]);
+  }
+
+  const assertUnavailable = () => passive(root, async () => {
+    const page = await catalog.list(named);
+    assert.equal(page.status, 'ready');
+    assert.equal(page.pinsAvailable, false);
+    assert.deepEqual(new Set(page.sessions.map(row => row.id)), new Set([id, decoy]));
+    assert.equal(page.sessions.some(row => row.pinned), false);
+  });
+  for (const invalid of ['not json', JSON.stringify([id, 42]), ' '.repeat(1024 * 1024 + 1)]) {
+    fs.writeFileSync(pinFile, invalid);
+    await assertUnavailable();
+  }
+  fs.writeFileSync(pinFile, JSON.stringify([id]));
+  if (process.getuid() !== 0) {
+    fs.chmodSync(pinFile, 0);
+    try {
+      const page = await catalog.list(named);
+      assert.equal(page.pinsAvailable, false);
+      assert.equal(page.sessions.length, 2);
+    } finally { fs.chmodSync(pinFile, 0o600); }
+  }
+  const outside = path.join(root, 'other-pins.json');
+  fs.renameSync(pinFile, outside);
+  fs.linkSync(outside, pinFile);
+  await assertUnavailable();
+  fs.unlinkSync(pinFile);
+  fs.symlinkSync(outside, pinFile);
+  await assertUnavailable();
+});
+
+test('pin ordering is frozen for browse pages, does not reorder search, and ignores ambiguous IDs', async t => {
+  const root = scratch(t), opts = { ...scope(root), sessionDir: 'flat' }, catalog = new SessionCatalog();
+  const flat = path.join(root, 'flat'), agent = path.join(opts.env.HOME, '.omp/agent');
+  fs.mkdirSync(agent, { recursive: true });
+  const pins = path.join(agent, 'session-pins.json');
+  const rows = Array.from({ length: 53 }, (_, i) => {
+    const row = journal(flat, root, 'match saved text');
+    fs.utimesSync(row.file, 1700000000 + i, 1700000000 + i);
+    return row;
+  });
+  journal(flat, root, 'ambiguous chat', { id: rows[2].id, name: 'duplicate.jsonl' });
+  const old = rows[0].id, newest = rows.at(-1).id;
+  fs.writeFileSync(pins, JSON.stringify([old, rows[2].id]));
+  const first = await catalog.list(opts);
+  assert.equal(first.sessions[0].id, old);
+  assert.equal(first.sessions[0].pinned, true);
+  assert.equal((await catalog.search({ query: 'match saved text' })).hits[0].row.id, newest);
+  fs.writeFileSync(pins, JSON.stringify([rows[1].id]));
+  const second = await catalog.list({ ...opts, cursor: first.nextCursor });
+  const all = [...first.sessions, ...second.sessions];
+  assert.equal(new Set(all.map(row => row.handle)).size, 54);
+  assert.deepEqual(all.filter(row => row.pinned).map(row => row.id), [old]);
+  assert.ok(all.filter(row => row.id === rows[2].id).every(row => row.unavailableReason && !row.pinned));
+  const refreshed = await catalog.list(opts);
+  assert.equal(refreshed.sessions[0].id, rows[1].id);
+  assert.equal(refreshed.sessions[0].pinned, true);
+  assert.equal((await catalog.list({ ...opts, cursor: first.nextCursor })).status, 'unavailable');
+});
+
+test('flat journal scope permits saved search and CLI pins but refuses archive restore before a dialog', { skip: !omp }, async t => {
+  const { setSessionPinned } = require('./session-pin.cjs');
+  const { restoreSessionArchive } = require('./session-restore.cjs');
+  const root = scratch(t), opts = scope(root), flat = path.join(root, 'flat'), catalog = new SessionCatalog();
+  opts.env.PI_CODING_AGENT_SESSION_DIR = flat;
+  const { id } = journal(flat, root, 'flat shared response');
+  const page = await catalog.list(opts);
+  assert.equal((await catalog.search({ query: 'flat shared response' })).hits[0].row.id, id);
+  const common = { catalog, snapshot: catalog.currentScope(), executable: omp, version: opts.version, env: opts.env,
+    signal: new AbortController().signal, isCurrent: () => true };
+  const refused = await restoreSessionArchive({ ...common, pick: () => assert.fail('flat restore must refuse before opening a dialog') });
+  assert.equal(refused.status, 'unavailable');
+  assert.match(refused.message, /custom session directory/);
+  const pinned = await setSessionPinned({ handle: page.sessions[0].handle, pinned: true },
+    { ...common, helper: path.join(__dirname, 'omp-pin.mjs') });
+  assert.equal(pinned.status, 'done', pinned.message);
+  assert.equal((await catalog.list(opts)).sessions[0].pinned, true);
 });

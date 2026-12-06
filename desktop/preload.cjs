@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   searchSessions: request => ipcRenderer.invoke('omp:search-sessions', request),
   manageSessions: request => ipcRenderer.invoke('omp:manage-sessions', request),
   restoreSessionArchive: () => ipcRenderer.invoke('omp:restore-session-archive'),
+  setSessionPinned: request => ipcRenderer.invoke('omp:set-session-pinned', request),
   previewSession: handle => ipcRenderer.invoke('omp:preview-session', handle),
   selectSession: request => ipcRenderer.invoke('omp:select-session', request),
   resumeSession: request => ipcRenderer.invoke('omp:resume-session', request),

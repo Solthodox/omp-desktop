@@ -2,7 +2,7 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
-const { CatalogError, resolveScope, scan, readSelected } = require('./catalog/omp-metadata.cjs');
+const { CatalogError, resolveScope, scan, readSelected, readSessionPins } = require('./catalog/omp-metadata.cjs');
 const { readSessionPreview, searchSavedMessages } = require('./session-preview.cjs');
 const { PAGE_SIZE: SEARCH_PAGE, JOURNAL_LIMIT, normalizeQuery, titlePage } = require('./session-search.cjs');
 
@@ -37,12 +37,13 @@ function sessionRow(row) {
 function pageOf(snapshot, page) {
   const sessions = snapshot.records.slice(page.offset, page.offset + PAGE_SIZE).map(sessionRow);
   const offset = page.offset + sessions.length;
-  if (offset === snapshot.records.length) return { status: 'ready', sessions };
+  const { pinsAvailable } = snapshot;
+  if (offset === snapshot.records.length) return { status: 'ready', sessions, pinsAvailable };
   if (!page.next) {
     page.next = randomUUID();
     snapshot.cursors.set(page.next, { offset });
   }
-  return { status: 'ready', sessions, nextCursor: page.next };
+  return { status: 'ready', sessions, pinsAvailable, nextCursor: page.next };
 }
 
 function listFailure(error) {
@@ -95,6 +96,8 @@ class SessionCatalog {
       const canonicalTemp = await fs.realpath(temp).catch(() => temp);
       let unindexed = 0;
       const all = await scan(scope, undefined, checkCurrent, () => { ++unindexed; });
+      checkCurrent();
+      const pins = await readSessionPins(scope.agentConfig);
       if (this.#generation !== generation) return unavailable(STALE);
       const counts = new Map();
       for (const row of all) counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
@@ -108,8 +111,13 @@ class SessionCatalog {
       records.sort((a, b) => compare(b.mtimeNs, a.mtimeNs) || compare(a.path, b.path) || compare(a.id, b.id));
       const byHandle = new Map();
       const byPath = new Map();
+      const pinned = [];
       for (const row of records) {
         row.unavailableReason = counts.get(row.id) !== 1 ? AMBIGUOUS : !row.cwd ? NO_CWD : undefined;
+        if (!row.unavailableReason && pins?.has(row.id)) {
+          row.pinned = true;
+          pinned.push(row);
+        }
         const old = previous?.key === key && previous.scope.root === scope.root && previous.byPath.get(row.path);
         const reuse = old && !old.unavailableReason && !row.unavailableReason &&
           previous.byHandle.has(old.handle) && sameJournal(old, row);
@@ -117,8 +125,9 @@ class SessionCatalog {
         byHandle.set(row.handle, row);
         byPath.set(row.path, row);
       }
-      this.#snapshot = { key, request, scope, tempRoot: canonicalTemp, records, recencyRecords: records,
-        byHandle, byPath, unindexed, cursors: new Map() };
+      this.#snapshot = { key, request, scope, tempRoot: canonicalTemp,
+        records: pinned.length ? pinned.concat(records.filter(row => !row.pinned)) : records,
+        recencyRecords: records, pinsAvailable: pins !== undefined, byHandle, byPath, unindexed, cursors: new Map() };
       return pageOf(this.#snapshot, { offset: 0 });
     } catch (error) { return listFailure(error); }
   }

@@ -47,7 +47,7 @@ function inspect(file) {
       'the packaged window must contain its host and renderer');
     assert.ok(files.includes('/desktop/features/sessions/catalog/NOTICE.txt') && files.includes('/desktop/features/sessions/session-history-NOTICE.txt'),
       'the installed metadata and history adapters must ship their upstream MIT notices');
-    for (const helper of ['omp-manage.mjs', 'omp-restore.mjs']) {
+    for (const helper of ['omp-manage.mjs', 'omp-restore.mjs', 'omp-pin.mjs']) {
       assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'sessions', helper)).isFile(),
         `the installed CLI must be able to open ${helper} outside ASAR`);
     }

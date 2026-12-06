@@ -22,7 +22,7 @@
 }
 .session-line { display: flex; align-items: center; min-width: 0; }
 .session-line > :first-child { flex: 1; }
-#sessions .row-actions { flex: none; width: 1.85rem; padding: 0; justify-content: center; color: var(--muted); }
+:is(#sessions, #pinned-sessions) .row-actions { flex: none; width: 1.85rem; padding: 0; justify-content: center; color: var(--muted); }
 @media (hover: hover) {
   .session-line:not(:hover, :focus-within) .row-actions { opacity: .5; }
 }
@@ -51,9 +51,12 @@
 .project-context { flex: 0 3 auto; color: var(--muted); font-size: .78rem; font-weight: 400; }
 .project-context:empty { display: none; }
 #sessions ul { margin: .04rem 0 .45rem .98rem; padding-inline-start: .47rem; border-inline-start: 1px solid var(--line); }
-#sessions [data-session-id] { display: block; padding-inline: .62rem; font-weight: 420; }
+:is(#sessions, #pinned-sessions) [data-session-id] { display: block; padding-inline: .62rem; font-weight: 420; }
 .session-title, .entry-problem { display: block; }
 .entry-problem { margin-top: .14rem; color: var(--negative); font-size: .78rem; line-height: 1.4; }
+.pin-context { display: block; }
+.pinned-note, #pin-unavailable { padding: .3rem .55rem; color: var(--muted); font-size: .78rem; }
+#pin-unavailable { max-width: 16rem; }
 
 #search-chats-dialog { width: min(90vw, 34rem); max-width: none; }
 #session-search-query { display: block; width: 100%; margin-top: .35rem; }

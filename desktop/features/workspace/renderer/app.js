@@ -73,7 +73,9 @@ const workspacePanels = window.createWorkspacePanels({ git: gitView, files: file
 const sessionNavigator = window.createSessionNavigator({
   icon: explorerIcon, text: explorerText,
   onRefresh: () => loadSessions(), onMore: () => loadSessions(nextCursor),
-  onNavigate: navigate, onManage: manageSessions, onRestore: restoreSessionArchive,
+  onNavigate: navigate, onManage: manageSessions,
+  onRestore: () => libraryMutation(window.ompDesktop.restoreSessionArchive),
+  onPin: row => libraryMutation(() => window.ompDesktop.setSessionPinned({ handle: row.handle, pinned: !row.pinned }), row.handle),
 });
 const canNavigate = () => !cannotSwitch() && cliReady && !catalogBusy && project;
 const searchView = window.createSessionSearch({ search: window.ompDesktop.searchSessions, canOpen: canNavigate, onOpen: navigate });
@@ -199,19 +201,20 @@ async function manageSessions(action, scope, row) {
   }
 }
 
-async function restoreSessionArchive() {
+async function libraryMutation(invoke, actionHandle) {
   busy = true;
   controls();
   try {
-    const result = await window.ompDesktop.restoreSessionArchive();
+    const result = await invoke();
     if (result.status === 'canceled') return;
     if (result.status === 'done' || result.status === 'partial') await loadSessions();
     sessionNavigator.showActionResult(result.message, result.status !== 'done');
   } catch {
-    sessionNavigator.showActionResult('Could not complete the restore. Refresh sessions before retrying.', true);
+    sessionNavigator.showActionResult('Could not complete the saved chat operation. Refresh sessions before retrying.', true);
   } finally {
     busy = false;
     controls();
+    if (actionHandle) sessionNavigator.focusAction(actionHandle);
   }
 }
 
@@ -257,6 +260,7 @@ async function loadSessions(cursor) {
         if (refresh && target?.handle && target === selected) setSelected(target, message);
         return;
       }
+      sessionNavigator.setPinsAvailable(result.pinsAvailable);
       for (const row of result.sessions) {
         sessionNavigator.addRow(row, selected?.cwd || project);
         // Never adopt a same-ID replacement for a catalog selection. Only a

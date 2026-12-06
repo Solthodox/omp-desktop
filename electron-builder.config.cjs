@@ -7,7 +7,11 @@ module.exports = {
   artifactName: 'omp-desktop-${version}-${arch}.${ext}',
   directories: { output: 'dist' },
   files: ['desktop/**/*', '!desktop/test/**/*', '!desktop/features/**/*.test.cjs', '!desktop/features/linux-integration/**/*', 'package.json', 'LICENSE'],
-  asarUnpack: ['desktop/features/sessions/omp-manage.mjs', 'desktop/features/sessions/omp-restore.mjs'],
+  asarUnpack: [
+    'desktop/features/sessions/omp-manage.mjs',
+    'desktop/features/sessions/omp-restore.mjs',
+    'desktop/features/sessions/omp-pin.mjs',
+  ],
   linux: {
     target: ['deb'],
     icon: 'desktop/features/workspace/brand/512x512.png',

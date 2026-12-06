@@ -56,6 +56,8 @@ Use the **…** beside a chat or workspace to **Archive** or **Delete**. A works
 
 **Search chats…** looks across the current profile, not just the visible page. Search is case-insensitive and literal; **Search more** continues through saved active-branch text. Choose a message result to jump to it in a read-only preview. Search does not start a writer, and a changed result will not jump to another turn. [Saved-message search comparison](desktop/features/sessions/session-library.test.cjs).
 
+Use a saved chat’s **… → Pin chat** to keep it in **Pinned** above Projects. **Unpin chat** removes it from Pinned without changing its history or draft. The CLI and desktop share session pins in the current profile; **Refresh sessions** picks up CLI changes. [Shared pin comparison](desktop/features/sessions/session-library.test.cjs).
+
 Before choosing a chat, **Git** inspects the selected project. After highlighting or opening a chat, it shows that chat’s worktree, including staged and unstaged changes outside a nested working directory. A missing project, stale handle or plain non-Git directory never falls back to the project picker. Git is read-only: it does not stage, commit or grant OMP permissions.
 
 **Files** follows the same chat selection as Git but starts at the chat’s recorded directory, not the worktree root. Before a chat is selected it previews the Settings project. Switching clears the previous listing, text and picture before the next preview loads. Open nested folders, UTF-8 text/code or PNG, JPEG, GIF and WebP images. Symlinks, oversized or binary files and missing paths are refused; HTML and SVG are never executed.

@@ -6,6 +6,7 @@ https://github.com/can1357/oh-my-pi/tree/cb67fc9fe65eda84e9c237e872c14e61d941cfc
   packages/coding-agent/src/cli/{args,flag-tables}.ts
   packages/coding-agent/src/session/{session-listing,session-paths,session-loader}.ts
   packages/coding-agent/src/session/{session-entries,session-header-id,session-title-slot}.ts
+  packages/coding-agent/src/session/session-pins.ts (config-agent filename and JSON format only)
   packages/coding-agent/src/session/transcript/skill-title-input.ts
 
 Modifications: Linux profile/data-directory resolution and journal listing have
@@ -15,6 +16,7 @@ identity and timestamps. For a fresh writer it resolves the ordinary managed
 bucket using sessionDirForCwd's Linux naming rules and explicitly passes it to
 OMP to avoid auto-resume. It does not port OMP's writer, migrations, title
 index, full transcript scan, or session manager.
+For pin changes, the installed OMP SDK owns locking, merging and persistence.
 
 MIT License
 
