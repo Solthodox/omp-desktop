@@ -32,6 +32,9 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
     picture.src = image.uri;
     picture.alt = `${image.name}, ${image.width} by ${image.height}`;
     if (image.width <= 32 && image.height <= 32) picture.classList.add('pixel-preview');
+    picture.addEventListener('error', () => {
+      view.replaceWith(document.createTextNode('Attachment unavailable.'));
+    }, { once: true });
     view.append(picture);
     view.addEventListener('click', () => showImage(image));
     const label = document.createElement('span');
@@ -134,7 +137,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
     void addFiles([...event.clipboardData.files]);
   });
   document.getElementById('close-image').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => { full.removeAttribute('src'); });
+  dialog.addEventListener('close', () => { if (!dialog.open) full.removeAttribute('src'); });
 
   return {
     busy: () => loading > 0,

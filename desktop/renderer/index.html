@@ -25,10 +25,15 @@
     <nav class="card" aria-labelledby="sessions-heading">
       <h2 id="sessions-heading">Saved sessions</h2>
       <button id="refresh-sessions" type="button" disabled>Refresh sessions</button>
+      <button id="new-chat" type="button" disabled>New chat</button>
+      <button id="inspect-session-file" type="button" disabled>Inspect one journal…</button>
       <p id="session-list-status" role="status">Choose a project and profile to list saved sessions without connecting.</p>
       <ul id="sessions"></ul>
       <button id="more-sessions" type="button" hidden>Load more</button>
+      <p id="external-session-status" role="status"></p>
     </nav>
+    <p id="identity-status" role="status"></p>
+    <button id="accept-continuation" type="button" hidden>Continue in the new session</button>
     <section id="turn-preview" class="card turn-preview" aria-labelledby="turn-heading" hidden>
       <h2 id="turn-heading">Conversation preview · tools off</h2>
       <p class="scope-note">This OMP child has tools, extensions and memory disabled. Replies still use its installed model and normal CLI session journal. This view is not a session browser or full chat.</p>

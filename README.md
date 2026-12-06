@@ -30,6 +30,8 @@ If a text turn fails, the window shows a safe HTTP status when OMP supplies one,
 
 **Refresh sessions** reads saved session metadata in the selected Linux profile without connecting to OMP. It lists the recorded project, title and full session ID, with 50 results per page. Listing a live session does not take its lease. A missing root is empty; an unsupported CLI or unreadable root is unavailable. This is the metadata slice of `shared-preview`, not passive conversation hydration. [Catalog and CLI comparison](desktop/test/session-catalog.test.cjs).
 
+**Resume this chat** checks the selected journal, recorded project and live OMP lease before opening the original file. Send stays disabled until RPC v2 confirms the identity, saved model and active history. If another writer owns the session, close it normally and retry. If OMP continues in a sibling, compare both IDs before accepting. **Inspect one journal** shows metadata only: OMP itself searches neighboring files on path resume, so picking one external file does not authorize a writer. **New chat** is a separate action.
+
 The right-hand **Project workspace** has **Git** and **Files** tabs for the explicitly selected project directory. Files lists nested folders and previews UTF-8 text/code or actual PNG, JPEG, GIF and WebP bytes; images are decoded and shown in-window. It refuses symlinks, binary/oversized files and missing paths rather than executing HTML/SVG or reading outside the project. This is a read-only host preview, **not** a tool permission or an OMP session browser. The tab follows the project selector, **not yet an individual chat**; full per-chat file support and other document formats remain `Not working`.
 
 ## One installation, one history
