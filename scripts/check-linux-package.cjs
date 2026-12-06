@@ -38,6 +38,9 @@ function inspect(file) {
     assert.match(launcher, /^Exec=.*\/omp-desktop\"?(?:\s|$)/m,
       'app-menu entry must launch the packaged binary');
     assert.doesNotMatch(launcher, /--no-sandbox|--disable-setuid-sandbox/);
+    assert.match(launcher, /^Icon=omp-desktop$/m);
+    assert.ok(fs.statSync(path.join(temp, 'usr/share/icons/hicolor/512x512/apps/omp-desktop.png')).isFile(),
+      'the installed menu icon must resolve in the hicolor theme');
     const asar = path.join(temp, 'opt', 'OMP Desktop', 'resources', 'app.asar');
     const files = listPackage(asar);
     assert.ok(files.includes('/desktop/main.cjs') && files.includes('/desktop/features/workspace/renderer/index.html'),

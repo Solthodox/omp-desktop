@@ -10,6 +10,8 @@ module.exports = {
   asarUnpack: ['desktop/features/sessions/omp-manage.mjs'],
   linux: {
     target: ['deb'],
+    icon: 'desktop/features/workspace/brand/512x512.png',
+    desktop: { entry: { Name: 'OMP desktop' } },
     category: 'Development',
     executableName: 'omp-desktop',
     syncDesktopName: true,

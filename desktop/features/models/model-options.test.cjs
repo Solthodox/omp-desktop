@@ -129,7 +129,7 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   }
   const pointer = id => pressElement(node(id));
   await until(async () => (await text('status')).includes('OMP is available'));
-  await run('xdotool', ['search', '--sync', '--onlyvisible', '--all', '--pid', String(window.pid), '--name', '^OMP Desktop$', 'windowfocus', '--sync'], { env: inputEnv, timeout: 5000 });
+  await run('xdotool', ['search', '--sync', '--onlyvisible', '--all', '--pid', String(window.pid), '--name', '^OMP desktop$', 'windowfocus', '--sync'], { env: inputEnv, timeout: 5000 });
   await enabled('model-options-trigger');
   assert.equal(await text('connection-project'), cwd);
   assert.notEqual(await text('connection-session'), saved.id);

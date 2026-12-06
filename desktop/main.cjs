@@ -150,7 +150,8 @@ function createWindow() {
   panels = new PanelScope(catalog);
   mainWindow = new BrowserWindow({
     width: 1080, height: 750, minWidth: 520, minHeight: 510,
-    title: 'OMP Desktop',
+    title: 'OMP desktop',
+    icon: path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false, contextIsolation: true, sandbox: true,

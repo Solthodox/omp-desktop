@@ -1,6 +1,6 @@
-# OMP Desktop
+# OMP desktop
 
-Unofficial Linux desktop client for the installed Oh My Pi CLI. Browse shared sessions, resume a chat, choose its model and effort, and inspect its Git changes and files. The maintainer [confirmed basic workspace use on Linux 0.9.2](docs/qa/workspace-linux-0.9.2.md). The **0.9.4 visual preview** is awaiting separate review.
+Unofficial Linux desktop client for the installed Oh My Pi CLI. Browse shared sessions, resume a chat, choose its model and effort, and inspect its Git changes and files. The maintainer [confirmed basic workspace use on Linux 0.9.2](docs/qa/workspace-linux-0.9.2.md). The **0.9.5 visual preview** uses the project’s orbit-and-pi mark and coral launcher icon and awaits separate review.
 
 The target is the experience of using **your** `omp`, in a desktop window on Linux, macOS or Windows. If you signed in yesterday, installed a skill, changed a shortcut or branched a conversation in the CLI, those choices must be there when you open the app. Launching a second harness with similar features would not meet that goal.
 
@@ -15,7 +15,7 @@ npm ci
 npm run package:linux
 npm run test:package-linux
 npm run launcher:remove-linux  # remove the previous unpackaged menu entry, if present
-sudo apt install ./dist/omp-desktop-0.9.4-amd64.deb  # inspect first; use a disposable VM/account
+sudo apt install ./dist/omp-desktop-0.9.5-amd64.deb  # inspect first; use a disposable VM/account
 ```
 
 For a local-model walkthrough after installation, run `node scripts/workspace-smoke.cjs "$(command -v omp)"` from the matching checkout. The earlier [0.9.0 review build and test recipe](https://github.com/Solthodox/omp-desktop/pull/46) remain separate.

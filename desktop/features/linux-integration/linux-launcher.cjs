@@ -10,7 +10,7 @@ function quote(value) {
 }
 
 function entry(root, binary) {
-  return `[Desktop Entry]\n${MARKER}\nType=Application\nName=OMP Desktop (Development)\nComment=Find your existing Oh My Pi installation\nExec=${quote(binary)} ${quote(root)}\nPath=${root}\nTerminal=false\nCategories=Development;\n`;
+  return `[Desktop Entry]\n${MARKER}\nType=Application\nName=OMP desktop (Development)\nComment=Find your existing Oh My Pi installation\nExec=${quote(binary)} ${quote(root)}\nPath=${root}\nIcon=${path.join(root, 'desktop/features/workspace/brand/512x512.png')}\nTerminal=false\nCategories=Development;\n`;
 }
 
 function manage(mode, { home = os.homedir(), dataHome = process.env.XDG_DATA_HOME,
