@@ -95,7 +95,7 @@ window.createFileMentions = function createFileMentions({ editor, complete }) {
     event.stopImmediatePropagation();
   }, { capture: true });
 
-  return { invalidate, setScope(next) {
+  return { invalidate, visible: () => !box.hidden, setScope(next) {
     const key = next?.handle ?? next?.owner;
     if (key === scopeKey) return;
     scope = next;

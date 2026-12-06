@@ -157,7 +157,7 @@ test('projects verified generated image bytes from live messages and saved tool 
     result: { content: [image] } });
   assert.deepEqual(events[1], {
     kind: 'tool', toolCallId: 'generate-1', name: 'generate_image', state: 'completed',
-    argumentsText: '', resultText: '', images: [expected],
+    argumentsText: '', resultText: '', primaryTarget: '', progress: '', images: [expected],
   });
   const saved = projectMessages([{ role: 'assistant', content: [{ type: 'text', text: 'Done' }] },
     { role: 'toolResult', toolCallId: 'generate-1', toolName: 'generate_image', content: [image] }]);
@@ -301,4 +301,109 @@ test('same-writer usage hides private fields, keeps context without stats, and d
   assert.equal((await writer.getSessionInfo()).status, 'unavailable');
   assert.deepEqual(commands, ['get_state', 'get_session_stats', 'get_state', 'get_session_stats',
     'get_state', 'get_session_stats', 'get_state', 'get_session_stats']);
+});
+
+test('edit branch refuses unsupported and busy writers before issuing RPC mutations', async () => {
+  const writer = new RpcConnection('/unused/omp', {}, { version: '19.4.4' });
+  const wire = [];
+  writer.validated = true;
+  writer.mode = 'text';
+  writer.decoder.version = 2;
+  writer.target = { id: 'source', path: '/sessions/source.jsonl', cwd: '/fixture', identity: 'pinned' };
+  writer.sessionFile = writer.target.path;
+  writer.cwd = '/fixture';
+  writer.model = { provider: 'fixture', id: 'local' };
+  writer.verifiedRevision = writer.revision;
+  writer.child = { stdin: { write(record) { wire.push(JSON.parse(record)); } } };
+  await assert.rejects(writer.branchForEdit({}, 'user-1', 'leaf-1', 'edited', []), /19\.4\.5/);
+  writer.version = '19.4.5';
+  writer.activeTurn = { tickets: new Map(), pendingAdmissions: 0 };
+  await assert.rejects(writer.branchForEdit({}, 'user-1', 'leaf-1', 'edited', []), /idle/i);
+  assert.deepEqual(wire, []);
+});
+
+
+test('edit branch verifies durable first and middle prefixes and hook cancellation', async () => {
+  async function run(entryId, hookCancels = false, queuedMessageCount = 0, staleLeaf = false, lostAck = false) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-edit-branch-'));
+    const cwd = path.join(root, 'project');
+    fs.mkdirSync(cwd);
+    const sourcePath = path.join(root, 'source.jsonl');
+    const branchPath = path.join(root, 'branch.jsonl');
+    const sourceRecords = [
+      { type: 'message', id: 'user-a', parentId: null, message: { role: 'user', content: 'first' } },
+      { type: 'message', id: 'assistant-a', parentId: 'user-a', message: { role: 'assistant', content: 'answer' } },
+      { type: 'message', id: 'user-target', parentId: 'assistant-a', activeLeafId: 'user-target',
+        message: { role: 'user', content: 'selected' } },
+    ];
+    const writeJournal = (file, id, records, parentSession) => fs.writeFileSync(file, [
+      { type: 'session', id, version: 3, cwd, ...(parentSession && { parentSession }) },
+      ...records,
+    ].map(record => JSON.stringify(record)).join('\n') + '\n');
+    writeJournal(sourcePath, 'source', sourceRecords);
+    const stat = fs.statSync(sourcePath, { bigint: true });
+    const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+    const writer = new RpcConnection('/unused/omp', {}, { version: '19.4.5' });
+    writer.validated = true;
+    writer.mode = 'text';
+    writer.decoder.version = 2;
+    writer.cwd = cwd;
+    writer.model = { provider: 'fixture', id: 'local' };
+    writer.target = { id: 'source', path: sourcePath, cwd, identity };
+    writer.sessionFile = sourcePath;
+    writer.verifiedRevision = writer.revision;
+    let current = { id: 'source', path: sourcePath, records: sourceRecords };
+    writer.stop = async () => { writer.stopping = true; };
+    const commands = [];
+    writer.child = { stdin: { write(record) {
+      const request = JSON.parse(record);
+      commands.push(request.type);
+      let data;
+      if (request.type === 'get_state') data = {
+        sessionId: current.id, sessionFile: current.path, model: writer.model, isSettled: true,
+        queuedMessageCount, hasPendingAsyncWork: false,
+        queuedMessages: { steering: [], followUp: [], liveSteered: false },
+      };
+      else if (request.type === 'get_entries') data = { leafId: staleLeaf && current.id === 'source' ?
+        'different-leaf' : current.records.at(-1)?.id ?? null };
+      else if (request.type === 'get_branch_messages') data = { messages: [
+        { entryId: 'user-a', text: 'first' }, { entryId: 'user-target', text: 'selected' },
+      ] };
+      else if (request.type === 'branch') {
+        if (!hookCancels) {
+          const index = sourceRecords.findIndex(item => item.id === entryId);
+          const prefix = sourceRecords.slice(0, index);
+          writeJournal(branchPath, 'branch', prefix, sourcePath);
+          current = { id: 'branch', path: branchPath, records: prefix };
+        }
+        data = { text: 'selected', cancelled: hookCancels };
+      }
+      queueMicrotask(() => writer.frame({ type: 'response', command: request.type, id: request.id,
+        success: !(lostAck && request.type === 'branch'), data }));
+    } } };
+    try {
+      const result = await writer.branchForEdit('owner', entryId, 'user-target', 'revised', []);
+      return { result, commands };
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  }
+
+  for (const [entryId, expected] of [
+    ['user-a', []],
+    ['user-target', ['user-a', 'assistant-a']],
+  ]) {
+    const { result, commands } = await run(entryId);
+    assert.equal(result.status, 'branched');
+    assert.equal(result.sourceSessionId, 'source');
+    assert.deepEqual(result.sourceEntryIds, ['user-a', 'assistant-a', 'user-target']);
+    assert.deepEqual(result.prefixEntryIds, expected);
+    assert.deepEqual(commands.filter(type => type === 'branch'), ['branch']);
+    assert.equal(Object.keys(result).includes('sourcePath'), false);
+    assert.equal(Object.keys(result).includes('branchPath'), false);
+  }
+  const canceled = await run('user-target', true);
+  assert.deepEqual(canceled.result, { status: 'cancelled' });
+  assert.deepEqual(canceled.commands.filter(type => type === 'branch'), ['branch']);
+  await assert.rejects(run('user-target', false, 1), /Clear queued follow-ups/);
+  await assert.rejects(run('user-target', false, 0, true), /branch changed|selected conversation branch changed/i);
+  await assert.rejects(run('user-target', false, 0, false, true), error => error.uncertain === true);
 });

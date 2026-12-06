@@ -1,0 +1,20 @@
+.tool-card {
+  border: 1px solid var(--edge);
+  border-radius: .5rem;
+  margin-block: .5rem;
+  padding: .5rem .7rem;
+  color: var(--ink);
+}
+.tool-card-summary { align-items: center; display: flex; flex-wrap: wrap; gap: .5rem; }
+.tool-card-name { font-weight: 600; }
+.tool-card-target { max-width: min(32rem, 60vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-card-state { border-radius: 1rem; font-size: .8em; padding: .1rem .5rem; }
+.tool-card-progress { margin: .35rem 0; max-width: 80ch; overflow-wrap: anywhere; }
+.tool-card-diff { max-height: 8.5em; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-card-diff-label { display: block; font-size: .85em; }
+.tool-card-diff-proposed { color: var(--accent); }
+.tool-card-diff-applied { color: var(--positive); }
+.tool-card-details summary { cursor: pointer; }
+.tool-card-details pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tool-card-image img { display: block; max-height: 8rem; max-width: 12rem; object-fit: contain; }
+.tool-card-truncated, .tool-card-withheld { font-size: .85em; }

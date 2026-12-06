@@ -64,6 +64,14 @@ Use the **…** beside a chat or workspace to **Archive** or **Delete**. A works
 
 In the combined conversation-actions candidate, choose **… → Rename** on an individual saved chat. Cancel leaves the journal untouched. If a desktop or CLI writer owns the chat, disconnect or close it normally, then retry. Verify the original ID and conversation from the CLI after renaming.
 
+In the **0.9.11 conversation-actions candidate**, a final assistant reply may offer **Preview project image** for an explicit relative PNG, JPEG or WebP reference. Nothing is fetched until clicked; the host verifies the current chat’s project file before showing it inline and at full size. This is the file’s *current* content, not evidence of generated provenance or a frozen past artifact. Copy reply still copies the original text.
+
+**Prompt history** or Ctrl+R in the composer searches sent prompts on the verified active branch of this chat, including supported PNG attachments. Choosing one edits a copy without sending it; **Restore previous draft** returns the original text, selection and images. Up in an empty composer recalls the newest; at the boundaries Up/Down steps through recalled prompts. This is not profile-wide CLI history.
+
+On a verified previous user row, **Edit and resend…** reviews the original text and PNGs. **Send on new branch** asks OMP to create a sibling before that request and submits the reviewed draft once; the original chat and project files are not rewound. Clear queued work before branching. Cancel leaves the original selected; **View original chat** returns to its verified row after a successful branch.
+
+Collapsed tool cards show the actual lifecycle, safe target and progress, plus a bounded edit preview labeled **Proposed changes** until OMP reports a successful applied diff. Expand **Details** for bounded arguments and results; denied and failed edits are never labeled applied.
+
 The Sessions rail also supports the following saved-chat actions:
 
 **Restore archive…** in the Sessions rail imports an OMP tar into a chosen workspace in the current profile. It keeps the source tar and refuses to replace any existing chat with the same ID, even an older copy. Cancel leaves saved chats unchanged. Restore does not open the chat or change the launch workspace. [Native restore comparison](desktop/features/sessions/session-library.test.cjs).

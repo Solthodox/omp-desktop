@@ -234,7 +234,7 @@ async function readSessionPreview(scope, request, row, check) {
         for (let i = branch.length - 1; i >= 0; i--) yield parse(bytes, branch[i].start, branch[i].end);
       }
       const failedEntryId = latestFailedAssistant(newestFirst());
-      return { history, ...(failedEntryId && { failedEntryId }) };
+      return { history, leafId: branch.at(-1)?.id ?? null, ...(failedEntryId && { failedEntryId }) };
     });
   } finally { await blobs.close(); }
 }

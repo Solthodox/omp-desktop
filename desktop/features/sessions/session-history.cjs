@@ -67,18 +67,24 @@ function historyProjection({ textOnly = false } = {}) {
         if (!textOnly && (!custom && message.role !== 'user' && message.role !== 'assistant' ||
             message.role === 'user' && message.attribution === 'agent')) continue;
         const role = custom ? 'notice' : message.role;
-        let images = [], texts = [], unavailableAttachments = 0;
+        let images = [], texts = [], unavailableAttachments = 0, textBlocks = 0;
         function flush() {
-          const text = displayText(texts.join('\n'));
+          const originalText = texts.join('\n');
+          const text = displayText(originalText);
           if ((role === 'assistant' ? /\S/u.test(text) : Boolean(text)) || !textOnly && (images.length || unavailableAttachments)) {
+            const originalPrompt = role === 'user' && entryId && textBlocks <= 1 &&
+              (!message.attribution || message.attribution === 'user') &&
+              !message.command && !message.redacted && text === originalText ?
+              { text: originalText, images, unavailableAttachments } : undefined;
             rows.push({ role, text, images, unavailableAttachments,
-              ...(entryId && (role === 'user' || role === 'assistant') && { entryId }) });
+              ...(entryId && (role === 'user' || role === 'assistant') && { entryId }),
+              ...(originalPrompt && { originalPrompt }) });
           }
         }
-        if (typeof message.content === 'string') texts.push(message.content);
+        if (typeof message.content === 'string') { texts.push(message.content); textBlocks++; }
         else if (Array.isArray(message.content)) {
           for (const block of message.content) {
-            if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text);
+            if (block?.type === 'text' && typeof block.text === 'string') { texts.push(block.text); textBlocks++; }
             else if (!textOnly && block?.type === 'image') {
               const image = savedImage(block);
               if (image) images.push(image);

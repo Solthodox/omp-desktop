@@ -74,6 +74,10 @@ let draftKey, filedDraft = false;
 let unfiledPreview = false;
 let closingWriter = false;
 let pendingDraftKey;
+let activeLeafId;
+let displayedEntryIds = [];
+let branchSelection, originalChatRow;
+let settlingHistory = false, settledRefreshStarted = false;
 const gitView = window.createGitView({
   inspectGit: window.ompDesktop.inspectGit, text: explorerText, onUnavailable: unbindUnavailableChat,
 });
@@ -109,6 +113,7 @@ const imageComposer = window.createImageComposer({
 const chatDrafts = window.createChatDrafts({
   editor: promptText, attachments: imageComposer, onOpen: key => navigate(undefined, undefined, key),
   hasPendingQueue: key => followUps.hasRows(key),
+  onDiscard: key => promptRecall.forget(key),
 });
 const searchDialog = document.getElementById('search-chats-dialog');
 document.getElementById('search-chats').addEventListener('click', () => chatDrafts.holdSelection(), { capture: true });
@@ -116,6 +121,9 @@ searchDialog.addEventListener('close', controls);
 
 const followUps = window.createFollowUpQueue({ onSteer: steerFollowUp, onResume: resumeFollowUps, onChange: controls });
 const fileMentions = window.createFileMentions({ editor: promptText, complete: window.ompDesktop.completeProjectFiles });
+const promptRecall = window.createPromptHistory({
+  editor: promptText, drafts: chatDrafts, mentions: fileMentions, onChange: controls,
+});
 window.addEventListener('follow-up-menu-open', fileMentions.invalidate);
 for (const panel of [document.getElementById('model-options'), searchDialog, document.getElementById('session-info-dialog')]) {
   panel.addEventListener('beforetoggle', fileMentions.invalidate);
@@ -152,6 +160,7 @@ function switchDraft(key, filed = false) {
   draftKey = key;
   filedDraft = filed;
   followUps.bind(key);
+  promptRecall.bind(key);
   chatDrafts.restore(key);
   chatDrafts.render(draftScope());
 }
@@ -161,8 +170,10 @@ function adoptWriterDraftKey(key) {
   if (admitting) { pendingDraftKey = key; return; }
   chatDrafts.rekey(draftKey, key);
   if (!filedDraft && !accepting) followUps.migrate(draftKey, key);
+  promptRecall.rekey(draftKey, key);
   draftKey = key;
   followUps.bind(key);
+  promptRecall.bind(key);
   filedDraft = true;
   unfiledPreview = false;
 }
@@ -218,7 +229,8 @@ function controls() {
   modelOptions.enable((connected || savedPreview) && canOpenControls);
   const inFlightQueue = dailyWire && connected && turnBusy;
   chatDrafts.setEditorDisabled((!connected && !preview) || queueMutationBlocked() ||
-    turnBusy && !inFlightQueue, searchDialog.open);
+    turnBusy && !inFlightQueue, searchDialog.open || document.getElementById('prompt-history-dialog').open);
+  document.getElementById('prompt-history').disabled = promptText.disabled || !draftKey;
   fileMentions.setScope(promptText.disabled ? undefined :
     connected && !identityBlocked ? { owner } : highlightedHandle ? { handle: highlightedHandle } : undefined);
   const hasInput = Boolean(promptText.value.trim() || imageComposer.count() || imageComposer.busy());
@@ -300,6 +312,18 @@ async function manageSessions(action, scope, row) {
     } else if (!connected && affectsSelection && !await confirmDiscard()) return;
     const result = await window.ompDesktop.manageSessions({ action, scope, handle: row.handle, ...(rename && { title }) });
     if (result.status === 'canceled') return;
+    if (rename && result.status === 'done' && result.rekey) {
+      const { before, after } = result.rekey;
+      if (before && after && before !== after) {
+        chatDrafts.rekey(before, after);
+        followUps.migrate(before, after);
+        promptRecall.rekey(before, after);
+        if (draftKey === before) {
+          draftKey = after;
+          followUps.bind(after);
+        }
+      }
+    }
     if (result.changed || result.status === 'partial') {
       if (!rename && !connected && affectsSelection && result.status === 'done') {
         chatDrafts.forget(draftKey);
@@ -649,6 +673,7 @@ inspect.addEventListener('click', async () => {
 });
 
 function setPanelScope(scope) {
+  clearChatImagePreviews();
   fileMentions.invalidate();
   // A chat without a host-validated handle is unavailable, never a request to use Settings.
   workspacePanels.setScope(scope, Boolean('handle' in scope ? scope.handle : project));
@@ -675,10 +700,79 @@ function addTurnMessage(label, text = '') {
   return content;
 }
 
+let imagePreviewGeneration = 0;
+const imagePreviewReleases = new Set();
+const imageReleasesByContent = new WeakMap();
+function clearChatImagePreviews() {
+  imagePreviewGeneration++;
+  for (const release of imagePreviewReleases) release();
+  imagePreviewReleases.clear();
+}
+
+function offerProjectImages(content, source) {
+  const handle = connected ? writerPanelHandle : highlightedHandle || selected?.handle;
+  if (!handle) return;
+  const generation = imagePreviewGeneration;
+  for (const relative of window.projectImageOffers(source)) {
+    const region = document.createElement('div');
+    region.className = 'project-image-offer';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = `Preview project image: ${relative}`;
+    const result = document.createElement('span');
+    result.setAttribute('role', 'status');
+    region.append(button, result);
+    content.parentElement.append(region);
+    let serial = 0;
+    let gallery;
+    const release = () => { serial++; gallery?.remove(); gallery = undefined; };
+    imagePreviewReleases.add(release);
+    if (!imageReleasesByContent.has(content)) imageReleasesByContent.set(content, []);
+    imageReleasesByContent.get(content).push(release);
+    button.addEventListener('click', async () => {
+      release();
+      const request = serial;
+      result.textContent = 'Checking current project image…';
+      const valid = () => request === serial && generation === imagePreviewGeneration &&
+        region.isConnected && button.isConnected &&
+        handle === (connected ? writerPanelHandle : highlightedHandle || selected?.handle);
+      let response;
+      try { response = await window.ompDesktop.previewChatImage({ handle, relative }); }
+      catch { response = { status: 'error' }; }
+      if (!valid()) return;
+      if (response?.status !== 'ready' || !['image/png', 'image/jpeg', 'image/webp'].includes(response.mimeType) ||
+          typeof response.data !== 'string') {
+        result.textContent = 'Project image unavailable. Refresh the chat and try again.';
+        return;
+      }
+      const uri = `data:${response.mimeType};base64,${response.data}`;
+      const decoded = new Image();
+      decoded.src = uri;
+      try { await decoded.decode(); } catch {
+        if (valid()) result.textContent = 'Could not decode the project image.';
+        return;
+      }
+      if (!valid()) return;
+      gallery = document.createElement('div');
+      imageComposer.renderSent(gallery, [{ uri, name: `Current project image: ${relative}`,
+        width: decoded.naturalWidth, height: decoded.naturalHeight }]);
+      region.append(gallery);
+      result.textContent = '';
+    });
+  }
+}
+
 function finishAssistantMessage(content, text) {
+  for (const release of imageReleasesByContent.get(content) || []) {
+    release();
+    imagePreviewReleases.delete(release);
+  }
+  imageReleasesByContent.delete(content);
   content.parentElement.querySelector('.chat-copy-reply')?.remove();
+  for (const offer of content.parentElement.querySelectorAll('.project-image-offer')) offer.remove();
   window.renderMessageText(content, text);
   if (/\S/u.test(text)) content.parentElement.append(window.createChatCopyButton(text, 'reply'));
+  offerProjectImages(content, text);
 }
 
 function renderAttachments(container, entry, name) {
@@ -688,21 +782,21 @@ function renderAttachments(container, entry, name) {
   if (entry.unavailableAttachments) container.append(document.createTextNode('Attachment unavailable.'));
 }
 
-function toolSection(details, title, className) {
-  const label = document.createElement('h4');
-  label.textContent = title;
-  const text = document.createElement('pre');
-  text.className = className;
-  details.append(label, text);
-  return text;
-}
+const toolView = window.createToolView({
+  turns, toolCards, onImage: image => imageComposer.showImage({
+    uri: `data:${image.mimeType};base64,${image.data}`, name: 'Tool result image',
+    width: image.width, height: image.height,
+  }),
+});
 
 function setToolState(card, state) {
   card.item.dataset.toolState = state;
-  card.badge.textContent = state;
+  card.update = { ...card.update, state };
+  toolView.putTool(card.update);
 }
 
 function putTool(update) {
+  if (!update?.toolCallId) return;
   let card = toolCards.get(update.toolCallId);
   if (!card) {
     const item = document.createElement('li');
@@ -710,36 +804,24 @@ function putTool(update) {
     item.dataset.reply = '';
     item.dataset.toolCallId = update.toolCallId;
     item.dataset.toolName = update.name;
-    const details = document.createElement('details');
-    const summary = document.createElement('summary');
-    const badge = document.createElement('span');
-    badge.className = 'tool-badge';
-    summary.append(document.createTextNode(update.name + ' '), badge);
-    details.append(summary);
-    const args = toolSection(details, 'Arguments / preview', 'tool-arguments');
-    const result = toolSection(details, 'Result', 'tool-result');
-    item.append(details);
     turns.append(item);
-    toolCards.set(update.toolCallId, card = { item, badge, details, args, result });
+    toolCards.set(update.toolCallId, card = { item });
   }
+  card.update = update;
   setToolState(card, update.state);
-  card.args.textContent = update.argumentsText || 'No displayable arguments.';
-  card.result.textContent = update.resultText || (update.images?.length || update.unavailableAttachments ? '' : 'No result received.');
-  card.media?.remove();
-  card.media = undefined;
-  if (update.images?.length || update.unavailableAttachments) {
-    card.media = document.createElement('div');
-    renderAttachments(card.media, update, 'Tool result PNG');
-    card.item.append(card.media);
-  }
 }
 
-function installHistory(history, match) {
+function installHistory(history, match, leafId) {
   const matched = match?.entryId && history.findLast(entry =>
     entry.entryId === match.entryId && searchView.matches(entry.text, match.query));
   let target;
+  activeLeafId = leafId;
+  displayedEntryIds = history.filter(entry => entry.entryId).map(entry => entry.entryId);
+  clearChatImagePreviews();
+  promptRecall.setHistory(history);
   turns.replaceChildren();
   turnMessages.clear();
+  toolView.clear();
   toolCards.clear();
   for (const entry of history) {
     if (entry.role === 'tool') { putTool(entry); continue; }
@@ -748,11 +830,142 @@ function installHistory(history, match) {
     const content = addTurnMessage(label, assistant ? '' : entry.text);
     if (assistant) finishAssistantMessage(content, entry.text);
     renderAttachments(content.parentElement, entry, 'Saved PNG');
+    if (entry.role === 'user' && entry.entryId) {
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.textContent = 'Edit and resend…';
+      const reason = !entry.originalPrompt ? 'Original prompt unavailable.' :
+        entry.originalPrompt.unavailableAttachments ? 'An original attachment is unavailable.' :
+        entry.originalPrompt.images.some(image => image.mimeType !== 'image/png') ? 'Only PNG input can be sent.' :
+        !activeLeafId ? 'The active branch is not yet verified.' : '';
+      edit.disabled = Boolean(reason);
+      if (reason) edit.title = reason;
+      else edit.addEventListener('click', () => openEditResend(entry));
+      content.parentElement.append(edit);
+    }
     if (entry === matched) target = content.parentElement;
   }
   followTail = !target;
   return target;
 }
+
+const editDialog = document.getElementById('edit-resend-dialog');
+const editText = document.getElementById('edit-resend-text');
+const editImages = document.getElementById('edit-resend-images');
+const editStatus = document.getElementById('edit-resend-status');
+const viewOriginal = document.getElementById('view-original-chat');
+viewOriginal.addEventListener('click', () => {
+  if (originalChatRow && sessionNavigator.has(originalChatRow.handle)) void navigate(originalChatRow);
+});
+document.getElementById('edit-resend-cancel').addEventListener('click', () => editDialog.close());
+editDialog.addEventListener('close', () => { if (!editDialog.open) branchSelection = undefined; controls(); });
+
+function openEditResend(entry) {
+  if (!activeLeafId || !entry.originalPrompt || entry.originalPrompt.unavailableAttachments ||
+      !selected?.handle || entry.originalPrompt.images.some(image => image.mimeType !== 'image/png')) return;
+  branchSelection = { entryId: entry.entryId, leafId: activeLeafId, entryIds: displayedEntryIds.slice(),
+    row: selected, key: draftKey, images: entry.originalPrompt.images };
+  editText.value = entry.originalPrompt.text;
+  editImages.replaceChildren();
+  imageComposer.renderSent(editImages, entry.originalPrompt.images.map((image, index) => ({
+    uri: `data:image/png;base64,${image.data}`, name: `Original image ${index + 1}`,
+    width: image.width, height: image.height,
+  })));
+  editStatus.textContent = '';
+  editDialog.showModal();
+  editText.focus();
+}
+
+document.getElementById('edit-resend-send').addEventListener('click', async () => {
+  const choice = branchSelection;
+  if (!choice || choice.key !== draftKey || choice.row?.handle !== selected?.handle || choice.leafId !== activeLeafId ||
+      turnBusy || cannotSwitch() || followUps.hasRows(draftKey) || imageComposer.busy()) {
+    editStatus.textContent = 'This chat changed or has pending work. Clear its queue and reopen the edit.';
+    return;
+  }
+  const text = editText.value;
+  const images = choice.images.map((image, index) => ({
+    name: `Edited image ${index + 1}.png`, data: image.data,
+    uri: `data:image/png;base64,${image.data}`, width: image.width, height: image.height,
+    bytes: Math.floor(image.data.length * 3 / 4),
+  }));
+  const revised = { text, images, selectionStart: text.length, selectionEnd: text.length, selectionDirection: 'none' };
+  const previous = chatDrafts.capture();
+  if (!chatDrafts.canPark(draftKey, previous, undefined, false)) {
+    editStatus.textContent = 'Too many parked drafts. Discard one before branching.';
+    return;
+  }
+  const send = document.getElementById('edit-resend-send');
+  send.disabled = true;
+  busy = true;
+  controls();
+  try {
+    let current = owner;
+    if (!connected) {
+      current = await startWriter(choice.row);
+      if (!connected || current !== owner || identityBlocked) {
+        editStatus.textContent = 'Could not open the original writer. The edit was not sent.';
+        return;
+      }
+      await loadSessions();
+      if (!await refreshWriterHistory(current) ||
+          JSON.stringify(choice.entryIds) !== JSON.stringify(displayedEntryIds)) {
+        editStatus.textContent = 'The original branch changed. Refresh and reopen this edit.';
+        return;
+      }
+      // Opening OMP may append model metadata after the last conversation turn.
+      // Re-fence the same verified user/assistant ancestry at its current leaf.
+      choice.leafId = activeLeafId;
+    }
+    if (choice.row?.handle !== selected?.handle || followUps.hasRows(draftKey)) {
+      editStatus.textContent = 'The original chat or queue changed. The edit was not sent.';
+      return;
+    }
+    const result = await window.ompDesktop.branchForEdit({
+      owner: current, entryId: choice.entryId, expectedLeafId: choice.leafId,
+      message: text, images: imageComposer.payload(images),
+    });
+    if (current !== owner) {
+      editStatus.textContent = 'The writer disconnected. Refresh before sending again.';
+      return;
+    }
+    if (result.status !== 'branched') {
+      editStatus.textContent = result.message || (result.status === 'cancelled' ?
+        'OMP canceled the branch. The original chat is unchanged.' : 'Branch refused. The edit was not sent.');
+      if (result.status === 'uncertain') {
+        chatDrafts.replace(revised);
+        editDialog.close();
+      }
+      return;
+    }
+    if (!result.draftKey || !result.panelHandle || !result.row?.handle || !Array.isArray(result.history)) {
+      chatDrafts.replace(revised);
+      editStatus.textContent = 'The new branch cannot be displayed safely. Refresh before sending.';
+      return;
+    }
+    parkDraft(previous);
+    switchDraft(result.draftKey, true);
+    chatDrafts.replace(revised);
+    originalChatRow = result.originalRow;
+    viewOriginal.hidden = !originalChatRow;
+    setSelected(result.row);
+    writerPanelHandle = result.panelHandle;
+    setPanelScope({ handle: writerPanelHandle });
+    installHistory(result.history, undefined, result.leafId);
+    document.getElementById('connection-session').textContent = result.sessionId;
+    editDialog.close();
+    if (current === owner && !identityBlocked) {
+      const admission = chatDrafts.takeAndCommit(draftKey, key => key === draftKey && current === owner);
+      await submitSnapshot(current, admission.snapshot, { didAdmit: admission.commit });
+    }
+  } catch {
+    editStatus.textContent = 'Could not verify the branch. Refresh sessions before trying again.';
+  } finally {
+    send.disabled = false;
+    busy = false;
+    controls();
+  }
+});
 
 function showIdentity(result) {
   identityBlocked = Boolean(result.continuation);
@@ -852,6 +1065,30 @@ for (const trigger of [modelTrigger, usageTrigger]) trigger.addEventListener('cl
 }, { capture: true });
 
 promptText.addEventListener('input', controls);
+async function refreshSettledHistory(current) {
+  if (current !== owner || !connected || identityBlocked || accepting) return;
+  const result = await window.ompDesktop.verifiedChatHistory(current);
+  if (current !== owner || result.status !== 'ready' || selected?.id !== result.sessionId ||
+      identityBlocked || selectionProblem) return;
+  const wasAtEnd = atConversationEnd(), previousScroll = turns.scrollTop;
+  setSelected(result.row);
+  installHistory(result.history, undefined, result.leafId);
+  if (wasAtEnd) followConversation();
+  else turns.scrollTop = previousScroll;
+}
+function finishSettledHistory(current) {
+  if (!settlingHistory || admitting) return;
+  settlingHistory = false;
+  void refreshSettledHistory(current).catch(() => {}).finally(() => {
+    if (current === owner) { turnBusy = false; controls(); }
+  });
+}
+function requestSettledHistory(current) {
+  if (settledRefreshStarted) return;
+  settledRefreshStarted = settlingHistory = true;
+  finishSettledHistory(current);
+}
+
 function applyTurn(update) {
   if (owner === undefined || update.generation !== owner) return;
   if (update.kind === 'retry-available') {
@@ -935,14 +1172,16 @@ function applyTurn(update) {
   } else if (update.kind === 'result') {
     if (update.settled) sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
-    turnBusy = !update.settled;
+    turnBusy = !update.settled || update.status === 'completed';
     turnStatus.className = update.status === 'completed' ? '' : 'error';
     turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
+    if (update.settled && update.status === 'completed') requestSettledHistory(owner);
   } else if (update.kind === 'settled') {
     sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
-    turnBusy = false;
+    turnBusy = update.status === 'completed';
     turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
+    if (update.status === 'completed') requestSettledHistory(owner);
   } else if (update.kind === 'error') {
     queueReady = false;
     followUps.pause('', true);
@@ -971,6 +1210,7 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
   pendingSendTo = undefined;
   admitting = true;
   if (!steer) {
+    settledRefreshStarted = false;
     turnBusy = true;
     queueReady = false;
     turnMessages.clear();
@@ -1001,6 +1241,7 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
   }
   if (row) followUps.complete(key, row, result.status, result.message);
   if (result.status === 'admitted') {
+    promptRecall.clear();
     savedRetryEntry = undefined;
     didAdmit?.();
   } else {
@@ -1013,6 +1254,7 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
     }
   }
   admitting = false;
+  if (settlingHistory) finishSettledHistory(current);
   adoptWriterDraftKey(pendingDraftKey);
   pendingDraftKey = undefined;
   controls();
@@ -1050,7 +1292,7 @@ async function dispatchComposer() {
   if (sendPrompt.disabled) return;
   if (turnBusy || followUps.hasRows()) {
     const admission = chatDrafts.takeAndCommit(draftKey, key => key === draftKey);
-    if (followUps.enqueue(admission.snapshot)) admission.commit();
+    if (followUps.enqueue(admission.snapshot)) { admission.commit(); promptRecall.clear(); }
     return;
   }
   if (connected) return submitDraft(owner);
@@ -1094,6 +1336,7 @@ retryReply.addEventListener('click', async () => {
       wasReady = queueReady;
     }
     followUps.pause();
+    settledRefreshStarted = false;
     admitting = turnBusy = true;
     queueReady = false;
     controls();
@@ -1117,6 +1360,7 @@ retryReply.addEventListener('click', async () => {
   } finally {
     if (current === owner) {
       admitting = false;
+      if (settlingHistory) finishSettledHistory(current);
       adoptWriterDraftKey(pendingDraftKey);
       pendingDraftKey = undefined;
     }
@@ -1157,6 +1401,7 @@ function connectionClosed({ generation, message }) {
   owner = undefined;
   pendingSendTo = undefined;
   pendingDraftKey = undefined;
+  settlingHistory = settledRefreshStarted = false;
   writerModel = writerProject = undefined;
   changingOptions = false;
   modelOptions.session(undefined);
@@ -1224,10 +1469,10 @@ async function openPreview(row, match) {
           return;
         }
         if (draftKey !== selection.draftKey) switchDraft(selection.draftKey, true);
-        const anchor = installHistory(preview.history, match);
-        savedRetryEntry = preview.failedEntryId;
         highlightedHandle = row.handle;
         setPanelScope({ handle: row.handle });
+        const anchor = installHistory(preview.history, match, preview.leafId);
+        savedRetryEntry = preview.failedEntryId;
         identityStatus.textContent = '';
         connectionStatus.className = '';
         connectionStatus.textContent = match?.entryId && !anchor ? 'This match changed. Search again.' :
@@ -1256,7 +1501,7 @@ async function refreshWriterHistory(current) {
   } catch { /* Report a failed read just like an unavailable journal. */ }
   if (current !== owner || identityBlocked || selected?.handle !== row?.handle || selectionProblem) return false;
   if (result?.status === 'ready') {
-    installHistory(result.history);
+    installHistory(result.history, undefined, result.leafId);
     return true;
   }
   const message = result?.message || 'Could not verify this chat’s saved conversation. Refresh sessions to retry.';
@@ -1367,6 +1612,8 @@ async function navigate(row, match, unsentKey, folder) {
   controls();
   try {
     if (!await closeWriter(true)) return;
+    originalChatRow = undefined;
+    viewOriginal.hidden = true;
     let nextProject;
     if (folder && folder.path !== project) {
       const result = await window.ompDesktop.useProject(folder.token);

@@ -275,12 +275,14 @@ class SessionCatalog {
     const snapshot = this.#snapshot;
     const row = snapshot?.byHandle.get(handle);
     if (!row || row.path !== before.path || row.id !== before.id || row.identity !== before.identity) return false;
+    const oldKey = this.draftKeyFor(snapshot.scope.profile, row);
     const current = await readSelected(snapshot.scope, row);
     if (snapshot !== this.#snapshot || snapshot.byHandle.get(handle) !== row ||
         !current || current.id !== row.id || current.cwd !== row.cwd || current.identity !== after.identity ||
         current.title !== after.title) return false;
     row.identity = current.identity;
-    return true;
+    row.title = current.title;
+    return { before: oldKey, after: this.draftKeyFor(snapshot.scope.profile, row) };
   }
 
   // Main process only: never send this result (especially `path`) over the bridge.

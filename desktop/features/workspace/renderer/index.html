@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="../../git/renderer.css">
   <link rel="stylesheet" href="../../files/renderer.css">
   <link rel="stylesheet" href="../../models/model-options.css">
+  <link rel="stylesheet" href="../../tools/tool-view.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/message-text.js"></script>
   <script defer src="../../attachments/image-attachments.js"></script>
@@ -21,6 +22,8 @@
   <script defer src="../../sessions/session-search.js"></script>
   <script defer src="../../sessions/chat-drafts.js"></script>
   <script defer src="../../chat/follow-up-queue.js"></script>
+  <script defer src="../../chat/prompt-history.js"></script>
+  <script defer src="../../tools/tool-view.js"></script>
   <script defer src="../../chat/session-info.js"></script>
   <script defer src="../../git/renderer.js"></script>
   <script defer src="../../files/file-mentions.js"></script>
@@ -177,6 +180,7 @@
         <div class="actions">
           <button id="accept-continuation" type="button" hidden>Continue in the new session</button>
           <button id="decline-continuation" type="button" hidden>Stay in the original chat</button>
+          <button id="view-original-chat" type="button" hidden>View original chat</button>
         </div>
       </header>
       <section class="welcome" aria-labelledby="welcome-title">
@@ -212,6 +216,8 @@
             <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
             <div class="composer-actions">
               <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG" title="Attach a PNG, or paste or drop one into your message" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+              <button id="prompt-history" type="button" title="Sent prompts in this chat (Ctrl+R)" disabled>Prompt history</button>
+              <button id="restore-previous-draft" type="button" hidden>Restore previous draft</button>
               <span id="composer-policy" class="composer-policy">Configured tools</span>
               <button id="model-options-trigger" type="button" popovertarget="model-options" aria-haspopup="dialog" title="Model and effort for this chat" disabled><span id="model-options-label">Model &amp; effort</span></button>
               <section id="model-options" popover="auto" role="dialog" aria-labelledby="model-options-heading">
@@ -339,6 +345,24 @@
     <p id="journal-copy-status" role="status"></p>
     <div class="actions">
       <button id="copy-journal-path" type="button" hidden>Copy journal path</button>
+    </div>
+  </dialog>
+  <dialog id="prompt-history-dialog" aria-labelledby="prompt-history-heading">
+    <h2 id="prompt-history-heading">Sent prompts in this chat</h2>
+    <label>Search sent prompts <input id="prompt-history-search" type="search" autocomplete="off"></label>
+    <ul id="prompt-history-results" aria-label="Sent prompts, newest first"></ul>
+    <p id="prompt-history-empty" role="status">No matching sent prompts in this chat.</p>
+    <button id="prompt-history-close" type="button">Close</button>
+  </dialog>
+  <dialog id="edit-resend-dialog" aria-labelledby="edit-resend-heading">
+    <h2 id="edit-resend-heading">Edit and resend…</h2>
+    <p>Send on a new branch. The original chat and files stay as they are.</p>
+    <label>Previous prompt <textarea id="edit-resend-text" rows="5" maxlength="10000"></textarea></label>
+    <div id="edit-resend-images" class="image-gallery" aria-label="Original PNG attachments"></div>
+    <p id="edit-resend-status" role="status"></p>
+    <div class="actions">
+      <button id="edit-resend-cancel" type="button">Cancel</button>
+      <button id="edit-resend-send" type="button" class="primary">Send on new branch</button>
     </div>
   </dialog>
   <dialog id="rename-chat" aria-labelledby="rename-heading">

@@ -114,7 +114,19 @@ test('Git follows the selected journal and writer, never the picker or a previou
     assert.equal(await ui.evaluate(`${node('#git-root')}.hidden`), false);
   };
   const diff = async (name, marker) => {
-    await ui.click(file(name)); await ui.see('#git-staged', marker);
+    const scopeBefore = await ui.evaluate('writerPanelHandle');
+    await ui.click(file(name));
+    try { await ui.see('#git-staged', marker); }
+    catch (error) {
+      const scopeAfter = await ui.evaluate('writerPanelHandle');
+      if (!scopeBefore || scopeBefore === scopeAfter) throw error;
+      // An OMP identity recheck invalidated this request. The new handle
+      // must be verified before retrying the same selected file.
+      await until(() => ui.evaluate('!identityBlocked && !!writerPanelHandle'));
+      await ui.click('#refresh-git');
+      await ui.click(file(name));
+      await ui.see('#git-staged', marker);
+    }
     assert.equal(await ui.text('#git-file'), name);
     return ui.text('#git-unstaged');
   };

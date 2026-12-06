@@ -143,6 +143,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
   dialog.addEventListener('close', () => { if (!dialog.open) full.removeAttribute('src'); });
 
   return {
+    showImage,
     busy: () => loading > 0,
     count: () => images.length,
     payload: snapshot => snapshot.map(image => ({ type: 'image', mimeType: 'image/png', data: image.data })),

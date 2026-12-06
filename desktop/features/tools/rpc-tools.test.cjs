@@ -20,7 +20,9 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   const cwd = f.project('tools'), approved = path.join(cwd, 'approved.txt');
   const marker = 'North marker. Tool call denied by user: read (file content, not an error).';
   fs.writeFileSync(path.join(cwd, 'marker.txt'), marker + '\n');
-  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'tools:\n  approvalMode: always-ask\n');
+  const change = path.join(cwd, 'change.txt');
+  fs.writeFileSync(change, 'before\n');
+  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'tools:\n  approvalMode: always-ask\nedit:\n  mode: apply_patch\n');
   const chat = await f.seedChat(cwd, { text: 'Native tools test anchor' });
   // OMP itself emits this opaque data in a real tool result and persists it.
   // Neither the event delivered to the page nor any displayed/logged text may contain it.
@@ -45,7 +47,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   const set = (selector, value, event) => evaluate(`${node(selector)}.value=${q(value)}; ${node(selector)}.dispatchEvent(new Event(${q(event)}, {bubbles:true}));`);
   const native = (title, button, press) => display.button(ui.pid, title, button, press);
   const assistantTexts = () => evaluate(`Array.from(document.querySelectorAll('#turns > li[data-role="assistant"] .message-body'), el => el.textContent)`);
-  const cards = () => evaluate(`Array.from(document.querySelectorAll(${q(cardSelector)}), el => ({id:el.dataset.toolCallId, state:el.dataset.toolState, name:el.dataset.toolName, result:el.querySelector('.tool-result')?.textContent || ''}))`);
+  const cards = () => evaluate(`Array.from(document.querySelectorAll(${q(cardSelector)}), el => ({id:el.dataset.toolCallId, state:el.dataset.toolState, name:el.dataset.toolName, result:el.querySelector('.tool-card-result')?.textContent || ''}))`);
   async function send(prompt) {
     await ready('#prompt-text'); await set('#prompt-text', prompt, 'input'); await click('#send-prompt');
   }
@@ -101,6 +103,31 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   const pair = await turn('fixture pair', ['completed', 'failed']);
   assert.notEqual(pair[0].id, pair[1].id); assert.ok(pair[0].content.includes(marker));
   assert.match(pair[1].content, /missing-marker\.txt/);
+  await turn('fixture edit feed', ['denied'], 'Deny');
+  assert.equal(fs.readFileSync(change, 'utf8'), 'before\n');
+  const deniedEdit = await evaluate(`Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1)?.textContent || ''`);
+  assert.doesNotMatch(deniedEdit, /Applied changes/);
+  await turn('fixture edit feed', ['completed'], 'Approve');
+  assert.equal(fs.readFileSync(change, 'utf8'), 'after\n');
+  const editCards = await evaluate(`Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]'), li => ({
+    state: li.dataset.toolState, summary: li.querySelector('.tool-card-summary')?.textContent,
+    label: li.querySelector('.tool-card-diff-label')?.textContent,
+    diff: li.querySelector('.tool-card-diff')?.textContent
+  }))`);
+  assert.equal(editCards.at(-1).label, 'Applied changes');
+  assert.match(editCards.at(-1).diff, /-\d+\|before/);
+  assert.match(editCards.at(-1).diff, /\+\d+\|after/);
+  assert.equal(editCards.at(-1).summary.includes('edit'), true);
+  await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 740, deviceScaleFactor: 1, mobile: false });
+  if (await evaluate(`${node('#toggle-sessions')}.ariaExpanded === 'true'`)) await click('#toggle-sessions');
+  await evaluate(`Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1).querySelector('.tool-card-details summary').focus()`);
+  assert.equal(await evaluate(`document.activeElement.matches('.tool-card-details summary')`), true,
+    await evaluate(`(() => { const s=Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1).querySelector('summary'); return JSON.stringify({active:document.activeElement.tagName,rects:s.getClientRects().length,tab:s.tabIndex,rail:${node('#sessions-rail')}.hidden,preview:${node('#turn-preview')}.hidden,width:innerWidth}) })()`));
+  await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space', windowsVirtualKeyCode: 32, text: ' ' });
+  await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+  assert.equal(await evaluate(`Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1).querySelector('details').open`), true,
+    await evaluate(`JSON.stringify({active:document.activeElement?.outerHTML.slice(0,200),
+      open:Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1).querySelector('details').open})`));
   const previous = (await cards()).map(({ id, state, name }) => ({ id, state, name }));
   const replies = await assistantTexts();
   assert.ok(replies.every(text => text?.trim()), 'no empty assistant bubble for a tool-only response');

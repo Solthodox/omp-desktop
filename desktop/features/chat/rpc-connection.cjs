@@ -10,6 +10,7 @@ const { validatePngImages, savedPng, savedImage } = require('../attachments/imag
 const { fileMentions, validateMentionFiles, FILE_ERROR } = require('../files/file-mentions.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
+const { readSessionBranch } = require('../sessions/session-branch.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
 const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('../models/chat-options.cjs');
 const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('./session-info.cjs');
@@ -123,7 +124,7 @@ class RpcConnection {
   // errors; a paging cursor that went stale is the one recoverable read failure.
   async #command(type, params, message, id = `desktop-${type}-${++this.nextRequest}`, timeout) {
     this.#assertOpen();
-    const mutating = ['prompt', 'abort', 'abort_and_restore_queue', 'abort_and_prompt'].includes(type);
+    const mutating = ['prompt', 'abort', 'abort_and_restore_queue', 'abort_and_prompt', 'branch'].includes(type);
     const response = this.waitFor(frame => frame.type === 'response' && frame.id === id && frame.command === type, timeout);
     try { this.child.stdin.write(JSON.stringify({ id, type, ...params }) + '\n'); }
     catch { response.cancel(); throw new CommandRejected(message); }
@@ -160,9 +161,17 @@ class RpcConnection {
     if (typeof state?.sessionId !== 'string' || !state.sessionId.trim()) throw new Error('OMP could not report its session state.');
     // Never retain dumpTools, system prompts, queued messages, or model/provider configuration.
     if (!includeUsage) this.toolCount = Array.isArray(state.dumpTools) ? state.dumpTools.length : null;
+    const queued = state.queuedMessages;
+    const queuesKnown = queued && Array.isArray(queued.steering) && Array.isArray(queued.followUp) &&
+      (typeof queued.liveSteered === 'boolean' || Number.isSafeInteger(queued.liveSteered) && queued.liveSteered >= 0);
     return { sessionId: state.sessionId, sessionFile: typeof state.sessionFile === 'string' ? state.sessionFile : null,
       model: modelOf(state.model), effort: effortOf(state.configuredThinkingLevel ?? state.thinkingLevel),
       effectiveEffort: effortOf(state.thinkingLevel), messageCount: state.messageCount, isSettled: state.isSettled,
+      queuedMessageCount: Number.isSafeInteger(state.queuedMessageCount) ? state.queuedMessageCount : undefined,
+      hasPendingAsyncWork: typeof state.hasPendingAsyncWork === 'boolean' ? state.hasPendingAsyncWork : undefined,
+      queuesEmpty: state.queuedMessageCount === 0 && queuesKnown &&
+        queued.steering.length === 0 && queued.followUp.length === 0 &&
+        (queued.liveSteered === false || queued.liveSteered === 0),
       ...(includeUsage && { usage: projectUsageState(state) }) };
   }
 
@@ -278,6 +287,7 @@ class RpcConnection {
   #markDirty() {
     const wasClean = this.revision === this.verifiedRevision;
     this.revision++;
+    if (this.branchTransition) return;
     if (this.validated && wasClean && !this.stopping) this.onTurn({ kind: 'identity-check' });
     this.#checkWhenIdle();
   }
@@ -899,6 +909,136 @@ class RpcConnection {
     }
     gate();
     return this.#submitPrompt('retry', { message: '/retry' });
+  }
+
+  async branchForEdit(owner, entryId, expectedLeafId, message, images) {
+    this.#assertOpen();
+    if (!this.hasVerifiedProject() || this.decoder.version !== 2 || this.version !== '19.4.5') {
+      throw new Error('Edit and resend requires a verified OMP 19.4.5 RPC v2 chat.');
+    }
+    if (this.mode === 'startup' || this.activeTurn || this.dialogWaiting || this.checking ||
+        this.proposed || this.verifiedRevision !== this.revision) {
+      throw new Error('Wait for the verified chat writer to become idle before branching.');
+    }
+    if (typeof entryId !== 'string' || !entryId || entryId.length > 256 ||
+        typeof expectedLeafId !== 'string' || !expectedLeafId || expectedLeafId.length > 256) {
+      throw new Error('The selected conversation entry is no longer available.');
+    }
+    const validatedImages = validatePngImages(images);
+    if (typeof message !== 'string' || (!message.trim() && !validatedImages?.length) ||
+        message.length > 10000 || /^[\/!$^]/.test(message.trimStart())) {
+      throw new Error('Enter plain text (no slash commands, shell shortcuts or delegated input; max 10000 characters).');
+    }
+    const mentions = fileMentions(message);
+    if (!mentions.length && /^@\S/.test(message.trimStart())) throw new Error(FILE_ERROR);
+    this.checking = true;
+    this.branchTransition = true;
+    const revision = this.revision, source = this.target, model = this.model;
+    let branchIssued = false;
+    const gate = () => {
+      this.#assertOpen();
+      if (this.revision !== revision || this.target !== source || this.proposed ||
+          this.activeTurn || this.dialogWaiting || this.verifiedRevision !== revision) {
+        throw new Error('The selected chat changed. Refresh it before branching.');
+      }
+    };
+    try {
+      if (mentions.length) await validateMentionFiles(this.cwd, mentions);
+      gate();
+      const beforeState = await this.#state();
+      const beforeJournal = await this.#journal(beforeState);
+      if (beforeState.isSettled !== true || beforeState.hasPendingAsyncWork !== false ||
+          beforeState.queuedMessageCount !== 0 || beforeState.queuesEmpty !== true) {
+        throw new Error('Clear queued follow-ups and pending async work before editing this message.');
+      }
+      if (beforeJournal.id !== source.id || beforeJournal.identity !== source.identity ||
+          !sameModel(model, beforeState.model)) {
+        throw new Error('The source writer is not idle and verified.');
+      }
+      const entries = await this.#command('get_entries', {}, 'OMP could not verify the selected conversation branch.');
+      if (entries?.leafId !== expectedLeafId) throw new Error('The selected conversation branch changed. Refresh it.');
+      const branchMessages = await this.#command('get_branch_messages', {},
+        'OMP could not verify the selected user message.');
+      const messages = branchMessages?.messages;
+      if (!Array.isArray(messages) || !messages.some(item => item?.entryId === entryId &&
+          typeof item.text === 'string')) {
+        throw new Error('The selected entry is not an available user message.');
+      }
+      const sourceBranch = await readSessionBranch(source.path, {
+        id: source.id, cwd: this.cwd, identity: source.identity,
+      });
+      const sourceIndex = sourceBranch.entries.findIndex(item => item.entryId === entryId);
+      const original = sourceBranch.entries[sourceIndex];
+      const rpcOriginal = messages.find(item => item?.entryId === entryId);
+      if (sourceBranch.id !== source.id || sourceBranch.cwd !== this.cwd ||
+          entries.leafId !== sourceBranch.entries.at(-1)?.entryId || sourceIndex < 0 ||
+          original.type !== 'message' || original.role !== 'user' || original.synthetic === true ||
+          original.attribution === 'agent' || rpcOriginal.text !== original.text) {
+        throw new Error('The selected user message is not verifiable on the active saved branch.');
+      }
+      gate();
+      branchIssued = true;
+      const result = await this.#command('branch', { entryId }, 'OMP could not create a new branch.');
+      if (!result || typeof result !== 'object') throw new Error('OMP did not create the requested branch.');
+      if (result.cancelled === true) return { status: 'cancelled' };
+      if (typeof result.text !== 'string') throw new Error('OMP did not confirm the requested branch.');
+      const state = await this.#settledState();
+      if (!state.sessionFile || !path.isAbsolute(state.sessionFile) ||
+          path.dirname(state.sessionFile) !== path.dirname(source.path) ||
+          state.sessionId === source.id || state.isSettled !== true ||
+          state.hasPendingAsyncWork !== false || state.queuedMessageCount !== 0 || state.queuesEmpty !== true ||
+          !sameModel(model, state.model)) {
+        throw new Error('OMP created an unverifiable edit branch. Refresh sessions before sending.');
+      }
+      const header = await readChosenJournal(state.sessionFile, this.version);
+      if (header.status !== 'ready' || header.id !== state.sessionId || header.cwd !== this.cwd ||
+          header.parentSession !== source.path || header.continuationOf) {
+        throw new Error('OMP created an unverifiable edit branch. Refresh sessions before sending.');
+      }
+      const branched = await readSessionBranch(state.sessionFile, {
+        id: state.sessionId, cwd: this.cwd, identity: header.identity,
+      });
+      const prefix = sourceBranch.entries.slice(0, sourceIndex).map(item => item.entryId);
+      const copied = branched.entries.filter(item => !(item.type === 'custom' &&
+        item.customType === 'session_activation' && !prefix.includes(item.entryId)));
+      if (branched.parentSession !== source.path || branched.continuationOf ||
+          copied.length !== prefix.length ||
+          prefix.some((id, index) => copied[index]?.entryId !== id)) {
+        throw new Error('OMP created an unexpected edit branch history. Refresh sessions before sending.');
+      }
+      const afterEntries = await this.#command('get_entries', {}, 'OMP could not verify the new branch history.');
+      const branchLeafId = branched.entries.at(-1)?.entryId ?? null;
+      if (afterEntries?.leafId !== branchLeafId) {
+        throw new Error('OMP created an unverifiable edit branch history. Refresh sessions before sending.');
+      }
+      const journal = { path: state.sessionFile, id: state.sessionId, cwd: header.cwd, identity: header.identity };
+      this.target = journal;
+      this.proposed = null;
+      this.sessionFile = journal.path;
+      this.model = state.model;
+      this.echoIds.clear();
+      this.revision++;
+      this.verifiedRevision = this.revision;
+      this.checking = false;
+      this.branchTransition = false;
+      const branchResult = { status: 'branched', sessionId: journal.id, sourceSessionId: source.id,
+        sourceIdentity: sourceBranch.identity, branchIdentity: branched.identity, branchLeafId,
+        sourceEntryIds: sourceBranch.entries.map(item => item.entryId), prefixEntryIds: prefix };
+      Object.defineProperties(branchResult, {
+        sourcePath: { value: source.path },
+        branchPath: { value: journal.path },
+      });
+      return branchResult;
+    } catch (error) {
+      if (branchIssued) {
+        this.#identityFailure('OMP did not verify the new branch. Refresh sessions before sending.');
+        throw error instanceof MutationUncertain ? error : new MutationUncertain();
+      }
+      throw error;
+    } finally {
+      this.checking = false;
+      this.branchTransition = false;
+    }
   }
 
   async #submitPrompt(kind, payload) {

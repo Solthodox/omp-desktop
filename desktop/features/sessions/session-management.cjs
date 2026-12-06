@@ -150,10 +150,9 @@ async function manageSessions(request, { catalog, executable, version, env = pro
       const result = await runManagement(executable, helper, plan, action, title, version, env, signal, revalidate);
       if (!result.renamed) return result;
       const { renamed, ...response } = result;
-      if (!await catalog.acknowledgeRename(handle, plan.targets[0], renamed)) {
-        return { status: 'partial', changed: 1, message: reasons.rename };
-      }
-      return response;
+      const rekey = await catalog.acknowledgeRename(handle, plan.targets[0], renamed);
+      if (!rekey) return { status: 'partial', changed: 1, message: reasons.rename };
+      return { ...response, ...(rekey.before !== rekey.after && { rekey }) };
     }
     const verb = action === 'delete' ? 'Delete' : 'Archive';
     const n = plan.targets.length, label = `${n} saved chat${n === 1 ? '' : 's'}`;

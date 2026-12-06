@@ -144,3 +144,56 @@ test('tool-only history has no blank assistant bubble before or after the card',
     saved(end('a', 'read', 'visible'))]);
   assert.deepEqual(rows.map(row => [row.role, row.resultText]), [['tool', 'visible']]);
 });
+
+test('tool card projections keep target, progress, diff lifecycle, and limits explicit', () => {
+  const feed = createToolFeed();
+  const startEvent = { type: 'tool_execution_start', toolCallId: 'e', toolName: 'edit', args: { path: 'src/main.js' } };
+  const [started] = feed.accept(startEvent);
+  assert.equal(started.primaryTarget, 'src/main.js');
+  const partial = { type: 'tool_execution_update', toolCallId: 'e', toolName: 'edit',
+    partialResult: { content: [text('Applying patch…')] } };
+  const [running] = feed.accept({ ...partial, args: { path: 'src/main.js' } });
+  assert.equal(running.progress, 'Applying patch…');
+  const proposals = [{ path: 'src/main.js', diff: '-old\n+new' }];
+  const [proposed] = feed.accept({ type: 'tool_stream_update', toolCallId: 'e', toolName: 'edit', update: { files: proposals } });
+  assert.equal(proposed.editChanges.kind, 'proposed');
+  assert.equal(proposed.editChanges.files[0].diff, '-old\n+new');
+
+  const [failed] = feed.accept({ type: 'tool_execution_end', toolCallId: 'e', toolName: 'edit', isError: true,
+    result: { content: [text('denied')], details: { perFileResults: [{ path: 'src/main.js', diff: '+must not be applied' }] } } });
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.editChanges.kind, 'proposed');
+  assert.doesNotMatch(JSON.stringify(failed), /must not be applied/);
+
+  const appliedFeed = createToolFeed();
+  appliedFeed.accept(startEvent);
+  const [applied] = appliedFeed.accept({ type: 'tool_execution_end', toolCallId: 'e', toolName: 'edit', result: {
+    content: [text('Updated')], details: { perFileResults: [{ path: 'src/main.js', diff: '-old\n+new', success: true },
+      { path: '.env', diff: '+secret=abc', success: true }] },
+  } });
+  assert.equal(applied.editChanges.withheld, true);
+
+  const limited = createToolFeed();
+  limited.accept(startEvent);
+  const [oversized] = limited.accept({ type: 'tool_stream_update', toolCallId: 'e', toolName: 'edit',
+    update: { files: [null, { path: {}, diff: '+bad' }, ...Array.from({ length: 10 }, (_, i) => ({ path: `f${i}`, diff: '+x'.repeat(800) }))] } });
+  assert.equal(oversized.editChanges.files.length, 3);
+  assert.equal(oversized.editChanges.truncated, true);
+  assert.ok(oversized.editChanges.files.reduce((n, file) => n + file.path.length + file.diff.length, 0) <= 4096);
+});
+
+test('late partials cannot override terminal cards and redaction persists', () => {
+  const feed = createToolFeed();
+  feed.accept({ type: 'tool_execution_start', toolCallId: 'x', toolName: 'bash', args: { command: 'safe' } });
+  const [withheld] = feed.accept({ type: 'tool_execution_update', toolCallId: 'x', toolName: 'bash',
+    partialResult: { content: [text('Authorization:')] } });
+  assert.equal(withheld.resultText, 'Sensitive preview withheld.');
+  assert.deepEqual(feed.accept({ type: 'tool_execution_update', toolCallId: 'x', toolName: 'bash',
+    partialResult: { content: [text('late private material')] } }), []);
+  const [terminal] = feed.accept({ type: 'tool_execution_end', toolCallId: 'x', toolName: 'bash',
+    result: { content: [text('safe completed')] } });
+  assert.equal(terminal.state, 'completed');
+  assert.equal(terminal.resultText, 'Sensitive preview withheld.');
+  assert.deepEqual(feed.accept({ type: 'tool_stream_update', toolCallId: 'x', toolName: 'bash',
+    update: { text: 'conflict' } }), []);
+});

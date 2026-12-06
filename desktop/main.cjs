@@ -10,6 +10,7 @@ const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
 const { MAX_LOGICAL } = require('./features/chat/rpc-frame.cjs');
 const { inspectProjectFiles } = require('./features/files/project-files.cjs');
 const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
+const { createChatImagePreview } = require('./features/files/chat-image-preview.cjs');
 const { SessionCatalog } = require('./features/sessions/session-catalog.cjs');
 const { prepareResume } = require('./features/sessions/session-resume.cjs');
 const { PanelScope } = require('./features/workspace/panel-scope.cjs');
@@ -24,6 +25,7 @@ let selectedExecutable;
 let selectedVersion;
 let catalog;
 let panels;
+let previewChatImage;
 let connection;
 let generation = 0;
 let highlightedHandle;
@@ -92,6 +94,7 @@ async function withChatWriter(event, owner, operation) {
     const result = await operation(writer);
     if (owner !== generation) return stale();
     if (connection === writer) return result;
+    if (result?.status === 'uncertain') return result;
     return result?.status === 'admitted' ?
       { status: 'uncertain', message: 'The OMP connection closed after acknowledging the input. Check the chat before retrying.' } : stale();
   } catch (error) {
@@ -177,6 +180,7 @@ function createWindow() {
   bootPending = true;
   catalog = new SessionCatalog();
   panels = new PanelScope(catalog);
+  previewChatImage = createChatImagePreview(panels);
   mainWindow = new BrowserWindow({
     width: 1080, height: 750, minWidth: 520, minHeight: 510,
     title: 'OMP desktop',
@@ -310,6 +314,30 @@ app.whenReady().then(() => {
     trusted(event);
     return owner === generation ? result : stale();
   });
+  ipcMain.handle('omp:verified-chat-history', (event, owner, ...extra) =>
+    withChatWriter(event, owner, async writer => {
+      if (extra.length || !writer.hasVerifiedProject() || writer.activeTurn) return stale();
+      const selection = catalog.currentScope()?.request;
+      let cursor, row, pages = 0;
+      do {
+        const page = await catalog.list({ cwd: project, profile: selection?.profile ?? writer.effectiveProfile,
+          cursor, version: selectedVersion, env: process.env });
+        if (page.status !== 'ready') return stale();
+        for (const item of page.sessions) {
+          if (item.id === writer.target.id) {
+            if (row) return stale();
+            row = item;
+          }
+        }
+        cursor = page.nextCursor;
+      } while (!row && cursor && ++pages < 20);
+      if (!row) return stale();
+      const resolved = await catalog.resolve(row.handle);
+      if (resolved.status !== 'ready' || resolved.path !== writer.target.path ||
+          resolved.identity !== writer.target.identity) return stale();
+      const preview = await catalog.preview(row.handle);
+      return preview.status === 'ready' ? { ...preview, row, sessionId: writer.target.id } : preview;
+    }));
   ipcMain.handle('omp:manage-sessions', (event, request) => inMaintenance(event, signal =>
     manageSessions(request, {
       catalog, executable: selectedExecutable, version: selectedVersion, signal,
@@ -341,6 +369,15 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:project-files', async (event, selection) => {
     trusted(event);
     return panels.inspect(panelRequest(selection), { relative: selection?.relative, action: selection?.action }, inspectProjectFiles);
+  });
+  ipcMain.handle('omp:preview-chat-image', async (event, request, ...extra) => {
+    trusted(event);
+    if (extra.length || !request || Object.keys(request).length !== 2 ||
+        typeof request.handle !== 'string' || typeof request.relative !== 'string') return stale();
+    const owner = generation;
+    const result = await previewChatImage(request);
+    trusted(event);
+    return owner === generation ? result : stale();
   });
   ipcMain.handle('omp:complete-project-files', async (event, request, ...extra) => {
     trusted(event);
@@ -431,6 +468,56 @@ app.whenReady().then(() => {
     withChatWriter(event, owner, writer => writer.prompt(message, images)));
   ipcMain.handle('omp:steer', (event, owner, message, images) =>
     withChatWriter(event, owner, writer => writer.steer(message, images)));
+  ipcMain.handle('omp:branch-for-edit', (event, request, ...extra) =>
+    withChatWriter(event, request?.owner, async writer => {
+      if (extra.length || !request || Object.keys(request).length !== 5) return stale();
+      const branch = await writer.branchForEdit(request.owner, request.entryId, request.expectedLeafId,
+        request.message, request.images);
+      if (branch.status !== 'branched') return branch;
+      const unavailable = { status: 'uncertain',
+        message: 'OMP may have created a sibling, but its identity could not be verified. Refresh sessions before sending.' };
+      try {
+        const selection = catalog.currentScope()?.request;
+        if (!selection) throw new Error('source catalog unavailable');
+        let cursor, sourceRow, branchRow;
+        do {
+          const page = await catalog.list({ cwd: selection.cwd, profile: selection.profile,
+            cursor, version: selectedVersion, env: process.env });
+          if (page.status !== 'ready') throw new Error('catalog unavailable');
+          for (const row of page.sessions) {
+            if (row.id === branch.sessionId) {
+              if (branchRow) throw new Error('ambiguous sibling');
+              branchRow = row;
+            }
+            if (row.id === branch.sourceSessionId) {
+              if (sourceRow) throw new Error('ambiguous source');
+              sourceRow = row;
+            }
+          }
+          cursor = page.nextCursor;
+        } while (cursor && (!sourceRow || !branchRow));
+        if (!sourceRow || !branchRow) throw new Error('missing identity');
+        const source = await catalog.resolve(sourceRow.handle);
+        const sibling = await catalog.resolve(branchRow.handle);
+        if (source.status !== 'ready' || source.path !== branch.sourcePath ||
+            source.identity !== branch.sourceIdentity ||
+            sibling.status !== 'ready' || sibling.path !== branch.branchPath ||
+            sibling.identity !== branch.branchIdentity) throw new Error('changed identity');
+        const preview = await catalog.preview(branchRow.handle);
+        if (preview.status !== 'ready' || preview.leafId !== branch.branchLeafId ||
+            preview.history.some(row => row.entryId && !branch.prefixEntryIds.includes(row.entryId))) {
+          throw new Error('changed sibling history');
+        }
+        const panelHandle = panels.writer(writer, { sessionId: branch.sessionId }, selectedVersion);
+        if (!panelHandle) throw new Error('sibling panel unavailable');
+        return { status: 'branched', sessionId: branch.sessionId, history: preview.history,
+          leafId: preview.leafId, row: branchRow, originalRow: sourceRow,
+          panelHandle, draftKey: writerDraftKey(writer, { sessionId: branch.sessionId }) };
+      } catch {
+        await writer.stop();
+        return unavailable;
+      }
+    }));
   ipcMain.handle('omp:copy-chat-text', (event, ...args) => {
     trusted(event);
     const [text] = args;

@@ -56,3 +56,32 @@ window.renderMessageText = function renderMessageText(body, text) {
   }
   body.replaceChildren(fragment);
 };
+
+// Offers are hints only. The host revalidates the selected chat and exact file
+// on click; neither Markdown nor the renderer grants filesystem authority.
+window.projectImageOffers = function projectImageOffers(text) {
+  if (typeof text !== 'string' || text.length > 65536) return [];
+  const found = new Set();
+  let fenced = false;
+  function offer(destination) {
+    const path = destination.startsWith('./') ? destination.slice(2) : destination;
+    if (!path || path.length > 2048 || !/\.(?:png|jpe?g|webp)$/iu.test(path) ||
+        /[\\?#\x00-\x1f\x7f-\x9f]/u.test(path) || path.startsWith('/') ||
+        /^[a-z][a-z\d+.-]*:/iu.test(path) ||
+        path.split('/').some(part => !part || part.startsWith('.'))) return;
+    found.add(path);
+  }
+  for (const line of text.split('\n')) {
+    if (/^\s*```/u.test(line)) { fenced = !fenced; continue; }
+    if (fenced) continue;
+    for (const match of line.matchAll(/!?\[[^\]\n]*\]\((<[^>\n]+>|[^)\s]+)\)/gu)) {
+      const value = match[1];
+      offer(value.startsWith('<') ? value.slice(1, -1) : value);
+      if (found.size === 4) break;
+    }
+    const standalone = /^\s*(?:`([^`\n]+)`|([^\s`]+))\s*$/u.exec(line);
+    if (standalone) offer(standalone[1] || standalone[2]);
+    if (found.size === 4) break;
+  }
+  return [...found];
+};

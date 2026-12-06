@@ -106,4 +106,4 @@ async function validateMentionFiles(cwd, mentions) {
   } catch { throw new Error(FILE_ERROR); }
 }
 
-module.exports = { completeProjectFiles, fileMentions, validateMentionFiles, FILE_ERROR };
+module.exports = { completeProjectFiles, fileMentions, validateMentionFiles, FILE_ERROR, allowedPath };

@@ -1,0 +1,124 @@
+window.createPromptHistory = function createPromptHistory({ editor, drafts, mentions, onChange }) {
+  const dialog = document.getElementById('prompt-history-dialog');
+  const trigger = document.getElementById('prompt-history');
+  const search = document.getElementById('prompt-history-search');
+  const list = document.getElementById('prompt-history-results');
+  const empty = document.getElementById('prompt-history-empty');
+  const restore = document.getElementById('restore-previous-draft');
+  const states = new Map();
+  let key, entries = [], index = -1;
+
+  function usable(row) {
+    const prompt = row.originalPrompt;
+    if (row.role !== 'user' || !row.entryId || !prompt || prompt.unavailableAttachments ||
+        typeof prompt.text !== 'string' || prompt.text.length > editor.maxLength ||
+        !Array.isArray(prompt.images) || prompt.images.length > 4 ||
+        (!prompt.text.trim() && !prompt.images.length)) return false;
+    return prompt.images.every(image => image?.mimeType === 'image/png' &&
+      typeof image.data === 'string' && image.data.length > 0 &&
+      image.data.length <= Math.ceil(8 * 1024 * 1024 / 3) * 4 &&
+      Number.isSafeInteger(image.width) && Number.isSafeInteger(image.height) &&
+      image.width > 0 && image.height > 0);
+  }
+  function snapshot(row) {
+    return { text: row.originalPrompt.text, selectionStart: row.originalPrompt.text.length,
+      selectionEnd: row.originalPrompt.text.length, selectionDirection: 'none',
+      images: row.originalPrompt.images.map((image, number) => ({
+        name: `Recalled image ${number + 1}.png`, data: image.data,
+        uri: `data:image/png;base64,${image.data}`, width: image.width, height: image.height,
+        bytes: Math.floor(image.data.length * 3 / 4),
+      })) };
+  }
+  function current() { return states.get(key); }
+  function showRestore() { restore.hidden = !current(); onChange(); }
+  function choose(row, position) {
+    if (!usable(row)) return false;
+    if (!current()) {
+      const original = drafts.capture();
+      const parkedBytes = [...states.values()].reduce((total, state) =>
+        total + state.original.images.reduce((sum, image) => sum + image.bytes, 0), 0);
+      if (states.size >= 24 || parkedBytes + original.images.reduce((sum, image) => sum + image.bytes, 0) > 64 * 1024 * 1024) {
+        empty.hidden = false;
+        empty.textContent = 'Too many recalled drafts. Restore or send another draft first.';
+        return false;
+      }
+      states.set(key, { original });
+    }
+    drafts.replace(snapshot(row));
+    index = position;
+    current().entryId = row.entryId;
+    showRestore();
+    if (dialog.open) dialog.close();
+    editor.focus();
+    return true;
+  }
+  function restoreOriginal() {
+    const saved = current();
+    if (!saved) return;
+    drafts.replace(saved.original);
+    states.delete(key);
+    index = -1;
+    showRestore();
+    editor.focus();
+  }
+  function render() {
+    const query = search.value.toLocaleLowerCase();
+    empty.textContent = 'No matching sent prompts in this chat.';
+    list.replaceChildren();
+    for (const [position, row] of entries.entries()) {
+      const prompt = row.originalPrompt;
+      if (!prompt || !prompt.text.toLocaleLowerCase().includes(query)) continue;
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      const description = prompt.text.trim().replace(/\s+/gu, ' ').slice(0, 160) || 'Image-only prompt';
+      button.textContent = `${description}${prompt.images.length ? ` · ${prompt.images.length} PNG` : ''}`;
+      button.disabled = !usable(row);
+      if (button.disabled) button.title = 'Original text or an attachment is unavailable or cannot be sent.';
+      button.addEventListener('click', () => choose(row, position));
+      li.append(button);
+      list.append(li);
+    }
+    empty.hidden = Boolean(list.childElementCount);
+  }
+  trigger.addEventListener('click', () => {
+    if (trigger.disabled || !key) return;
+    drafts.holdSelection();
+    search.value = '';
+    render();
+    dialog.showModal();
+    search.focus();
+  });
+  search.addEventListener('input', render);
+  document.getElementById('prompt-history-close').addEventListener('click', () => dialog.close());
+  restore.addEventListener('click', restoreOriginal);
+  editor.addEventListener('keydown', event => {
+    if (editor.disabled || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.shiftKey || event.altKey || event.metaKey || mentions.visible()) return;
+    if (event.ctrlKey && !event.repeat && event.key.toLowerCase() === 'r') {
+      event.preventDefault(); trigger.click(); return;
+    }
+    if (event.ctrlKey || !['ArrowUp', 'ArrowDown'].includes(event.key) || !entries.length ||
+        editor.selectionStart !== editor.selectionEnd) return;
+    const up = event.key === 'ArrowUp';
+    if (index === -1 && (!up || editor.value.length || drafts.capture().images.length)) return;
+    if (index !== -1 && (up ? editor.selectionStart !== 0 : editor.selectionEnd !== editor.value.length)) return;
+    const next = index + (up ? 1 : -1);
+    if (next < 0) { event.preventDefault(); restoreOriginal(); return; }
+    const position = entries.findIndex((row, at) => at >= next && usable(row));
+    if (position < 0) return;
+    event.preventDefault(); choose(entries[position], position);
+  });
+  return {
+    bind(next) { key = next; index = entries.findIndex(row => row.entryId === current()?.entryId); showRestore(); },
+    setHistory(history) {
+      entries = history.filter(row => row.role === 'user' && row.entryId && row.originalPrompt).reverse();
+      index = entries.findIndex(row => row.entryId === current()?.entryId);
+    },
+    rekey(from, to) { if (states.has(from) && !states.has(to)) { states.set(to, states.get(from)); states.delete(from); } if (key === from) key = to; },
+    forget(target) { states.delete(target); if (target === key) { index = -1; showRestore(); } },
+    clear() { if (key) states.delete(key); index = -1; showRestore(); },
+    close() { states.clear(); },
+    hasRecall: () => Boolean(current()),
+  };
+};

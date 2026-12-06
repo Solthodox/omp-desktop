@@ -1,4 +1,4 @@
-window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpen, hasPendingQueue }) {
+window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpen, hasPendingQueue, onDiscard }) {
   const parked = new Map();
   const maxDrafts = 24;
   const maxBytes = 64 * 1024 * 1024;
@@ -71,6 +71,7 @@ window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpe
   dialog.addEventListener('close', () => {
     if (dialog.returnValue !== 'discard') return;
     for (const [key, draft] of parked) {
+      onDiscard?.(key);
       if (draft.metadata.unfiled && hasPendingQueue(key)) draft.snapshot = { text: '', images: [] };
       else parked.delete(key);
     }

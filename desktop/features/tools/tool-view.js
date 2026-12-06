@@ -1,0 +1,100 @@
+(function installToolView(global) {
+  'use strict';
+
+  function createToolView({ turns = global.document?.getElementById('turns'), toolCards = new Map(), onImage } = {}) {
+    if (!turns?.ownerDocument) throw new TypeError('The #turns list is required.');
+    const document = turns.ownerDocument;
+    const states = new Map();
+
+    function text(parent, tag, className, value) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      node.textContent = value;
+      parent.append(node);
+      return node;
+    }
+
+    function listItem(id) {
+      const entry = toolCards instanceof Map ? toolCards.get(id) : toolCards[id];
+      const node = entry?.node || entry;
+      return node?.tagName === 'LI' ? node : turns.querySelector(`li[data-tool-call-id="${CSS.escape(id)}"]`);
+    }
+
+    function putTool(card) {
+      if (!card || typeof card.toolCallId !== 'string') return;
+      const li = listItem(card.toolCallId);
+      if (!li) return;
+      const old = states.get(card.toolCallId);
+      const stable = { ...card, images: card.images ?? old?.images ?? [] };
+      states.set(card.toolCallId, stable);
+      let root = li.querySelector(':scope > .tool-card-presenter');
+      const expanded = root?.querySelector('details')?.open ?? false;
+      const focused = root?.contains(document.activeElement) ? document.activeElement : null;
+      const focusSelector = focused?.classList.contains('tool-card-image') ? '.tool-card-image' :
+        focused?.closest('summary') ? '.tool-card-details > summary' : null;
+      const focusIndex = focusSelector ? [...root.querySelectorAll(focusSelector)].indexOf(focused) : -1;
+      const scrollTop = turns.scrollTop;
+      const next = document.createElement('section');
+      next.className = 'tool-card tool-card-presenter';
+      next.setAttribute('aria-label', `${card.name} tool`);
+      const summary = document.createElement('div');
+      summary.className = 'tool-card-summary';
+      text(summary, 'span', 'tool-card-name', card.name);
+      if (card.primaryTarget) text(summary, 'code', 'tool-card-target', card.primaryTarget);
+      text(summary, 'span', `tool-card-state tool-card-state-${card.state}`, card.state);
+      next.append(summary);
+      if (card.progress) text(next, 'p', 'tool-card-progress', card.progress);
+      if (card.editChanges?.withheld) {
+        text(next, 'p', 'tool-card-withheld', 'Sensitive change preview withheld.');
+      } else if (card.editChanges?.files?.length) {
+        text(next, 'strong', 'tool-card-diff-label',
+          card.editChanges.kind === 'applied' ? 'Applied changes' : 'Proposed changes');
+        const lines = [];
+        for (const file of card.editChanges.files) {
+          if (lines.length >= 6) break;
+          lines.push(`--- ${file.path}`);
+          for (const line of file.diff.split(/\r?\n/)) {
+            if (lines.length >= 6) break;
+            lines.push(line);
+          }
+        }
+        text(next, 'pre', `tool-card-diff tool-card-diff-${card.editChanges.kind}`, lines.join('\n'));
+        if (card.editChanges.truncated) text(next, 'span', 'tool-card-truncated', 'Additional changes omitted.');
+      }
+      for (const image of stable.images) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'tool-card-image';
+        button.setAttribute('aria-label', 'Open tool result image');
+        const img = document.createElement('img');
+        img.alt = 'Tool result image';
+        img.src = `data:${image.mimeType};base64,${image.data}`;
+        button.append(img);
+        if (typeof onImage === 'function') button.addEventListener('click', () => onImage(image));
+        next.append(button);
+      }
+      if (card.unavailableAttachments > 0) {
+        text(next, 'p', 'tool-card-withheld', 'Attachment unavailable.');
+      }
+      const details = document.createElement('details');
+      details.open = expanded;
+      details.className = 'tool-card-details';
+      text(details, 'summary', '', 'Details');
+      if (card.argumentsText) text(details, 'pre', 'tool-card-arguments', card.argumentsText);
+      if (card.resultText) text(details, 'pre', 'tool-card-result', card.resultText);
+      next.append(details);
+      if (root) root.replaceWith(next);
+      else li.append(next);
+      turns.scrollTop = scrollTop;
+      if (focusSelector) next.querySelectorAll(focusSelector)[focusIndex]?.focus();
+    }
+
+    function clear() {
+      for (const li of turns.querySelectorAll('li')) li.querySelector(':scope > .tool-card-presenter')?.remove();
+      states.clear();
+    }
+    return { putTool, clear };
+  }
+
+  global.createToolView = createToolView;
+})(window);
