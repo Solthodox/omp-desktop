@@ -15,7 +15,7 @@ npm ci
 npm run package:linux
 npm run test:package-linux
 npm run launcher:remove-linux  # remove the previous unpackaged menu entry, if present
-sudo apt install ./dist/omp-desktop-0.9.5-amd64.deb  # inspect first; use a disposable VM/account
+sudo apt install "./dist/omp-desktop-$(node -p 'require("./package.json").version')-amd64.deb"  # inspect first; use a disposable VM/account
 ```
 
 For a local-model walkthrough after installation, run `node scripts/workspace-smoke.cjs "$(command -v omp)"` from the matching checkout. The earlier [0.9.0 review build and test recipe](https://github.com/Solthodox/omp-desktop/pull/46) remain separate.
@@ -24,17 +24,17 @@ The package includes the source and license notices for the small [read-only met
 
 The package includes a root-owned Chromium sandbox helper and an AppArmor user-namespace policy; its install hooks choose setuid mode when namespaces are unavailable, otherwise enable the namespace path. The app-menu entry does **not** disable the sandbox. The package does **not** bundle or install the OMP CLI. Inspect the local package and its source before granting the package manager access. Removal with `sudo apt remove omp-desktop` must not remove your existing `omp` or its sessions. On Linux with an already functioning sandbox, `npm start` and the explicit `npm run launcher:install-linux` development menu entry remain available. Other platforms can run `npm start` until packaged launchers exist.
 
-On launch, the app detects your installed `omp`, opens a fresh **no-tools** chat in the launch folder using the inherited CLI profile, and lists your saved chats. It sends no startup prompt. There’s no path to type or Connect button to click. To work somewhere else, use **Settings → Choose folder**. Resuming a saved chat still uses its own recorded directory. **Disconnect** stops only this window’s writer and stays disconnected; **New chat** starts another. If detection fails, use **Locate existing omp** in Settings.
+On launch, the app detects the installed `omp`, offers a fresh chat in the launch folder and lists saved chats. Writers use tools configured in the OMP profile, with a native confirmation before starting; OMP’s own approval policy remains authoritative and may permit some operations without asking. Choose another folder via **New chat** or **Settings → Choose folder**. **Disconnect** stops only this window’s writer.
 
 Use the split-panel icons in the top-left and top-right corners to hide and reopen **Sessions** and **Workspace**. Drag either inner divider, or focus it with Tab and use the arrow keys. Home and End select its minimum and maximum. Both panels keep their widths when reopened in the same window; the limits leave at least 360 px for chat. When Files has room, its list and preview sit side by side. At 960 px or narrower the icons switch between full-width panes instead of resizing them.
 
 The folder breadcrumb identifies the active project; the **…** button holds the full project path, model and Disconnect action. Assistant replies support basic emphasis, lists, quotes and fenced code; HTML is displayed as text, never executed.
 
-**No-tools** passes `--no-tools` to this child only. Send plain text or up to four PNGs (8 MiB and 16 megapixels each) by picker, paste or drop. On resume, the timeline shows text and supported PNGs returned by OMP, not another copy of the journal; unsupported or missing attachments are marked. Ordinary v1 text preview reports its large-output limit. OMP’s own persisted truncation notices remain visible.
+Send text or up to four PNGs (8 MiB and 16 megapixels each). The timeline renders supported image bytes returned by OMP, including generated images directly below their tool card even when it is collapsed. A Markdown path is only text; unsupported or absent media is marked unavailable rather than reconstructed from a path. Ordinary v1 text preview reports its large-output limit. OMP’s own persisted truncation notices remain visible.
 
-Open the composer’s **Model & effort** menu while the chat is idle. Choose **Model** to search available models, or **Effort** to see only that model’s levels. The checked choice is confirmed by OMP. A change applies to this session, not the profile default; the next turn sends the conversation context to the selected provider. The shield beside the attachment button sets the mode for the *next* chat, without granting tools to this one. [Structured picker integration test](desktop/features/models/model-options.test.cjs).
+Open **Model & effort** while the chat is idle. On a saved preview, opening either **Model & effort** or **Session Info** connects to that chat without sending a prompt. Model and effort changes apply to this chat, not the profile default. [Structured picker integration test](desktop/features/models/model-options.test.cjs).
 
-To try both selectors without an account, install this build in a disposable Linux VM/account and run the smoke launcher above. Open its North chat under profile `qa`. Send a message to connect the writer, then choose `localfixture/test-reasoning`, select **High** and send again. Switch back to `localfixture/test-local` and check that the effort choices update. Neither selector should discard an unsent draft or change the profile’s default.
+To try both selectors without an account, open the disposable fixture’s North chat under profile `qa`. Before sending, open **Model & effort**, choose `localfixture/test-reasoning`, and select **High**. Switch back to `localfixture/test-local` and check that the effort choices update. Neither selector should discard an unsent draft or change the profile’s default.
 
 **Chat with configured tools** requires RPC v2 and a separate confirmation. OMP’s own policy governs execution and may allow operations without a prompt. When OMP asks, the desktop offers deny or approve **this call only** in a native dialog. Open a tool card for its bounded arguments/result and final status. Ordinary select/confirm dialogs are supported; custom forms, editors and secret input are canceled, not silently approved. [Real tool and native decision checks](desktop/features/tools/rpc-tools.test.cjs).
 
@@ -48,11 +48,29 @@ Select a saved chat to read its active conversation without starting a writer. D
 
 The preview follows the active branch, including turns before compaction and after the last explicit clear. Unsupported media is labeled. A malformed journal, journal over 64 MiB, or branch that cannot be verified yields an explanation rather than a partial transcript presented as complete.
 
-The Sessions rail groups chats by the **full recorded project path**. Expanding a group or highlighting a row does not open a writer. To change chats during a turn, stop and wait for settlement; if an unsent draft is present, cancel the switch to keep it, or discard it explicitly. New chat uses the project selected in Settings, not the last highlighted chat’s directory.
+The Sessions rail groups chats by the **full recorded project path**. Expanding a group or opening a preview does not start a writer. Switching between settled chats keeps their unsent text, selection and PNGs in the window. **Unsent chats** reopens drafts without a journal. **New chat** lets you keep the current workspace or pick another folder before connecting. Drafts do not survive closing or reloading the window.
+
+Type `@` and a file prefix to complete a reference within the selected chat’s recorded project (Linux, OMP 19.4.5 RPC v2). Use the arrow keys, then Enter or Tab to insert, or Escape to dismiss. OMP reads the mentioned file on Send, not when you choose it. References outside the project, symlinks, hidden entries and common credential files are not offered or accepted. [File mention integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
+
+Press **Enter** to send and **Shift+Enter** for a new line. During a reply, the same send button queues the input (Linux, OMP 19.4.5 RPC v2). With no input pending, the button shows a square **Stop** control. **Steer** stops the current reply and submits the chosen queued message to the same OMP writer; the other queued messages stay in order. **Stop** pauses the queue until **Resume queue**. The floating down arrow appears only when you scroll away from the latest messages. [Queue integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
+
+When the latest assistant reply fails, **Retry reply** asks OMP to recover that turn without sending your original message again (Linux, OMP 19.4.5 RPC v2). The current draft stays intact and the follow-up queue stays paused until you resume it. Configured-tools conversations ask before retrying; OMP may retry failed tools under its normal policy. [Retry integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
+
+Use the **Copy reply** icon on a finished answer to copy its Markdown, or **Copy code** to copy only the fenced block’s contents, including whitespace. Both write plain text to the system clipboard. [Clipboard integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
+
+The active chat’s usage button shows current context occupancy and capacity, plus OMP’s RPC session cost estimate (for example, `25.0%/200K · $0.42`). Open **Session Info** for the verified session ID, model, counts, tokens and available credits. Missing figures show `—`; zero is reported as zero. The estimate is not a billing total, and provider diagnostics available only in interactive OMP stay there. Passive previews do not start a writer just to report usage. [Session usage integration test](desktop/features/workspace/daily-chat-workflow.test.cjs).
 
 Use the **…** beside a chat or workspace to **Archive** or **Delete**. A workspace action applies to its saved chats in this profile, not the folder on disk. Read the scope and count in the native confirmation; Cancel makes no changes. Archive keeps a restorable OMP package. Delete removes the saved history. Neither action deletes project files.
 
-In the 0.9.6 development build, choose **… → Rename** on an individual saved chat. Cancel leaves the journal untouched. If a desktop or CLI writer owns the chat, disconnect or close it normally, then retry. To verify with a disposable profile, rename a fixture chat, then use the smoke launcher’s printed CLI command to reopen its original ID and compare the title and conversation.
+In the combined conversation-actions candidate, choose **… → Rename** on an individual saved chat. Cancel leaves the journal untouched. If a desktop or CLI writer owns the chat, disconnect or close it normally, then retry. Verify the original ID and conversation from the CLI after renaming.
+
+The Sessions rail also supports the following saved-chat actions:
+
+**Restore archive…** in the Sessions rail imports an OMP tar into a chosen workspace in the current profile. It keeps the source tar and refuses to replace any existing chat with the same ID, even an older copy. Cancel leaves saved chats unchanged. Restore does not open the chat or change the launch workspace. [Native restore comparison](desktop/features/sessions/session-library.test.cjs).
+
+**Search chats…** looks across the current profile, not just the visible page. Search is case-insensitive and literal; **Search more** continues through saved active-branch text. Choose a message result to jump to it in a read-only preview. Search does not start a writer, and a changed result will not jump to another turn. [Saved-message search comparison](desktop/features/sessions/session-library.test.cjs).
+
+Use a saved chat’s **… → Pin chat** to keep it in **Pinned** above Projects. **Unpin chat** removes it from Pinned without changing its history or draft. The CLI and desktop share session pins in the current profile; **Refresh sessions** picks up CLI changes. [Shared pin comparison](desktop/features/sessions/session-library.test.cjs).
 
 Before choosing a chat, **Git** inspects the selected project. After highlighting or opening a chat, it shows that chat’s worktree, including staged and unstaged changes outside a nested working directory. A missing project, stale handle or plain non-Git directory never falls back to the project picker. Git is read-only: it does not stage, commit or grant OMP permissions.
 

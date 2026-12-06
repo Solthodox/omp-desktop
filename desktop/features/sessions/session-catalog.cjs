@@ -1,9 +1,10 @@
-const { randomUUID } = require('node:crypto');
+const { createHmac, randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
-const { CatalogError, resolveScope, scan, readSelected } = require('./catalog/omp-metadata.cjs');
-const { readSessionPreview } = require('./session-preview.cjs');
+const { CatalogError, resolveScope, scan, readSelected, readSessionPins } = require('./catalog/omp-metadata.cjs');
+const { readSessionPreview, searchSavedMessages } = require('./session-preview.cjs');
+const { PAGE_SIZE: SEARCH_PAGE, JOURNAL_LIMIT, normalizeQuery, titlePage } = require('./session-search.cjs');
 
 const PAGE_SIZE = 50;
 const SCOPE_ENV = ['HOME', 'OMP_PROFILE', 'PI_PROFILE', 'PI_CONFIG_DIR', 'PI_CODING_AGENT_DIR',
@@ -28,18 +29,21 @@ function sameJournal(a, b) {
   return a && b && !b.foreign && a.path === b.path && a.identity === b.identity && a.id === b.id && a.cwd === b.cwd;
 }
 
+function sessionRow(row) {
+  const { handle, id, cwd, title, updatedAt, unavailableReason, pinned = false } = row;
+  return { handle, id, cwd, title, updatedAt, pinned: Boolean(pinned), ...(unavailableReason && { unavailableReason }) };
+}
+
 function pageOf(snapshot, page) {
-  const sessions = snapshot.records.slice(page.offset, page.offset + PAGE_SIZE).map(row => {
-    const { handle, id, cwd, title, updatedAt, unavailableReason } = row;
-    return { handle, id, cwd, title, updatedAt, ...(unavailableReason && { unavailableReason }) };
-  });
+  const sessions = snapshot.records.slice(page.offset, page.offset + PAGE_SIZE).map(sessionRow);
   const offset = page.offset + sessions.length;
-  if (offset === snapshot.records.length) return { status: 'ready', sessions };
+  const { pinsAvailable } = snapshot;
+  if (offset === snapshot.records.length) return { status: 'ready', sessions, pinsAvailable };
   if (!page.next) {
     page.next = randomUUID();
     snapshot.cursors.set(page.next, { offset });
   }
-  return { status: 'ready', sessions, nextCursor: page.next };
+  return { status: 'ready', sessions, pinsAvailable, nextCursor: page.next };
 }
 
 function listFailure(error) {
@@ -52,17 +56,39 @@ function listFailure(error) {
 class SessionCatalog {
   #generation = 0;
   #snapshot;
+  #searchState;
+  #filesystemSerial = Promise.resolve();
+  #draftSecret = randomBytes(32);
+
+  draftKeyFor(profile, journal) {
+    if (!profile || !journal?.identity) return undefined;
+    const { mode, name } = profile;
+    const { id, path, cwd, identity } = journal;
+    return createHmac('sha256', this.#draftSecret)
+      .update(JSON.stringify([mode, name, id, path, cwd, identity])).digest('hex');
+  }
 
   clear() {
     ++this.#generation;
+    this.#searchState = undefined;
     this.#snapshot = undefined;
   }
 
-  async list(options = {}) {
+  // Trusted host only. Object identity fences dialogs and maintenance workers.
+  currentScope() { return this.#snapshot; }
+
+  list(options = {}) {
     const previous = this.#snapshot;
     const refresh = options.cursor === undefined;
-    if (refresh) this.clear(); // immediately revoke the old cursor, including during the scan
+    if (!refresh) return this.#list(options, previous, this.#generation, false);
+    this.clear();
     const generation = this.#generation;
+    const run = this.#filesystemSerial.then(() => this.#list(options, previous, generation, true));
+    this.#filesystemSerial = run.catch(() => {});
+    return run;
+  }
+
+  async #list(options, previous, generation, refresh) {
     try {
       const request = requestScope(options);
       const key = JSON.stringify(request);
@@ -77,7 +103,10 @@ class SessionCatalog {
       const { env } = request;
       const temp = path.resolve(request.cwd, env.TMPDIR || env.TMP || env.TEMP || '/tmp');
       const canonicalTemp = await fs.realpath(temp).catch(() => temp);
-      const all = await scan(scope, undefined, checkCurrent);
+      let unindexed = 0;
+      const all = await scan(scope, undefined, checkCurrent, () => { ++unindexed; });
+      checkCurrent();
+      const pins = await readSessionPins(scope.agentConfig);
       if (this.#generation !== generation) return unavailable(STALE);
       const counts = new Map();
       for (const row of all) counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
@@ -91,8 +120,13 @@ class SessionCatalog {
       records.sort((a, b) => compare(b.mtimeNs, a.mtimeNs) || compare(a.path, b.path) || compare(a.id, b.id));
       const byHandle = new Map();
       const byPath = new Map();
+      const pinned = [];
       for (const row of records) {
         row.unavailableReason = counts.get(row.id) !== 1 ? AMBIGUOUS : !row.cwd ? NO_CWD : undefined;
+        if (!row.unavailableReason && pins?.has(row.id)) {
+          row.pinned = true;
+          pinned.push(row);
+        }
         const old = previous?.key === key && previous.scope.root === scope.root && previous.byPath.get(row.path);
         const reuse = old && !old.unavailableReason && !row.unavailableReason &&
           previous.byHandle.has(old.handle) && sameJournal(old, row);
@@ -100,9 +134,84 @@ class SessionCatalog {
         byHandle.set(row.handle, row);
         byPath.set(row.path, row);
       }
-      this.#snapshot = { key, request, scope, records, byHandle, byPath, cursors: new Map() };
+      this.#snapshot = { key, request, scope, tempRoot: canonicalTemp,
+        records: pinned.length ? pinned.concat(records.filter(row => !row.pinned)) : records,
+        recencyRecords: records, pinsAvailable: pins !== undefined, byHandle, byPath, unindexed, cursors: new Map() };
       return pageOf(this.#snapshot, { offset: 0 });
     } catch (error) { return listFailure(error); }
+  }
+
+  search({ query, cursor } = {}) {
+    if (typeof query !== 'string') return Promise.resolve(unavailable('Search query is invalid.'));
+    const normalized = normalizeQuery(query);
+    if (!normalized) {
+      this.#searchState = undefined;
+      return Promise.resolve({ status: 'ready', hits: [], skipped: 0 });
+    }
+    let state;
+    if (cursor === undefined) {
+      const snapshot = this.#snapshot;
+      if (!snapshot) return Promise.resolve(unavailable('Refresh sessions before searching.'));
+      state = { query: normalized, snapshot, titleOffset: 0, bodyOffset: 0, phase: 'titleExact', skipped: snapshot.unindexed };
+      this.#searchState = state;
+    } else {
+      state = this.#searchState;
+      if (!state || state.query !== normalized || state.snapshot !== this.#snapshot || state.cursor !== cursor)
+        return Promise.resolve(unavailable('This search page has expired. Search again.'));
+      state.cursor = undefined;
+    }
+    const run = this.#filesystemSerial.then(() => this.#runSearch(state));
+    this.#filesystemSerial = run.catch(() => {});
+    return run;
+  }
+
+  async #runSearch(state) {
+    const snapshot = state.snapshot, hits = [];
+    const check = () => {
+      if (this.#searchState !== state || this.#snapshot !== snapshot) throw new CatalogError(STALE);
+    };
+    try {
+      check();
+      while (state.phase !== 'body' && hits.length < SEARCH_PAGE) {
+        const page = titlePage(snapshot.recencyRecords, state.query, state.phase === 'titleExact', state.titleOffset,
+          SEARCH_PAGE - hits.length, sessionRow);
+        state.titleOffset = page.offset;
+        hits.push(...page.hits);
+        if (page.done) {
+          if (state.phase === 'titleExact') {
+            state.phase = 'titleContains';
+            state.titleOffset = 0;
+          } else state.phase = 'body';
+        }
+      }
+      if (!hits.length && state.phase === 'body') {
+        let examined = 0;
+        while (state.bodyOffset < snapshot.recencyRecords.length && examined < JOURNAL_LIMIT) {
+          check();
+          const row = snapshot.recencyRecords[state.bodyOffset++];
+          examined++;
+          if (row.unavailableReason || !row.cwd) { state.skipped++; continue; }
+          try {
+            const match = await searchSavedMessages(snapshot.scope, row, state.query, check);
+            check();
+            if (match) hits.push({ row: sessionRow(row), kind: 'message', ...match });
+          } catch {
+            check();
+            state.skipped++;
+          }
+        }
+      }
+      check();
+      const more = state.phase !== 'body' || state.bodyOffset < snapshot.recencyRecords.length;
+      if (more) {
+        state.cursor = randomUUID();
+        return { status: 'ready', hits, nextCursor: state.cursor, skipped: state.skipped };
+      }
+      this.#searchState = undefined;
+      return { status: 'ready', hits, skipped: state.skipped };
+    } catch (error) {
+      return unavailable(error instanceof CatalogError ? error.message : 'Could not search saved chats. Refresh sessions and retry.');
+    }
   }
 
   #previewRequest = 0;
@@ -117,18 +226,21 @@ class SessionCatalog {
       if (this.#previewRequest !== request || this.#snapshot !== snapshot || !snapshot.byHandle.has(handle))
         throw new CatalogError(STALE);
     };
-    try {
-      const history = await readSessionPreview(snapshot.scope, snapshot.request, row, check);
-      check();
-      // Bind the staged result to the still-selected inode, profile and unique ID,
-      // even if the file was replaced or a second copy appeared during blob reads.
-      const verified = await this.resolve(handle);
-      if (verified.status !== 'ready') return verified;
-      check();
-      return { status: 'ready', history };
-    } catch (error) {
-      return unavailable(error instanceof CatalogError ? error.message : 'Could not read the saved conversation. Refresh sessions and retry.');
-    }
+    const run = this.#filesystemSerial.then(async () => {
+      try {
+        check();
+        const preview = await readSessionPreview(snapshot.scope, snapshot.request, row, check);
+        check();
+        const verified = await this.resolve(handle);
+        if (verified.status !== 'ready') return verified;
+        check();
+        return { status: 'ready', ...preview };
+      } catch (error) {
+        return unavailable(error instanceof CatalogError ? error.message : 'Could not read the saved conversation. Refresh sessions and retry.');
+      }
+    });
+    this.#filesystemSerial = run.catch(() => {});
+    return run;
   }
 
   // A page is a display limit, never an authorization or membership list.
@@ -197,6 +309,7 @@ class SessionCatalog {
       if (!sameJournal(row, selected)) throw new CatalogError(STALE);
       checkCurrent();
       return { status: 'ready', path: row.path, id: row.id, cwd: row.cwd, title: selected.title, identity: row.identity,
+        draftKey: this.draftKeyFor(scope.profile, row),
         profile: { ...scope.profile }, ...(scope.flat && { sessionDir: scope.root }) };
     } catch (error) {
       snapshot.byHandle.delete(handle);

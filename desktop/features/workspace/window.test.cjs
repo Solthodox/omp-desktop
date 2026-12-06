@@ -35,7 +35,7 @@ async function folderDialog(env, directory) {
   await drive(['key', '--clearmodifiers', 'Return']);
 }
 
-test('missing CLI recovers once; an unexpected writer fails closed; only the native picker changes project',
+test('missing CLI recovers; unsupported v1 tool mode fails closed; only the native picker changes project',
   { skip: !runUi, timeout: 60000 }, async t => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'omp desktop missing '));
     const first = path.join(home, 'launch folder'), second = path.join(home, 'selected folder');
@@ -90,7 +90,9 @@ else {
 `, { mode: 0o700 });
     const records = () => fs.readFileSync(trace, 'utf8').trim().split('\n').map(s => JSON.parse(s));
     await click('rescan');
-    await until(async () => /different project|unexpected.*session|outside.*session/i.test(await prop('connection-status', 'textContent')));
+    await display.button(window.pid, 'Chat with configured tools', 'Start tool-enabled chat');
+    await until(async () => /requires complete OMP RPC v2|different project/i.test(await prop('connection-status', 'textContent')))
+      .catch(async error => { throw new Error(`${error.message}: ${await prop('connection-status', 'textContent')}`); });
     assert.equal(await evaluate(`${node('connection-status')}.checkVisibility()`), true);
     assert.equal(await prop('version', 'textContent'), '19.4.5');
     assert.equal(await prop('executable', 'textContent'), cli);
@@ -98,7 +100,7 @@ else {
     const launches = records().filter(row => row.args);
     assert.equal(launches.length, 1);
     assert.equal(launches[0].cwd, first);
-    assert.deepEqual(launches[0].args.slice(0, 3), ['--mode', 'rpc-ui', '--no-tools']);
+    assert.deepEqual(launches[0].args.slice(0, 2), ['--mode', 'rpc-ui']);
     assert.ok(!launches[0].args.includes('--resume'));
     const probes = records().filter(row => row.probe).length;
     await cdp.send('Page.reload');
@@ -117,7 +119,7 @@ else {
     assert.equal(await prop('scope-composer', 'textContent'), 'box');
     assert.equal(await evaluate('document.body.innerText.includes("PRIVATE_SENTINEL")'), false);
     assert.deepEqual(records().filter(row => row.args), launches, 'no implicit retry on reload, detect or browse');
-    assert.deepEqual(records().filter(row => row.command).map(row => row.command), ['get_state']);
+    assert.deepEqual(records().filter(row => row.command).map(row => row.command), []);
     assert.equal(fs.readFileSync(journal, 'utf8'), original);
   });
 
@@ -134,6 +136,7 @@ async function exerciseSidebars({ cdp, evaluate }) {
     await mouse('mouseReleased', moveTo ?? x, y, 0);
   }
   await viewport(1920);
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   assert.ok((await rect('toggle-sessions')).left < 24);
   assert.ok((await rect('toggle-workspace')).right > 1896);
   for (const [side, other, sign, min, max] of [
@@ -199,17 +202,13 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     await enabled('prompt-text').catch(async () => {
       throw new Error(`Automatic chat unavailable: ${await prop('status', 'textContent')} / ${await prop('connection-status', 'textContent')}`);
     });
-    assert.match(await prop('composer-policy', 'textContent'), /tools off/i);
+    assert.match(await prop('composer-policy', 'textContent'), /configured tools/i);
     assert.equal(await prop('connection-project', 'textContent'), first);
     assert.equal(f.server.completionCalls, 0);
     const boot = writers();
     assert.equal(boot.length, 1);
     const chatId = await prop('connection-session', 'textContent');
     await exerciseSidebars(window);
-    await click('policy-button');
-    await evaluate('document.querySelector("#policy-menu input[value=tools]").click()');
-    assert.equal(await prop('chat-mode', 'value'), 'tools');
-    assert.match(await prop('composer-policy', 'textContent'), /tools off/i);
     assert.equal(await prop('connection-session', 'textContent'), chatId);
     assert.deepEqual(writers(), boot, 'changing next-chat preference did not replace the writer');
     await click('chat-info-trigger');
@@ -219,32 +218,49 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     await until(() => !fs.existsSync(`/proc/${boot[0]}`));
     await enabled('new-chat');
     assert.equal(await prop('prompt-text', 'disabled'), true);
-    await click('new-chat'); await enabled('prompt-text');
+    await click('new-chat');
+    await evaluate(`${node('new-chat-workspace')}.close('cancel')`);
+    assert.equal(writers().length, 1);
+    const chosenWorkspace = f.project('chosen from new chat');
+    await click('new-chat'); await click('new-chat-browse');
+    await folderDialog({ ...f.env, ...display, PATH: process.env.PATH }, chosenWorkspace);
+    await display.button(window.pid, 'Chat with configured tools', 'Start tool-enabled chat');
+    await enabled('prompt-text');
+    assert.equal(await prop('connection-project', 'textContent'), chosenWorkspace);
     assert.equal(writers().length, 2);
     assert.equal(f.server.completionCalls, 0);
     await evaluate('document.querySelector("#prompt-text").focus()');
     await cdp.send('Input.insertText', { text: 'Say fixture greeting' });
-    await evaluate('document.querySelector("#send-prompt").click()');
-    await until(async () => (await evaluate('document.querySelector("#turn-status").textContent')).includes('session settled'))
-      .catch(async error => { throw new Error(`${error.message}: ${await evaluate('document.querySelector("#turn-status").textContent')}`); });
+    const enter = async modifiers => {
+      const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers };
+      await cdp.send('Input.dispatchKeyEvent', { ...key, type: 'rawKeyDown' });
+      await cdp.send('Input.dispatchKeyEvent', { ...key, type: 'char', text: '\r' });
+      await cdp.send('Input.dispatchKeyEvent', { ...key, type: 'keyUp' });
+    };
+    await enter(8);
+    assert.equal(await prop('prompt-text', 'value'), 'Say fixture greeting\n');
+    assert.equal(f.server.completionCalls, 0);
+    await enter(0);
+    await until(() => evaluate('!document.querySelector("#prompt-text").disabled && document.querySelector("#turns").textContent.includes("Hello from OMP.")'));
+    await until(() => evaluate('!turnBusy && !admitting'));
     assert.equal(await evaluate('document.querySelector("#turns").textContent.includes("Hello from OMP.")'), true);
     assert.equal(await evaluate('document.querySelector("#turns").textContent.match(/Hello from OMP\\./g).length'), 1);
     assert.equal(await evaluate('document.querySelector("#send-prompt").disabled'), true);
-    assert.equal(await evaluate('document.querySelector("#jump-reply").disabled'), false);
-    await evaluate('document.querySelector("#jump-reply").click()');
-    assert.equal(await evaluate('document.activeElement === document.querySelector("#turns li:last-child")'), true);
+    assert.equal(await prop('jump-reply', 'hidden'), true, 'the jump control stays hidden at the bottom');
     await evaluate('document.querySelector("#prompt-text").focus()');
     await cdp.send('Input.insertText', { text: 'provider failure' });
     await evaluate('document.querySelector("#send-prompt").click()');
     await until(async () => (await prop('turn-status', 'textContent')).includes('HTTP 400'));
+    await until(() => evaluate('!turnBusy && !admitting'));
     assert.equal(await evaluate('document.body.innerText.includes("LOCAL_TEST_PRIVATE")'), false);
     await evaluate('document.querySelector("#prompt-text").focus()');
     await cdp.send('Input.insertText', { text: 'check literal markup' });
     await click('send-prompt');
     await until(() => evaluate('Boolean(document.querySelector("#turns .message-body pre code"))'));
-    assert.equal(await evaluate('document.querySelector("#turns .message-body pre code").textContent'), '<img src=x onerror=alert(1)>');
+    assert.equal(await evaluate('document.querySelector("#turns .message-body pre code").textContent'), '<img src=x onerror=alert(1)>\n');
     assert.equal(await evaluate('document.querySelectorAll("#turns .message-body ul li").length'), 2);
     assert.equal(await evaluate('document.querySelector("#turns .message-body img, #turns .message-body script")'), null);
+    await until(() => evaluate('!turnBusy && !admitting'));
     await enabled('prompt-text');
     const northPng = path.join(north, 'nested', 'tile.png');
     const southPng = path.join(south, 'nested', 'tile.png');
@@ -270,26 +286,35 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     await evaluate('document.querySelector("#prompt-text").focus()');
     await cdp.send('Input.insertText', { text: 'image check' });
     await evaluate('document.querySelector("#send-prompt").click()');
-    await until(async () => (await evaluate('document.querySelector("#turn-status").textContent')).includes('session settled'));
+    await until(() => evaluate('!document.querySelector("#prompt-text").disabled && document.querySelector("#turns").textContent.includes("RECEIVED_IMAGES:1")'));
     assert.ok((await prop('turns', 'textContent')).includes('RECEIVED_IMAGES:1'));
     assert.equal(f.server.lastImageHashes.length, 1);
-    assert.equal(await evaluate('document.querySelectorAll("#turns .image-tile").length'), 1);
+    const echo = await evaluate(`(() => { const row = Array.from(document.querySelectorAll("#turns [data-role=user]")).at(-1);
+      return row.textContent + (row.querySelector('img')?.src || ''); })()`);
+    assert.ok(echo.includes('Attachment unavailable.') || ['png', 'jpeg', 'webp'].some(mime => echo.includes(`data:image/${mime};base64,`)),
+      'OMP’s real image echo is displayed or explicitly marked unavailable');
     assert.equal(await evaluate('document.querySelectorAll("#draft-images .image-tile").length'), 0);
     const imageData = JSON.stringify(fs.readFileSync(northPng).toString('base64'));
     const dragFile = `(() => { const bytes = Uint8Array.from(atob(${imageData}), char => char.charCodeAt(0)); const file = new File([bytes], "dropped.png", { type: "image/png" }); const data = new DataTransfer(); data.items.add(file); document.querySelector("#turn-preview").dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true })); })()`;
     await evaluate(dragFile);
     await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 1'));
     const pasteFile = `(() => { const bytes = Uint8Array.from(atob(${imageData}), char => char.charCodeAt(0)); const file = new File([bytes], "pasted.png", { type: "image/png" }); const data = new DataTransfer(); data.items.add(file); document.querySelector("#prompt-text").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true })); })()`;
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1050, height: 470, deviceScaleFactor: 1, mobile: false });
+    await until(() => evaluate(`${node('turns')}.scrollHeight > ${node('turns')}.clientHeight + 10`));
+    await evaluate(`${node('turns')}.scrollTop = 0`);
+    await until(async () => !await prop('jump-reply', 'hidden'));
+    await click('jump-reply');
+    assert.equal(await prop('jump-reply', 'hidden'), true);
+    assert.ok(await evaluate(`${node('turns')}.scrollHeight - ${node('turns')}.clientHeight - ${node('turns')}.scrollTop <= 4`));
     await evaluate(pasteFile);
     await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 2'));
     await evaluate('document.querySelector("#disconnect-omp").click()');
-    await evaluate('document.querySelector("#discard-switch").click()');
     await until(() => !fs.existsSync(`/proc/${writers()[1]}`));
     await enabled('new-chat');
     await enabled('prompt-text');
     assert.match(await prop('chat-state', 'textContent'), /Read-only/);
-    assert.equal(await prop('send-prompt', 'disabled'), true);
-    assert.equal(await prop('draft-images', 'childElementCount'), 0);
+    assert.equal(await prop('send-prompt', 'disabled'), false);
+    assert.equal(await prop('draft-images', 'childElementCount'), 2);
     assert.ok((await prop('turns', 'textContent')).includes('RECEIVED_IMAGES:1'));
     assert.equal(writers().length, 2, 'Disconnect leaves the window disconnected');
   });

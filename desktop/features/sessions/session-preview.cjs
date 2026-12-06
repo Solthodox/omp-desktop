@@ -6,6 +6,9 @@ const { setImmediate: yieldToWindow } = require('node:timers/promises');
 const { CatalogError, READ, fdPath, openDirectory, withSelectedPath, resolveScope } = require('./catalog/omp-metadata.cjs');
 const { MAX_IMAGE_BYTES, MAX_IMAGES } = require('../attachments/image-input.cjs');
 const { historyProjection } = require('./session-history.cjs');
+const { latestFailedAssistant } = require('./session-failure.cjs');
+const { messageSnippet } = require('./session-search.cjs');
+const { WITHHELD } = require('../tools/tool-feed.cjs');
 
 const MiB = 1024 * 1024;
 const MAX_JOURNAL = 64 * MiB;
@@ -67,7 +70,7 @@ async function activeBranch(bytes, row, check) {
         !(parentId === null || typeof parentId === 'string' && parentId) ||
         !(activeLeafId === undefined || activeLeafId === null || typeof activeLeafId === 'string' && activeLeafId)) throw malformed();
     if (index.size >= MAX_ENTRIES) throw new CatalogError('This chat exceeds the passive preview limit of 50,000 saved entries.');
-    index.set(id, { parentId, start, end, reset: entry.type === 'reset_boundary' });
+    index.set(id, { id, parentId, start, end, reset: entry.type === 'reset_boundary' });
     leaf = activeLeafId === undefined ? id : activeLeafId;
     if (leaf === id) self = id;
   }
@@ -131,10 +134,10 @@ function skillPrompt(details) {
   return text('__queueChipText') || text('prompt') || (name ? `/skill:${name}${args ? ` ${args}` : ''}` : args);
 }
 
-async function projectBranch(bytes, branch, blobs, check) {
-  const projection = historyProjection();
+async function projectBranch(bytes, branch, blobs, check, textOnly = false) {
+  const projection = historyProjection({ textOnly });
   let blocks = 0, nextYield = MiB, work = 0;
-  for (const { start, end } of branch) {
+  for (const { start, end, id } of branch) {
     work += end - start;
     if (work >= nextYield) { await yieldToWindow(); check(); nextYield = work + MiB; }
     const entry = parse(bytes, start, end);
@@ -142,24 +145,35 @@ async function projectBranch(bytes, branch, blobs, check) {
     switch (entry.type) {
       case 'message': message = entry.message; break;
       case 'custom_message': message = entry; message.role = 'custom'; break;
-      case 'reset_boundary': projection.notice('OMP cleared the conversation before this point.'); continue;
+      case 'reset_boundary': if (!textOnly) projection.notice('OMP cleared the conversation before this point.'); continue;
       case 'compaction': case 'branch_summary': {
-        const label = entry.type === 'compaction' ? 'OMP compacted the model context.' : 'Branch summary';
-        projection.notice(typeof entry.summary === 'string' && entry.summary ? `${label}\n${entry.summary}` : label);
+        if (!textOnly) {
+          const label = entry.type === 'compaction' ? 'OMP compacted the model context.' : 'Branch summary';
+          projection.notice(typeof entry.summary === 'string' && entry.summary ? `${label}\n${entry.summary}` : label);
+        }
         continue;
       }
       default:
-        if (!metadata.has(entry.type)) projection.notice('A saved OMP event cannot be displayed in this desktop preview.');
+        if (!textOnly && !metadata.has(entry.type)) projection.notice('A saved OMP event cannot be displayed in this desktop preview.');
         continue;
     }
     if (!message || typeof message.role !== 'string') throw malformed();
     if (message.synthetic === true || privateRoles.has(message.role) || message.role === 'user' && message.attribution === 'agent') continue;
+    const syntheticFailure = message.role === 'assistant' && message.stopReason === 'error' && message.model === '<synthetic>';
+    if (textOnly && syntheticFailure) continue;
     if (message.role === 'custom' && message.customType === 'skill-prompt') {
       if (message.attribution !== 'user') continue;
-      // Show the user's invocation, never the private expansion used to instruct the model.
       const prompt = skillPrompt(message.details);
-      if (prompt) projection.add([{ role: 'user', content: prompt }]);
-      else projection.notice('The saved skill invocation has no displayable prompt.');
+      if (prompt) projection.add([{ role: 'user', content: prompt }], id);
+      else if (!textOnly) projection.notice('The saved skill invocation has no displayable prompt.');
+      continue;
+    }
+    if (textOnly) {
+      if (Array.isArray(message.content)) {
+        blocks += message.content.length;
+        if (blocks > MAX_BLOCKS) throw new CatalogError('This conversation exceeds the passive preview limit of 100,000 content blocks.');
+      }
+      if (message.role === 'user' || message.role === 'assistant') projection.add([message], id);
       continue;
     }
     if (message.role === 'custom' && message.display !== true) continue;
@@ -181,22 +195,20 @@ async function projectBranch(bytes, branch, blobs, check) {
         else if (block?.type !== 'thinking' && block?.type !== 'redactedThinking') unsupported = true;
       }
     } else if (typeof content !== 'string') unsupported = true;
-    // A synthetic API failure may contain the provider's raw error body, not an answer.
-    if (!(message.role === 'assistant' && message.stopReason === 'error' && message.model === '<synthetic>')) projection.add([message]);
+    if (!syntheticFailure) projection.add([message], id);
     if (unsupported) projection.notice('This saved message contains content the desktop cannot display.');
     if (message.role === 'assistant') {
       if (message.stopReason === 'error') projection.notice('The saved model request failed.');
       if (message.stopReason === 'aborted') projection.notice('The saved model request was interrupted.');
     }
   }
-  if (blobs.limited) projection.notice('Additional saved images exceed the passive preview limit of 256 PNGs or 32 MiB.');
+  if (!textOnly && blobs.limited) projection.notice('Additional saved images exceed the passive preview limit of 256 PNGs or 32 MiB.');
   return projection.finish(false);
 }
 
-async function readSessionPreview(scope, request, row, check) {
-  const result = await withSelectedPath(scope, row, async selected => {
+async function readBranch(scope, row, check, project) {
+  return withSelectedPath(scope, row, async selected => {
     const file = await fs.open(selected, READ);
-    const blobs = blobReader(scope, request, check);
     try {
       const before = await file.stat({ bigint: true });
       if (!before.isFile() || `${before.dev}:${before.ino}:${before.birthtimeNs}` !== row.identity) throw changed();
@@ -204,14 +216,41 @@ async function readSessionPreview(scope, request, row, check) {
       check();
       const bytes = await readBytes(file, Number(before.size), check);
       if (!bytes) throw changed();
-      const history = await projectBranch(bytes, await activeBranch(bytes, row, check), blobs, check);
+      const branch = await activeBranch(bytes, row, check);
+      const result = await project(bytes, branch);
       const after = await file.stat({ bigint: true });
       if (after.size !== before.size || after.ctimeNs !== before.ctimeNs) throw changed();
-      return history;
-    } finally { try { await blobs.close(); } finally { await file.close(); } }
-  });
-  if (!result) throw changed();
-  return result;
+      return result;
+    } finally { await file.close(); }
+  }).then(result => { if (!result) throw changed(); return result; });
 }
 
-module.exports = { readSessionPreview };
+async function readSessionPreview(scope, request, row, check) {
+  const blobs = blobReader(scope, request, check);
+  try {
+    return await readBranch(scope, row, check, async (bytes, branch) => {
+      const history = await projectBranch(bytes, branch, blobs, check);
+      function* newestFirst() {
+        for (let i = branch.length - 1; i >= 0; i--) yield parse(bytes, branch[i].start, branch[i].end);
+      }
+      const failedEntryId = latestFailedAssistant(newestFirst());
+      return { history, ...(failedEntryId && { failedEntryId }) };
+    });
+  } finally { await blobs.close(); }
+}
+
+async function searchSavedMessages(scope, row, query, check) {
+  const history = await readBranch(scope, row, check, (bytes, branch) => projectBranch(bytes, branch, null, check, true));
+  let work = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const message = history[i];
+    if (message.text === WITHHELD) continue;
+    work += message.text.length;
+    if (work >= MiB) { await yieldToWindow(); check(); work = 0; }
+    const snippet = messageSnippet(message.text, query);
+    if (snippet !== undefined) return { entryId: message.entryId, snippet };
+  }
+  return undefined;
+}
+
+module.exports = { readSessionPreview, searchSavedMessages };

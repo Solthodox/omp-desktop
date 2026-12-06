@@ -44,6 +44,8 @@ async function fixture(t) {
     const text = selector => prop(selector, 'textContent');
     const enabled = selector => evaluate(`!!${node(selector)} && !${node(selector)}.disabled`);
     const ready = selector => until(() => enabled(selector));
+    const turnSettled = () => evaluate('new Promise(resolve => window.ompDesktop.onTurn(update => {' +
+      'if ((update.kind === "result" && update.settled) || update.kind === "settled") resolve(update); }))');
     const see = (selector, value) => until(async () => (await text(selector)).includes(value));
     async function expand(cwd) {
       await ready(group(cwd));
@@ -61,6 +63,7 @@ async function fixture(t) {
       await evaluate(input('#prompt-text', message));
       await ready('#send-prompt');
       await click('#send-prompt');
+      if (await evaluate('!connected')) await display.button(window.pid, 'Chat with configured tools', 'Start tool-enabled chat');
     }
     async function key(selector, key = 'Enter') {
       await prop(selector, 'focus()');
@@ -74,14 +77,17 @@ async function fixture(t) {
     assert.equal(await text('#connection-project'), north.cwd);
     assert.equal(await text('#chat-model'), 'localfixture/test-local');
     assert.equal(await evaluate(`!!${node('#connect-omp')}`), false);
+    await ready('#disconnect-omp');
     await click('#disconnect-omp');
+    await until(() => projectChildren(window.pid, f.root).size === 0);
     await see('#connection-status', 'Disconnected');
     await ready('#refresh-sessions');
     await click('#refresh-sessions');
     await ready(group(north.cwd));
     const transcript = () => evaluate(`Array.from(document.querySelectorAll('#turns > li[data-role]'),
       li => [li.dataset.role, li.querySelector('.message-body').textContent])`);
-    return { ...window, writers: () => projectChildren(window.pid, f.root), writerStarts, transcript, prop, click, text, enabled, ready, see, expand, select, send, key };
+    return { ...window, native: (title, label) => display.button(window.pid, title, label),
+      writers: () => projectChildren(window.pid, f.root), writerStarts, transcript, prop, click, text, enabled, ready, see, expand, select, send, key, turnSettled };
   }
   return { ...f, north, south, open };
 }
@@ -99,7 +105,8 @@ function projectChildren(pid, fixtureRoot) {
           // Chromium helpers inherit Electron's physical launch cwd too. Exclude
           // its own binaries rather than matching OMP's mutable Linux argv.
           const exe = fs.readlinkSync(`/proc/${child}/exe`);
-          if (exe.startsWith(electronDir + path.sep) || path.basename(exe) === 'git') continue;
+          if (exe.startsWith(electronDir + path.sep) || path.basename(exe) === 'git' ||
+              exe === '/usr/bin/bwrap') continue; // Chromium's sandbox helper is not an OMP writer.
           const cwd = fs.readlinkSync(`/proc/${child}/cwd`);
           if (cwd.startsWith(fixtureRoot + path.sep)) result.set(child, cwd);
         } catch (err) { if (err.code !== 'ENOENT') throw err; }
@@ -303,26 +310,20 @@ test('saved history is passive; first Send acquires the original journal exactly
   assert.equal(await ui.text('#chat-project'), north.cwd);
   assert.equal(writerPid(ui, north), originalPid);
   assert.equal(await ui.prop('#discard-draft', 'open'), false);
+  const stoppedTurn = ui.turnSettled();
   await ui.evaluate(`${node('#stop-prompt')}.click(); ${node(row(south.id))}.click()`);
-  await ui.see('#turn-status', 'session settled');
-  assert.equal(await ui.text('#chat-project'), north.cwd);
+  await stoppedTurn;
   await ui.ready('#prompt-text');
+  assert.equal(await ui.text('#chat-project'), north.cwd);
 
   const draft = 'Unsent draft for North only';
+  const southDraft = 'Independent draft in South';
   await ui.evaluate(input('#prompt-text', draft));
-  async function cancelSwitch() {
-    await ui.ready(row(south.id)); await ui.click(row(south.id));
-    await until(() => ui.prop('#discard-draft', 'open'));
-    assert.equal(await ui.evaluate('document.activeElement.id'), 'cancel-switch');
-    await ui.key('#cancel-switch');
-    await until(async () => !(await ui.prop('#discard-draft', 'open')));
-    assert.equal(await ui.text('#chat-project'), north.cwd);
-    assert.equal(writerPid(ui, north), originalPid);
-    assert.ok((await ui.text('#turns')).includes(northText));
-  }
-  await cancelSwitch(); // text alone
+  await ui.select(south);
+  assert.equal(await ui.prop('#prompt-text', 'value'), '');
+  await ui.evaluate(input('#prompt-text', southDraft));
+  await ui.select(north);
   assert.equal(await ui.prop('#prompt-text', 'value'), draft);
-  await ui.evaluate(input('#prompt-text', ''));
   const corpus = path.join(f.root, 'pictures');
   execFileSync('python3', ['-B', path.resolve(__dirname, '../../../scripts/make_file_fixture.py'), corpus]);
   const png = path.join(corpus, 'North project/nested/tile.png');
@@ -330,22 +331,15 @@ test('saved history is passive; first Send acquires the original journal exactly
   const { nodeId } = await ui.cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector: '#png-picker' });
   await ui.cdp.send('DOM.setFileInputFiles', { nodeId, files: [png] });
   await until(() => ui.prop('#draft-images img', 'naturalWidth'));
-  await cancelSwitch(); // PNG alone
-  assert.equal(await ui.prop('#draft-images img', 'naturalWidth'), 2);
-  await ui.evaluate(input('#prompt-text', draft));
   const starts = ui.writerStarts(), heldFile = fs.readFileSync(south.file);
-  await ui.ready(row(south.id));
-  await ui.click(row(south.id));
-  await until(() => ui.prop('#discard-draft', 'open'));
-  await ui.key('#discard-switch');
-  await ui.ready('#prompt-text');
+  await ui.select(south);
   assert.equal(await ui.text('#chat-project'), south.cwd);
   assert.equal(ui.writers().size, 0, 'the previous writer exited before the South composer became available');
   assert.deepEqual(ui.writerStarts(), starts);
   assert.deepEqual(await f.lease(north.cwd, north.id), { held: [], unknown: [] });
   assert.deepEqual(await ui.transcript(), heldHistory);
   assert.deepEqual(await f.lease(south.cwd, south.id), { held: [south.id], unknown: [] });
-  assert.equal(await ui.prop('#prompt-text', 'value'), '');
+  assert.equal(await ui.prop('#prompt-text', 'value'), southDraft);
   assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
   const mark = 'desktop round trip';
   await ui.cdp.send('DOM.setFileInputFiles', { nodeId, files: [png] });
@@ -364,8 +358,10 @@ test('saved history is passive; first Send acquires the original journal exactly
   await held.close();
   // Two rapid activations and an old row click while the real CLI is opening:
   // exactly one admission, to South. Use the preserved draft, not a new input.
+  const roundTrip = ui.turnSettled();
   await ui.evaluate(`${node('#send-prompt')}.click(); ${node('#send-prompt')}.click(); ${node(row(north.id))}.click()`);
-  await ui.see('#turn-status', 'session settled');
+  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
+  await roundTrip;
   await ui.ready('#prompt-text');
   assert.equal(await ui.text('#connection-session'), south.id);
   writerPid(ui, south);
@@ -381,14 +377,18 @@ test('saved history is passive; first Send acquires the original journal exactly
   assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
   await ui.ready('#new-chat');
   await ui.click('#new-chat');
+  await ui.click('#new-chat-here');
+  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
   await until(async () => await ui.enabled('#prompt-text') && await ui.text('#connection-session') !== south.id);
   const fresh = await ui.text('#connection-session');
   assert.ok(fresh && fresh !== north.id);
   assert.equal(await ui.text('#connection-project'), north.cwd, 'New chat uses the launch folder, not the last highlighted cwd');
   assert.equal(await ui.text('#turns'), '');
   writerPid(ui, north);
+  const materialized = ui.turnSettled();
   await ui.send('Materialize the separate desktop chat');
-  await ui.see('#turn-status', 'session settled');
+  await materialized;
+  await ui.ready('#prompt-text');
   await ui.ready(row(fresh));
   await ui.expand(north.cwd);
   assert.equal(await ui.evaluate(`document.querySelectorAll(${q(row(fresh))}).length`), 1);
@@ -428,8 +428,10 @@ test('an intervening CLI turn on the original journal is not lost when a preview
   await cli.close();
   const calls = f.server.completionCalls;
   assert.equal(await ui.prop('#prompt-text', 'value'), mark);
+  const roundTrip = ui.turnSettled();
   await ui.click('#send-prompt');
-  await ui.see('#turn-status', 'session settled');
+  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
+  await roundTrip;
   assert.equal(await ui.text('#connection-session'), south.id);
   assert.equal(ui.writerStarts().length, starts.length + 1);
   assert.equal(f.server.completionCalls, calls + 1);

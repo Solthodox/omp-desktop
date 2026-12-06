@@ -2,16 +2,20 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain } = require('electron');
 const { detect, probe } = require('./features/installation/discovery.cjs');
 const { inspectWorkspace } = require('./features/workspace/workspace.cjs');
 const { inspectGit } = require('./features/git/git-panel.cjs');
 const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
+const { MAX_LOGICAL } = require('./features/chat/rpc-frame.cjs');
 const { inspectProjectFiles } = require('./features/files/project-files.cjs');
+const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
 const { SessionCatalog } = require('./features/sessions/session-catalog.cjs');
 const { prepareResume } = require('./features/sessions/session-resume.cjs');
 const { PanelScope } = require('./features/workspace/panel-scope.cjs');
 const { manageSessions } = require('./features/sessions/session-management.cjs');
+const { restoreSessionArchive } = require('./features/sessions/session-restore.cjs');
+const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
 
 const page = path.join(__dirname, 'features', 'workspace', 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
@@ -78,6 +82,7 @@ function invalidateScope() {
 }
 
 const stale = () => ({ status: 'unavailable', message: 'This selection changed. Refresh sessions and retry.' });
+const isHandle = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 
 async function withChatWriter(event, owner, operation) {
   trusted(event);
@@ -85,10 +90,19 @@ async function withChatWriter(event, owner, operation) {
   if (!writer || owner !== generation) return stale();
   try {
     const result = await operation(writer);
-    return connection === writer && owner === generation ? result : stale();
+    if (owner !== generation) return stale();
+    if (connection === writer) return result;
+    return result?.status === 'admitted' ?
+      { status: 'uncertain', message: 'The OMP connection closed after acknowledging the input. Check the chat before retrying.' } : stale();
   } catch (error) {
-    return connection === writer && owner === generation ? { status: 'error', message: error.message } : stale();
+    if (owner !== generation) return stale();
+    if (error.uncertain) return { status: 'uncertain', message: error.message };
+    return connection === writer ? { status: 'error', message: error.message } : stale();
   }
+}
+function writerDraftKey(writer, result) {
+  if (result.continuation || writer.target?.id !== result.sessionId) return undefined;
+  return catalog.draftKeyFor(writer.effectiveProfile, writer.target);
 }
 
 async function startWriter(event, owner, selection, options) {
@@ -116,7 +130,7 @@ async function startWriter(event, owner, selection, options) {
     if (!current()) return;
     if (update.kind === 'identity-check' || update.kind === 'identity-error') panels.block();
     if (update.kind === 'identity') {
-      update = { ...update, panelHandle: panels.writer(candidate, update, selectedVersion) };
+      update = { ...update, panelHandle: panels.writer(candidate, update, selectedVersion), draftKey: writerDraftKey(candidate, update) };
     }
     mainWindow.webContents.send('omp:turn-event', { ...update, generation: owner });
   };
@@ -124,7 +138,7 @@ async function startWriter(event, owner, selection, options) {
     const result = await candidate.start();
     if (current()) {
       const panelHandle = result.mode === 'startup' ? null : panels.writer(candidate, result, selectedVersion);
-      return { ...result, generation: owner, panelHandle };
+      return { ...result, generation: owner, panelHandle, draftKey: writerDraftKey(candidate, result) };
     }
     await candidate.stop();
     return stale();
@@ -141,6 +155,21 @@ function trusted(event) {
       event.senderFrame.url !== pageUrl) {
     throw new Error('Untrusted desktop document');
   }
+}
+
+function maintenanceHelper(file) {
+  const desktop = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'desktop') : __dirname;
+  return path.join(desktop, 'features', 'sessions', file);
+}
+
+async function inMaintenance(event, perform) {
+  trusted(event);
+  if (management) return { status: 'unavailable', changed: 0, message: 'Another saved chat operation is in progress.' };
+  const controller = new AbortController();
+  const { promise: finished, resolve } = Promise.withResolvers();
+  management = { abort: () => controller.abort(), finished };
+  try { return await perform(controller.signal); }
+  finally { management = undefined; resolve(); }
 }
 
 function createWindow() {
@@ -242,7 +271,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:clear-session-selection', event => {
     trusted(event);
-    if (!connection) invalidateScope();
+    if (!connection && !launchWarning) invalidateScope();
   });
   ipcMain.handle('omp:select-session', async (event, request) => {
     trusted(event);
@@ -252,7 +281,8 @@ app.whenReady().then(() => {
     panels.select(highlightedHandle);
     const result = await catalog.resolve(highlightedHandle);
     if (owner !== generation) return stale();
-    return result.status === 'ready' ? { status: 'selected', handle: highlightedHandle } : result;
+    if (result.status !== 'ready') return result;
+    return { status: 'selected', handle: highlightedHandle, draftKey: result.draftKey };
   });
   ipcMain.handle('omp:list-sessions', (event, selection) => {
     trusted(event);
@@ -262,6 +292,16 @@ app.whenReady().then(() => {
       version: selectedVersion, env: process.env,
     });
   });
+  ipcMain.handle('omp:search-sessions', async (event, request, ...extra) => {
+    trusted(event);
+    if (extra.length || typeof request?.query !== 'string' ||
+        Object.keys(request).some(key => key !== 'query' && key !== 'cursor')) return stale();
+    const query = request.query.trim(), { cursor } = request;
+    if (query.length > 120 || ('cursor' in request && !isHandle(cursor))) return stale();
+    const owner = generation;
+    const result = await catalog.search({ query, cursor });
+    return owner === generation ? result : stale();
+  });
   ipcMain.handle('omp:preview-session', async (event, handle) => {
     trusted(event);
     if (typeof handle !== 'string') return stale();
@@ -270,20 +310,30 @@ app.whenReady().then(() => {
     trusted(event);
     return owner === generation ? result : stale();
   });
-  ipcMain.handle('omp:manage-sessions', async (event, request) => {
-    trusted(event);
-    if (management) return { status: 'unavailable', changed: 0, message: 'Another saved chat operation is in progress.' };
-    const operation = new AbortController();
-    management = operation;
-    try {
-      return await manageSessions(request, {
-        catalog, executable: selectedExecutable, version: selectedVersion, signal: operation.signal,
-        helper: path.join(app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'desktop') : __dirname, 'features', 'sessions', 'omp-manage.mjs'),
-        writer: () => connection,
-        confirm: options => { trusted(event); return dialog.showMessageBox(mainWindow, options); },
-      });
-    } finally { management = undefined; }
-  });
+  ipcMain.handle('omp:manage-sessions', (event, request) => inMaintenance(event, signal =>
+    manageSessions(request, {
+      catalog, executable: selectedExecutable, version: selectedVersion, signal,
+      helper: maintenanceHelper('omp-manage.mjs'), writer: () => connection,
+      confirm: options => { trusted(event); return dialog.showMessageBox(mainWindow, options); },
+    })));
+  ipcMain.handle('omp:restore-session-archive', (event, ...args) => inMaintenance(event, signal => {
+    if (args.length) return stale();
+    const owner = generation;
+    return restoreSessionArchive({
+      catalog, snapshot: catalog.currentScope(), executable: selectedExecutable, version: selectedVersion, signal,
+      helper: maintenanceHelper('omp-restore.mjs'), writer: () => connection, isCurrent: () => owner === generation,
+      pick: options => { trusted(event); return dialog.showOpenDialog(mainWindow, options); },
+      confirm: options => { trusted(event); return dialog.showMessageBox(mainWindow, options); },
+    });
+  }));
+  ipcMain.handle('omp:set-session-pinned', (event, request, ...extra) => inMaintenance(event, signal => {
+    if (extra.length || !isHandle(request?.handle) || typeof request.pinned !== 'boolean' || Object.keys(request).length !== 2) return stale();
+    const owner = generation;
+    return setSessionPinned(request, {
+      catalog, snapshot: catalog.currentScope(), executable: selectedExecutable, version: selectedVersion, signal,
+      helper: maintenanceHelper('omp-pin.mjs'), isCurrent: () => owner === generation,
+    });
+  }));
   ipcMain.handle('omp:inspect-git', async (event, selection) => {
     trusted(event);
     return panels.inspect(panelRequest(selection), { file: selection?.file }, inspectGit);
@@ -291,6 +341,23 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:project-files', async (event, selection) => {
     trusted(event);
     return panels.inspect(panelRequest(selection), { relative: selection?.relative, action: selection?.action }, inspectProjectFiles);
+  });
+  ipcMain.handle('omp:complete-project-files', async (event, request, ...extra) => {
+    trusted(event);
+    const unavailable = { status: 'unavailable', message: FILE_ERROR };
+    if (process.platform !== 'linux' || selectedVersion !== '19.4.5' || extra.length ||
+        typeof request?.query !== 'string' || request.query.length > 120 || Object.keys(request).length !== 2) return unavailable;
+    if (isHandle(request.handle) && !connection) {
+      const owner = generation;
+      const result = await panels.inspect({ handle: request.handle }, { query: request.query }, completeProjectFiles);
+      return owner === generation && !connection ? result : unavailable;
+    }
+    const writer = connection;
+    if (!Number.isSafeInteger(request.owner) || request.owner !== generation || !writer?.hasVerifiedProject()) return unavailable;
+    const revision = writer.verifiedRevision;
+    const result = await completeProjectFiles({ cwd: writer.cwd, query: request.query });
+    return writer === connection && request.owner === generation && writer.hasVerifiedProject() &&
+      revision === writer.verifiedRevision ? result : unavailable;
   });
   ipcMain.handle('omp:connect', async (event, selection) => {
     trusted(event);
@@ -328,7 +395,7 @@ app.whenReady().then(() => {
     try {
       const result = await candidate.acceptContinuation();
       return owner === generation && connection === candidate ?
-        { ...result, panelHandle: panels.handle } : stale();
+        { ...result, panelHandle: panels.handle, draftKey: writerDraftKey(candidate, result) } : stale();
     }
     catch (error) { return { status: 'error', message: error.message }; }
   });
@@ -360,23 +427,64 @@ app.whenReady().then(() => {
     withChatWriter(event, owner, writer => writer.getChatOptions(query)));
   ipcMain.handle('omp:set-chat-option', (event, owner, choice) =>
     withChatWriter(event, owner, writer => writer.setChatOption(choice)));
-  ipcMain.handle('omp:prompt', async (event, owner, message, images) => {
+  ipcMain.handle('omp:prompt', (event, owner, message, images) =>
+    withChatWriter(event, owner, writer => writer.prompt(message, images)));
+  ipcMain.handle('omp:steer', (event, owner, message, images) =>
+    withChatWriter(event, owner, writer => writer.steer(message, images)));
+  ipcMain.handle('omp:copy-chat-text', (event, ...args) => {
     trusted(event);
-    if (owner !== generation) return stale();
-    if (!connection) return { status: 'error', message: 'Connect to OMP before sending a prompt.' };
-    try { return await connection.prompt(message, images); }
-    catch (error) { return { status: 'error', message: error.message }; }
+    const [text] = args;
+    const unavailable = { status: 'unavailable', message: 'Could not copy text.' };
+    if (args.length !== 1 || typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > MAX_LOGICAL) return unavailable;
+    try {
+      clipboard.writeText(text);
+      return { status: 'done' };
+    } catch { return unavailable; }
   });
+  ipcMain.handle('omp:get-chat-session-info', (event, owner, ...extra) =>
+    withChatWriter(event, owner, writer => extra.length ? stale() : writer.getSessionInfo()));
+  ipcMain.handle('omp:copy-chat-journal-path', (event, owner, ...extra) =>
+    withChatWriter(event, owner, async writer => {
+      const unavailable = { status: 'unavailable', message: 'Could not copy the journal path.' };
+      if (extra.length) return unavailable;
+      const file = await writer.verifiedJournalForClipboard();
+      if (!file || connection !== writer || owner !== generation) return unavailable;
+      try { clipboard.writeText(file); return { status: 'done' }; }
+      catch { return unavailable; }
+    }));
+  ipcMain.handle('omp:retry-reply', (event, owner, failedEntryId, ...extra) =>
+    withChatWriter(event, owner, writer => {
+      if (extra.length) return stale();
+      return writer.retry(failedEntryId, async () => {
+        trusted(event);
+        if (connection !== writer || owner !== generation) return false;
+        const { response } = await dialog.showMessageBox(mainWindow, {
+          type: 'warning', title: 'Retry failed OMP reply',
+          message: 'OMP may retry failed tools. Completed calls aren’t replayed by this action.',
+          buttons: ['Cancel', 'Retry reply'], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        return response === 1 && connection === writer && owner === generation;
+      });
+    }));
   ipcMain.handle('omp:abort-turn', async (event, owner) => {
     trusted(event);
     if (owner !== generation) return stale();
     if (!connection) return { status: 'idle' };
     try { return await connection.abortTurn(); }
-    catch (error) { return { status: 'error', message: error.message }; }
+    catch (error) {
+      if (owner !== generation) return stale();
+      return { status: error.uncertain ? 'uncertain' : 'error', message: error.message };
+    }
   });
   createWindow();
 });
 
+app.on('before-quit', event => {
+  if (!management) return;
+  event.preventDefault();
+  management.abort();
+  void management.finished.then(() => app.quit());
+});
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });

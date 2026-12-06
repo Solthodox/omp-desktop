@@ -1,5 +1,5 @@
 const { stripVTControlCharacters } = require('node:util');
-const { savedPng, MAX_IMAGES } = require('../attachments/image-input.cjs');
+const { savedImage, MAX_IMAGES } = require('../attachments/image-input.cjs');
 
 const LIMIT = 4096;
 const TRUNCATED = '\n[Preview truncated]';
@@ -18,6 +18,10 @@ const NON_DISPLAY = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2
 
 function validKey(value, max) {
   return typeof value === 'string' && value.length > 0 && value.length <= max && !/\p{C}/u.test(value) && !CREDENTIAL_TEXT.test(value);
+}
+
+function validToolCall(block) {
+  return block?.type === 'toolCall' && validKey(block.id, 1024) && validKey(block.name, 256);
 }
 
 function displayText(value) {
@@ -122,7 +126,7 @@ function createToolFeed() {
           let seen = 0;
           for (const part of content) {
             if (part?.type !== 'image') continue;
-            const image = ++seen <= MAX_IMAGES && savedPng(part);
+            const image = ++seen <= MAX_IMAGES && savedImage(part);
             if (image) (card.images ??= []).push(image);
             else card.unavailableAttachments = (card.unavailableAttachments ?? 0) + 1;
           }
@@ -189,4 +193,4 @@ function createToolFeed() {
   };
 }
 
-module.exports = { createToolFeed, displayText };
+module.exports = { createToolFeed, displayText, validToolCall, WITHHELD };

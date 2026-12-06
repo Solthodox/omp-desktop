@@ -43,9 +43,18 @@ async function privateDisplay(root, fixtureEnv) {
     env.DISPLAY = `:${number}`;
     env.DBUS_SESSION_BUS_ADDRESS = await launch('dbus-daemon', ['--session', '--nofork', '--nopidfile', '--print-address=1']);
     const button = async (pid, title, label, press = true) => {
-      const { stdout } = await run('xdotool', ['search', '--sync', '--onlyvisible', '--all', '--pid', String(pid),
-        '--name', `^${title}$`], { env, timeout: 15000 });
-      const id = stdout.trim();
+      const deadline = Date.now() + 15000;
+      let id;
+      while (!id) {
+        try {
+          const { stdout } = await run('xdotool', ['search', '--onlyvisible', '--all', '--pid', String(pid),
+            '--name', `^${title}$`], { env, timeout: 1000 });
+          id = stdout.trim();
+        } catch {
+          if (Date.now() >= deadline) throw new Error(`Expected the fixture's native ${title} dialog.`);
+          await new Promise(resolve => setTimeout(resolve, 75));
+        }
+      }
       if (!/^\d+$/.test(id)) throw new Error('Expected exactly one native fixture dialog.');
       if (!press) return;
       // Both dialogs have exactly two buttons, default/cancel first. Exercise

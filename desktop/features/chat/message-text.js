@@ -28,8 +28,13 @@ window.renderMessageText = function renderMessageText(body, text) {
       const start = ++i;
       while (i < lines.length && !/^```\s*$/.test(lines[i])) i++;
       const code = document.createElement('code');
-      code.textContent = lines.slice(start, i).join('\n');
-      block('pre').append(code);
+      code.textContent = lines.slice(start, i).join('\n') + (i < lines.length && i > start ? '\n' : '');
+      const wrapper = block('div');
+      wrapper.className = 'fenced-code';
+      const pre = document.createElement('pre');
+      pre.append(code);
+      wrapper.append(pre);
+      if (code.textContent) wrapper.append(window.createChatCopyButton(code.textContent, 'code'));
       paragraph = list = null;
       continue;
     }

@@ -3,6 +3,7 @@ const http = require('node:http');
 const LONG_LINE_COUNT = 17000;
 const LONG_BODY_LENGTH = LONG_LINE_COUNT * 65;
 const toolPrompts = new Map([
+  ['fixture image', [['read', { path: 'fixture.png' }]]],
   ['fixture read', [['read', { path: 'marker.txt' }]]],
   ['fixture write', [['write', { path: 'approved.txt', content: 'APPROVED\n' }]]],
   ['fixture missing', [['read', { path: 'missing-marker.txt' }]]],
@@ -13,6 +14,7 @@ const workspaceReplies = new Map([
   ['desktop round trip', 'DESKTOP-ROUND-TRIP-REPLY'], ['new desktop chat', 'NEW-DESKTOP-CHAT-REPLY'],
   ['What should I review in this workspace?', 'Start with the changes in `split hunks.txt`.\n\n1. Open **Git** to compare the staged and unstaged hunks.\n2. Open **Files** to read the version in the working folder.\n\n> Both previews are read-only. Inspecting a change does not stage it.'],
   ['check literal markup', 'Examples stay **inert**:\n\n```html\n<img src=x onerror=alert(1)>\n```\n\n- A `code` span\n- Literal <script> text'],
+  ['copy markdown fixture', 'Keep **Unicode 世界** and `punctuation`.\n\n```js\n  const word = "λ";  \n\n```\n\n> A final line.'],
 ]);
 
 // OMP prepends its date/cwd reminder to the first user turn. It is either a separate
@@ -46,7 +48,17 @@ function createServer(models = ['test-local']) {
   let calls = 0;
   let lastCompletionModel;
   let lastImageHashes = [];
-  const issued = new Map(), receipts = [];
+  const issued = new Map(), receipts = [], requestObservations = [];
+  let armedBarrier;
+  const retryCounts = new Map();
+  function holdNextReply() {
+    if (armedBarrier) throw new Error('A provider barrier is already armed');
+    let enteredResolve, releaseResolve;
+    const entered = new Promise(resolve => { enteredResolve = resolve; });
+    const released = new Promise(resolve => { releaseResolve = resolve; });
+    armedBarrier = { enteredResolve, released, releaseResolve };
+    return { entered, release() { releaseResolve(); } };
+  }
   const server = http.createServer((request, response) => {
     if (request.method === 'GET' && request.url === '/v1/models') {
       response.writeHead(200, { 'content-type': 'application/json' });
@@ -64,7 +76,7 @@ function createServer(models = ['test-local']) {
       if (size > 48 * 1024 * 1024) request.destroy();
       else chunks.push(chunk);
     });
-    request.on('end', () => {
+    request.on('end', async () => {
       let input;
       let messages;
       let tools;
@@ -76,6 +88,39 @@ function createServer(models = ['test-local']) {
       if (!models.includes(model)) { response.writeHead(404).end(); return; }
       lastCompletionModel = model;
       calls++;
+      const lastUser = messages.findLastIndex(message => message.role === 'user');
+      const user = messages[lastUser];
+      const userContent = userText(user);
+      const markers = ['retry-once', 'usage', 'image check', 'slow reply', 'fixture marker',
+        'queue-parent-one', 'queue-parent-stop', 'queue-alpha', 'queue-beta', 'queue-gamma',
+        'queue-duplicate', 'queue-after-stop']
+        .filter(marker => userContent.includes(marker));
+      const imageHashes = messages.flatMap(message => Array.isArray(message.content) ?
+        message.content.filter(part => part.type === 'image_url')
+          .map(part => part.image_url?.url).filter(url => typeof url === 'string') : [])
+        .map(url => {
+          const match = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(url);
+          return match ? createHash('sha256').update(Buffer.from(match[2], 'base64')).digest('hex') : null;
+        });
+      const observation = { markers, roles: messages.map(message => message.role), imageHashes };
+      requestObservations.push(observation);
+      lastImageHashes = imageHashes;
+      const barrier = armedBarrier;
+      if (barrier) {
+        armedBarrier = undefined;
+        barrier.enteredResolve(observation);
+        await barrier.released;
+      }
+      const retryKey = /\bretry-once(?: (?:live|saved|stale|tools))?\b/u.exec(userContent)?.[0];
+      if (retryKey) {
+        const count = (retryCounts.get(retryKey) || 0) + 1;
+        retryCounts.set(retryKey, count);
+        if (count === 1) {
+          response.writeHead(503, { 'content-type': 'application/json', 'x-should-retry': 'false' });
+          response.end(JSON.stringify({ error: { message: 'LOCAL_TEST_PRIVATE' } }));
+          return;
+        }
+      }
       if (input.includes('provider failure')) {
         response.writeHead(400, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ error: { message: 'LOCAL_TEST_PRIVATE' } }));
@@ -83,10 +128,23 @@ function createServer(models = ['test-local']) {
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       const base = { id: `chatcmpl-${calls}`, object: 'chat.completion.chunk', created: 0, model };
-      const chunk = (delta, finish_reason = null) =>
-        response.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
-      const lastUser = messages.findLastIndex(message => message.role === 'user');
-      const prompt = fixturePrompt(messages[lastUser]?.content);
+      const chunk = (delta, finish_reason = null, usage) =>
+        response.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta, finish_reason }], ...(usage && { usage }) })}\n\n`);
+      const prompt = fixturePrompt(user?.content);
+      if (markers.includes('usage')) {
+        chunk({ role: 'assistant', content: 'Usage fixture reply.' });
+        chunk({}, 'stop', { prompt_tokens: 512, completion_tokens: 128, total_tokens: 640 });
+        response.end('data: [DONE]\n\n');
+        return;
+      }
+      const mentionInput = messages.findLast(message => message.role === 'user' && !userText(message).includes('<file path="'));
+      if (userText(mentionInput).includes('file mention fixture')) {
+        const mentionMarkers = ['MENTION-NORTH', 'MENTION-SOUTH', 'MENTION-LAUNCH', 'MENTION-OUTSIDE', 'NORTH-FILE-MARKER', 'SOUTH-FILE-MARKER']
+          .filter(marker => messages.some(message => userText(message).includes(marker)));
+        chunk({ role: 'assistant', content: `Fixture file context: ${mentionMarkers.join(', ') || 'none'}` }, 'stop');
+        response.end('data: [DONE]\n\n');
+        return;
+      }
       const workspaceReply = workspaceReplies.get(prompt);
       if (workspaceReply) {
         chunk({ role: 'assistant', content: workspaceReply }, 'stop');
@@ -127,14 +185,9 @@ function createServer(models = ['test-local']) {
         return end();
       }
       if (input.includes('image check')) {
-        const urls = messages.flatMap(message => Array.isArray(message.content) ?
-          message.content.filter(part => part.type === 'image_url')
-            .map(part => part.image_url?.url).filter(url => typeof url === 'string') : []);
-        lastImageHashes = urls.map(url => {
-          const match = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(url);
-          return match ? createHash('sha256').update(Buffer.from(match[2], 'base64')).digest('hex') : null;
-        });
-        chunk({ role: 'assistant', content: `RECEIVED_IMAGES:${urls.length}` });
+        const count = messages.flatMap(message => Array.isArray(message.content) ?
+          message.content.filter(part => part.type === 'image_url') : []).length;
+        chunk({ role: 'assistant', content: `RECEIVED_IMAGES:${count}` });
         chunk({}, 'stop');
         response.end('data: [DONE]\n\n');
         return;
@@ -152,19 +205,22 @@ function createServer(models = ['test-local']) {
         return;
       }
       chunk({ role: 'assistant', content: 'Hello ' });
-      if (input.includes('slow reply')) return; // Stays open until the caller aborts.
-      setTimeout(() => {
+      if (input.includes('slow reply')) return;
+      const finish = setTimeout(() => {
         if (response.destroyed) return;
         chunk({ content: 'from OMP.' });
         chunk({}, 'stop');
         response.end('data: [DONE]\n\n');
-      }, 75);
+      }, userContent.replace(dateReminder, '') === 'queue review' ? 20000 : 75);
+      response.once('close', () => clearTimeout(finish));
     });
   });
   Object.defineProperty(server, 'completionCalls', { get: () => calls });
   Object.defineProperty(server, 'lastCompletionModel', { get: () => lastCompletionModel });
   Object.defineProperty(server, 'lastImageHashes', { get: () => lastImageHashes });
+  Object.defineProperty(server, 'requestObservations', { get: () => requestObservations.slice() });
   Object.defineProperty(server, 'toolReceipts', { get: () => receipts.slice() });
+  server.holdNextReply = holdNextReply;
   return server;
 }
 

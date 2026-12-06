@@ -6,10 +6,13 @@ const { profileArgs } = require('../workspace/workspace.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
 const { RpcDialogs } = require('../tools/rpc-dialogs.cjs');
 const { createToolFeed } = require('../tools/tool-feed.cjs');
-const { validatePngImages } = require('../attachments/image-input.cjs');
+const { validatePngImages, savedPng, savedImage } = require('../attachments/image-input.cjs');
+const { fileMentions, validateMentionFiles, FILE_ERROR } = require('../files/file-mentions.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
+const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
 const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('../models/chat-options.cjs');
+const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('./session-info.cjs');
 
 const JOURNAL_CHANGED = 'The selected journal was removed, replaced, or no longer matches the OMP writer. Refresh sessions.';
 const SNAPSHOT_CHANGED = 'The OMP session changed while loading its history. Retry after it settles.';
@@ -18,6 +21,9 @@ class SnapshotChanged extends Error {
 }
 
 class CommandRejected extends Error {}
+class MutationUncertain extends Error {
+  constructor() { super('OMP did not confirm the requested input action. Disconnecting without resubmitting.'); this.uncertain = true; }
+}
 
 function modelLabel(model) { return model ? `${model.provider}/${model.id}` : null; }
 
@@ -47,6 +53,7 @@ class RpcConnection {
     this.verifiedRevision = 0;
     this.settlements = 0;
     this.optionEpoch = 0;
+    this.echoIds = new Set();
     this.validated = false;
     this.checking = false;
     this.waiters = new Set();
@@ -75,11 +82,14 @@ class RpcConnection {
   waitFor(matches, timeout = 12000) {
     if (this.failure) return Promise.reject(new Error(this.failure));
     if (this.closed) return Promise.reject(new Error('OMP connection closed.'));
-    return new Promise((resolve, reject) => {
-      const waiter = { matches, resolve, reject, remaining: timeout };
+    let waiter;
+    const promise = new Promise((resolve, reject) => {
+      waiter = { matches, resolve, reject, remaining: timeout };
       this.waiters.add(waiter);
       if (!this.dialogWaiting) this.#armDeadline(waiter, performance.now());
     });
+    promise.cancel = () => { this.waiters.delete(waiter); clearTimeout(waiter.timer); };
+    return promise;
   }
 
   #armDeadline(waiter, now) {
@@ -95,6 +105,7 @@ class RpcConnection {
   #setDialogWaiting(waiting) {
     if (this.dialogWaiting === waiting) return;
     this.dialogWaiting = waiting;
+    this.onTurn({ kind: 'dialog-waiting', waiting });
     const now = performance.now();
     for (const waiter of this.waiters) {
       if (waiting) {
@@ -112,40 +123,47 @@ class RpcConnection {
   // errors; a paging cursor that went stale is the one recoverable read failure.
   async #command(type, params, message, id = `desktop-${type}-${++this.nextRequest}`, timeout) {
     this.#assertOpen();
+    const mutating = ['prompt', 'abort', 'abort_and_restore_queue', 'abort_and_prompt'].includes(type);
     const response = this.waitFor(frame => frame.type === 'response' && frame.id === id && frame.command === type, timeout);
-    this.child.stdin.write(JSON.stringify({ id, type, ...params }) + '\n');
+    try { this.child.stdin.write(JSON.stringify({ id, type, ...params }) + '\n'); }
+    catch { response.cancel(); throw new CommandRejected(message); }
     let frame;
     try { frame = await response; }
     catch (error) {
-      // A lost admission response is not proof of refusal. Never permit a
-      // second prompt to race a turn that this child might already be running.
-      if (type === 'prompt' && !this.failure && !this.stopping) {
-        this.fail('OMP did not confirm prompt admission. Disconnecting without resubmitting.');
-        void this.stop();
-      }
+      if (mutating) throw this.#uncertainInput();
       throw error;
     }
     this.#assertOpen();
     if (frame.success !== true) {
-      if ((type === 'get_messages_page' && ['stale_cursor', 'session_busy'].includes(frame.code)) ||
-          (type === 'get_entries' && params.since !== undefined && frame.code === 'unknown_since')) throw new SnapshotChanged();
       if (frame.success === false) {
+        if ((type === 'get_messages_page' && ['stale_cursor', 'session_busy'].includes(frame.code)) ||
+            (type === 'get_entries' && params.since !== undefined && frame.code === 'unknown_since')) throw new SnapshotChanged();
         throw new CommandRejected(frame.error === `Unknown command: ${type}` ?
           `This OMP CLI does not support ${type}.` : message);
       }
+      if (mutating) throw this.#uncertainInput();
       throw new Error(message);
     }
     return frame.data;
   }
 
-  async #state(id) {
-    const state = await this.#command('get_state', {}, 'OMP could not report its session state.', id);
+  #uncertainInput() {
+    const error = new MutationUncertain();
+    if (!this.failure && !this.stopping) {
+      this.fail(error.message);
+      void this.stop();
+    }
+    return error;
+  }
+  async #state(id, includeUsage = false) {
+    const state = await this.#command('get_state', {}, 'OMP could not report its session state.', id, includeUsage ? 4000 : undefined);
     if (typeof state?.sessionId !== 'string' || !state.sessionId.trim()) throw new Error('OMP could not report its session state.');
     // Never retain dumpTools, system prompts, queued messages, or model/provider configuration.
-    this.toolCount = Array.isArray(state.dumpTools) ? state.dumpTools.length : null;
+    if (!includeUsage) this.toolCount = Array.isArray(state.dumpTools) ? state.dumpTools.length : null;
     return { sessionId: state.sessionId, sessionFile: typeof state.sessionFile === 'string' ? state.sessionFile : null,
       model: modelOf(state.model), effort: effortOf(state.configuredThinkingLevel ?? state.thinkingLevel),
-      effectiveEffort: effortOf(state.thinkingLevel), messageCount: state.messageCount, isSettled: state.isSettled };
+      effectiveEffort: effortOf(state.thinkingLevel), messageCount: state.messageCount, isSettled: state.isSettled,
+      ...(includeUsage && { usage: projectUsageState(state) }) };
   }
 
   async #settledState() {
@@ -207,7 +225,8 @@ class RpcConnection {
   #ready(identity, effort) {
     this.sessionId = identity.sessionId;
     if (this.mode === 'tools') this.toolFeed = createToolFeed();
-    return { status: 'ready', cwd: this.cwd, protocolVersion: this.decoder.version, mode: this.mode, ...identity,
+    return { status: 'ready', cwd: this.cwd, protocolVersion: this.decoder.version, mode: this.mode,
+      dailyWire: this.dailyWire, ...identity,
       ...(this.mode !== 'startup' && typeof effort === 'string' && { effort }) };
   }
 
@@ -247,7 +266,8 @@ class RpcConnection {
         this.#assertOpen();
         if (this.persistenceFailed) throw new Error('OMP reported a session persistence failure. Check the journal in the CLI.');
         if (revision !== this.revision) throw new SnapshotChanged();
-        return { journal, model: expected, effort: final.effort, history: pager.finish(), revision };
+        return { journal, model: expected, effort: final.effort, history: pager.finish(), revision,
+          failedEntryId: this.dailyWire && this.proposed ? canonicalFailedAssistant(entries) : undefined };
       } catch (error) {
         if (!(error instanceof SnapshotChanged) || attempt !== 0) throw error;
         state = await this.#settledState();
@@ -287,9 +307,11 @@ class RpcConnection {
           if (this.persistenceFailed) throw new Error('OMP reported a session persistence failure. Check the journal in the CLI.');
           if (revision !== this.revision) continue;
           this.#installJournal(journal);
+          if (this.proposed) this.#setRetryEligible(false);
           this.verifiedRevision = revision;
           this.checking = false;
           this.onTurn({ kind: 'identity', ...this.#identity() });
+          this.#queueReady();
           return;
         }
       } catch (error) { this.#identityFailure(error.message); }
@@ -306,6 +328,13 @@ class RpcConnection {
     } else this.#checkWhenIdle();
   }
 
+  #queueReady() {
+    if (!this.activeTurn && this.hasVerifiedProject()) {
+      this.onTurn({ kind: 'queue-ready' });
+      if (this.retryEligible) void this.#publishRetryOffer();
+    }
+  }
+
   async acceptContinuation() {
     this.#assertOpen();
     if (!this.proposed || this.activeTurn || this.checking || !this.validated || this.verifiedRevision !== this.revision) {
@@ -317,13 +346,18 @@ class RpcConnection {
       const snapshot = await this.#snapshot(await this.#state());
       this.#assertOpen();
       if (snapshot.revision !== this.revision) throw new SnapshotChanged();
+      this.echoIds.clear();
+      this.#setRetryEligible(false);
       this.target = snapshot.journal;
       this.proposed = null;
       this.verifiedRevision = snapshot.revision;
       this.checking = false;
       const identity = this.#identity();
       this.onTurn({ kind: 'identity', ...identity });
-      return this.#ready({ ...identity, history: snapshot.history }, snapshot.effort);
+      this.#queueReady();
+      const { failedEntryId } = snapshot;
+      const retryAvailable = failedEntryId && await this.#hasRetryBuiltin().catch(() => false);
+      return this.#ready({ ...identity, history: snapshot.history, ...(retryAvailable && { failedEntryId }) }, snapshot.effort);
     } catch (error) { this.#identityFailure(error.message); throw error; }
     finally { this.checking = false; }
   }
@@ -350,6 +384,8 @@ class RpcConnection {
       return;
     }
     if (this.stopping || this.failure) return;
+    if (this.dailyWire && (frame.type === 'auto_compaction_end' || frame.type === 'manual_compaction_end' ||
+        frame.type === 'message_end' && frame.message?.role === 'assistant')) this.onTurn({ kind: 'usage-refresh' });
     if (frame.type === 'session_settled') this.settlements++;
     if (frame.type === 'notice' && frame.source === 'session-model-restore') {
       const expected = typeof frame.message === 'string' &&
@@ -407,42 +443,95 @@ class RpcConnection {
       (turn.streamedMessages ??= new Set()).add(frame.messageId);
       this.onTurn({ kind: 'delta', messageId: frame.messageId, text: frame.assistantMessageEvent.delta });
     }
+    if (this.dailyWire && frame.type === 'message_end' && typeof frame.messageId === 'string' &&
+        frame.message?.role === 'user' && frame.message.synthetic !== true &&
+        frame.message.attribution !== 'agent' && Array.isArray(frame.message.content)) {
+      if (frame.messageId.length <= 256 && !this.echoIds.has(frame.messageId)) {
+        this.echoIds.add(frame.messageId);
+        const text = frame.message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
+          .map(block => block.text).join('');
+        const imageBlocks = frame.message.content.filter(block => block?.type === 'image');
+        const images = imageBlocks.slice(0, 4).map(savedPng).filter(Boolean);
+        this.onTurn({ kind: 'user', messageId: frame.messageId, text, images,
+          ...(images.length < imageBlocks.length && { unavailableAttachments: imageBlocks.length - images.length }),
+          steered: frame.message.steering === true });
+      }
+    }
     if (frame.type === 'message_end' && frame.message?.role === 'assistant' &&
         typeof frame.messageId === 'string' && Array.isArray(frame.message.content)) {
+      turn.assistantFailed = frame.message.stopReason === 'error' && frame.message.model !== '<synthetic>';
       const text = frame.message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
         .map(block => block.text).join('');
-      // An empty authoritative final can retract speculative text, but a
-      // tool-only message with no text stream needs no assistant bubble.
       const streamed = turn.streamedMessages?.delete(frame.messageId);
-      if (text || streamed) this.onTurn({ kind: 'message', messageId: frame.messageId, text });
+      const imageBlocks = frame.message.content.filter(block => block?.type === 'image');
+      const images = imageBlocks.slice(0, 4).map(savedImage).filter(Boolean);
+      const unavailableAttachments = imageBlocks.length - images.length;
+      if (text || streamed || images.length || unavailableAttachments) this.onTurn({
+        kind: 'message', messageId: frame.messageId, text, images,
+        ...(unavailableAttachments > 0 && { unavailableAttachments }),
+      });
+    }
+    if (turn.replacing && frame.type === 'agent_start') {
+      turn.replacing = turn.aborting = false;
     }
     if (this.toolFeed && !turn.aborting) this.#emitTools(this.toolFeed.accept(frame));
-    if (frame.type === 'prompt_result' && frame.id === turn.id) {
-      if (!['completed', 'aborted', 'error'].includes(frame.status)) {
-        this.fail('OMP returned an invalid prompt outcome.');
-        void this.stop();
-        return;
-      }
-      if (frame.status !== 'completed') this.#interruptTools();
-      if (frame.status === 'aborted') {
-        turn.aborting = true;
-        this.dialogs.cancelAll();
-      }
-      turn.status = frame.status;
-      turn.errorHint = frame.status === 'error' ?
-        frame.error?.code === 'cost_cap' ? 'OMP session cost cap reached.' :
-          Number.isInteger(frame.error?.httpStatus) && frame.error.httpStatus >= 100 &&
-          frame.error.httpStatus <= 599 ?
-            `Model request failed (HTTP ${frame.error.httpStatus}). Check the selected model and provider endpoint.` :
-            'OMP model request failed. Check the selected model and provider endpoint.' : null;
-      if (frame.sessionSettled === true || frame.agentInvoked === false) this.#finishTurn(frame.agentInvoked !== false);
-      this.onTurn({ kind: 'result', status: frame.status, settled: frame.sessionSettled === true,
-        errorHint: turn.errorHint });
+    if (this.dailyWire && frame.type === 'queue_update' && Array.isArray(frame.steering) &&
+        frame.steering.length <= 64 && frame.steering.every(item => typeof item === 'string')) {
+      turn.steeringCount = frame.steering.length;
+      this.onTurn({ kind: 'steering-count', count: turn.steeringCount });
     }
-    if (frame.type === 'session_settled' && turn.status) {
-      this.#finishTurn(true);
-      this.onTurn({ kind: 'settled', status: turn.status, errorHint: turn.errorHint });
+    if (frame.type === 'session_settled' && frame.id === undefined) {
+      turn.quiescent = true;
+      this.#settleTickets();
+      return;
     }
+    if (frame.type !== 'prompt_result') return;
+    const ticket = turn.tickets.get(frame.id);
+    if (!ticket || ticket.result) return;
+    if (!['completed', 'aborted', 'error'].includes(frame.status) ||
+        (frame.sessionSettled !== undefined && typeof frame.sessionSettled !== 'boolean') ||
+        (frame.agentInvoked !== undefined && typeof frame.agentInvoked !== 'boolean')) {
+      this.fail('OMP returned an invalid prompt outcome.');
+      void this.stop();
+      return;
+    }
+    const errorCode = frame.error?.code === 'cost_cap' ? 'cost_cap' : undefined;
+    const errorHint = frame.status === 'error' ?
+      errorCode ? 'OMP session cost cap reached.' :
+        Number.isInteger(frame.error?.httpStatus) && frame.error.httpStatus >= 100 && frame.error.httpStatus <= 599 ?
+          `Model request failed (HTTP ${frame.error.httpStatus}). Check the selected model and provider endpoint.` :
+          'OMP model request failed. Check the selected model and provider endpoint.' : null;
+    if (ticket.interrupted && frame.status === 'aborted') {
+      ticket.result = { status: 'aborted' };
+      // A replacement ticket is already outstanding. The interrupted
+      // reply's terminal result cannot settle or pause the replacement.
+      return;
+    }
+    const result = { status: frame.status, invoked: frame.agentInvoked !== false, errorHint, errorCode, promptKind: ticket.kind };
+    turn.latestMayRetry = result.status === 'error' && !errorCode && result.invoked && turn.assistantFailed;
+    ticket.result = result;
+    turn.lastResult = result;
+    if (result.invoked) turn.invoked = true;
+    if (frame.status !== 'completed') {
+      turn.failed = result;
+      this.#interruptTools();
+    }
+    if (frame.status === 'aborted') { turn.aborting = true; this.dialogs.cancelAll(); }
+    turn.quiescent = frame.sessionSettled === true || !result.invoked && turn.tickets.size === 1;
+    if (!this.#settleTickets(result)) this.onTurn({ kind: 'result', ...result, settled: false });
+  }
+
+  #settleTickets(result) {
+    const turn = this.activeTurn;
+    if (!turn || !turn.quiescent || turn.pendingAdmissions || !turn.lastResult) return false;
+    for (const ticket of turn.tickets.values()) if (!ticket.result) return false;
+    const outcome = turn.failed ?? turn.lastResult;
+    this.#setRetryEligible(this.dailyWire && !turn.aborting && turn.latestMayRetry === true);
+    this.#finishTurn(turn.invoked);
+    if (turn.steeringCount) this.onTurn({ kind: 'steering-count', count: 0 });
+    this.onTurn({ kind: result ? 'result' : 'settled', ...outcome, settled: true });
+    this.#queueReady();
+    return true;
   }
 
   output(chunk) {
@@ -511,10 +600,12 @@ class RpcConnection {
     let sessionDir = this.resume?.sessionDir;
     if (this.resume) {
       if (typeof this.resume.identity !== 'string' || !this.resume.identity) throw new Error(JOURNAL_CHANGED);
+      this.effectiveProfile = this.resume.profile;
       await this.#journal({ sessionId: this.resume.id, sessionFile: this.resume.path });
     } else if (this.newSession) {
       try {
-        sessionDir = await newSessionDirectory({ cwd, profile: scope.profile, version: this.version, env: this.env });
+        ({ directory: sessionDir, profile: this.effectiveProfile } =
+          await newSessionDirectory({ cwd, profile: scope.profile, version: this.version, env: this.env }));
       } catch { throw new Error('This OMP version or project scope cannot verify a new persistent chat.'); }
     }
     this.#assertOpen(); // stop() may invalidate ownership before the asynchronous preflight finishes.
@@ -697,49 +788,237 @@ class RpcConnection {
     }
   }
 
-  async prompt(message, images) {
+  get dailyWire() {
+    return process.platform === 'linux' && this.version === '19.4.5' && this.decoder.version === 2;
+  }
+
+  hasVerifiedProject() {
+    return this.dailyWire && this.target && this.cwd && this.mode !== 'startup' && this.validated &&
+      !this.stopping && !this.closed && !this.failure && this.isOwner() && !this.proposed &&
+      !this.checking && this.verifiedRevision === this.revision;
+  }
+
+  async getSessionInfo() {
+    const unavailable = { status: 'unavailable', message: 'Session usage is unavailable for this chat.' };
+    if (!this.hasVerifiedProject() || this.dialogWaiting) return unavailable;
+    const target = this.target, epoch = this.optionEpoch, revision = this.revision, model = this.model;
+    const current = () => this.target === target && this.optionEpoch === epoch && this.revision === revision &&
+      sameModel(model, this.model) && this.hasVerifiedProject() && !this.dialogWaiting;
+    const sameFile = file => target.identity ? file === target.path : file == null || file === target.path;
+    let state;
+    try { state = await this.#state(undefined, true); }
+    catch { return unavailable; }
+    if (!current() || state.sessionId !== target.id || !sameFile(state.sessionFile) || !sameModel(model, state.model)) return unavailable;
+    let stats;
+    try { stats = await this.#command('get_session_stats', {}, 'OMP could not report session cost.', undefined, 4000); }
+    catch { /* Unsupported or delayed stats do not suppress valid context. */ }
+    if (!current()) return unavailable;
+    if (typeof stats?.sessionId === 'string' && (stats.sessionId !== target.id || !sameFile(stats.sessionFile) ||
+        (stats.model !== undefined && !sameModel(model, modelOf(stats.model))))) return unavailable;
+    const profile = this.effectiveProfile;
+    const label = modelLabel(model);
+    return { status: 'ready', info: {
+      ...state.usage, id: target.id, cwd: target.cwd, model: safeCounterName(label),
+      ...(profile && { profile: { mode: profile.mode, name: safeName(profile.name) } }),
+      ...(target.identity && { journal: safeName(path.basename(target.path)) }),
+      effort: state.effort, effectiveEffort: state.effectiveEffort,
+      protocolVersion: this.decoder.version, mode: this.mode, version: this.version,
+      ...(stats?.sessionId === target.id && { stats: projectSessionStats(stats) }),
+    } };
+  }
+
+  async verifiedJournalForClipboard() {
+    const target = this.target;
+    if (!this.hasVerifiedProject() || this.dialogWaiting || !target.identity || this.sessionFile !== target.path) return;
+    const revision = this.revision;
+    const verified = await this.#journal({ sessionFile: target.path, sessionId: target.id });
+    if (revision === this.revision && target === this.target && this.hasVerifiedProject() && !this.dialogWaiting &&
+        verified.identity === target.identity && this.sessionFile === verified.path) return verified.path;
+  }
+
+  #promptGate({ steering = false } = {}) {
     if (this.mode === 'startup') throw new Error('Choose a chat mode before connecting to send a prompt.');
-    if (!this.validated || this.closed || this.failure || this.stopping) throw new Error('Connect to OMP before sending a prompt.');
+    if (!this.validated || this.closed || this.failure || this.stopping || !this.isOwner()) throw new Error('Connect to OMP before sending a prompt.');
     if (this.proposed) throw new Error('Accept the verified continuation before sending another prompt.');
     if (this.checking || this.verifiedRevision !== this.revision) throw new Error('Wait for the OMP writer identity to be verified.');
-    if (this.activeTurn) throw new Error('Wait for this reply to settle before sending another prompt.');
-    const validatedImages = validatePngImages(images);
-    if (typeof message !== 'string' || (!message.trim() && !validatedImages?.length) || message.length > 10000 ||
-        /^[\/!$^@]/.test(message.trimStart()) || /(^|\s)@\S/.test(message)) {
-      throw new Error('Enter plain text (no slash commands, shell shortcuts or file mentions; max 10000 characters).');
+    if (this.dialogWaiting || (steering ? !this.activeTurn || this.activeTurn.quiescent || this.activeTurn.aborting ||
+        this.activeTurn.pendingAdmissions > 0 : !!this.activeTurn)) {
+      throw new Error('Wait for this reply or OMP dialog to settle before sending another prompt.');
     }
-    const id = `desktop-prompt-${++this.nextRequest}`;
-    this.optionEpoch++;
-    this.activeTurn = { id, status: null };
+  }
+
+  #setRetryEligible(eligible) {
+    if (eligible === this.retryEligible) return;
+    this.retryEligible = eligible;
+    if (!eligible && this.dailyWire) this.onTurn({ kind: 'retry-available', available: false });
+  }
+
+  async #hasRetryBuiltin() {
+    const result = await this.#command('get_available_commands', {}, 'This OMP writer cannot verify its built-in Retry command.');
+    return Array.isArray(result?.commands) && result.commands.some(command => command?.name === 'retry' && command.source === 'builtin');
+  }
+
+  async #publishRetryOffer() {
+    if (this.retryProbePending) return;
+    this.retryProbePending = true;
+    const epoch = this.optionEpoch, revision = this.revision;
     try {
-      const data = await this.#command('prompt', { message, ...(validatedImages?.length && { images: validatedImages }) },
-        'OMP did not accept that prompt.', id, 30000);
+      const available = await this.#hasRetryBuiltin();
+      if (this.retryEligible && this.optionEpoch === epoch && this.revision === revision &&
+          !this.activeTurn && this.hasVerifiedProject()) this.onTurn({ kind: 'retry-available', available });
+    } catch { /* No verified command, no offer. Optional metadata cannot stop the writer. */ }
+    finally { this.retryProbePending = false; }
+  }
+
+  async retry(expected, confirm) {
+    const staleFailure = 'The failed reply changed. Reopen the chat and try again.';
+    if (expected !== undefined && !validFailedEntryId(expected)) throw new Error(staleFailure);
+    const epoch = this.optionEpoch, revision = this.revision;
+    const gate = () => {
+      this.#promptGate();
+      if (!this.hasVerifiedProject()) throw new Error('Retry reply requires a verified OMP 19.4.5 RPC v2 chat.');
+      if ((!expected && !this.retryEligible) || this.optionEpoch !== epoch || this.revision !== revision) throw new Error(staleFailure);
+    };
+    const verify = async () => {
+      gate();
+      if (!await this.#hasRetryBuiltin()) throw new Error('This OMP writer has no available built-in Retry command.');
+      const entries = await this.#command('get_entries', {}, staleFailure);
+      const state = await this.#state();
+      const journal = await this.#journal(state);
+      gate();
+      if (state.isSettled !== true || journal.id !== this.target.id || journal.identity !== this.target.identity) throw new Error(staleFailure);
+      requireModel(modelOf(expectedModel(entries)), state.model);
+      requireModel(this.model, state.model);
+      const actual = canonicalFailedAssistant(entries);
+      if (!actual || (expected && actual !== expected)) throw new Error(staleFailure);
+    };
+    await verify();
+    if (this.mode === 'tools') {
+      if (!await confirm()) return { status: 'canceled' };
+      await verify();
+    }
+    gate();
+    return this.#submitPrompt('retry', { message: '/retry' });
+  }
+
+  async #submitPrompt(kind, payload) {
+    let turn = this.activeTurn;
+    if (!turn) {
+      turn = { tickets: new Map(), pendingAdmissions: 0, quiescent: false, aborting: false, streamedMessages: new Set() };
+      this.activeTurn = turn;
+    }
+    const id = `desktop-${kind}-${++this.nextRequest}`;
+    const ticket = { kind, result: null };
+    turn.tickets.set(id, ticket);
+    turn.pendingAdmissions++;
+    turn.quiescent = false;
+    this.optionEpoch++;
+    this.#setRetryEligible(false);
+    if (kind === 'steer') {
+      for (const prior of turn.tickets.values()) if (prior !== ticket && !prior.result) prior.interrupted = true;
+      turn.replacing = turn.aborting = true;
+      turn.failed = undefined;
+      this.#interruptTools();
+      this.dialogs.cancelAll();
+    }
+    try {
+      const data = await this.#command(kind === 'steer' ? 'abort_and_prompt' : 'prompt', { message: payload.message,
+        ...(payload.images?.length && { images: payload.images }),
+      }, 'OMP did not accept that prompt.', id, 30000);
+      if (data !== undefined && (!data || typeof data !== 'object' || Array.isArray(data) ||
+          typeof data.agentInvoked !== 'boolean')) throw this.#uncertainInput();
       if (data?.agentInvoked === false) {
-        if (this.activeTurn?.id === id) this.#finishTurn(false);
-        throw new Error('OMP handled the input locally; no model turn started.');
+        if (ticket.result) throw this.#uncertainInput();
+        throw new CommandRejected(kind === 'retry' ? 'OMP did not start a retry.' : 'OMP handled the input locally; no model turn started.');
       }
-      if (this.activeTurn?.id === id && !this.activeTurn.status) this.onTurn({ kind: 'admitted' });
-      return { status: 'admitted' };
+      if (kind === 'retry' && data?.agentInvoked !== true) throw this.#uncertainInput();
     } catch (error) {
-      if (this.activeTurn?.id === id) this.#finishTurn(false);
+      if (this.activeTurn === turn) {
+        if (kind === 'steer') {
+          turn.replacing = turn.aborting = false;
+          for (const prior of turn.tickets.values()) prior.interrupted = false;
+        }
+        if (ticket.result) throw this.#uncertainInput();
+        turn.tickets.delete(id);
+        turn.pendingAdmissions--;
+        if (!turn.tickets.size) this.activeTurn = null;
+        else this.#settleTickets();
+      }
       throw error;
     }
+    turn.pendingAdmissions--;
+    if (!ticket.result) this.onTurn({ kind: 'admitted', promptKind: kind });
+    this.#settleTickets();
+    return { status: 'admitted' };
+  }
+
+  async #submitUserPrompt(message, images, steering) {
+    this.#promptGate({ steering });
+    const validatedImages = validatePngImages(images);
+    if (typeof message !== 'string' || (!message.trim() && !validatedImages?.length) || message.length > 10000 ||
+        /^[\/!$^]/.test(message.trimStart())) {
+      throw new Error('Enter plain text (no slash commands, shell shortcuts or delegated input; max 10000 characters).');
+    }
+    const mentions = fileMentions(message);
+    if (mentions.length) {
+      if (!this.hasVerifiedProject()) throw new Error(`${FILE_ERROR} File mentions require a verified OMP 19.4.5 RPC v2 chat.`);
+      const epoch = this.optionEpoch, revision = this.revision;
+      await validateMentionFiles(this.cwd, mentions);
+      this.#promptGate({ steering });
+      if (epoch !== this.optionEpoch || revision !== this.revision) throw new Error(FILE_ERROR);
+    } else if (/^@\S/.test(message.trimStart())) throw new Error(FILE_ERROR);
+    return this.#submitPrompt(steering ? 'steer' : 'ordinary', { message, images: validatedImages });
+  }
+
+  prompt(message, images) { return this.#submitUserPrompt(message, images, false); }
+
+  async steer(message, images) {
+    if (!this.dailyWire || !this.activeTurn) throw new Error('Steering is unavailable for this OMP writer.');
+    return this.#submitUserPrompt(message, images, true);
   }
 
   async abortTurn() {
     if (this.closed || this.stopping) return { status: 'idle' };
     const turn = this.activeTurn;
-    if (turn) turn.aborting = true;
+    if (!turn) return { status: 'idle' };
+    if (turn.pendingAdmissions) throw new Error('Wait for OMP to acknowledge the prompt before stopping.');
+    turn.aborting = true;
     this.#interruptTools();
     this.dialogs.cancelAll();
-    if (!turn) return { status: 'idle' };
-    await this.#command('abort', {}, 'OMP could not abort this reply.');
-    return { status: 'aborting' };
+    if (!this.dailyWire) {
+      await this.#command('abort', {}, 'OMP could not abort this reply.');
+      return { status: 'aborting' };
+    }
+    const data = await this.#command('abort_and_restore_queue', {}, 'OMP could not abort and restore queued input.');
+    const restored = [];
+    const steering = Array.isArray(data?.steering) ? data.steering : [];
+    const followUp = Array.isArray(data?.followUp) ? data.followUp : [];
+    const source = [...steering.slice(0, 8), ...followUp.slice(0, Math.max(0, 8 - steering.length))];
+    let truncated = data?.truncated === true || !Array.isArray(data?.steering) || !Array.isArray(data?.followUp) ||
+      steering.length + followUp.length > 8;
+    const imagesDropped = data?.imagesDropped === true;
+    let totalImageBytes = 0;
+    for (const item of source) {
+      if (!item || typeof item.text !== 'string' || item.text.length > 10000) { truncated = true; continue; }
+      const images = [];
+      let missingImages = item.missingImages === true || (Array.isArray(item.images) && item.images.length > 4);
+      for (const image of Array.isArray(item.images) ? item.images.slice(0, 4) : []) {
+        const saved = savedPng(image);
+        const bytes = saved ? Buffer.byteLength(saved.data, 'base64') : 0;
+        if (saved && totalImageBytes + bytes <= 64 * 1024 * 1024) {
+          images.push(saved);
+          totalImageBytes += bytes;
+        } else missingImages = true;
+      }
+      restored.push({ text: item.text, images, missingImages });
+    }
+    return { status: 'aborting', restored, truncated, imagesDropped };
   }
 
   async stop() {
     if (this.stopping) return this.closePromise;
     this.stopping = true;
+    this.echoIds.clear();
     this.dialogs.close();
     this.#interruptTools();
     if (!this.child || this.closed) return;

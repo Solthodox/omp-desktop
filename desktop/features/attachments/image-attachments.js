@@ -14,10 +14,13 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
   const maxImages = 4;
   const maxBytes = 8 * 1024 * 1024;
 
+  const dimensions = image => Number.isSafeInteger(image.width) && Number.isSafeInteger(image.height) ?
+    ` · ${image.width} × ${image.height}` : '';
+
   function showImage(image) {
     full.src = image.uri;
     full.alt = image.name;
-    fullLabel.textContent = `${image.name} · ${image.width} × ${image.height}`;
+    fullLabel.textContent = image.name + dimensions(image);
     full.classList.toggle('pixel-preview', image.width <= 32 && image.height <= 32);
     if (!dialog.open) dialog.showModal();
   }
@@ -30,7 +33,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
     view.setAttribute('aria-label', `Open image ${number}: ${image.name} at full size`);
     const picture = document.createElement('img');
     picture.src = image.uri;
-    picture.alt = `${image.name}, ${image.width} by ${image.height}`;
+    picture.alt = image.name + dimensions(image);
     if (image.width <= 32 && image.height <= 32) picture.classList.add('pixel-preview');
     picture.addEventListener('error', () => {
       view.replaceWith(document.createTextNode('Attachment unavailable.'));
@@ -38,7 +41,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
     view.append(picture);
     view.addEventListener('click', () => showImage(image));
     const label = document.createElement('span');
-    label.textContent = `${number}. ${image.name} · ${image.width} × ${image.height}`;
+    label.textContent = `${number}. ${image.name}${dimensions(image)}`;
     item.append(view, label);
     if (removable) {
       const remove = document.createElement('button');
@@ -106,9 +109,10 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
           break;
         }
         images.push({ name: file.name || 'pasted.png', uri, data: uri.slice('data:image/png;base64,'.length),
-          width: decoded.naturalWidth, height: decoded.naturalHeight });
+          width: decoded.naturalWidth, height: decoded.naturalHeight, bytes: file.size });
         render();
       } catch {
+        if (current !== revision) return;
         status.className = 'error';
         status.textContent = 'Could not decode this PNG. Nothing was attached.';
       }
@@ -141,7 +145,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
   return {
     busy: () => loading > 0,
     count: () => images.length,
-    payload: () => images.map(image => ({ type: 'image', mimeType: 'image/png', data: image.data })),
+    payload: snapshot => snapshot.map(image => ({ type: 'image', mimeType: 'image/png', data: image.data })),
     snapshot: () => images.slice(),
     renderSent: (container, sent) => {
       const gallery = document.createElement('div');
@@ -149,10 +153,11 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
       gallery.append(...sent.map((image, index) => tile(image, false, index + 1)));
       container.append(gallery);
     },
-    reset: () => {
+    replace: replacement => {
       loading = 0;
       revision++;
-      images.length = 0;
+      images.splice(0, images.length, ...replacement);
+      if (dialog.open) dialog.close();
       render();
     },
     setEnabled: active => { attach.disabled = !active; },

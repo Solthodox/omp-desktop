@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { RpcConnection } = require('./rpc-connection.cjs');
 const { writeModelFixture } = require('../../test/helpers/model-fixture.cjs');
+const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 function outcome(connection, events) {
@@ -106,5 +107,48 @@ test('real OMP streams text into its original session, reports errors and aborts
       await connection.stop();
       await new Promise(resolve => server.close(resolve));
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+test('installed OMP correlates native steer and restores an undelivered follow-up on stop',
+  { skip: !omp, timeout: 60000 }, async () => {
+    const fixture = await createResumeFixture(omp);
+    let writer;
+    let barrier;
+    try {
+      assert.match(fixture.version, /^19\.4\.5(?:\b|$)/);
+      const cwd = fixture.project('queue-native');
+      writer = await fixture.cliWriter(cwd);
+      await writer.command('negotiate_protocol', { protocolVersion: 2 });
+
+      barrier = fixture.server.holdNextReply();
+      const parent = await writer.beginPrompt('queue-parent-one');
+      assert.notEqual(parent.admission?.agentInvoked, false);
+      await barrier.entered;
+      const steer = await writer.beginPrompt('queue-alpha', undefined, 'steer');
+      assert.notEqual(steer.admission?.agentInvoked, false);
+      barrier.release();
+      const [parentResult, steerResult] = await Promise.all([parent.result, steer.result]);
+      assert.equal(parentResult?.status, 'completed');
+      assert.equal(steerResult?.status, 'completed');
+      assert.ok(fixture.server.requestObservations.some(({ markers }) => markers.includes('queue-alpha')),
+        'OMP must deliver the native steer to the provider');
+
+      barrier = fixture.server.holdNextReply();
+      const stoppedParent = await writer.beginPrompt('queue-parent-stop');
+      assert.notEqual(stoppedParent.admission?.agentInvoked, false);
+      await barrier.entered;
+      const queued = await writer.command('prompt', { message: 'queue-after-stop', streamingBehavior: 'steer' });
+      assert.notEqual(queued?.agentInvoked, false);
+      const restored = await writer.stopAndRestore();
+      assert.deepEqual(restored.steering.map(item => item.text), ['queue-after-stop']);
+      assert.deepEqual(restored.followUp, []);
+      barrier.release();
+      await stoppedParent.result;
+      assert.equal(fixture.server.requestObservations.some(({ markers }) => markers.includes('queue-after-stop')), false);
+    } finally {
+      barrier?.release();
+      await writer?.close();
+      await fixture.close();
     }
   });

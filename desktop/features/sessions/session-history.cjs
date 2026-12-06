@@ -1,5 +1,5 @@
-const { savedPng } = require('../attachments/image-input.cjs');
-const { createToolFeed, displayText } = require('../tools/tool-feed.cjs');
+const { savedImage } = require('../attachments/image-input.cjs');
+const { createToolFeed, displayText, validToolCall } = require('../tools/tool-feed.cjs');
 
 function invalidModel() {
   throw new Error('Saved primary model is unverifiable; repair the session in the CLI.');
@@ -40,8 +40,8 @@ function expectedModel({ entries, leafId }) {
 }
 
 // Both the passive reader and the writer's public RPC pages use this allowlist.
-function historyProjection() {
-  const rows = [], positions = new Map(), tools = createToolFeed();
+function historyProjection({ textOnly = false } = {}) {
+  const rows = [], positions = textOnly ? null : new Map(), tools = textOnly ? null : createToolFeed();
   function put(card) {
     const row = { role: 'tool', ...card };
     const index = positions.get(card.toolCallId);
@@ -52,40 +52,44 @@ function historyProjection() {
   }
   return {
     notice(text) { rows.push({ role: 'notice', text: displayText(text) }); },
-    add(messages) {
+    add(messages, entryId) {
       if (!Array.isArray(messages)) throw new Error('Invalid saved messages page.');
       for (const message of messages) {
         if (!message || message.synthetic === true) continue;
-        if (message.role === 'toolResult') {
+        if (textOnly && message.role !== 'user' && message.role !== 'assistant') continue;
+        if (!textOnly && message.role === 'toolResult') {
           const card = tools.result(message);
           if (card) put(card);
           continue;
         }
-        const custom = message.role === 'custom' && message.display === true && message.customType !== 'skill-prompt';
-        if (!custom && message.role !== 'user' && message.role !== 'assistant' ||
-            message.role === 'user' && message.attribution === 'agent') continue;
+        const custom = !textOnly && message.role === 'custom' && message.display === true && message.customType !== 'skill-prompt';
+        if (textOnly && message.role === 'user' && message.attribution === 'agent') continue;
+        if (!textOnly && (!custom && message.role !== 'user' && message.role !== 'assistant' ||
+            message.role === 'user' && message.attribution === 'agent')) continue;
         const role = custom ? 'notice' : message.role;
         let images = [], texts = [], unavailableAttachments = 0;
         function flush() {
           const text = displayText(texts.join('\n'));
-          if ((role === 'assistant' ? /\S/u.test(text) : Boolean(text)) || images.length || unavailableAttachments) {
-            rows.push({ role, text, images, unavailableAttachments });
+          if ((role === 'assistant' ? /\S/u.test(text) : Boolean(text)) || !textOnly && (images.length || unavailableAttachments)) {
+            rows.push({ role, text, images, unavailableAttachments,
+              ...(entryId && (role === 'user' || role === 'assistant') && { entryId }) });
           }
         }
         if (typeof message.content === 'string') texts.push(message.content);
         else if (Array.isArray(message.content)) {
           for (const block of message.content) {
             if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text);
-            else if (block?.type === 'image') {
-              const image = savedPng(block);
+            else if (!textOnly && block?.type === 'image') {
+              const image = savedImage(block);
               if (image) images.push(image);
               else unavailableAttachments++;
-            } else if (message.role === 'assistant' && block?.type === 'toolCall') {
-              const card = tools.request(block);
-              if (!card) continue;
-              flush();
-              images = []; texts = []; unavailableAttachments = 0;
-              put(card);
+            } else if (message.role === 'assistant' && validToolCall(block)) {
+              const card = !textOnly && tools.request(block);
+              if (textOnly || card) {
+                flush();
+                images = []; texts = []; unavailableAttachments = 0;
+                if (card) put(card);
+              }
             }
           }
         }
@@ -93,9 +97,7 @@ function historyProjection() {
       }
     },
     finish(settled = true) {
-      // A passive snapshot can come from a live owner with a tool still pending.
-      // Only a settled RPC snapshot can label unpaired calls as interrupted.
-      if (settled) for (const card of tools.interrupt()) put(card);
+      if (!textOnly && settled) for (const card of tools.interrupt()) put(card);
       return rows;
     },
   };
