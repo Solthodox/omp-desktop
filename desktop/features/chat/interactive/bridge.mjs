@@ -1,11 +1,37 @@
 import { createReadStream, writeSync } from 'node:fs';
 import { projectBridgeEvent } from './event-projection.cjs';
+import chatOptions from '../../models/chat-options.cjs';
 
 const MAX_LINE = 256 * 1024;
 const host = createReadStream(null, { fd: 3, autoClose: false });
-let input = '', ready = false, piRef, rootContext;
+let input = '', ready = false, piRef, rootContext, activeAskTool;
 const queuedEvents = [];
 const safeString = (value, limit = 200000) => typeof value === 'string' ? value.slice(0, limit) : '';
+function safeModel(model) {
+  return chatOptions.modelOf(model) ? { provider: model.provider, id: model.id } : null;
+}
+async function currentChatOptions(ctx, query = '') {
+  if (typeof ctx.modelRegistry?.getAvailable !== 'function') throw new Error('OMP model catalog unavailable.');
+  const models = await ctx.modelRegistry.getAvailable('chat');
+  if (!Array.isArray(models)) throw new Error('OMP model catalog unavailable.');
+  const current = safeModel(typeof piRef.getModel === 'function' ? piRef.getModel() : ctx.model);
+  if (!current) throw new Error('OMP did not report the current session model.');
+  const search = chatOptions.pickerQuery(query).toLocaleLowerCase();
+  const matches = models.filter(model => chatOptions.modelOf(model) &&
+    (!search || `${model.provider}/${model.id} ${model.name || ''}`.toLocaleLowerCase().includes(search)));
+  const rows = matches.slice(0, chatOptions.PICKER_LIMIT)
+    .map(model => ({ provider: model.provider, id: model.id, name: typeof model.name === 'string' ? model.name : model.id }));
+  const selected = models.find(model => chatOptions.sameModel(model, current));
+  const availableLevels = typeof ctx.getAvailableThinkingLevels === 'function' ?
+    ctx.getAvailableThinkingLevels() : selected?.thinking?.efforts || selected?.reasoningLevels || ['off'];
+  const levels = chatOptions.pickerLevels({ levels: availableLevels });
+  const configuredEffort = typeof ctx.configuredThinkingLevel === 'function' ?
+    ctx.configuredThinkingLevel() : ctx.configuredThinkingLevel;
+  const effort = chatOptions.effortOf(typeof piRef.getThinkingLevel === 'function' ?
+    piRef.getThinkingLevel() ?? configuredEffort ?? ctx.thinkingLevel : configuredEffort ?? ctx.thinkingLevel);
+  if (effort === undefined) throw new Error('OMP did not report the current thinking level.');
+  return { status: 'ready', current, effort, levels, models: rows, total: matches.length };
+}
 
 function send(message) {
   if (!ready && message.type !== 'ready' && message.type !== 'response') {
@@ -66,7 +92,36 @@ async function handle(message) {
   const { id, method, args = {} } = message;
   try {
     let result;
-    if (method === 'send') {
+    if (method === 'cancelAsk') {
+      const ctx = await rootContextOf();
+      if (!activeAskTool || activeAskTool !== args.id || typeof ctx.abort !== 'function') throw new Error();
+      ctx.abort();
+      result = { status: 'aborting' };
+    } else if (method === 'getChatOptions') {
+      const ctx = await rootContextOf();
+      result = await currentChatOptions(ctx, args.query || '');
+    } else if (method === 'setChatOption') {
+      let ctx = await rootContextOf();
+      const choice = chatOptions.optionChoice(args.choice);
+      if (!ctx.isIdle?.() || ctx.getPendingPlanReview?.()) throw new Error('Wait for the current OMP work to settle.');
+      const before = await currentChatOptions(ctx);
+      if (Object.hasOwn(choice, 'id')) {
+        const offered = await currentChatOptions(ctx, `${choice.provider}/${choice.id}`);
+        if (!offered.models.some(model => chatOptions.sameModel(model, choice))) throw new Error('Model is not offered.');
+        const selected = (await ctx.modelRegistry.getAvailable()).find(model => chatOptions.sameModel(model, choice));
+        if (!selected || typeof piRef.setModel !== 'function') throw new Error('OMP model selection unavailable.');
+        await piRef.setModel(selected);
+      } else {
+        if (!before.levels.includes(choice.effort) || typeof piRef.setThinkingLevel !== 'function')
+          throw new Error('Effort is not offered.');
+        await piRef.setThinkingLevel(choice.effort);
+      }
+      ctx = await rootContextOf();
+      const after = await currentChatOptions(ctx);
+      if (Object.hasOwn(choice, 'id') ? !chatOptions.sameModel(after.current, choice) :
+          after.effort !== choice.effort) throw new Error('OMP did not confirm the model or effort change.');
+      result = after;
+    } else if (method === 'send') {
       const ctx = await rootContextOf();
       if (typeof args.text !== 'string' || !args.text.trim() || typeof piRef.sendUserMessage !== 'function' ||
           !ctx.isIdle?.() || ctx.getPendingPlanReview?.()) throw new Error();
@@ -86,6 +141,40 @@ async function handle(message) {
           return;
         }
       }
+    } else if (method === 'setMode') {
+      const ctx = await rootContextOf();
+      const mode = args.mode;
+      const action = args.action;
+      if (!['plan', 'goal'].includes(mode) ||
+          (mode === 'plan' ? !['enter', 'exit'].includes(action) : !['enter', 'drop'].includes(action)) ||
+          (mode === 'goal' && action === 'enter' && (typeof args.objective !== 'string' || !args.objective.trim())) ||
+          typeof ctx.sessionModes?.set !== 'function' || typeof ctx.sessionModes.getState !== 'function' ||
+          (action === 'enter' && ctx.getPendingPlanReview?.())) throw new Error();
+      const transition = await ctx.sessionModes.set({ mode, action,
+        ...(mode === 'goal' && action === 'enter' ? { objective: args.objective.trim() } : {}) });
+      if (!transition?.ok) result = { status: 'refused' };
+      else {
+        const state = await ctx.sessionModes.getState();
+        const active = state?.[mode]?.status === 'active';
+        if (action === 'enter' && ctx.getPendingPlanReview?.()) {
+          await ctx.sessionModes.set({ mode, action: mode === 'goal' ? 'drop' : 'exit' });
+          const afterRollback = await ctx.sessionModes.getState();
+          const resultingMode = ['plan', 'goal'].find(name => afterRollback?.[name]?.status === 'active') || 'tools';
+          result = { status: 'refused', message: 'A plan review became active before the mode change completed.' };
+          send({ type: 'mode', mode: resultingMode, objective: afterRollback?.goal?.objective });
+        } else {
+          const confirmed = active === (action === 'enter');
+          const currentMode = ['plan', 'goal'].find(name => state?.[name]?.status === 'active') || 'tools';
+          const objective = state?.goal?.objective;
+          result = confirmed ? { status: 'changed', mode: currentMode, objective } : { status: 'refused' };
+          send({ type: 'mode', mode: currentMode, objective });
+        }
+      }
+    } else if (method === 'getMode') {
+      const ctx = await rootContextOf();
+      const state = await ctx.sessionModes?.getState?.();
+      result = { mode: ['plan', 'goal'].find(mode => state?.[mode]?.status === 'active') || 'tools',
+        objective: state?.goal?.objective };
     } else if (method === 'pendingPlan') {
       const ctx = await rootContextOf();
       result = { review: typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null };
@@ -158,6 +247,18 @@ export default function registerInteractiveBridge(pi) {
       if (ctx?.agent?.kind !== 'main') return;
       rootContext = ctx;
       if (name === 'message_end') sendSession(ctx);
+      if (name === 'tool_execution_start' || name === 'tool_execution_end') {
+        const toolName = event.toolName || event.toolCall?.name;
+        if (toolName === 'ask') {
+          const callId = event.toolCallId || event.toolCall?.id;
+          if (name === 'tool_execution_start' && typeof callId === 'string') activeAskTool = callId;
+          else if (activeAskTool === callId) activeAskTool = undefined;
+          send({ type: 'ask_tool', active: Boolean(activeAskTool), id: activeAskTool });
+        }
+      } else if (name === 'agent_end' && activeAskTool) {
+        activeAskTool = false;
+        send({ type: 'ask_tool', active: false });
+      }
       const update = projectBridgeEvent({ ...event, type: name, agent: ctx.agent });
       if (update) send({ type: 'turn', update });
     });

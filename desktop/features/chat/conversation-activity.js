@@ -27,21 +27,20 @@
       stopClock();
       const root = document.createElement('li');
       root.className = 'activity-row';
-      const disclosure = document.createElement('details');
-      disclosure.className = 'processing-activity';
-      const summary = document.createElement('summary');
+      const line = document.createElement('div');
+      line.className = 'processing-status';
       const title = document.createElement('span');
       title.className = 'activity-title';
       const clock = document.createElement('span');
       clock.className = 'activity-clock';
-      summary.append(title, clock);
+      line.append(title, clock);
       const body = document.createElement('ul');
       body.className = 'activity-body';
-      disclosure.append(summary, body);
-      root.append(disclosure);
+      body.hidden = true;
+      root.append(line, body);
       if (userNode) userNode.after(root);
       else turns.append(root);
-      current = { root, body, title, clock, started: performance.now(), startedAt,
+      current = { root, line, body, title, clock, started: performance.now(), startedAt,
         duration: undefined, finished: false, tool: null, lastAssistant: null, images: new Set() };
       label(current);
       timer = setInterval(() => label(current), 1000);
@@ -101,6 +100,15 @@
       stopClock();
       current.duration = saved ? duration : duration ?? performance.now() - current.started;
       current.finished = true;
+      if (current.body.childElementCount) {
+        const details = document.createElement('details');
+        details.className = 'processing-activity';
+        const summary = document.createElement('summary');
+        summary.append(current.title, current.clock);
+        details.append(summary, current.body);
+        current.body.hidden = false;
+        current.line.replaceWith(details);
+      } else current.body.remove();
       current.tool = null;
       label(current);
     }

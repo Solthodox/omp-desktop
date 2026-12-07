@@ -49,12 +49,19 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     const read = source => window.evaluate(source);
     await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000);
     await read('document.querySelector("#toggle-workspace").click()');
-    await until(() => read('document.querySelector("#activity-popover").hidden === false'), 10000);
     await read(`document.querySelector('#prompt-text').value='LAUNCH-UI-CHILD: Have a scout report independently.';
       document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));
       document.querySelector('#send-prompt').click();`);
     try { await until(() => read('document.querySelectorAll("#activity-list li").length === 1'), 15000); }
     catch { throw new Error(`Live child did not reach the floating card: ${await read('JSON.stringify({status:document.querySelector("#subagents-status").textContent,float:document.querySelector("#activity-popover").textContent})')}; requests=${provider.requests.length}`); }
+    if (await read('document.querySelector("#activity-popover").hidden')) await read('document.querySelector("#activity-trigger").click()');
+    const insideTimeline = () => read(`(() => {
+      const card = document.querySelector('#activity-popover').getBoundingClientRect();
+      const timeline = document.querySelector('.timeline').getBoundingClientRect();
+      return card.width > 0 && card.height > 0 && card.left >= timeline.left && card.right <= timeline.right &&
+        card.top >= timeline.top && card.bottom <= document.querySelector('.composer').getBoundingClientRect().top;
+    })()`);
+    assert.equal(await insideTimeline(), true);
     assert.match(await read('document.querySelector("#activity-popover").textContent'), /FixtureScout|SCOUT-UI-ASSIGNMENT/);
     await read('document.querySelector("#activity-list button").click()');
     await until(() => read('document.querySelector("#toggle-workspace").getAttribute("aria-expanded") === "true" && document.querySelector("#tab-subagents").getAttribute("aria-selected") === "true" && !document.querySelector("#subagent-detail").hidden'), 10000);
@@ -62,5 +69,11 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     await until(() => read('!document.querySelector("#subagent-result").hidden && document.querySelector("#subagent-result").textContent.includes("SCOUT-UI-RESULT")'), 15000);
     await until(() => read('document.querySelector("#subagent-transcript").textContent.includes("SCOUT-UI-RESULT")'), 15000);
     assert.equal(await read('document.querySelector("#activity-popover").hidden'), true);
+    await window.cdp.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 640, deviceScaleFactor: 1, mobile: false });
+    await until(() => read('document.querySelector("#toggle-workspace").ariaExpanded === "false" && document.querySelector("#activity-trigger").checkVisibility()'));
+    await read('document.querySelector("#activity-trigger").click()');
+    assert.equal(await insideTimeline(), true);
+    await read('document.querySelector(".activity-dismiss").click()');
+    assert.equal(await read('document.activeElement.id'), 'activity-trigger');
     assert.equal(delegated, true);
   });

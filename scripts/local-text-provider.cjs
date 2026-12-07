@@ -4,6 +4,7 @@ const LONG_LINE_COUNT = 17000;
 const LONG_BODY_LENGTH = LONG_LINE_COUNT * 65;
 const toolPrompts = new Map([
   ['fixture image', [['read', { path: 'fixture.png' }]]],
+  ['fixture ask form', [['ask', { html: '<form><fieldset><legend>Choose a drink</legend><label><input type="radio" name="drink" value="tea" checked>Tea</label><label><input type="radio" name="drink" value="coffee">Coffee</label></fieldset><label>Cups <input type="number" name="cups" value="1"></label><img src="https://example.invalid/sample.png" alt="Optional example"></form>' }]]],
   ['fixture read', [['read', { path: 'marker.txt' }]]],
   ['fixture write', [['write', { path: 'approved.txt', content: 'APPROVED\n' }]]],
   ['fixture edit feed', [['edit', { input: '*** Begin Patch\n*** Update File: change.txt\n@@\n-before\n+after\n*** End Patch' }]]],

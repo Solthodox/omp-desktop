@@ -25,31 +25,48 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
     if (value !== undefined) node.textContent = value;
     return node;
   };
-  const compact = window.matchMedia('(max-width: 960px)');
+  const timeline = float.closest('.timeline');
+  let compact = true;
   function syncFloat() {
-    const wideCard = !compact.matches && !workspaceOpen && !dismissed;
-    if (floatTrigger) floatTrigger.hidden = workspaceOpen || wideCard || !compact.matches;
-    if (float) float.hidden = workspaceOpen || (compact.matches ? !narrowOpen : dismissed);
+    const open = !workspaceOpen && (compact ? narrowOpen : !dismissed);
+    float.hidden = !open;
+    floatTrigger.hidden = workspaceOpen || open;
+    floatTrigger.setAttribute('aria-expanded', String(open));
+    timeline.classList.toggle('activity-gutter', open && !compact);
   }
-  compact.addEventListener('change', syncFloat);
+  new ResizeObserver(([entry]) => {
+    compact = entry.borderBoxSize[0].inlineSize < 900;
+    syncFloat();
+  }).observe(timeline, { box: 'border-box' });
   syncFloat();
   function announce(message) { status.textContent = message; }
   function paintSummary() {
     if (!floatSummary) return;
     floatSummary.replaceChildren();
-    if (summary.project) floatSummary.append(element('p', '', `Project · ${summary.project}`));
-    if (summary.branch) floatSummary.append(element('p', '', `Git · ${summary.branch} · ${summary.changedFiles ?? 0} changed`));
+    function section(label) { floatSummary.append(element('h4', 'activity-section', label)); }
+    if (summary.project || summary.branch) section('Workspace');
+    if (summary.project) floatSummary.append(element('p', 'activity-project', summary.project));
+    if (summary.branch) floatSummary.append(element('p', '', `${summary.branch} · ${summary.changedFiles ?? 0} changed`));
     if (summary.plan?.title) {
+      section('Plan');
       const button = element('button', '', `${summary.plan.title} · ${summary.plan.status}`);
       button.type = 'button'; button.addEventListener('click', onPlanOpen); floatSummary.append(button);
     }
-    for (const source of (Array.isArray(summary.sources) ? summary.sources.slice(0, 3) : [])) {
-      if (typeof source?.label !== 'string') continue;
-      const button = element('button', '', source.label);
-      button.type = 'button'; button.addEventListener('click', () => onSourceOpen(source.token)); floatSummary.append(button);
+    for (const [key, name] of [['sources', 'Sources'], ['results', 'Results']]) {
+      if (!summary[key]?.length) continue;
+      section(name);
+      for (const item of summary[key]) {
+        const button = element('button', 'activity-reference', item.label);
+        button.type = 'button';
+        button.title = item.label;
+        button.addEventListener('click', () => {
+          if (compact) { narrowOpen = false; syncFloat(); }
+          onSourceOpen(item.target);
+        });
+        floatSummary.append(button);
+      }
     }
-    const active = rows.filter(row => !terminal.has(row.status)).length;
-    floatSummary.append(element('p', '', `${active} running · ${rows.length} total`));
+    if (rows.length) section('Subagents');
   }
   async function loadTranscript(current, token) {
     if (!token || transcriptBusy?.revision === current && transcriptBusy.token === token) return;
@@ -103,11 +120,16 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
       button.addEventListener('click', () => selectRow(row));
       const item = element('li'); item.append(button); list.append(item);
       if (floatList) {
-        const compact = element('button', 'activity-row', `${row.task} · ${row.status}`);
-        compact.type = 'button'; compact.addEventListener('click', () => {
+        const compactRow = element('button', 'activity-row');
+        compactRow.type = 'button';
+        compactRow.append(element('strong', '', row.task),
+          element('span', '', `${row.status}${row.progress?.text ? ` · ${row.progress.text}` : ''}`));
+        if (typeof row.result === 'string' && row.result.trim())
+          compactRow.append(element('span', '', row.result.trim().slice(0, 180)));
+        compactRow.addEventListener('click', () => {
           selectRow(row); narrowOpen = false; syncFloat();
         });
-        const line = element('li'); line.append(compact); floatList.append(line);
+        const line = element('li'); line.append(compactRow); floatList.append(line);
       }
     }
     const active = rows.filter(row => !terminal.has(row.status)).length;
@@ -163,8 +185,16 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
     } catch { announce('OMP could not stop this task. Check task status before retrying.'); }
     finally { busy = false; void refresh(); }
   });
-  floatTrigger?.addEventListener('click', () => { narrowOpen = true; syncFloat(); });
-  dismiss?.addEventListener('click', () => { dismissed = true; narrowOpen = false; syncFloat(); });
+  floatTrigger.addEventListener('click', () => {
+    dismissed = false; narrowOpen = true; syncFloat(); dismiss.focus();
+  });
+  function closeFloat() {
+    dismissed = true; narrowOpen = false; syncFloat(); floatTrigger.focus();
+  }
+  dismiss.addEventListener('click', closeFloat);
+  float.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { event.preventDefault(); closeFloat(); }
+  });
   return {
     show() { void refresh(); },
     setScope(nextScope, nextAvailable, reason) {
@@ -180,6 +210,7 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
     },
     setWorkspaceOpen(open) {
       workspaceOpen = open === true;
+      narrowOpen = false;
       if (!workspaceOpen) dismissed = false;
       syncFloat();
     },

@@ -12,7 +12,7 @@ const options = { skip: !omp || process.platform !== 'linux' || process.env.OMP_
 const q = JSON.stringify;
 
 test('saved CLI chat hands off once to the embedded interactive owner with its exact OMP identity', options, async t => {
-  const fixture = await createResumeFixture(omp);
+  const fixture = await createResumeFixture(omp, { reasoningModel: 'test-reasoning' });
   let window, display, terminal;
   t.after(async () => {
     terminal?.close();
@@ -23,10 +23,12 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
   const agent = path.join(fixture.env.HOME, '.omp', 'agent');
   fs.mkdirSync(agent, { recursive: true });
   fs.copyFileSync(path.join(fixture.agent, 'models.yml'), path.join(agent, 'models.yml'));
-  fs.writeFileSync(path.join(agent, 'config.yml'),
-    `${fs.readFileSync(path.join(fixture.agent, 'config.yml'), 'utf8')}setupVersion: 3\n`);
+  const configFile = path.join(agent, 'config.yml');
+  const configBefore = `${fs.readFileSync(path.join(fixture.agent, 'config.yml'), 'utf8')}setupVersion: 3\n`;
+  fs.writeFileSync(configFile, configBefore);
   const cwd = fixture.project('handoff');
   const saved = await fixture.seedChat(cwd, { text: 'seed north workspace', expectedReply: 'NORTH-SAVED-REPLY', profileName: 'default' });
+  const other = await fixture.seedChat(cwd, { text: 'seed south workspace', expectedReply: 'SOUTH-SAVED-REPLY', profileName: 'default' });
   const logs = [];
   display = await privateDisplay(fixture.root, fixture.env);
   window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
@@ -79,10 +81,10 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
     document.querySelector('#send-prompt').click();`);
   await until(() => read('document.querySelector("#turns > li[data-role=assistant]:last-child .message-body")?.textContent === "DESKTOP-ROUND-TRIP-REPLY" && !turnBusy'), 30000);
   assert.equal(await read('document.querySelector("#connection-session").textContent'), saved.id);
-  await until(() => read('!document.querySelector("#plan-mode").disabled'));
-  await read('document.querySelector("#plan-mode").click()');
+  await until(() => read('!document.querySelector("#add-menu [data-mode=plan]").disabled'));
+  await read('document.querySelector("#attach-png").click(); document.querySelector("#add-menu [data-mode=plan]").click()');
   const entered = await Promise.race([
-    until(() => read('document.querySelector("#plan-mode").getAttribute("aria-pressed") === "true"'), 8000)
+    until(() => read('document.querySelector("#active-mode-label").textContent === "Plan mode"'), 8000)
       .then(() => true, () => false),
     new Promise(resolve => setTimeout(() => resolve(false), 8500)),
   ]);
@@ -96,13 +98,33 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
       turn: document.querySelector('#turn-status').textContent,
       connection: document.querySelector('#connection-status').textContent,
       identity: document.querySelector('#identity-status').textContent,
-      planDisabled: document.querySelector('#plan-mode').disabled,
+      planDisabled: document.querySelector('#add-menu [data-mode=plan]').disabled,
       connected, interactive, busy, turnBusy, owner,
     })`).catch(error => `CDP unavailable: ${error.message}`);
     throw new Error(`Interactive handoff did not enter Plan: ${state}; logs: ${JSON.stringify(logs.slice(-8))}`);
   }
   assert.equal(await read('document.querySelector("#connection-session").textContent'), saved.id);
   assert.equal(await read('document.querySelector("#prompt-text").value'), '');
+  await until(() => read('!document.querySelector("#model-options-trigger").disabled'));
+  await read(`document.querySelector("#model-options-trigger").click();
+    document.querySelector("#browse-models").click();
+    document.querySelector("#model-search").value="test-reasoning";
+    document.querySelector("#model-search").dispatchEvent(new Event("input",{bubbles:true}));`);
+  await until(() => read('!!document.querySelector("#model-options-list button[aria-checked=false]")'));
+  await read('document.querySelector("#model-options-list button[aria-checked=false]").click()');
+  await until(() => read('document.querySelector("#connection-model").textContent.endsWith("test-reasoning")'));
+  await read('document.querySelector("#browse-efforts").click()');
+  await until(() => read('!![...document.querySelectorAll("#model-options-list [role=menuitemradio]")].find(node => node.textContent.trim() === "High")'));
+  await read('[...document.querySelectorAll("#model-options-list [role=menuitemradio]")].find(node => node.textContent.trim() === "High").click()');
+  try { await until(() => read('document.querySelector("#effort-summary-value").textContent === "High"')); }
+  catch {
+    throw new Error(`Effort selection did not persist: ${await read(`JSON.stringify({
+      effort: document.querySelector("#effort-summary-value").textContent,
+      status: document.querySelector("#model-options-status").textContent,
+      options: [...document.querySelectorAll("#model-options-list [role=menuitemradio]")].map(node => [node.textContent, node.ariaChecked]),
+      model: document.querySelector("#model-summary-value").textContent
+    })`)}`);
+  }
   await read('document.querySelector("#chat-info-trigger").click(); document.querySelector("#open-interactive-omp").click()');
   await until(() => read('document.querySelector("#close-interactive-view").hidden === false'));
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${window.debugPort}/json/list`)).json())
@@ -116,9 +138,22 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
   assert.equal(result.value, true, 'a visible isolated xterm screen is mounted');
   await read('document.querySelector("#close-interactive-view").click()');
   await until(() => read('document.querySelector("#close-interactive-view").hidden === true'));
-  await read('document.querySelector("#disconnect-omp").click()');
-  await until(() => read('document.querySelector("#connection-details").hidden === true'));
+  const turnCount = await read('document.querySelector("#turns").children.length');
+  await read(`document.querySelector('#prompt-text').value='plan a follow-up request';
+    document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));
+    document.querySelector('#send-prompt').click();`);
+  await until(() => read(`document.querySelector("#turns").children.length >= ${turnCount + 2} && !turnBusy && document.querySelector("#active-mode-label").textContent === "Plan mode"`), 30000);
+  const otherRow = `#sessions button[data-session-id=${q(other.id)}]`;
+  await until(() => read(`!!document.querySelector(${q(otherRow)})`), 30000);
+  await read(`document.querySelector(${q(otherRow)}).click()`);
+  await until(() => read('document.querySelector("#connection-status").textContent.includes("Viewing saved conversation")'), 30000);
   const cli = await fixture.cliWriter(cwd, saved.file, 'default');
-  try { assert.equal((await cli.command('get_state')).sessionId, saved.id); }
-  finally { await cli.close(); }
+  try {
+    const state = await cli.command('get_state');
+    assert.deepEqual([state.sessionId, state.sessionFile, state.model.id], [saved.id, saved.file, 'test-reasoning']);
+    const { entries } = await cli.command('get_entries');
+    assert.equal(state.configuredThinkingLevel, 'high');
+    assert.ok(entries.some(entry => entry.type === 'thinking_level_change'));
+  } finally { await cli.close(); }
+  assert.equal(fs.readFileSync(configFile, 'utf8'), configBefore, 'chat selections did not write profile config');
 });

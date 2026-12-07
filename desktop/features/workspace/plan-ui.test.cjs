@@ -46,6 +46,8 @@ test('actual desktop plan card revises in OMP and accepts a fresh execution cont
       try { await provider?.close(); } finally { await fixture.close(); }
     } } });
     if (fixture.version !== '19.4.7') return t.skip('Requires standalone OMP 19.4.7.');
+    const project = fixture.project('plan-ui');
+    fs.writeFileSync(path.join(project, 'composer-attachment.txt'), 'project file attachment');
     const responder = planModel();
     provider = await createPlanProvider({ respond: responder.respond });
     const planAgent = writeModelFixture(fixture.root, Number(new URL(provider.baseUrl).port));
@@ -55,21 +57,59 @@ test('actual desktop plan card revises in OMP and accepts a fresh execution cont
     fs.writeFileSync(path.join(agent, 'config.yml'), `${fs.readFileSync(path.join(planAgent, 'config.yml'), 'utf8')}setupVersion: 3\n`);
     display = await privateDisplay(fixture.root, fixture.env);
     window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
-      DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: fixture.project('plan-ui') });
+      DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: project });
     const read = source => window.evaluate(source);
     await window.cdp.send('Page.enable');
     await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000);
-    await until(() => read('document.querySelector("#plan-mode").disabled === false'), 10000);
-    const clickPlan = read('document.querySelector("#plan-mode").click()');
+    await until(() => read('document.querySelector("#attach-png").disabled === false'), 10000);
+    await read('document.querySelector("#attach-png").click()');
+    assert.equal(await read('document.querySelector("#add-menu").hidden'), false);
+    await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))');
+    assert.equal(await read('document.querySelector("#add-menu").hidden'), true);
+    await read('document.querySelector("#attach-png").click()');
+    await read('document.body.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}))');
+    assert.equal(await read('document.querySelector("#add-menu").hidden'), true);
+    await read(`document.querySelector("#attach-png").click();
+      document.querySelector('#add-menu [data-mode="plan"]').click();`);
     const dialog = await until(() => window.events.find(event => event.method === 'Page.javascriptDialogOpening'), 5000);
     assert.match(dialog.message, /separate new Plan chat/i);
     await window.cdp.send('Page.handleJavaScriptDialog', { accept: true });
-    await clickPlan;
-    await until(() => read('document.querySelector("#plan-mode").getAttribute("aria-pressed") === "true"'), 15000);
+    await until(() => read('!document.querySelector("#active-mode").hidden && document.querySelector("#active-mode-label").textContent === "Plan mode"'), 15000);
+    assert.equal(await read('document.querySelector("#active-mode").hidden'), false);
+    assert.equal(await read('document.querySelector("#clear-active-mode").getAttribute("aria-label")'), 'Exit active mode');
+    await read('document.querySelector("#clear-active-mode").click()');
+    await until(() => read('document.querySelector("#active-mode").hidden'), 10000);
+    await read(`document.querySelector('#prompt-text').value='/goal';
+      document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));
+      document.querySelector('#prompt-text').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));`);
+    assert.equal(await read('document.querySelector("#prompt-text").value'), '');
+    assert.equal(await read('document.querySelector("#send-prompt").disabled'), true);
+    await until(() => read('document.querySelector("#goal-objective-dialog").open'), 5000);
+    const objective = 'Keep this project chat focused on reviewing the existing workspace and its attached project files.';
+    await read(`document.querySelector("#goal-objective").value=${JSON.stringify(objective)};
+      document.querySelector("#goal-objective-dialog button[value=enter]").click();`);
+    await until(() => read(`document.querySelector("#active-mode-label").textContent === ${JSON.stringify(`Goal mode: ${objective}`)}`), 10000);
+    assert.equal(await read('document.querySelector("#prompt-text").placeholder'), `Message for goal: ${objective}`);
+    await read('document.querySelector("#clear-active-mode").click()');
+    await until(() => read('document.querySelector("#active-mode").hidden'), 10000);
+    await read(`document.querySelector("#attach-png").click();
+      document.querySelector('#add-menu [data-action="files"]').click();
+      document.querySelector('#attach-menu [data-action="file"]').click();`);
+    await until(() => read('document.querySelector("#prompt-text").value === "@"'), 5000);
+    await until(() => read(`!document.querySelector("#file-mentions").hidden &&
+      document.querySelector("#file-mention-results").textContent.includes("composer-attachment.txt")`), 10000);
+    await read('document.querySelector("#prompt-text").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');
+    await until(() => read('document.querySelector("#prompt-text").value.includes("@\\"./composer-attachment.txt\\"")'), 5000);
+    await read(`document.querySelector('#prompt-text').value='/plan';
+      document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));
+      document.querySelector('#prompt-text').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));`);
+    await until(() => read('document.querySelector("#active-mode").hidden === false'), 10000);
     const original = await read('document.querySelector("#connection-session").textContent');
     await read(`document.querySelector('#prompt-text').value='PLAN-UI-REQUEST';
       document.querySelector('#prompt-text').dispatchEvent(new Event('input', {bubbles:true}));
       document.querySelector('#send-prompt').click();`);
+    await until(() => read('!document.querySelector("#plan-review-card").hidden'), 20000);
+    assert.equal(await read('document.querySelector("#active-mode").hidden'), false);
     try {
       await until(() => read('!document.querySelector("#plan-review-card").hidden && document.querySelector("#plan-review-content").textContent.includes("PLAN-UI-ORIGINAL")'), 20000);
     } catch { throw new Error(`Native plan review not projected: ${await read('JSON.stringify({turn:document.querySelector("#turn-status").textContent,card:document.querySelector("#plan-review-content").textContent})')}; requests=${provider.requests.length}`); }

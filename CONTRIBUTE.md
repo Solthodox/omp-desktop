@@ -101,6 +101,17 @@ Use a disposable Linux amd64 account or VM with installed standalone OMP **19.4.
 
 Record tester, date, OS/architecture, candidate revision, package hash, OMP version, sanitized fixture/profile, exact actions and both success and refusal outcomes. These instructions are a recipe, **not a human sign-off**; the corresponding ledger rows remain `Not working` until a reviewer checks same-revision scripted and in-app evidence.
 
+### Test the 0.9.17 chat controls
+
+Use the packaged Linux amd64 window, OMP 19.4.7, two disposable chats and a project containing a small text file. Leave your normal model roles and approval policy unchanged.
+
+1. Type `/pl` in the composer. Dismiss the suggestions with Escape, then reopen them and choose **Plan**. Confirm the input shows the active mode. Change the chat model to another eligible model; send a planning request and check the actual model used. Exit Plan using its close control. Open the other chat and switch back: check the selected conversation, draft and mode, not just the breadcrumb.
+2. Open **+**. Try **Plan** again, then **Goal** with a short objective. Use **Attach files** with a project file and with a supported PNG. Selecting a menu item or file should not send a message by itself.
+3. Ask OMP to use its `ask` tool to offer tea or coffee. Choose coffee and check which answer reaches the model. On a second question, cancel; no answer should be invented. Repeat in Plan. While a plain reply is pending, **Thinking** should be text, not a disclosure or a view of private reasoning.
+4. In a structured chat ask OMP to read the project file and delegate a second read to a worker. Hide Workspace and inspect Activity **inside the chat**. Follow a source and a result, open the worker, and switch chats. The other chat must not inherit the first chat’s activity. Repeat with a narrow window and check that the composer remains usable.
+
+Record the exact package hash, CLI version and any failed step. This is a human review recipe, not sign-off.
+
 ## Review, promotion and regression
 
 Use the [PR template](.github/pull_request_template.md). Keep the scripted and human evidence for the **same revision**. When reviewers can reproduce or inspect both, change only that row to `Working` and give it two labeled Evidence links: `[Script](test-or-run-url)` and `[Human](dated-report-url)` (PR anchors are fine). Keep the links useful to a new contributor. A docs-only PR runs the checks below and states **no app behavior was exercised**. No desktop verification is needed or implied for the documentation itself. On regression, restore `Not working`, link the failing issue/proof and re-run both gates before re-promotion.

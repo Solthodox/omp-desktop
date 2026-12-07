@@ -1,0 +1,11 @@
+#omp-ask-dialog { width: min(90vw, 42rem); max-height: 85vh; overflow: auto; }
+#omp-ask-dialog::backdrop { background: #000a; }
+#omp-ask-dialog form, .omp-ask-questions { display: grid; gap: 1rem; }
+.omp-ask-questions fieldset { display: grid; gap: .55rem; border: 1px solid var(--border, #777); border-radius: .5rem; padding: .8rem; }
+.omp-ask-questions legend { font-weight: 650; padding: 0 .25rem; }
+.omp-ask-questions label { display: flex; align-items: flex-start; gap: .55rem; }
+.omp-ask-questions input[type="checkbox"], .omp-ask-questions input[type="radio"] { margin-top: .2rem; }
+.omp-ask-questions .omp-ask-other { display: grid; gap: .35rem; margin-top: .35rem; }
+.omp-ask-option-detail { white-space: pre-wrap; color: var(--muted, #aaa); }
+.omp-ask-questions .omp-ask-other input { min-width: 0; }
+#omp-ask-dialog .actions { display: flex; justify-content: flex-end; gap: .6rem; }

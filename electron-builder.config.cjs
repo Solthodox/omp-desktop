@@ -14,6 +14,7 @@ module.exports = {
     'desktop/features/chat/interactive/pty-broker.py',
     'desktop/features/chat/interactive/bridge.mjs',
     'desktop/features/chat/interactive/event-projection.cjs',
+    'desktop/features/models/chat-options.cjs',
     'desktop/features/settings/settings-bridge.mjs',
     'desktop/features/settings/live-settings-bridge.mjs',
   ],

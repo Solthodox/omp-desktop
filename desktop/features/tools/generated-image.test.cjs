@@ -7,6 +7,7 @@ const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs')
 const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
 const { privateDisplay } = require('../../test/helpers/private-display.cjs');
 const { blobSizedPng } = require('../../test/helpers/png-fixture.cjs');
+const { pinnedCliEnvironment } = require('../../test/helpers/pinned-cli.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 const options = { skip: !omp || process.platform !== 'linux' || process.env.OMP_DESKTOP_UI_TEST !== '1', timeout: 90000 };
@@ -23,14 +24,14 @@ test('tool activity stays compact while running and expands to verified images a
   const png = blobSizedPng(), digest = createHash('sha256').update(png).digest('hex');
   fs.writeFileSync(path.join(cwd, 'fixture.png'), png);
   const other = await fixture.seedChat(fixture.project('other'), { text: 'other fixture chat' });
-  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'images:\n  noAutoResize: true\n');
+  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\nimages:\n  noAutoResize: true\n');
   display = await privateDisplay(fixture.root, fixture.env);
-  window = await fixtureWindow({ ...fixture.env, OMP_PROFILE: 'qa', PATH: `${path.dirname(omp)}:${fixture.env.PATH}`,
+  window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env), OMP_PROFILE: 'qa',
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd });
   const evaluate = window.evaluate;
   const click = selector => evaluate(`${node(selector)}.click()`);
   const held = fixture.server.holdNextReply();
-  await until(() => evaluate(`${node('#connection-protocol')}.textContent.includes('configured tools')`));
+  await until(() => evaluate(`${node('#connection-protocol')}.textContent.startsWith('v2') && !${node('#prompt-text')}.disabled`));
   const compact = await evaluate(`(() => {
     const scratch = document.createElement('ul');
     document.body.append(scratch);
@@ -39,7 +40,7 @@ test('tool activity stays compact while running and expands to verified images a
     const first = document.createElement('li'), second = document.createElement('li');
     feed.tool({ name: 'read', state: 'running', primaryTarget: 'one.txt' }, first);
     feed.tool({ name: 'edit', state: 'running', primaryTarget: 'two.txt' }, second);
-    const state = { rows: scratch.children.length, title: scratch.querySelector('summary').textContent,
+    const state = { rows: scratch.children.length, title: scratch.querySelector('.processing-status').textContent,
       tools: scratch.querySelectorAll('.activity-body > li').length };
     feed.discard();
     scratch.remove();
@@ -51,7 +52,8 @@ test('tool activity stays compact while running and expands to verified images a
   await evaluate(`${node('#prompt-text')}.value = 'fixture image'; ${node('#prompt-text')}.dispatchEvent(new Event('input',{bubbles:true}))`);
   await click('#send-prompt');
   await held.entered;
-  assert.match(await evaluate(`${node('#turns .activity-row > details > summary')}.textContent`), /^Thinking/u);
+  assert.match(await evaluate(`${node('#turns .processing-status')}.textContent`), /^Thinking/u);
+  assert.equal(await evaluate(`!!document.querySelector('#turns .activity-row details')`), false);
   assert.equal(await evaluate(`document.querySelectorAll('#turns > li[data-tool-call-id]').length`), 0);
   held.release();
   await until(() => evaluate(`${node('#turns li[data-tool-name="read"] img')}?.naturalWidth === 32`), 10000)
@@ -66,6 +68,16 @@ test('tool activity stays compact while running and expands to verified images a
   assert.match(await evaluate(`${node('#turns .processing-activity > summary')}.textContent`), /^Processed for /u);
   assert.equal(await evaluate(`document.querySelectorAll('#turns > li[data-tool-call-id]').length`), 0);
   assert.equal(await evaluate(`document.querySelectorAll('#turns .activity-body > li[data-tool-call-id]').length`), 1);
+  await click('#toggle-workspace');
+  await until(() => evaluate('!document.querySelector("#activity-float").hidden'));
+  if (await evaluate('document.querySelector("#activity-popover").hidden')) await click('#activity-trigger');
+  await until(() => evaluate('document.querySelector("#activity-summary")?.innerText.includes("Results")'));
+  const sections = await evaluate(`Array.from(document.querySelectorAll('#activity-summary h4'), node => node.textContent)`);
+  assert.ok(sections.includes('Sources'));
+  assert.match(await evaluate('document.querySelector("#activity-summary").innerText'), /fixture\.png/i);
+  await click('#activity-summary .activity-reference');
+  assert.equal(await evaluate(`${node('#turns .processing-activity')}.open`), true);
+  await click('#turns .processing-activity > summary');
   assert.equal(await evaluate(`${node('#turns > li[data-role=assistant]:last-child .message-body')}.textContent`), 'Hello from OMP.');
   if (process.env.OMP_DESKTOP_ACTIVITY_SCREENSHOT) {
     const { data } = await window.cdp.send('Page.captureScreenshot', { format: 'png' });

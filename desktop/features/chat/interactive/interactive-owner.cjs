@@ -3,6 +3,7 @@ const path = require('node:path');
 const { createPtyTransport } = require('./pty-transport.cjs');
 const { profileArgs } = require('../../workspace/workspace.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../../sessions/catalog/omp-metadata.cjs');
+const { completeProjectFiles, fileMentions, validateMentionFiles } = require('../../files/file-mentions.cjs');
 
 const MAX_LINE = 256 * 1024;
 const MAX_PENDING = 128;
@@ -94,6 +95,10 @@ function createInteractiveOwner({
       const choice = typeof message.choice === 'string' ? message.choice : null;
       if (choice !== 'refine' && choice !== 'save') pendingReview = null;
       emit('plan_review_resolved', { reviewId: message.reviewId, choice, status: 'resolved' });
+      return;
+    }
+    if (message.type === 'ask_tool' && typeof message.active === 'boolean') {
+      emit('ask_tool', { active: message.active, id: typeof message.id === 'string' ? message.id.slice(0, 256) : null });
       return;
     }
     if (message.type === 'session' && typeof message.sessionId === 'string' && typeof message.sessionFile === 'string') {
@@ -195,7 +200,16 @@ function createInteractiveOwner({
   }
   async function requireVerified() {
     if (!started || closed || !isOwner() || !identity) throw new Error('Interactive OMP is not the current verified writer.');
-    if (!await validateIdentity(identity)) throw new Error('The interactive OMP session identity changed; return to preview and retry.');
+    const expected = identity;
+    if (!await validateIdentity(expected) || identity !== expected || !isOwner() || closed)
+      throw new Error('The interactive OMP session identity changed; return to preview and retry.');
+  }
+  async function completeFiles(query) {
+    await requireVerified();
+    const expected = sessionId;
+    const result = await completeProjectFiles({ cwd, query });
+    await requireVerified();
+    return expected === sessionId ? result : { status: 'unavailable' };
   }
   async function verifyResume(scope) {
     const file = scope.path || scope.sessionFile;
@@ -275,14 +289,24 @@ function createInteractiveOwner({
           timer.unref?.();
         }),
       ]);
-      await requireVerified();
     }
-    return { status: 'ready', sessionId, sessionFile, cwd, mode: 'interactive', interactive: true,
-      bridgeAvailable: selection?.mode !== 'text', identity };
+    const modeResult = selection?.mode === 'text' ? null : await request('getMode').catch(() => null);
+    const options = selection?.mode === 'text' ? null : await getChatOptions().catch(() => null);
+    return { status: 'ready', sessionId, sessionFile, cwd, mode: 'interactive',
+      activeMode: modeResult?.mode || 'tools', activeObjective: modeResult?.objective,
+      model: options?.current ? `${options.current.provider}/${options.current.id}` : undefined,
+      effort: options?.effort, interactive: true, bridgeAvailable: selection?.mode !== 'text', identity };
   }
   async function send(text) {
     await requireVerified();
     if (typeof text !== 'string' || !text.trim()) return { status: 'refused', message: 'Enter a message before sending.' };
+    const mentions = fileMentions(text);
+    if (mentions.length) {
+      const expected = sessionId;
+      await validateMentionFiles(cwd, mentions);
+      await requireVerified();
+      if (expected !== sessionId) return { status: 'refused', message: 'The selected chat changed.' };
+    }
     const result = await request('send', { text });
     if (record(result) && result.status === 'admitted') projectUserMessage(text);
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the message.' };
@@ -294,6 +318,26 @@ function createInteractiveOwner({
     const result = await request('enterPlan', { text });
     if (record(result) && result.status === 'admitted') projectUserMessage(text);
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm Plan mode.' };
+  }
+  async function setMode(mode, action, objective) {
+    await requireVerified();
+    if (!['plan', 'goal'].includes(mode) ||
+        (mode === 'plan' ? !['enter', 'exit'].includes(action) : !['enter', 'drop'].includes(action)) ||
+        (mode === 'goal' && action === 'enter' && (typeof objective !== 'string' || !objective.trim())))
+      return { status: 'refused', message: 'That OMP mode change is unavailable.' };
+    if (action === 'enter' && (pendingReview || reviewBusy))
+      return { status: 'refused', message: 'Resolve the current plan review before changing modes.' };
+    const result = await request('setMode', { mode, action, ...(action === 'enter' && mode === 'goal' ? { objective: objective.trim() } : {}) });
+    return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the mode change.' };
+  }
+  async function getChatOptions(query = '') {
+    await requireVerified();
+    return request('getChatOptions', { query });
+  }
+  async function setChatOption(choice) {
+    await requireVerified();
+    if (pendingReview || reviewBusy) throw new Error('Resolve the current plan review before changing model options.');
+    return request('setChatOption', { choice });
   }
   async function pendingPlan() {
     await requireVerified();
@@ -324,7 +368,6 @@ function createInteractiveOwner({
   }
   async function openPlanReview() { await requireVerified(); return request('openPlanReview'); }
   async function close() {
-    if (closed) return;
     closed = true;
     freshApproval = undefined;
     pendingReview = null;
@@ -333,12 +376,13 @@ function createInteractiveOwner({
     if (transport) await transport.close();
   }
   return {
-    start, send, enterPlan, pendingPlan, answerPlan, openPlanReview,
-    close,
+    start, send, enterPlan, setMode, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
+    completeFiles, close,
     write: data => started && !closed && isOwner() ? transport.write(data) : false,
     stop: close,
     resize: (cols, rows) => started && !closed && isOwner() ? transport.resize(cols, rows) : false,
     get currentSession() { return sessionId && sessionFile ? { sessionId, sessionFile, cwd, identity } : null; },
+    async cancelAsk(id) { await requireVerified(); return request('cancelAsk', { id }); },
     get pendingReview() { return pendingReview; },
     get mode() { return 'interactive'; },
     resumeTerminal: () => { if (!closed && isOwner()) for (const stream of outputStreams) stream.resume(); },

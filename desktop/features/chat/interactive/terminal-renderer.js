@@ -12,11 +12,13 @@
   terminal.loadAddon(fit);
   terminal.open(document.getElementById('terminal'));
   const api = window.ompTerminal;
-  api.onOutput((bytes, acknowledge) => terminal.write(bytes, acknowledge));
+  api.onOutput((encoded, acknowledge) => terminal.write(Uint8Array.fromBase64(encoded), acknowledge));
   terminal.onData(data => api.write(data));
   terminal.onResize(({ cols, rows }) => api.resize(cols, rows));
-  api.onEnabled(value => { terminal.options.disableStdin = !value; });
-  api.setInputEnabled(false);
+  api.onEnabled(value => {
+    terminal.options.disableStdin = !value;
+    if (value) terminal.focus();
+  });
   window.addEventListener('resize', () => { fit.fit(); terminal.refresh(0, terminal.rows - 1); });
   fit.fit();
 })();

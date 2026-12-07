@@ -44,6 +44,7 @@ let project, proposedFolder, bootPending;
 let faviconCache = new Map();
 let settingsAdapters = new Map();
 let terminalSurface, switching = false, setupProcess;
+const pendingAsks = new Map();
 
 function launchFolder() {
   const cwd = process.cwd();
@@ -123,15 +124,33 @@ async function startWriter(event, owner, selection, options) {
     ...options, isOwner: () => current() && !candidate.stopping,
     settingsExtension: selection.mode === 'tools' && selectedVersion === '19.4.7' ?
       unpacked('settings', 'live-settings-bridge.mjs') : undefined,
+    showForm: request => require('./features/tools/form-window.cjs').showForm(mainWindow, request,
+      () => current() && !candidate.stopping),
     showDialog: options => {
       if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
       return dialog.showMessageBox(mainWindow, options);
     },
+    showAsk: ({ questions, signal }) => new Promise((resolve, reject) => {
+      if (!current() || candidate.stopping || signal.aborted) return reject(new Error('The requesting OMP session has closed.'));
+      const requestId = randomUUID();
+      const finish = result => {
+        if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.mainFrame.url === pageUrl)
+          mainWindow.webContents.send('omp:ask-cancelled', { requestId, generation: owner });
+        signal.removeEventListener('abort', aborted);
+        pendingAsks.delete(requestId);
+        resolve(result);
+      };
+      const aborted = () => finish({ cancelled: true });
+      pendingAsks.set(requestId, { candidate, owner, finish });
+      signal.addEventListener('abort', aborted, { once: true });
+      mainWindow.webContents.send('omp:ask', { requestId, generation: owner, questions });
+    }),
   });
   connection = candidate;
   const current = () => connection === candidate && owner === generation &&
     mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.mainFrame.url === pageUrl;
   candidate.onClose = message => {
+    for (const ask of pendingAsks.values()) if (ask.candidate === candidate) ask.finish({ cancelled: true });
     if (current()) {
       if (candidate.mode !== 'startup') panels.block();
       mainWindow.webContents.send('omp:connection-closed', { generation: owner, message });
@@ -361,6 +380,10 @@ async function startInteractive(event, owner, scope, mode = 'tools', newSession 
         if (!current()) return;
         if (update.type === 'plan_review_requested' || update.type === 'plan_review_resolved') {
           mainWindow.webContents.send('omp:plan-review', { ...update, generation: owner });
+        } else if (update.type === 'mode') {
+          mainWindow.webContents.send('omp:interactive-mode', { mode: update.mode, generation: owner });
+        } else if (update.type === 'ask_tool') {
+          mainWindow.webContents.send('omp:interactive-ask', { active: update.active, id: update.id, generation: owner });
         } else if (update.type === 'bridge-error' || update.type === 'closed') {
           mainWindow.webContents.send('omp:plan-review', { type: update.type, generation: owner });
         } else if (update.type === 'session') {
@@ -404,6 +427,7 @@ async function startInteractive(event, owner, scope, mode = 'tools', newSession 
       onTurn: update => { if (current()) mainWindow.webContents.send('omp:turn-event', { ...update, generation: owner }); },
       onClose: () => {
         if (!current()) return;
+        mainWindow.webContents.send('omp:interactive-ask', { active: false, generation: owner });
         mainWindow.webContents.send('omp:plan-review', { type: 'closed', generation: owner });
         connection = undefined;
         terminalSurface?.dispose();
@@ -799,6 +823,9 @@ app.whenReady().then(() => {
       return owner === generation && !connection ? result : unavailable;
     }
     const writer = connection;
+    if (writer?.surface === 'interactive' && request.owner === generation && !switching) {
+      try { return await writer.completeFiles(request.query); } catch { return unavailable; }
+    }
     if (!Number.isSafeInteger(request.owner) || request.owner !== generation || !writer?.hasVerifiedProject()) return unavailable;
     const revision = writer.verifiedRevision;
     const result = await completeProjectFiles({ cwd: writer.cwd, query: request.query });
@@ -888,6 +915,9 @@ app.whenReady().then(() => {
         message: 'OMP stopped before the new Plan chat opened. Open a saved chat or retry New chat.' });
     }
   });
+  ipcMain.handle('omp:cancel-interactive-ask', (event, owner, id) =>
+    withOwner(event, owner, writer => writer.surface === 'interactive' && typeof id === 'string' && id.length <= 256 ?
+      writer.cancelAsk(id) : stale()));
   ipcMain.handle('omp:show-interactive', (event, owner, bounds) =>
     withOwner(event, owner, writer => writer.surface === 'interactive' && terminalSurface?.show(bounds) ?
       { status: 'ready' } : { status: 'unavailable', message: 'Interactive OMP is not available.' }));
@@ -900,6 +930,12 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:start-plan', (event, owner, text) =>
     withOwner(event, owner, writer => writer.surface === 'interactive' && typeof text === 'string' && text.length <= 10000 ?
       writer.enterPlan(text) : stale()));
+  ipcMain.handle('omp:set-interactive-mode', (event, owner, mode, action, objective) =>
+    withOwner(event, owner, writer => writer.surface === 'interactive' &&
+      ['plan', 'goal'].includes(mode) &&
+      (mode === 'plan' ? ['enter', 'exit'].includes(action) : ['enter', 'drop'].includes(action)) &&
+      (mode !== 'goal' || action !== 'enter' || typeof objective === 'string' && objective.trim()) ?
+      writer.setMode(mode, action, objective) : stale()));
   ipcMain.handle('omp:open-plan', (event, owner) =>
     withOwner(event, owner, writer => writer.surface === 'interactive' ? writer.openPlanReview() : stale()));
   ipcMain.handle('omp:answer-plan', (event, answer) =>
@@ -964,6 +1000,15 @@ app.whenReady().then(() => {
       }
     }
     return { status: 'disconnected' };
+  });
+  ipcMain.handle('omp:answer-ask', (event, requestId, answer, ...extra) => {
+    trusted(event);
+    if (extra.length || typeof requestId !== 'string' || !answer || typeof answer !== 'object' ||
+        Array.isArray(answer) || !['cancelled', 'answers'].some(key => key in answer)) return false;
+    const pending = pendingAsks.get(requestId);
+    if (!pending || pending.owner !== generation || connection !== pending.candidate) return false;
+    pending.finish(answer);
+    return true;
   });
   ipcMain.handle('omp:get-chat-options', (event, owner, query) =>
     withChatWriter(event, owner, writer => writer.getChatOptions(query)));

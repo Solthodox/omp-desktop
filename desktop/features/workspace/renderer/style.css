@@ -358,11 +358,27 @@ label { display: block; font-size: .9rem; font-weight: 550; }
   box-shadow: 0 4px 16px #0003;
 }
 .composer-surface:has(textarea:focus-visible) { border-color: var(--accent); }
-.composer textarea { display: block; field-sizing: content; min-height: 2.65rem; max-height: 16dvh; resize: none; padding: .12rem .25rem; border: 0; background: transparent; line-height: 1.55; }
-.composer textarea:focus-visible { outline-offset: 0; outline: 0; }
-.composer-actions, .compose-trailing { display: flex; align-items: center; gap: .3rem; }
-.composer-actions { margin-top: .55rem; flex-wrap: wrap; }
-.compose-trailing { flex: none; margin-inline-start: auto; }
+.composer-input-wrap textarea {
+  display: block;
+  min-height: 3.6rem;
+  resize: vertical;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  outline: none;
+}
+.composer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin-top: .45rem; }
+.composer-actions > :first-child { flex: none; }
+.compose-trailing { display: inline-flex; align-items: center; gap: .4rem; margin-left: auto; }
+.composer-input-wrap { position: relative; }
+.mode-suggestions, .add-menu { position: absolute; z-index: 5; min-width: 12rem; padding: .25rem; border: 1px solid var(--edge); border-radius: .65rem; background: var(--surface); box-shadow: 0 .5rem 1.5rem #0008; }
+.mode-suggestions { inset: auto auto calc(100% + .25rem) .2rem; }
+.composer-actions { position: relative; }
+.mode-suggestions button, .add-menu button { display: flex; width: 100%; justify-content: space-between; border: 0; background: transparent; text-align: start; }
+.mode-suggestions span { color: var(--muted); font-size: .8rem; }
+.add-menu { inset: auto auto calc(100% + .25rem) 0; }
+.active-mode { display: inline-flex; align-items: center; gap: .25rem; padding-inline-start: .55rem; border: 1px solid var(--accent); border-radius: 1rem; color: var(--accent); font-size: .84rem; }
+.active-mode button { min-height: 1.5rem; width: 1.5rem; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 1.1rem; }
 #send-prompt { border-radius: 50%; background: #e2dfd8; color: #212120; }
 #send-prompt:enabled:hover { background: #fff; }
 #send-prompt:disabled { opacity: .58; }

@@ -88,6 +88,7 @@ function createTerminalSurface({ window, onInput, onResize }) {
       view.setBounds(bounds);
       inputEnabled = true;
       shown = true;
+      contents.focus();
       contents.send('omp-terminal:enabled', true);
       return true;
     },

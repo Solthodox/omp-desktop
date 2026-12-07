@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { projectDialog, RpcDialogs } = require('./rpc-dialogs.cjs');
+const { projectAsk, projectDialog, RpcDialogs } = require('./rpc-dialogs.cjs');
 
 const CANCEL = { cancelled: true };
 const DENY = { value: 'Deny' };
@@ -24,6 +24,74 @@ function harness(overrides) {
     }, ...overrides });
   return { dialogs, boxes, responses, waiting, limitations };
 }
+
+const askQuestions = [{
+  id: 'reason', question: 'Why should OMP continue?', header: 'Decision',
+  options: [{ label: 'Continue', description: 'Proceed with the proposed work.' },
+    { label: 'Decline', preview: 'Stop and explain why.' }],
+  recommended: 1, multi: false,
+}];
+
+test('pinned ask questions are projected as plain text and reject malformed or unsafe questions', () => {
+  assert.deepEqual(projectAsk(askQuestions), [{
+    id: 'reason', question: 'Why should OMP continue?', header: 'Decision',
+    options: [{ label: 'Continue', description: 'Proceed with the proposed work.' },
+      { label: 'Decline', preview: 'Stop and explain why.' }],
+    multi: false, recommended: 1,
+  }]);
+  assert.deepEqual(projectDialog(frame('ask', 'ask', { questions: askQuestions, html: '<img src=x>' })),
+    { ask: projectAsk(askQuestions) });
+  assert.doesNotMatch(JSON.stringify(projectDialog(frame('ask', 'ask', { questions: askQuestions, html: '<img src=x>' }))), /<img/);
+  assert.deepEqual(projectDialog(frame('secret-ask', 'ask', { questions: askQuestions, secret: true })).reply, CANCEL);
+  for (const questions of [
+    [], [{ ...askQuestions[0], question: 'Hidden\u202e prompt' }],
+    [{ ...askQuestions[0], id: 'same' }, { ...askQuestions[0], id: 'same' }],
+    [{ ...askQuestions[0], options: ['same', 'same'] }],
+    [{ ...askQuestions[0], recommended: 3 }],
+  ]) assert.equal(projectAsk(questions), null);
+});
+
+test('ask submits verbatim typed answers and explicit option refusals, while dismissal cancels', async () => {
+  let answer;
+  const responses = [];
+  const dialogs = new RpcDialogs({
+    isOwner: () => true, send: value => responses.push(value),
+    onWaiting: () => {}, onLimitation: () => {},
+    showAsk: ({ questions, signal }) => new Promise(resolve => {
+      answer = resolve;
+      assert.deepEqual(questions, projectAsk(askQuestions));
+      assert.equal(signal.aborted, false);
+    }),
+  });
+  dialogs.handle(frame('ask-1', 'ask', { questions: askQuestions }));
+  answer({ answers: [{ id: 'reason', selectedOptions: [], customInput: '  I decline—keep the precise text.  ' }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(responses, [wire('ask-1', {
+    answers: [{ id: 'reason', selectedOptions: [], customInput: '  I decline—keep the precise text.  ' }],
+  })]);
+
+  const denied = new RpcDialogs({
+    isOwner: () => true, send: value => responses.push(value),
+    onWaiting: () => {}, onLimitation: () => {},
+    showAsk: () => Promise.resolve({ answers: [{
+      id: 'reason', selectedOptions: ['Decline'], customInput: '',
+    }] }),
+  });
+  denied.handle(frame('ask-2', 'ask', { questions: askQuestions }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(responses[1], wire('ask-2', {
+    answers: [{ id: 'reason', selectedOptions: ['Decline'] }],
+  }));
+
+  const cancelled = new RpcDialogs({
+    isOwner: () => true, send: value => responses.push(value),
+    onWaiting: () => {}, onLimitation: () => {},
+    showAsk: () => Promise.resolve({ cancelled: true }),
+  });
+  cancelled.handle(frame('ask-3', 'ask', { questions: askQuestions }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(responses[2], wire('ask-3', CANCEL));
+});
 
 test('only the verbatim one-call choice is presentable, and Deny is the native default and escape', () => {
   for (const [offered, once, label = once] of [

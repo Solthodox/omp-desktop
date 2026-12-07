@@ -42,8 +42,8 @@ class RpcConnection {
   // Only the host can provide these options. selection may come from the document;
   // it NEVER supplies resume/new-session flags, an existing journal or a writer cwd.
   constructor(executable, selection, {
-    env = process.env, launch = spawn, resume, newSession = false, version, showDialog, isOwner = () => true,
-    settingsExtension,
+    env = process.env, launch = spawn, resume, newSession = false, version, showDialog, showAsk, isOwner = () => true,
+    settingsExtension, showForm,
   } = {}) {
     this.executable = executable;
     this.selection = selection;
@@ -81,7 +81,9 @@ class RpcConnection {
     this.subagentHistory = new Map();
     this.isOwner = isOwner;
     this.dialogs = new RpcDialogs({
+      showForm,
       showDialog,
+      showAsk,
       isOwner: () => !this.closed && !this.stopping && !this.failure && this.isOwner(),
       mayApprove: () => this.mode === 'tools' && this.decoder.version === 2 && !this.activeTurn?.aborting &&
         !this.proposed && (!this.resume && !this.newSession || this.validated && !this.checking && this.revision === this.verifiedRevision),
@@ -760,6 +762,8 @@ class RpcConnection {
       }
       if (mode === 'tools' && this.decoder.version !== 2) throw new Error('Chat with configured tools requires complete OMP RPC v2 framing.');
       if (this.resume && this.decoder.version !== 2) throw new Error('Resume requires OMP RPC v2 for complete saved history.');
+      if (mode === 'tools' && this.version === '19.4.7' && this.dialogs.showAsk)
+        await this.#command('set_ask_dialog', { enabled: true }, 'OMP could not enable interactive questions.');
       const startupRevision = this.revision;
       const state = await this.#state('desktop-state-1');
       if (this.resume) {

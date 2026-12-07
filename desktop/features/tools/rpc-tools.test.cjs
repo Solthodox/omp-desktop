@@ -22,7 +22,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   fs.writeFileSync(path.join(cwd, 'marker.txt'), marker + '\n');
   const change = path.join(cwd, 'change.txt');
   fs.writeFileSync(change, 'before\n');
-  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'tools:\n  approvalMode: always-ask\nedit:\n  mode: apply_patch\n');
+  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'setupVersion: 3\ntools:\n  approvalMode: always-ask\nedit:\n  mode: apply_patch\n');
   const chat = await f.seedChat(cwd, { text: 'Native tools test anchor' });
   // OMP itself emits this opaque data in a real tool result and persists it.
   // Neither the event delivered to the page nor any displayed/logged text may contain it.
