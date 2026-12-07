@@ -1,6 +1,10 @@
 #subagents-list, #activity-list { list-style: none; margin: .5rem 0; padding: 0; }
-.subagent-row, #activity-list .activity-row { display: grid; width: 100%; gap: .2rem; padding: .65rem; text-align: start; border: 1px solid var(--line); border-radius: .5rem; background: var(--canvas); color: var(--ink); }
-.subagent-row span { color: var(--muted); font-size: .8rem; }
+.subagent-row, #activity-list .activity-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; width: 100%; gap: .2rem .55rem; padding: .65rem; text-align: start; border: 1px solid var(--line); border-radius: .5rem; background: var(--canvas); color: var(--ink); }
+.subagent-row .agent-glyph, #activity-list .agent-glyph { grid-row: span 2; color: var(--agent-color); font-size: 1.1rem; }
+.subagent-row strong, #activity-list strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-row span:not(.agent-glyph), #activity-list .agent-status { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+.subagent-row > span:last-child { grid-column: 2; }
+.subagent-row > span:last-child:not(.agent-status) { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }
 #subagent-detail { min-width: 0; padding-block-start: .75rem; border-block-start: 1px solid var(--line); }
 #subagent-progress { color: var(--muted); }
 #subagent-transcript { max-height: 22rem; overflow: auto; overflow-wrap: anywhere; }
@@ -16,11 +20,9 @@
 .activity-heading button { min-height: 1.6rem; padding: .05rem .4rem; background: transparent; border: 0; font-size: 1.2rem; }
 #activity-summary { display: grid; gap: .2rem; }
 #activity-summary .activity-section { margin: .65rem 0 .12rem; padding-top: .45rem; border-top: 1px solid var(--edge); color: var(--muted); font-size: .75rem; font-weight: 520; letter-spacing: .035em; }
-#activity-summary p { color: var(--muted); font-size: .81rem; }
-#activity-summary .activity-project { color: var(--ink); }
-#activity-summary button { display: block; min-height: 1.7rem; width: 100%; overflow: hidden; padding: .2rem .3rem; border: 0; text-align: start; white-space: nowrap; text-overflow: ellipsis; font-size: .82rem; }
-#activity-summary .activity-reference { color: var(--link); }
 #activity-list:empty { display: none; }
+#activity-list { max-height: min(24vh, 12rem); overflow: auto; overscroll-behavior: contain; }
 #activity-list .activity-row { padding: .45rem; font-size: .82rem; }
-#activity-list .activity-row span { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }
+#activity-list .activity-row > span:last-child:not(.agent-status) { grid-column: 2; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+#activity-subagents-heading { margin: .55rem 0 .2rem; color: var(--muted); font-size: .75rem; font-weight: 520; letter-spacing: .035em; }
 #activity-trigger { min-height: 1.9rem; border-radius: 1rem; font-size: .8rem; box-shadow: 0 .2rem .6rem #0002; }

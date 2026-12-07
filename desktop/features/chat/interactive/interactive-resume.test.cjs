@@ -4,9 +4,19 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { createResumeFixture } = require('../../../test/helpers/resume-fixture.cjs');
 const { readChosenJournal } = require('../../sessions/catalog/omp-metadata.cjs');
-const { createInteractiveOwner } = require('./interactive-owner.cjs');
+const { createInteractiveOwner, safeTurn } = require('./interactive-owner.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
+test('interactive IPC preserves only bounded, non-sensitive tool intent', () => {
+  const base = { kind: 'tool', toolCallId: 'tool-1', name: 'read', state: 'running' };
+  assert.equal(safeTurn({ ...base, intent: 'Preparing disposable profile tests' }).intent,
+    'Preparing disposable profile tests');
+  for (const intent of ['Authorization: Bearer PRIVATE', '.env.local', 'x'.repeat(161)]) {
+    const safe = safeTurn({ ...base, intent });
+    assert.equal(safe.intent, undefined);
+    assert.doesNotMatch(JSON.stringify(safe), /PRIVATE/);
+  }
+});
 test('real OMP PTY resumes the exact saved CLI journal and continues it once',
   { skip: !omp || process.platform !== 'linux', timeout: 60000 }, async t => {
     const fixture = await createResumeFixture(omp);
@@ -32,6 +42,14 @@ test('real OMP PTY resumes the exact saved CLI journal and continues it once',
     assert.equal(result.status, 'ready');
     assert.equal(result.sessionId, saved.id);
     assert.equal(result.sessionFile, saved.file);
+    assert.equal(owner.settingsEnabled, true);
+    const roleChoices = await owner.settingsRequest('roleChoices', {
+      operation: 'roleChoices',
+      scope: { token: 'verified-interactive-root', cwd, agentDir: fixture.agent, configFiles: [], requested: 'global', sessionId: saved.id },
+      payload: { role: 'plan' },
+    });
+    assert.equal(roleChoices.status, 'ok', JSON.stringify(roleChoices));
+    assert.ok(roleChoices.choices.some(choice => !choice.value.startsWith('@')), 'Plan role exposes no eligible model choices.');
     assert.equal((await owner.send('desktop round trip')).status, 'admitted');
     const start = Date.now();
     while (!fs.readFileSync(saved.file, 'utf8').includes('DESKTOP-ROUND-TRIP-REPLY')) {

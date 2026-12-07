@@ -18,6 +18,9 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
   let scope, available = false, revision = 0, rows = [], selected, selectedStatus,
     selectedTranscriptAvailable = false, busy = false, transcriptBusy, unavailableReason,
     summary = {}, workspaceOpen = false, dismissed = false, narrowOpen = false;
+  const activityHeading = document.getElementById('activity-subagents-heading');
+  const displayName = row => row.name || row.task;
+  const agentHue = index => Math.round(index * 360 / Math.max(rows.length, 1));
   const terminal = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped']);
   const element = (tag, cls, value) => {
     const node = document.createElement(tag);
@@ -66,7 +69,6 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
         floatSummary.append(button);
       }
     }
-    if (rows.length) section('Subagents');
   }
   async function loadTranscript(current, token) {
     if (!token || transcriptBusy?.revision === current && transcriptBusy.token === token) return;
@@ -113,25 +115,31 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
   }
   function paint() {
     list.replaceChildren(); floatList?.replaceChildren();
-    for (const row of rows) {
+    rows.forEach((row, index) => {
+      const name = displayName(row);
+      const task = row.name && row.name !== row.task ? element('span', '', row.task) : null;
+      const color = `hsl(${agentHue(index)} 62% 46%)`;
       const button = element('button', 'subagent-row');
       button.type = 'button';
-      button.append(element('strong', '', row.task), element('span', '', `${row.status}${row.progress?.text ? ` · ${row.progress.text}` : ''}`));
+      button.style.setProperty('--agent-color', color);
+      button.append(element('span', 'agent-glyph', '✦'), element('strong', '', name),
+        element('span', 'agent-status', `${row.status}${row.progress?.text ? ` · ${row.progress.text}` : ''}`));
+      if (task) button.append(task);
       button.addEventListener('click', () => selectRow(row));
       const item = element('li'); item.append(button); list.append(item);
       if (floatList) {
         const compactRow = element('button', 'activity-row');
         compactRow.type = 'button';
-        compactRow.append(element('strong', '', row.task),
-          element('span', '', `${row.status}${row.progress?.text ? ` · ${row.progress.text}` : ''}`));
-        if (typeof row.result === 'string' && row.result.trim())
-          compactRow.append(element('span', '', row.result.trim().slice(0, 180)));
+        compactRow.title = row.task;
+        compactRow.style.setProperty('--agent-color', color);
+        compactRow.append(element('span', 'agent-glyph', '✦'), element('strong', '', name),
+          element('span', 'agent-status', `${row.status}${row.progress?.text ? ` · ${row.progress.text}` : ''}`));
         compactRow.addEventListener('click', () => {
           selectRow(row); narrowOpen = false; syncFloat();
         });
         const line = element('li'); line.append(compactRow); floatList.append(line);
       }
-    }
+    });
     const active = rows.filter(row => !terminal.has(row.status)).length;
     if (floatTrigger) floatTrigger.textContent = `Activity · ${active}`;
     paintSummary();
@@ -157,6 +165,13 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
     try {
       const result = await listChildren(scope);
       if (current !== revision) return;
+      if (result?.status === 'unavailable') {
+        available = false;
+        unavailableReason = result.message || 'OMP does not expose a verified subagent list for this chat.';
+        rows = [];
+        paint();
+        return;
+      }
       rows = Array.isArray(result) ? result : Array.isArray(result?.children) ? result.children : [];
       paint();
     } catch { if (current === revision) announce('Could not load background tasks.'); }

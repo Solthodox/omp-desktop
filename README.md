@@ -64,6 +64,16 @@ In 0.9.17 and 0.9.18, Plan questions opened the installed OMP question in the ch
 
 Replies and plan reviews use the bundled [Marked parser](desktop/features/chat/vendor/NOTICE.txt) for GitHub-style tables, nested lists, block quotes, emphasis, strikethrough and fenced code. Wide tables scroll inside the conversation. Raw HTML stays literal and remote images do not load.
 
+**0.9.21 agent-workspace review candidate** (Linux amd64, OMP 19.4.7): Switching away from a running chat retains its OMP writer and its workspace window in the background. Select its saved chat to return, or use **Back to other chat**. A normal switch between settled chats doesn’t start an extra writer. Up to eight workspace windows can be retained; hitting the limit does not stop a running chat. Quit closes the app’s writers.
+
+During a tool call, a public intent supplied by OMP appears above one expandable current-tool line. Raw reasoning is not shown. The completed turn still groups its tool cards under **Processed for…**. In Plan and after approval, **Session Info** reads the current execution session’s context and journal usage from OMP; unavailable metrics are not estimated by the desktop. [Human review recipe](CONTRIBUTE.md#test-the-0921-agent-workspace-fixes).
+
+The model gear keeps its role controls in place. A connected chat (including Plan) lists models from its installed OMP registry, with search for large catalogs. Disconnected settings can show existing assignments but do not initialize a writable provider registry just to populate a menu.
+
+**Subagents** has its own section above Sources and Results, with a name, status and colored glyph for each child. RPC chat can also show its verified transcript and result. For Plan, the desktop shows OMP’s root-owned task job summaries; those rows are read-only, not a claim of transcript or steering support.
+
+If OMP rewrites the parent journal as a task completes, Desktop verifies the held lease and compares the rewritten journal with OMP’s live entries before continuing. A missing journal, wrong ID or changed conversation is still refused. [Real child and replaced-journal checks](desktop/features/subagents/live-subagents.test.cjs).
+
 This is not full CLI parity. For an account-free fixture run `node scripts/local-text-provider.cjs 8765` and set a disposable local model’s `baseUrl` to that port. Prior sign-offs apply only to their stated builds: [detection 0.1.0](docs/qa/host-detect-linux-2026-12-05.md), [workspace 0.2.0](docs/qa/host-workspace-linux-2026-12-05.md), [connection 0.4.0](docs/qa/host-rpc-connection-linux-2026-12-05.md), [text turns 0.5.0](docs/qa/host-rpc-text-turn-linux-2026-12-05.md), [Files 0.6.0](docs/qa/desktop-project-files-linux-2026-12-05.md) and [v2 transport 0.7.0](docs/qa/host-rpc-v2-linux-2026-12-05.md). Linux automation uses `--no-sandbox` only in isolated development windows, never in the production launcher.
 
 If a text turn fails, the window shows a safe HTTP status when OMP supplies one, or a generic model/provider-endpoint hint. It never forwards the provider’s raw error body to the renderer; confirm the displayed profile/model and the local fixture port before retrying.

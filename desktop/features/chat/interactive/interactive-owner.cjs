@@ -5,6 +5,7 @@ const { createPtyTransport } = require('./pty-transport.cjs');
 const { profileArgs } = require('../../workspace/workspace.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../../sessions/catalog/omp-metadata.cjs');
 const { completeProjectFiles, fileMentions, validateMentionFiles } = require('../../files/file-mentions.cjs');
+const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('../session-info.cjs');
 
 const MAX_LINE = 256 * 1024;
 const MAX_PENDING = 128;
@@ -12,7 +13,7 @@ const BRIDGE = path.join(__dirname, 'bridge.mjs');
 
 function safeTurn(update) {
   if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
-  if (update.kind === 'phase' && ['waiting', 'working', 'reasoning', 'responding'].includes(update.phase))
+  if (update.kind === 'phase' && (update.phase === null || ['waiting', 'working', 'reasoning', 'responding'].includes(update.phase)))
     return { kind: 'phase', phase: update.phase };
   if (update.kind === 'user' || update.kind === 'message' || update.kind === 'delta') {
     if (typeof update.messageId !== 'string' || update.messageId.length > 256 ||
@@ -25,6 +26,10 @@ function safeTurn(update) {
     if (typeof update.toolCallId !== 'string' || update.toolCallId.length > 256 ||
         typeof update.name !== 'string' || !['requested', 'running', 'completed', 'denied', 'failed', 'interrupted'].includes(update.state)) return null;
     const safe = { kind: 'tool', toolCallId: update.toolCallId, name: update.name.slice(0, 120), state: update.state };
+    if (typeof update.intent === 'string' && update.intent.length <= 160 &&
+        !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(update.intent) &&
+        !/(?:authorization|password|passwd|secret|cookie|credential|api[-_]?key|private[-_]?key|access[-_]?key|token)[\w-]{0,40}["']?\s*[:=]|\b(?:bearer|basic) +[\w+/=-]+|:\/\/[^/\s@]+@|(?:^|[\s/\\])(?:\.env(?:\.[\w.-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.ssh|\.aws|\.gnupg|\.kube|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?)(?=$|[\s/\\:,;#?'"|&])|\.(?:pem|p12|pfx|key)(?=$|[\s:,;#?'"|&])/i.test(update.intent))
+      safe.intent = update.intent;
     for (const key of ['argumentsText', 'resultText']) {
       if (typeof update[key] === 'string') safe[key] = update[key].slice(0, 4096);
     }
@@ -78,6 +83,7 @@ function createInteractiveOwner({
   if (typeof isOwner !== 'function' || typeof validateIdentity !== 'function') throw new TypeError('Host ownership validators are required.');
   let transport, started = false, closed = false, identity, sessionId, sessionFile, cwd, effectiveProfile;
   let decoder = '', pendingReview = null, reviewBusy = false, nextId = 0, nextUserMessage = 0, freshApproval;
+  let activeTurn = false;
   let resolveSession, rejectSession;
   const sessionReady = new Promise((resolve, reject) => { resolveSession = resolve; rejectSession = reject; });
   const requests = new Map();
@@ -127,6 +133,17 @@ function createInteractiveOwner({
     if (message.type === 'response' && Number.isSafeInteger(message.id)) {
       const pending = requests.get(message.id);
       if (pending) { requests.delete(message.id); pending.resolve(message.result); }
+      return;
+    }
+    if (message.type === 'subagents' && message.sessionId === sessionId && Array.isArray(message.children)) {
+      const children = message.children.slice(0, 64).filter(child =>
+        record(child) && typeof child.token === 'string' && child.token.length <= 300 &&
+        typeof child.task === 'string' && child.task.length <= 1000 &&
+        typeof child.status === 'string' && child.status.length <= 64 &&
+        typeof child.name === 'string' && child.name.length <= 120)
+        .map(child => ({ token: child.token, task: child.task, status: child.status, name: child.name,
+          progress: null, result: '', transcriptAvailable: false, canSteer: false, canStop: false }));
+      emit('subagents', { sessionId, children });
       return;
     }
     if (message.type === 'plan_review_requested') {
@@ -233,6 +250,7 @@ function createInteractiveOwner({
     if (message.type === 'turn' && record(message.update)) {
       const update = safeTurn(message.update);
       if (update) {
+        activeTurn = update.kind !== 'result' || !update.settled;
         onTurn(update);
         if (update.kind === 'result' && update.status !== 'completed' && pendingReview) {
           emit('plan_review_failed', { reviewId: pendingReview.reviewId, status: update.status });
@@ -402,6 +420,33 @@ function createInteractiveOwner({
     await requireVerified();
     return request('getChatOptions', { query });
   }
+  async function listChildren() {
+    await requireVerified();
+    const expected = sessionId;
+    const result = await request('getSubagents');
+    await requireVerified();
+    if (expected !== sessionId) return [];
+    if (result?.sessionId === expected && Array.isArray(result.children)) return result.children;
+    return result?.status === 'unavailable' ? result : [];
+  }
+  async function getSessionInfo() {
+    await requireVerified();
+    const id = sessionId, file = sessionFile;
+    const state = await request('getSessionInfo');
+    await requireVerified();
+    if (!id || !file || sessionId !== id || sessionFile !== file ||
+        state?.sessionId !== id || state.sessionFile !== file) return { status: 'unavailable' };
+    return { status: 'ready', info: {
+      ...projectUsageState(state), id, cwd, profile: effectiveProfile,
+      ...(identity.identity && { journal: safeName(path.basename(file)) }),
+      model: state.model && safeCounterName(`${state.model.provider}/${state.model.id}`),
+      effort: safeName(state.effort), stats: projectSessionStats(state.stats), mode: 'interactive', version,
+    } };
+  }
+  async function verifiedJournalForClipboard() {
+    await requireVerified();
+    return identity.identity ? sessionFile : undefined;
+  }
   async function setChatOption(choice) {
     await requireVerified();
     if (pendingReview || reviewBusy) throw new Error('Resolve the current plan review before changing model options.');
@@ -435,6 +480,15 @@ function createInteractiveOwner({
     } finally { reviewBusy = false; }
   }
   async function openPlanReview() { await requireVerified(); return request('openPlanReview'); }
+  async function settingsRequest(operation, payload) {
+    await requireVerified();
+    if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation) ||
+        !record(payload) || payload.operation !== operation || !record(payload.scope) || !record(payload.payload))
+      return { status: 'unavailable' };
+    const result = await request('settings', payload);
+    await requireVerified();
+    return record(result) ? result : { status: 'unavailable' };
+  }
   async function close() {
     closed = true;
     dismissQuestion();
@@ -446,15 +500,21 @@ function createInteractiveOwner({
   }
   return {
     start, send, enterPlan, setMode, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
-    completeFiles, close,
+    settingsRequest, listChildren,
+    get settingsEnabled() {
+      return started && !closed && isOwner() && Boolean(identity) &&
+        identity.sessionId === sessionId && identity.sessionFile === sessionFile && identity.cwd === cwd;
+    },
+    completeFiles, getSessionInfo, verifiedJournalForClipboard, close,
     write: data => started && !closed && isOwner() ? transport.write(data) : false,
     stop: close,
     resize: (cols, rows) => started && !closed && isOwner() ? transport.resize(cols, rows) : false,
     get currentSession() { return sessionId && sessionFile ? { sessionId, sessionFile, cwd, identity } : null; },
+    get activeTurn() { return activeTurn; },
     get pendingReview() { return pendingReview; },
     get mode() { return 'interactive'; },
     resumeTerminal: () => { if (!closed && isOwner()) for (const stream of outputStreams) stream.resume(); },
   };
 }
 
-module.exports = { createInteractiveOwner, safeReview, validReview };
+module.exports = { createInteractiveOwner, safeReview, validReview, safeTurn };

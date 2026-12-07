@@ -66,7 +66,9 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   assert.match(dialog.message, /separate new Plan chat/i);
   await window.cdp.send('Page.handleJavaScriptDialog', { accept: true });
   await clickPlan;
-  await until(() => read('document.querySelector("#active-mode").hidden === false'), 15000);
+  await until(() => read('document.querySelector("#active-mode").hidden === false'), 15000).catch(async error => {
+    throw new Error(`${error.message}; active=${await read('JSON.stringify({hidden:document.querySelector("#active-mode").hidden, connected, cannotSwitch:cannotSwitch(), activeMode, attachDisabled:document.querySelector("#attach-png").disabled, text:document.querySelector("#connection-status").textContent})')}`);
+  });
   assert.equal(await read('document.querySelector("#active-mode-label").textContent'), 'Plan mode');
 
   const send = prompt => read(`document.querySelector('#prompt-text').value=${q(prompt)};
@@ -87,11 +89,21 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
     assert.equal(await read('document.querySelector("#close-interactive-view").hidden'), true);
   };
   await ask('INTERACTIVE-ASK-ANSWER');
-  const summary = await until(() => read('document.querySelector("#turns .processing-activity > summary") && document.querySelector("#turns .processing-activity > summary").textContent'));
+  assert.ok(provider.requests.some(request => (request.tools || []).some(item =>
+    (item.function || item).name === 'ask' && (item.function || item).parameters?.required?.includes('i'))),
+  'the live Plan protocol advertises i as the ask tool intent field');
+  const summary = await until(() => read('document.querySelector("#turns .live-tool > summary")?.textContent'));
   assert.match(summary, /ask/u);
-  assert.equal(await read('document.querySelector("#turns .processing-activity").open'), false);
-  assert.equal(await read('document.querySelector("#turns .processing-activity .activity-body li").dataset.toolState'), 'running');
-  assert.equal(await read('document.querySelector("#turns .processing-activity .activity-body").textContent.includes("<form")'), false);
+  await until(() => read('document.querySelector("#turns .live-tool .tool-intent")?.textContent'), 3000).catch(async () => {
+    throw new Error(`ask intent missing; live=${await read('document.querySelector("#turns .live-tool")?.textContent')}; cards=${await read('JSON.stringify([...document.querySelectorAll("#turns .live-tool [data-tool-call-id]")].map(item => ({name:item.dataset.toolName,state:item.dataset.toolState,text:item.textContent})))')}`);
+  });
+  assert.equal(await read('document.querySelector("#turns .live-tool .tool-intent").textContent'), 'Choosing a fixture drink');
+  assert.equal(await read('document.querySelector("#turns .live-tool").open'), false);
+  assert.equal(await read('document.querySelector("#turns .live-tool [data-tool-state]").dataset.toolState'), 'running');
+  assert.equal(await read('document.querySelector("#turns .live-tool").textContent.includes("<form")'), false);
+  await read('document.querySelector("#turns .live-tool > summary").click()');
+  assert.ok(await read('document.querySelector("#turns .live-tool .tool-card-presenter")'),
+    'expanding the current ask line reveals its tool card');
   await field(`document.querySelector('input[type=text][required]').value='Señal del norte';
     document.querySelector('input[value=COFFEE-MARKER]').click(); document.querySelector('#hide').click()`);
   await until(() => read('document.querySelector("#answer-pending-question").checkVisibility()'));
@@ -104,6 +116,8 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   await until(() => read('document.querySelector("#turns").textContent.includes("ANSWER-CONFIRMED") && !turnBusy'));
   await until(() => read('document.querySelector("#turns .processing-activity .activity-body li").dataset.toolState === "completed"'));
   assert.equal(await read('document.querySelector("#turns .processing-activity").open'), false);
+  assert.equal(await read('document.querySelector("#turns .processing-activity .activity-body li[data-tool-state=completed]") !== null'), true,
+    'settlement moves the ask card into collapsed processing history');
   question.close();
   assert.equal(await read('document.querySelector("#question-notice").hidden'), true);
   await ask('INTERACTIVE-ASK-CANCEL');

@@ -5,6 +5,14 @@
 .omp-settings-page nav [aria-pressed="true"] { outline: 2px solid currentColor; }
 .omp-settings-page input[type="search"] { width: 100%; }
 .omp-settings-content { display: grid; gap: .65rem; }
+.omp-settings-roles { display: grid; gap: .65rem; }
+.omp-settings-roles h3, .omp-settings-roles p { margin: 0; }
+.omp-settings-role-rows { display: grid; gap: .65rem; }
+.omp-settings-role-rows fieldset { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem .8rem; border: 1px solid var(--line, #aaa); border-radius: .45rem; padding: .75rem; }
+.omp-settings-role-rows legend { font-weight: 650; padding: 0 .25rem; }
+.omp-settings-role-rows small { grid-column: 1 / -1; margin: 0; }
+.omp-settings-role-rows select { min-width: 0; }
+.omp-settings-role-rows [aria-busy="true"] { opacity: .75; }
 .omp-settings-content fieldset { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem .8rem; border: 1px solid var(--line, #aaa); border-radius: .45rem; padding: .75rem; }
 .omp-settings-content legend { font-weight: 650; padding: 0 .25rem; }
 .omp-settings-content p, .omp-settings-content small { grid-column: 1 / -1; margin: 0; }

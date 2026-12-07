@@ -21,7 +21,7 @@ test('installed RPC settings bridge persists OMP setting/role API changes and re
   fs.mkdirSync(agentDir, { recursive: true }); fs.mkdirSync(project, { recursive: true });
   const configPath = path.join(agentDir, 'config.yml');
   const sentinel = 'unrelatedSentinel: leave-this-exactly';
-  fs.writeFileSync(configPath, `setupVersion: 3\nstartup:\n  setupWizard: false\nadvisor:\n  enabled: false\n${sentinel}\n`);
+  fs.writeFileSync(configPath, `setupVersion: 3\nstartup:\n  setupWizard: false\nadvisor:\n  enabled: false\nmodelRoles:\n  task: '@vision'\n${sentinel}\n`);
   const env = {
     ...process.env, HOME: home, OMP_PROFILE: 'fixture', OMP_OFFLINE: '1', OMP_SKIP_SETUP: '1',
     XDG_CONFIG_HOME: path.join(root, 'xdg-config'), XDG_DATA_HOME: path.join(root, 'xdg-data'),
@@ -65,7 +65,13 @@ test('installed RPC settings bridge persists OMP setting/role API changes and re
   } };
   const scope = { token: 'fixture-root-generation', executable: binary, version: '19.4.7', cwd: project, agentDir, configFiles: [], sessionId: undefined, profile: { mode: 'named', name: 'fixture' }, readEnv: env, home };
   const adapter = createSettingsHostAdapter({ resolveScope: async () => scope, bridge });
+  const offlineAdapter = createSettingsHostAdapter({ resolveScope: async () => scope });
   try {
+    const offlineRoles = await offlineAdapter.roleChoices();
+    assert.equal(offlineRoles.status, 'ok', JSON.stringify(offlineRoles));
+    assert.equal(offlineRoles.writable, false);
+    assert.equal(offlineRoles.roleChoices.task.value, '@vision');
+    assert.equal(offlineRoles.roleChoices.task.assignmentPresent, true);
     await ready;
     const get = async id => {
       const page = await adapter.listSettings({ query: id });
@@ -85,6 +91,12 @@ test('installed RPC settings bridge persists OMP setting/role API changes and re
     const advisorOn = await get('advisor.enabled'); assert.equal(advisorOn.value, true);
     assert.equal((await adapter.applySetting({ token: advisorOn.token, edit: { kind: 'set', value: false } })).status, 'saved');
 
+    for (const role of ['advisor', 'smol', 'vision', 'plan', 'task']) {
+      const choice = await adapter.roleChoices({ role });
+      assert.equal(choice.status, 'ok', `${role}: ${JSON.stringify(choice)}`);
+      assert.ok(choice.choices.some(item => !item.value.startsWith('@')), `${role} has no eligible model candidates`);
+      assert.ok(choice.choices.some(item => item.value.startsWith('@')), `${role} has no role aliases`);
+    }
     for (const [role, selected] of [['plan', '@vision'], ['vision', '@task']]) {
       const choice = await adapter.roleChoices({ role });
       assert.equal(choice.status, 'ok');

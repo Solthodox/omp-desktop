@@ -1,6 +1,8 @@
 const { spawn } = require('node:child_process');
 const { constants } = require('node:fs');
 const fs = require('node:fs/promises');
+const readline = require('node:readline');
+const { isDeepStrictEqual } = require('node:util');
 const path = require('node:path');
 const { profileArgs } = require('../workspace/workspace.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
@@ -39,6 +41,46 @@ function requireModel(expected, actual) {
   }
 }
 
+async function journalMatchesWriter(file, expectedIdentity, sessionId, cwd, entries, leafId) {
+  let handle, input;
+  try {
+    handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const before = await handle.stat({ bigint: true });
+    const identityOf = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+    if (!before.isFile() || before.size <= 0n || before.size > BigInt(MAX_LOGICAL) ||
+        identityOf(before) !== expectedIdentity || !Array.isArray(entries)) return false;
+    if (leafId !== null && (typeof leafId !== 'string' || !entries.some(entry => entry?.id === leafId))) return false;
+    input = handle.createReadStream({ start: 0, end: Number(before.size) - 1, autoClose: false, encoding: 'utf8' });
+    const lines = readline.createInterface({ input, crlfDelay: Infinity });
+    let index = -1, sawTitle = false;
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      const record = JSON.parse(line);
+      if (index === -1) {
+        // readChosenJournal already validated the optional v1 title slot.
+        // It precedes the v3 header and isn't an entry in OMP's get_entries.
+        if (!sawTitle && record.type === 'title' && record.v === 1) { sawTitle = true; continue; }
+        if (record.type !== 'session' || record.version !== 3 || record.id !== sessionId || record.cwd !== cwd) return false;
+      } else {
+        const entry = entries[index];
+        // In 19.4.7 the RPC codec returns errorId: 0 for an assistant
+        // message whose journal JSON omits that optional scalar.
+        if (record.type === 'message' && record.message?.role === 'assistant' &&
+            !Object.hasOwn(record.message, 'errorId') && entry?.message?.errorId === 0)
+          record.message.errorId = 0;
+        if (!isDeepStrictEqual(record, entry)) return false;
+      }
+      index++;
+    }
+    if (index !== entries.length) return false;
+    const after = await handle.stat({ bigint: true });
+    const current = await fs.lstat(file, { bigint: true });
+    return identityOf(after) === expectedIdentity && identityOf(current) === expectedIdentity && current.isFile() &&
+      after.size === before.size && after.mtimeNs === before.mtimeNs && after.ctimeNs === before.ctimeNs;
+  } catch { return false; }
+  finally { input?.destroy(); await handle?.close(); }
+}
+
 class RpcConnection {
   // Only the host can provide these options. selection may come from the document;
   // it NEVER supplies resume/new-session flags, an existing journal or a writer cwd.
@@ -65,6 +107,7 @@ class RpcConnection {
     this.settlements = 0;
     this.optionEpoch = 0;
     this.echoIds = new Set();
+    this.taskRewritePending = false;
     this.validated = false;
     this.checking = false;
     this.waiters = new Set();
@@ -209,8 +252,6 @@ class RpcConnection {
     if (!file || !path.isAbsolute(file) || path.normalize(file) !== file ||
         (file === target.path) !== (state.sessionId === target.id) ||
         path.dirname(file) !== path.dirname(target.path)) throw new Error(JOURNAL_CHANGED);
-    // A persistence move must stay in the same real bucket as the selected
-    // journal. A matching dirname string alone does not survive a symlink swap.
     let directory, header;
     try {
       directory = await fs.open(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -218,20 +259,34 @@ class RpcConnection {
       const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
       if (this.bucketIdentity !== undefined && this.bucketIdentity !== identity) throw new Error();
       this.bucketIdentity = identity;
-      header = await readChosenJournal(path.join(`/proc/self/fd/${directory.fd}`, path.basename(file)), this.version);
-    } catch { throw new Error(JOURNAL_CHANGED); }
-    finally { if (directory) await directory.close(); }
-    if (header.status !== 'ready' || header.id !== state.sessionId || header.cwd !== target.cwd) throw new Error(JOURNAL_CHANGED);
-    if (file === target.path) {
-      if ((target.identity !== undefined && header.identity !== target.identity) || this.proposed) throw new Error(JOURNAL_CHANGED);
-    } else {
-      // A fork has parentSession too. Only OMP's continuation marker proves the
-      // move, and only a sibling of this journal can be the new writer.
-      if (header.continuationOf !== target.id || header.parentSession !== target.id ||
+      const pinnedFile = path.join(`/proc/self/fd/${directory.fd}`, path.basename(file));
+      header = await readChosenJournal(pinnedFile, this.version);
+      if (header.status !== 'ready' || header.id !== state.sessionId || header.cwd !== target.cwd)
+        throw new Error(JOURNAL_CHANGED);
+      if (file === target.path) {
+        if (this.proposed) throw new Error(JOURNAL_CHANGED);
+        // A root task completion only authorizes a verification attempt. Rebind
+        // only while this OMP process holds the lease and its append-history
+        // exactly matches the descriptor-pinned journal.
+        if (target.identity !== undefined && header.identity !== target.identity) {
+          if (!this.taskRewritePending) throw new Error(JOURNAL_CHANGED);
+          const [entries, lease] = await Promise.all([
+            this.#command('get_entries', {}, 'OMP could not verify its task journal rewrite.'),
+            this.#command('get_session_lease', { sessionIds: [target.id] }, 'OMP could not verify its task journal lease.'),
+          ]);
+          if (!Array.isArray(lease?.held) || !lease.held.includes(target.id) ||
+              !Array.isArray(lease?.unknown) || lease.unknown.includes(target.id) ||
+              !await journalMatchesWriter(pinnedFile, header.identity, target.id, target.cwd,
+                entries?.entries, entries?.leafId)) throw new Error(JOURNAL_CHANGED);
+        }
+      } else if (header.continuationOf !== target.id || header.parentSession !== target.id ||
           (this.proposed && (file !== this.proposed.path || header.id !== this.proposed.id ||
             header.identity !== this.proposed.identity))) throw new Error(JOURNAL_CHANGED);
-    }
-    return { path: file, id: header.id, cwd: header.cwd, identity: header.identity };
+      return { path: file, id: header.id, cwd: header.cwd, identity: header.identity };
+    } catch (error) {
+      if (error.message === JOURNAL_CHANGED) throw error;
+      throw new Error(JOURNAL_CHANGED);
+    } finally { if (directory) await directory.close(); }
   }
 
   #installJournal(journal) {
@@ -239,6 +294,7 @@ class RpcConnection {
     if (journal.id !== this.target.id) { this.proposed = journal; return; }
     const materialized = !this.target.identity && Boolean(journal.identity);
     this.target = journal;
+    if (this.taskRewritePending) this.taskRewritePending = false;
     if (!materialized || !this.subagents.list().length) return;
     const children = this.subagents.list().map(row => {
       const source = this.subagents.resolve(row.token);
@@ -357,7 +413,8 @@ class RpcConnection {
     if (this.target && invoked && !this.firstWriteChecked) {
       this.firstWriteChecked = true;
       this.#markDirty();
-    } else this.#checkWhenIdle();
+    } else if (this.taskRewritePending) this.#markDirty();
+    else this.#checkWhenIdle();
   }
 
   #queueReady() {
@@ -416,15 +473,18 @@ class RpcConnection {
       return;
     }
     if (this.stopping || this.failure) return;
-    // Child lifecycle belongs to its own run projection and is consumed even
-    // when the parent has no active prompt. Never feed child activity to the
-    // parent turn/tool projection.
     if (frame.type.startsWith('subagent_')) {
       const payload = frame.payload && typeof frame.payload === 'object' ? frame.payload : frame;
       const enriched = { ...frame, payload: { ...payload,
         ...(typeof payload.sessionFile === 'string' && { capabilities: this.#childCapabilities(payload) }),
       } };
       this.subagents.ingestEvent(enriched);
+      const childStatus = String(payload.status ?? payload.state ?? payload.progress?.status ?? '').toLowerCase();
+      if (['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped'].includes(childStatus) ||
+          /(?:end|complete|fail|cancel|stop)/.test(frame.type)) {
+        this.taskRewritePending = true;
+        if (!this.activeTurn) this.#markDirty();
+      }
       this.onTurn({ kind: 'subagents', children: this.subagents.list() });
       return;
     }
@@ -466,8 +526,13 @@ class RpcConnection {
       waiter.resolve(frame);
       break;
     }
+    // Subagent lifecycle is routed above as subagent_*; tool execution frames
+    // on this writer's RPC stream belong to its root agent.
     if (frame.type === 'tool_execution_end' && frame.toolName === 'task' &&
-        typeof frame.toolCallId === 'string' && Array.isArray(frame.result?.details?.results)) {
+        Array.isArray(frame.result?.details?.results) &&
+        (frame.result.details.results.length > 0 || frame.result.details.async === true)) {
+      this.taskRewritePending = true;
+      if (!this.activeTurn) this.#markDirty();
       this.subagents.attachParentResults(frame.toolCallId, frame.result.details.results);
       this.onTurn({ kind: 'subagents', children: this.subagents.list() });
     }
@@ -491,22 +556,26 @@ class RpcConnection {
     const turn = this.activeTurn;
     if (!turn) return;
     if (frame.type === 'agent_start') this.#setTurnPhase(turn, 'working');
-    if (frame.type === 'thinking_start' || frame.type === 'reasoning_start')
-      this.#setTurnPhase(turn, 'reasoning');
+    if (frame.type === 'thinking_start' || frame.type === 'reasoning_start') {
+      this.#setTurnPhase(turn, PRIVATE_CHANNEL.test(frame.channel || '') ? null : 'reasoning');
+    }
     if (frame.type === 'thinking_end' || frame.type === 'reasoning_end')
       this.#setTurnPhase(turn, 'working');
+    if (frame.type === 'tool_execution_start' || frame.type === 'tool_stream_update' ||
+        frame.type === 'tool_execution_update' || frame.type === 'tool_execution_end')
+      this.#setTurnPhase(turn, null);
     if (frame.type === 'message_start' && frame.message?.role === 'assistant' &&
-        Array.isArray(frame.message.content) && frame.message.content.some(part =>
-          part?.type === 'thinking' || part?.type === 'reasoning'))
-      this.#setTurnPhase(turn, 'reasoning');
+        PRIVATE_CHANNEL.test(frame.channel || frame.message.channel || ''))
+      this.#setTurnPhase(turn, null);
     if (frame.type === 'message_update' && frame.message?.role === 'assistant') {
       const update = frame.assistantMessageEvent;
-      if (['thinking_start', 'reasoning_start', 'thinking_delta', 'reasoning_delta'].includes(update?.type))
-        this.#setTurnPhase(turn, 'reasoning');
-      else if (['thinking_end', 'reasoning_end'].includes(update?.type))
+      const channel = update?.channel || frame.channel || frame.message.channel || '';
+      if (['thinking_start', 'reasoning_start'].includes(update?.type)) {
+        this.#setTurnPhase(turn, PRIVATE_CHANNEL.test(channel) ? null : 'reasoning');
+      } else if (['thinking_end', 'reasoning_end'].includes(update?.type))
         this.#setTurnPhase(turn, 'working');
       else if (update?.type === 'text_delta' && typeof update.delta === 'string' && update.delta &&
-          typeof frame.messageId === 'string' && !PRIVATE_CHANNEL.test(update.channel || frame.channel || frame.message.channel || '')) {
+          typeof frame.messageId === 'string' && !PRIVATE_CHANNEL.test(channel)) {
         this.#setTurnPhase(turn, 'responding', false);
         (turn.streamedMessages ??= new Set()).add(frame.messageId);
         this.onTurn({ kind: 'delta', messageId: frame.messageId, text: update.delta });

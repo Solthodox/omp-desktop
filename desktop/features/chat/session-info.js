@@ -56,14 +56,14 @@ window.createSessionInfo = function createSessionInfo({ read, copyJournal }) {
     button.hidden = owner === undefined;
     button.textContent = window.formatCompactSessionUsage(data);
     const context = data?.context;
-    button.title = !supported ? 'Session usage requires a verified OMP RPC v2 chat.' :
+    button.title = !supported ? 'Session usage requires a verified OMP chat.' :
       `${context?.tokens == null ? 'Unknown' : usageValue(context.tokens)} of ${context?.capacity == null ? 'unknown' : usageValue(context.capacity)} tokens · ${data?.stats?.cost == null ? 'Session cost unavailable' : 'OMP cost estimate'}`;
     button.setAttribute('aria-label', `Session info: ${button.textContent}`);
     if (!dialog.open) return;
     content.replaceChildren();
     copy.hidden = !data?.journal;
     copy.disabled = deferred;
-    message.textContent = !supported ? 'Session usage requires a verified OMP RPC v2 chat.' :
+    message.textContent = !supported ? 'Session usage requires a verified OMP chat.' :
       blocked ? 'Waiting for the current chat to be verified.' : !data ? 'Session usage is not available yet.' : '';
     if (!data) return;
     const { activity, profile, stats } = data;
@@ -74,7 +74,8 @@ window.createSessionInfo = function createSessionInfo({ read, copyJournal }) {
     section('Model & modes', [
       ['model', 'Model', data.model ?? '—'], ['effort', 'Selected effort', data.effort],
       ['effectiveEffort', 'Effective effort', data.effectiveEffort], ['version', 'Installed OMP', data.version],
-      ['protocol', 'RPC', `v${data.protocolVersion} · ${data.mode === 'tools' ? 'Configured tools' : 'Tools off'}`],
+      data.mode === 'interactive' ? ['surface', 'Connection', 'Interactive OMP'] :
+        ['protocol', 'RPC', `v${data.protocolVersion} · ${data.mode === 'tools' ? 'Configured tools' : 'Tools off'}`],
       ['steeringMode', 'Steering', activity.steeringMode], ['followUpMode', 'Follow-ups', activity.followUpMode],
       ['interruptMode', 'Interrupts', activity.interruptMode], ['slowModeScope', 'Slow mode scope', activity.slowModeScope],
       ...flags([['autoCompactionEnabled', 'Automatic compaction'], ['fastModeEnabled', 'Fast mode enabled'], ['fastModeActive', 'Fast mode active'],
@@ -91,7 +92,8 @@ window.createSessionInfo = function createSessionInfo({ read, copyJournal }) {
       meter.setAttribute('aria-label', `Context occupancy ${usagePercent(context.percent)}`);
       usage.append(meter);
     }
-    section('Messages', [['userMessages', 'User'], ['assistantMessages', 'Assistant'], ['toolCalls', 'Tool calls'],
+    if (stats?.messages && Object.values(stats.messages).some(value => value !== null))
+      section('Messages', [['userMessages', 'User'], ['assistantMessages', 'Assistant'], ['toolCalls', 'Tool calls'],
       ['toolResults', 'Tool results'], ['totalMessages', 'Total']].map(([key, name]) => [key, name, usageValue(stats?.messages[key])]));
     section('Tokens', [['input', 'Input'], ['output', 'Output'], ['reasoning', 'Reasoning (included in output)'], ['cacheRead', 'Cache read'],
       ['cacheWrite', 'Cache write'], ['total', 'Total']].map(([key, name]) => [key, name, usageValue(stats?.tokens[key])]));

@@ -114,8 +114,9 @@ test('interactive turn projection excludes reasoning and tool arguments', () => 
       { type: 'text', text: 'Public response.' }, { type: 'thinking', thinking: 'Never expose.' },
     ] },
   }), { kind: 'message', messageId: 'interactive-message-1', text: 'Public response.' });
-  const tool = projectBridgeEvent({ type: 'tool_execution_start', agent: { kind: 'main' },
+  const [phase, tool] = projectBridgeEvent({ type: 'tool_execution_start', agent: { kind: 'main' },
     toolCallId: 'call-1', toolName: 'write', args: { path: 'change.txt', content: 'token=secret' } });
+  assert.deepEqual(phase, { kind: 'phase', phase: null });
   assert.equal(tool.kind, 'tool');
   assert.equal(tool.toolCallId, 'call-1');
   assert.equal(tool.name, 'write');

@@ -47,9 +47,20 @@ test('model gear shows real OMP role choices and pages the registered settings i
     }
     assert.equal(await read('document.querySelector(".omp-settings-roles select[aria-label^=plan]") !== null'), true);
     assert.equal(await read('document.querySelector(".omp-settings-roles select[aria-label^=vision]") !== null'), true);
+    await read(`window.__planRoleSelect = document.querySelector('.omp-settings-roles select[aria-label="plan model"]');
+      window.__planCandidates = [...window.__planRoleSelect.options].map(option => option.value);`);
+    assert.equal(await read('window.__planCandidates.some(value => !value.startsWith("@"))'), true);
     await read(`document.querySelector('.omp-settings-roles select[aria-label="plan model"]').value='@vision';
       [...document.querySelectorAll('.omp-settings-roles fieldset')].find(node => node.querySelector('select[aria-label="plan model"]')).querySelector('button').click();`);
     await until(() => /modelRoles:[\s\S]*plan:.*vision/.test(fs.readFileSync(config, 'utf8')), 15000);
+    await read(`document.querySelector('.omp-settings-page input[type=search]').value='advisor.enabled';
+      document.querySelector('.omp-settings-page input[type=search]').dispatchEvent(new Event('input', {bubbles:true}));`);
+    await until(() => read('document.querySelector(".omp-settings-page [role=status]").textContent.startsWith("1 of ")'), 15000);
+    assert.equal(await read(`window.__planRoleSelect === document.querySelector('.omp-settings-roles select[aria-label="plan model"]')`), true);
+    assert.equal(await read(`window.__planRoleSelect.value === '@vision'`), true);
+    await read(`document.querySelector('.omp-settings-page input[type=search]').value='';
+      document.querySelector('.omp-settings-page input[type=search]').dispatchEvent(new Event('input', {bubbles:true}));`);
+    await until(() => read('document.querySelector(".omp-settings-page [role=status]").textContent !== "Loading settings…"'), 15000);
     await read(`document.querySelector('.omp-settings-page nav [data-section="all"]').click()`);
     const total = visibleSettingIds('all').length;
     await until(() => read(`document.querySelector('.omp-settings-page [role=status]').textContent === '100 of ${total} settings'`), 15000);
@@ -93,4 +104,10 @@ test('model gear shows real OMP role choices and pages the registered settings i
     } finally { secretPage.close(); }
     assert.match(fs.readFileSync(config, 'utf8'), new RegExp(sentinel));
     await read('document.querySelector("#omp-settings-dialog").close()');
+    await read('document.querySelector("#model-settings-gear").click()');
+    await until(() => read(`document.querySelector("#omp-settings-dialog").open &&
+      document.querySelector('.omp-settings-roles select[aria-label="plan model"]')?.value === '@vision' &&
+      document.querySelector('.omp-settings-roles [role=status]').textContent !== 'Loading OMP model roles…'`), 15000);
+    assert.equal(await read(`window.__planRoleSelect === document.querySelector('.omp-settings-roles select[aria-label="plan model"]')`), true);
+    assert.equal(await read('window.__planCandidates.some(value => !value.startsWith("@"))'), true);
   });

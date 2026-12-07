@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import { Settings } from '@oh-my-pi/pi-coding-agent/config/settings';
 import { orderedSettings } from '@oh-my-pi/pi-coding-agent/config/all-settings';
 import { all as registryAll } from '@oh-my-pi/pi-coding-agent/config/registry';
-import { getKnownRoleIds, roleCandidatePool } from '@oh-my-pi/pi-coding-agent/config/model-roles';
+import { formatModelString } from '@oh-my-pi/pi-coding-agent/config/model-resolver';
+import { getKnownRoleIds, roleCandidatePool, formatModelRoleAlias } from '@oh-my-pi/pi-coding-agent/config/model-roles';
 
 const MAX_INPUT = 1_048_576;
 const sensitiveKey = /(?:api.?key|password|secret|credential|token)/i;
@@ -34,7 +35,7 @@ const safeProvenance = value => typeof value === 'string' ? value : value && typ
 const label = definition => definition.ui?.label || definition.label || definition.id;
 const toChoice = entry => typeof entry === 'object' && entry !== null && Object.hasOwn(entry, 'value') ? { value: clone(entry.value), label: String(entry.label ?? entry.value), disabled: entry.disabled === true } : { value: clone(entry), label: String(entry) };
 
-export async function createSettingsOperations({ settings, scope, tokenFor = id => id, currentScope = () => scope } = {}) {
+export async function createSettingsOperations({ settings, scope, modelRegistry, tokenFor = id => id, currentScope = () => scope } = {}) {
   if (!settings || !scope) return { status: 'unavailable' };
   const definitions = orderedSettings();
   const handles = registryAll();
@@ -87,12 +88,26 @@ export async function createSettingsOperations({ settings, scope, tokenFor = id 
   };
   const readRoles = async ({ role, query = '' } = {}) => {
     const known = getKnownRoleIds(settings);
-    if (typeof role !== 'string') return { status: 'ok', roles: known, writable: requested === 'global' };
+    const storage = lookup('modelRoleStorage')?.get(settings) || 'global';
+    const normalizedQuery = String(query).toLocaleLowerCase();
+    const readRole = id => {
+      const candidates = modelRegistry ? roleCandidatePool(id, settings, modelRegistry) : [];
+      const choices = candidates.filter(model => !normalizedQuery ||
+        `${model.provider}/${model.id} ${model.name || ''}`.toLocaleLowerCase().includes(normalizedQuery))
+        .map(model => ({ value: formatModelString(model), label: `${model.provider}/${model.id}` }));
+      for (const other of known) if (other !== id) choices.push({ value: formatModelRoleAlias(other), label: `Use ${other} role` });
+      const value = storage === 'project' ? settings.getProjectModelRole(id) : settings.getGlobalModelRole(id);
+      return {
+        role: id, value: clone(value), assignmentPresent: value !== undefined,
+        resolvedValue: clone(settings.getModelRole(id)), writable: false, storage, choices,
+      };
+    };
+    if (typeof role !== 'string') return {
+      status: 'ok', roles: known, writable: false, storage,
+      roleChoices: Object.fromEntries(known.map(id => [id, readRole(id)])),
+    };
     if (!known.includes(role)) return error('unsupported');
-    const current = settings.getModelRole?.(role);
-    // Cold reads intentionally avoid constructing an AuthStorage/ModelRegistry;
-    // model discovery and credentials are only queried by the live owner.
-    return { status: 'ok', role, value: clone(current), writable: false, choices: [], query };
+    return { status: 'ok', ...readRole(role), roles: known, query };
   };
   const request = async ({ operation, payload = {} } = {}) => {
     if (!await checkScope(scope)) return error('stale');
@@ -111,7 +126,7 @@ export async function createSettingsOperations({ settings, scope, tokenFor = id 
   };
   return Object.freeze({ request, readSettings, readRoles, settings });
 }
-export default async function settingsBridge() {
+export default async function settingsBridge(api) {
 
   let input = '';
   try { input = fs.readFileSync(3, 'utf8'); } catch {}
@@ -124,7 +139,6 @@ export default async function settingsBridge() {
       const allowed = { ...process.env, HOME: request.scope.home || process.env.HOME };
       for (const [key, value] of Object.entries(request.scope.env || {})) {
         if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(key) || typeof value !== 'string') continue;
-        allowed[key] = value;
         bunEnvBefore[key] = Bun.env[key];
         Bun.env[key] = value;
       }
@@ -133,7 +147,7 @@ export default async function settingsBridge() {
         stage = 'load-readonly-settings';
         const settings = await Settings.loadReadOnly({ cwd: request.scope.cwd, agentDir: request.scope.agentDir, configFiles: request.scope.configFiles });
         stage = 'create-settings-operations';
-        const ops = await createSettingsOperations({ settings, scope: request.scope });
+        const ops = await createSettingsOperations({ settings, scope: request.scope, modelRegistry: api.pi?.modelRegistry });
         stage = `operation-${request.operation}`;
         answer = await ops.request({ operation: request.operation, payload: request.payload });
         stage = 'finish-settings-read';

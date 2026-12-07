@@ -1,8 +1,10 @@
 'use strict';
 
-window.createSettingsPage = function createSettingsPage({ api, container, onClose = () => {}, initialSection = 'all' }) {
+window.createSettingsPage = function createSettingsPage({ api, container, onClose = () => {}, initialSection = 'all', initialScopeKey = '' }) {
   if (!api || !container) throw new TypeError('Settings page requires an API and container.');
   let scope = 'global', query = '', busy = false, pendingReload = false, cursor, shown = 0, epoch = 0;
+  let roleScope, roleLoading = false, roleReloadPending = false, settingsScopeKey = String(initialScopeKey);
+  const roleControls = new Map();
   const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value ?? ''; if (cls) el.className = cls; return el; };
   const root = document.createElement('section'); root.className = 'omp-settings-page'; root.setAttribute('aria-label', 'OMP settings');
   const heading = text('h2', 'Settings'), close = text('button', 'Close'); close.type = 'button'; close.addEventListener('click', onClose);
@@ -19,29 +21,44 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
   const status = text('p', ''); status.setAttribute('role', 'status');
   for (const [id, label] of sections) {
     const button = text('button', label); button.type = 'button'; button.dataset.section = id; button.setAttribute('aria-pressed', String(id === selectedSection));
-    button.addEventListener('click', () => { selectedSection = id; for (const item of nav.children) item.setAttribute('aria-pressed', String(item === button)); invalidate(); void load(); }); nav.append(button);
+    button.addEventListener('click', () => {
+      selectedSection = id;
+      roles.hidden = selectedSection !== 'models';
+      for (const item of nav.children) item.setAttribute('aria-pressed', String(item === button));
+      invalidate(); void load();
+    }); nav.append(button);
   }
-  const roles = document.createElement('div'); roles.className = 'omp-settings-roles';
+  const roles = document.createElement('div'); roles.className = 'omp-settings-roles'; roles.hidden = selectedSection !== 'models';
+  const rolesHeading = text('h3', 'Models & subagents');
+  const rolesStatus = text('p', 'Connect to the selected OMP session to browse eligible role models.');
+  rolesStatus.setAttribute('role', 'status');
+  const roleRows = document.createElement('div'); roleRows.className = 'omp-settings-role-rows';
+  roles.append(rolesHeading, rolesStatus, roleRows);
   const more = text('button', 'Load more settings'); more.type = 'button'; more.hidden = true;
   root.append(top, nav, scopeSelect, filter, status, roles, body, more); container.replaceChildren(root);
   function invalidate() {
     ++epoch;
     cursor = undefined;
     more.hidden = true;
-    roles.replaceChildren();
     body.replaceChildren();
     status.textContent = 'Loading settings…';
   }
-  scopeSelect.addEventListener('change', () => { scope = scopeSelect.value; invalidate(); void load(); });
+  scopeSelect.addEventListener('change', () => {
+    scope = scopeSelect.value; roleScope = undefined;
+    for (const control of roleControls.values()) {
+      clearTimeout(control.searchTimer); control.dirty = false; control.search.value = '';
+    }
+    invalidate(); void load(true);
+  });
   let searchTimer;
   filter.addEventListener('input', () => { query = filter.value; invalidate(); clearTimeout(searchTimer); searchTimer = setTimeout(load, 120); });
-  async function load() {
+  async function load(forceRoles = false) {
     if (busy) { pendingReload = true; return; }
     const current = ++epoch;
     busy = true; cursor = undefined; shown = 0; more.hidden = true;
-    status.textContent = 'Loading settings…'; body.replaceChildren(); roles.replaceChildren();
+    status.textContent = 'Loading settings…'; body.replaceChildren();
     try {
-      if (selectedSection === 'models') await renderRoles(current);
+      if (selectedSection === 'models') await renderRoles(current, forceRoles);
       if (current !== epoch) return;
       const result = await api.listSettings({ scope, query, section: selectedSection });
       if (current !== epoch) return;
@@ -79,32 +96,152 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
     } catch { if (pageEpoch === epoch) status.textContent = 'Could not load more settings. Retry this page.'; }
     finally { busy = false; more.disabled = false; if (pendingReload) { pendingReload = false; void load(); } }
   });
-  async function renderRoles(generation) {
-    const listed = await api.knownRoles?.({ scope });
-    if (generation !== epoch || listed?.status !== 'ok' || !Array.isArray(listed.roles)) return;
-    roles.append(text('h3', 'Models & subagents'));
-    if (listed.writable === false) roles.append(text('p', 'Model choices are read-only until a live OMP model catalog is available.'));
-    for (const role of listed.roles) {
-      if (typeof role !== 'string') continue;
-      const result = await api.roleChoices({ scope, role, query });
-      if (generation !== epoch) return;
-      if (result?.status !== 'ok' || !Array.isArray(result.choices)) continue;
-      const wrap = document.createElement('fieldset'); wrap.append(text('legend', role[0].toUpperCase() + role.slice(1)));
-      wrap.append(text('small', result.storage === 'project' ? 'This project' : 'Profile default'));
-      const select = document.createElement('select'); select.setAttribute('aria-label', `${role} model`);
-      const inherit = document.createElement('option'); inherit.value = ''; inherit.textContent = result.storage === 'project' ? 'Inherit profile default' : 'Clear assignment'; select.append(inherit);
-      for (const choice of result.choices) { const option = document.createElement('option'); option.value = String(choice.value); option.textContent = choice.label; option.disabled = choice.disabled === true; select.append(option); }
-      const current = result.value == null ? '' : String(result.value);
-      if (current && !result.choices.some(choice => String(choice.value) === current)) { const missing = document.createElement('option'); missing.value = current; missing.textContent = `Current · unavailable: ${current}`; missing.disabled = true; select.append(missing); }
-      select.value = current; wrap.append(select);
-      const save = text('button', 'Apply'); save.type = 'button'; save.disabled = result.writable !== true || typeof result.token !== 'string';
-      save.addEventListener('click', async () => {
-        status.textContent = 'Saving role…';
-        const saved = await api.setRole({ scope, role, token: result.token, selection: { value: select.value } });
-        status.textContent = saved?.status === 'saved' ? 'Saved.' : saved?.status === 'conflict' ? 'This role changed elsewhere. Refresh before applying.' : 'This role could not be changed.';
-        if (saved?.status === 'saved') await load();
-      });
-      wrap.append(save); roles.append(wrap);
+  function createRoleControl(role) {
+    const wrap = document.createElement('fieldset');
+    const legend = text('legend', role[0].toUpperCase() + role.slice(1));
+    const source = text('small', '');
+    const search = document.createElement('input'); search.type = 'search'; search.placeholder = 'Search eligible models';
+    search.setAttribute('aria-label', `${role} model search`);
+    const select = document.createElement('select'); select.setAttribute('aria-label', `${role} model`);
+    const effective = text('small', '');
+    const save = text('button', 'Apply'); save.type = 'button'; save.disabled = true;
+    wrap.append(legend, source, search, select, effective, save);
+    const control = { wrap, source, search, select, effective, save, result: null, scope: null, baseResult: null };
+    search.addEventListener('input', () => {
+      clearTimeout(control.searchTimer);
+      const query = search.value.trim();
+      if (!query) {
+        if (control.baseResult) updateRoleControl(control, control.baseResult, scope);
+        return;
+      }
+      control.searchTimer = setTimeout(() => void searchRoleChoices(role, control, query), 160);
+    });
+    save.addEventListener('click', async () => {
+      if (!control.result || control.result.writable !== true || control.scope !== scope ||
+          typeof control.result.token !== 'string') return;
+      const expectedScope = scope;
+      save.disabled = true;
+      rolesStatus.textContent = `Saving ${role} model…`;
+      try {
+        const saved = await api.setRole({
+          scope: expectedScope, role, token: control.result.token, selection: { value: select.value },
+        });
+        if (expectedScope !== scope) return;
+        if (saved?.status === 'saved') {
+          rolesStatus.textContent = 'Saved.';
+          roleScope = undefined;
+          await renderRoles(epoch, true);
+        } else rolesStatus.textContent = saved?.status === 'conflict' ?
+          'This role changed elsewhere. Refresh before applying.' : 'This role could not be changed.';
+      } catch { if (expectedScope === scope) rolesStatus.textContent = 'This role could not be changed.'; }
+    });
+    roleControls.set(role, control);
+    return control;
+  }
+  async function searchRoleChoices(role, control, query) {
+    const currentScope = scope, generation = epoch;
+    try {
+      const result = await api.roleChoices({ scope: currentScope, role, query });
+      if (generation !== epoch || currentScope !== scope) return;
+      if (result?.status === 'too-large') {
+        rolesStatus.textContent = result.message || 'Too many models matched. Refine the search.';
+      } else if (result?.status === 'ok' && Array.isArray(result.choices)) {
+        updateRoleControl(control, result, currentScope, query);
+        rolesStatus.textContent = `Showing eligible models matching “${query}”.`;
+      } else rolesStatus.textContent = 'Could not search eligible models.';
+    } catch {
+      if (generation === epoch && currentScope === scope) rolesStatus.textContent = 'Could not search eligible models.';
+    }
+  }
+  const resolvedLabel = value => typeof value === 'string' ? value :
+    value && typeof value === 'object' && typeof value.provider === 'string' && typeof value.id === 'string'
+      ? `${value.provider}/${value.id}` : '';
+  function updateRoleControl(control, result, currentScope, query = '') {
+    if (!query) control.baseResult = result;
+    control.result = result;
+    control.scope = currentScope;
+    const choices = result.choices;
+    const current = result.value == null ? '' : String(result.value);
+    const resolved = resolvedLabel(result.resolvedValue);
+    const assigned = result.assignmentPresent === true;
+    control.source.textContent = result.storage === 'project'
+      ? assigned ? 'This project assignment' : `Inherits profile default${resolved ? ` · ${resolved}` : ''}`
+      : assigned ? 'Selected profile assignment' : `OMP default${resolved ? ` · ${resolved}` : ''}`;
+    control.select.replaceChildren();
+    const empty = document.createElement('option'); empty.value = '';
+    empty.textContent = result.storage === 'project' ? 'Inherit profile default' : 'Clear assignment';
+    control.select.append(empty);
+    for (const choice of choices) {
+      const option = document.createElement('option');
+      option.value = String(choice.value); option.textContent = choice.label; option.disabled = choice.disabled === true;
+      control.select.append(option);
+    }
+    if (current && !choices.some(choice => String(choice.value) === current)) {
+      const missing = document.createElement('option'); missing.value = current;
+      missing.textContent = query ? `Current · outside this search: ${current}` : `Current · unavailable: ${current}`;
+      missing.disabled = true; control.select.append(missing);
+    }
+    control.select.value = current;
+    const allChoices = control.baseResult?.choices || choices;
+    const resolvedAvailable = !resolved || allChoices.some(choice => String(choice.value) === resolved);
+    control.effective.textContent = resolved ? `Effective OMP model: ${resolved}${resolvedAvailable ? '' : ' · unavailable in current catalog'}` :
+      'Effective model follows OMP defaults.';
+    control.search.disabled = result.writable !== true;
+    control.select.disabled = result.writable !== true;
+    control.save.disabled = result.writable !== true || typeof result.token !== 'string';
+  }
+  async function renderRoles(generation, force = false) {
+    if (roleLoading) { roleReloadPending = true; return; }
+    const currentScope = scope;
+    if (!force && roleScope === currentScope) return;
+    roleLoading = true;
+    roleRows.setAttribute('aria-busy', 'true');
+    rolesStatus.textContent = 'Loading OMP model roles…';
+    for (const control of roleControls.values()) {
+      control.search.disabled = true; control.select.disabled = true; control.save.disabled = true;
+    }
+    try {
+      const listed = await api.knownRoles?.({ scope: currentScope });
+      if (generation !== epoch || currentScope !== scope) return;
+      if (listed?.status !== 'ok' || !Array.isArray(listed.roles)) {
+        roleScope = undefined;
+        rolesStatus.textContent = 'Model roles are unavailable for this scope.';
+        return;
+      }
+      const roleIds = listed.roles.filter(role => typeof role === 'string');
+      const previousIds = [...roleControls.keys()];
+      const orderChanged = previousIds.length !== roleIds.length || roleIds.some((role, index) => role !== previousIds[index]);
+      for (const role of previousIds) if (!roleIds.includes(role)) {
+        roleControls.get(role).wrap.remove(); roleControls.delete(role);
+      }
+      for (const role of roleIds) if (!roleControls.has(role)) createRoleControl(role);
+      if (orderChanged) roleRows.replaceChildren(...roleIds.map(role => roleControls.get(role).wrap));
+      const results = listed.roleChoices && typeof listed.roleChoices === 'object' ? listed.roleChoices : {};
+      let failed = false;
+      for (const role of roleIds) {
+        const result = results[role], control = roleControls.get(role);
+        if (result?.status !== undefined && result.status !== 'ok' ||
+            !result || !Array.isArray(result.choices)) {
+          failed = true; control.search.disabled = listed.writable !== true;
+          control.select.disabled = true; control.save.disabled = true; continue;
+        }
+        updateRoleControl(control, result, currentScope);
+      }
+      roleScope = currentScope;
+      rolesStatus.textContent = listed.writable === false
+        ? 'Connect to the selected OMP session to browse eligible models. Configured role values are shown read-only.'
+        : listed.oversized ? 'This model catalog is large. Search within a role to find eligible models.'
+          : failed ? 'Some model roles could not be loaded; search a role or change the scope to retry.'
+            : 'Eligible choices and effective values come from OMP’s current model catalog.';
+    } catch {
+      if (generation === epoch) rolesStatus.textContent = 'Could not load model roles. Change the scope to retry.';
+    } finally {
+      roleLoading = false;
+      roleRows.removeAttribute('aria-busy');
+      if (roleReloadPending) {
+        roleReloadPending = false;
+        queueMicrotask(() => void renderRoles(epoch, true));
+      }
     }
   }
   function renderItem(item) {
@@ -196,5 +333,25 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
     } catch { status.textContent = 'This setting could not be changed.'; }
   }
   void load();
-  return Object.freeze({ element: root, refresh: load, close: onClose, focus() { filter.focus(); } });
+  function openSection(section, nextScopeKey = settingsScopeKey) {
+    const nextKey = String(nextScopeKey ?? '');
+    if (nextKey !== settingsScopeKey) {
+      settingsScopeKey = nextKey; roleScope = undefined; scope = 'global'; scopeSelect.value = scope;
+      query = ''; filter.value = ''; clearTimeout(searchTimer);
+      for (const control of roleControls.values()) {
+        clearTimeout(control.searchTimer); control.dirty = false; control.search.value = '';
+        control.result = null; control.baseResult = null;
+        control.search.disabled = true; control.select.disabled = true; control.save.disabled = true;
+      }
+    }
+    selectedSection = sections.some(([id]) => id === section) ? section : 'all';
+    roles.hidden = selectedSection !== 'models';
+    for (const item of nav.children) item.setAttribute('aria-pressed', String(item.dataset.section === selectedSection));
+    invalidate();
+    return load(true);
+  }
+  return Object.freeze({
+    element: root, refresh() { roleScope = undefined; return load(true); }, openSection,
+    close: onClose, focus() { filter.focus(); },
+  });
 };

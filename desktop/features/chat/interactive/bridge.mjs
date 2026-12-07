@@ -2,6 +2,7 @@ import { createReadStream, writeSync } from 'node:fs';
 import { projectBridgeEvent } from './event-projection.cjs';
 import chatOptions from '../../models/chat-options.cjs';
 import { installAskFormBridge } from './ask-form-bridge.mjs';
+import { handleLiveSettingsRequest } from '../../settings/live-settings-bridge.mjs';
 
 const MAX_LINE = 256 * 1024;
 const host = createReadStream(null, { fd: 3, autoClose: false });
@@ -114,6 +115,49 @@ async function rootContextOf() {
   if (!rootContext || rootContext.agent?.kind !== 'main') throw new Error('Root session unavailable.');
   return rootContext;
 }
+function asyncJobRows(ctx, snapshot) {
+  const sessionId = ctx.sessionManager?.getSessionId?.();
+  const ownerId = ctx.agent?.id;
+  if (ctx.agent?.kind !== 'main' || typeof ownerId !== 'string' || !ownerId ||
+      typeof sessionId !== 'string' || !sessionId) return null;
+  const items = Array.isArray(snapshot) ? snapshot :
+    [...(Array.isArray(snapshot?.running) ? snapshot.running : []),
+      ...(Array.isArray(snapshot?.recent) ? snapshot.recent : [])];
+  const seen = new Set(), children = [];
+  for (const job of items) {
+    if (job?.type !== 'task' || typeof job.id !== 'string' || !job.id || job.id.length > 256 ||
+        job.ownerId !== ownerId || seen.has(job.id)) continue;
+    seen.add(job.id);
+    const agentId = typeof job.agentId === 'string' && job.agentId.length <= 256 ? job.agentId : job.id;
+    const name = safeString(job.label || agentId || 'Subagent', 120);
+    children.push({
+      token: `plan:${agentId}`,
+      name,
+      task: safeString(job.intent || job.label, 1000) || 'Background task',
+      status: safeString(job.status, 64).toLowerCase() || 'unknown',
+      progress: null,
+      result: '',
+      transcriptAvailable: false,
+      canSteer: false,
+      canStop: false,
+    });
+  }
+  return { sessionId, children: children.slice(0, 64) };
+}
+async function readAsyncJobRows(ctx) {
+  ctx ??= await rootContextOf();
+  if (ctx.agent?.kind !== 'main' || typeof ctx.getAsyncJobSnapshot !== 'function') return null;
+  const snapshot = await ctx.getAsyncJobSnapshot();
+  return asyncJobRows(ctx, snapshot);
+}
+async function publishAsyncJobs(ctx = rootContext) {
+  if (!ctx || ctx.agent?.kind !== 'main' || typeof ctx.getAsyncJobSnapshot !== 'function') return;
+  try {
+    const result = await readAsyncJobRows(ctx);
+    if (result && rootContext === ctx && ctx.sessionManager?.getSessionId?.() === result.sessionId)
+      send({ type: 'subagents', ...result });
+  } catch {}
+}
 function acceptPrompt(id, text) {
   const pending = piRef.sendUserMessage(text);
   if (pending === false) {
@@ -147,6 +191,25 @@ async function handle(message) {
     if (method === 'answerAskForm') {
       await rootContextOf();
       result = { status: answerAskForm(args.id, args.data) ? 'answered' : 'refused' };
+    } else if (method === 'settings') {
+      const ctx = await rootContextOf();
+      result = await handleLiveSettingsRequest(ctx, ctx.settings || piRef.pi?.settings, args);
+    } else if (method === 'getSessionInfo') {
+      const ctx = await rootContextOf();
+      const journal = ctx.sessionManager;
+      const model = piRef.getModel?.() ?? ctx.model;
+      const context = ctx.getContextUsage?.();
+      const usage = journal.getUsageStatistics?.();
+      result = {
+        sessionId: journal.getSessionId(), sessionFile: journal.getSessionFile(),
+        sessionName: safeString(journal.getSessionName?.(), 256),
+        model: model && { ...safeModel(model), contextWindow: model.contextWindow },
+        effort: chatOptions.effortOf(piRef.getThinkingLevel?.()),
+        contextUsage: context && { tokens: context.tokens, contextWindow: context.contextWindow, percent: context.percent },
+        ...(usage && { stats: { cost: usage.cost, premiumRequests: usage.premiumRequests,
+          tokens: { input: usage.input, output: usage.output, cacheRead: usage.cacheRead,
+            cacheWrite: usage.cacheWrite, total: usage.totalTokens } } }),
+      };
     } else if (method === 'getChatOptions') {
       const ctx = await rootContextOf();
       result = await currentChatOptions(ctx, args.query || '');
@@ -171,6 +234,10 @@ async function handle(message) {
       if (Object.hasOwn(choice, 'id') ? !chatOptions.sameModel(after.current, choice) :
           after.effort !== choice.effort) throw new Error('OMP did not confirm the model or effort change.');
       result = after;
+    } else if (method === 'getSubagents') {
+      let rows;
+      try { rows = await readAsyncJobRows(); } catch {}
+      result = rows ?? { status: 'unavailable', message: 'OMP does not expose a verified subagent snapshot for this chat.' };
     } else if (method === 'send') {
       const ctx = await rootContextOf();
       if (typeof args.text !== 'string' || !args.text.trim() || typeof piRef.sendUserMessage !== 'function' ||
@@ -264,10 +331,9 @@ async function handle(message) {
 }
 
 host.on('data', chunk => {
-  input += chunk.toString('utf8');
-  if (Buffer.byteLength(input) > MAX_LINE * 2 && !input.includes('\n')) { input = ''; return; }
+  input += chunk;
   let newline;
-  while ((newline = input.indexOf('\n')) >= 0) {
+  while ((newline = input.indexOf('\n')) !== -1) {
     const line = input.slice(0, newline); input = input.slice(newline + 1);
     if (Buffer.byteLength(line) <= MAX_LINE) {
       try { void handle(JSON.parse(line)); } catch { /* malformed host frame is discarded */ }
@@ -288,6 +354,7 @@ export default function registerInteractiveBridge(pi) {
     if (ctx?.agent?.kind !== 'main') return;
     rootContext = ctx;
     sendSession(ctx);
+    void publishAsyncJobs(ctx);
     if (review) {
       void recordReview(ctx, review).catch(() => {});
       send({ type: 'plan_review_requested', review, sessionId: ctx.sessionManager?.getSessionId?.() });
@@ -298,6 +365,7 @@ export default function registerInteractiveBridge(pi) {
     rootContext = ctx;
     sendSession(ctx);
     publishMode(ctx.sessionModes?.getState());
+    void publishAsyncJobs(ctx);
   });
   pi.on('plan_review_requested', async (event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
@@ -307,12 +375,14 @@ export default function registerInteractiveBridge(pi) {
       void recordReview(ctx, review).catch(() => {});
       send({ type: 'plan_review_requested', review, sessionId: ctx.sessionManager?.getSessionId?.() });
     }
+    void publishAsyncJobs(ctx);
   });
   pi.on('plan_review_resolved', async (event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
     rootContext = ctx;
     await recordDecision(ctx, event).catch(() => {});
     send({ type: 'plan_review_resolved', reviewId: event?.reviewId, choice: event?.choice });
+    void publishAsyncJobs(ctx);
   });
   pi.on('mode_changed', async (event, ctx) => {
     if (ctx?.agent?.kind === 'main') publishMode(event.state);
@@ -326,6 +396,8 @@ export default function registerInteractiveBridge(pi) {
       const projected = projectBridgeEvent({ ...event, type: name, agent: ctx.agent });
       for (const update of Array.isArray(projected) ? projected : projected ? [projected] : [])
         send({ type: 'turn', update });
+      if (['agent_start', 'tool_execution_start', 'tool_execution_end', 'agent_end'].includes(name))
+        void publishAsyncJobs(ctx);
     });
   }
 }

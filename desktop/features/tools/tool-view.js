@@ -56,6 +56,7 @@
       }
       text(summary, 'span', `tool-card-state tool-card-state-${card.state}`, card.state);
       next.append(summary);
+      if (card.intent) text(next, 'p', 'tool-intent', card.intent);
       if (card.progress) text(next, 'p', 'tool-card-progress', card.progress);
       if (card.editChanges?.withheld) {
         text(next, 'p', 'tool-card-withheld', 'Sensitive change preview withheld.');

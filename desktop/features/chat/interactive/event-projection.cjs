@@ -18,30 +18,42 @@ function createEventProjector() {
   };
   return function projectBridgeEvent(event) {
     if (!event || typeof event !== 'object' || typeof event.type !== 'string' || event.agent?.kind !== 'main') return null;
-    const privateChannel = PRIVATE.test(event.channel || '');
+    const privateChannel = [event.channel, event.message?.channel, event.assistantMessageEvent?.channel]
+      .some(channel => PRIVATE.test(channel || ''));
     if (event.type === 'agent_start') return setPhase('working');
-    if (event.type === 'thinking_start' || event.type === 'reasoning_start') return setPhase('reasoning');
+    if (event.type === 'thinking_start' || event.type === 'reasoning_start')
+      return setPhase(privateChannel ? null : 'reasoning');
     if (event.type === 'thinking_end' || event.type === 'reasoning_end') return setPhase('working');
     if (event.type === 'tool_execution_start' || event.type === 'tool_stream_update' ||
         event.type === 'tool_execution_update' || event.type === 'tool_execution_end') {
+      const phaseUpdate = setPhase(null);
       const card = tools.accept(event)[0];
-      if (!card) return null;
-      return { kind: 'tool', ...card, state: event.type === 'tool_execution_start' ? 'running' : card.state };
+      if (!card) return phaseUpdate;
+      const toolUpdate = { kind: 'tool', ...card, state: event.type === 'tool_execution_start' ? 'running' : card.state };
+      return phaseUpdate ? [phaseUpdate, toolUpdate] : toolUpdate;
+    }
+    if (!privateChannel && event.type === 'message_update' && event.assistantMessageEvent?.type === 'toolcall_end') {
+      const cards = tools.accept(event);
+      if (cards.length) {
+        const phaseUpdate = setPhase(null);
+        const toolUpdates = cards.map(card => ({ kind: 'tool', ...card }));
+        return phaseUpdate ? [phaseUpdate, ...toolUpdates] : toolUpdates.length === 1 ? toolUpdates[0] : toolUpdates;
+      }
     }
     if (privateChannel && event.type !== 'message_start' && event.type !== 'message_update' &&
         event.type !== 'message_end') return null;
     if (event.type === 'message_start') {
       const message = event.message;
       if (message?.role !== 'assistant') return null;
-      activeMessageId = typeof message.id === 'string' && message.id ? message.id : `interactive-message-${++nextMessage}`;
-      return privateChannel || Array.isArray(message.content) && message.content.some(part =>
-        part?.type === 'thinking' || part?.type === 'reasoning') ? setPhase('reasoning') : setPhase('working');
+      activeMessageId = message.id || `interactive-message-${++nextMessage}`;
+      return setPhase(privateChannel ? null : 'working');
     }
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent;
-      if (update?.type === 'thinking_start' || update?.type === 'reasoning_start') return setPhase('reasoning');
+      if (update?.type === 'thinking_start' || update?.type === 'reasoning_start')
+        return setPhase(privateChannel ? null : 'reasoning');
       if (update?.type === 'thinking_end' || update?.type === 'reasoning_end') return setPhase('working');
-      if (update?.type === 'thinking_delta' || update?.type === 'reasoning_delta') return setPhase('reasoning');
+      if (update?.type === 'thinking_delta' || update?.type === 'reasoning_delta') return null;
       if (privateChannel || PRIVATE.test(update?.channel || '') || PRIVATE.test(event.message?.channel || '') ||
           update?.type !== 'text_delta' || typeof update.delta !== 'string') return null;
       const messageId = event.message?.id || activeMessageId || `interactive-message-${++nextMessage}`;
@@ -51,14 +63,21 @@ function createEventProjector() {
     }
     if (event.type === 'message_end') {
       const message = event.message;
-      const messageId = message?.id || activeMessageId || `interactive-message-${++nextMessage}`;
+      const cards = privateChannel ? [] : tools.accept(event).map(card => ({ kind: 'tool', ...card }));
+      if (message?.role !== 'assistant') return cards.length ? cards : null;
+      const messageId = message.id || activeMessageId || `interactive-message-${++nextMessage}`;
       activeMessageId = undefined;
-      if (message?.role !== 'assistant') return null;
-      if (privateChannel || PRIVATE.test(message.channel || '')) return setPhase('working');
-      const text = visibleText(message?.content ?? message?.text);
-      if (!text) return setPhase('working');
-      phase = 'responding';
-      return { kind: 'message', messageId, text };
+      const text = privateChannel ? '' : visibleText(message.content ?? message.text);
+      if (text) {
+        phase = 'responding';
+        const reply = { kind: 'message', messageId, text };
+        if (!cards.length) return reply;
+        cards.unshift(reply);
+      }
+      const state = setPhase(cards.length || privateChannel ? null : 'working');
+      if (!cards.length) return state;
+      if (state) cards.push(state);
+      return cards;
     }
     if (event.type === 'agent_end') {
       const status = event.isError || event.error ? 'error' : event.aborted ? 'interrupted' : 'completed';

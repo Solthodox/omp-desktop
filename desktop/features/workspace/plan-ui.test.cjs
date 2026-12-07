@@ -78,7 +78,8 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
       DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: project });
     const read = source => window.evaluate(source);
     await window.cdp.send('Page.enable');
-    await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000);
+    await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000)
+      .catch(async () => { throw new Error(`Fixture writer unavailable: ${await read('document.body.innerText.slice(0, 1400)')}`); });
     await until(() => read('document.querySelector("#attach-png").disabled === false'), 10000);
     await read('document.querySelector("#attach-png").click()');
     assert.equal(await read('document.querySelector("#add-menu").hidden'), false);
@@ -193,9 +194,8 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     assert.equal(await read('document.querySelectorAll("#plan-review-card").length'), 1);
     await read('document.querySelector("#expand-plan-review").click()');
     assert.equal(await read('document.querySelector("#plan-reader").open'), false);
-    await read('document.querySelector("#tab-subagents").click()');
-    await until(() => read('document.querySelector("#subagents-status").textContent.includes("embedded OMP Agent Hub")'), 5000);
-    assert.equal(await read('document.querySelector("#plan-review-options [data-choice=execute]")?.disabled'), false);
+    await until(() => read('/No background tasks|verified subagent snapshot/.test(document.querySelector("#subagents-status").textContent)'), 10000);
+    assert.match(await read('document.querySelector("#subagents-status").textContent'), /No background tasks|verified subagent snapshot/);
     assert.equal(await read('document.querySelector("#plan-review-options [data-choice=compact]")?.disabled'), false);
     await read('document.querySelector("#plan-review-options [data-choice=refine]").click()');
     try { await until(() => read('document.querySelector(".plan-feedback-dialog")?.open === true'), 3000); }
@@ -221,5 +221,12 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     assert.equal(await read('document.querySelector("#active-mode").hidden'), true, 'approved execution left Plan mode');
     assert.equal(await read('document.querySelector("#prompt-text").placeholder'), 'Message…');
     await until(() => read(`document.querySelector('#connection-session').textContent !== ${JSON.stringify(original)}`), 10000);
+    const executionId = await read('document.querySelector("#connection-session").textContent');
+    await read('document.querySelector("#session-usage").click()');
+    await until(() => read(`document.querySelector('#session-info-body [data-usage=id]')?.textContent === ${JSON.stringify(executionId)}`), 10000)
+      .catch(async () => { throw new Error(`Execution usage unavailable: ${await read('document.querySelector("#session-info-dialog").innerText')}`); });
+    assert.equal(await read('document.querySelector("[data-usage=capacity]").textContent'), '8,192');
+    assert.match(await read('document.querySelector("#session-usage").textContent'), /%\/8\.2K · \$0\.00/);
+    assert.equal(await read('document.querySelector("[data-usage=surface]").textContent'), 'Interactive OMP');
     assert.equal(provider.requests.some(request => JSON.stringify(request.messages).includes('PLAN-UI-REVISION')), true);
   });

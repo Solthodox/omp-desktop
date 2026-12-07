@@ -142,14 +142,15 @@ function createToolFeed() {
     const partialParts = Array.isArray(partialResult?.content) ? partialResult.content : NONE;
     const partialText = partialResult ? preview(resultLines(partialParts)) : '';
     const sensitive = old?.sensitive || CREDENTIAL_TOOL.test(name) ||
-      (args && INPUTS.get(name)?.some(key => sensitiveField(key, args[key]))) ||
+      (args && (INPUTS.get(name)?.some(key => sensitiveField(key, args[key])) || sensitiveField('i', args.i))) ||
       (name === 'edit' && Array.isArray(stream?.files) && stream.files.some(file => sensitiveField('path', file?.path) || sensitiveField('content', file?.diff))) ||
       partialText === WITHHELD || partialParts.some(part => part?.type === 'text' && sensitiveField('content', part.text));
     const knownPath = old?.knownPath || typeof args?.path === 'string' && !!args.path;
     const withholdResult = sensitive || (name === 'read' || name === 'write') && !knownPath;
     const argumentsText = args && (name !== 'write' || knownPath) && !sensitive ? preview(argumentLines(name, args)) : '';
+    const intent = sensitive ? '' : boundedText(args?.i, 160) || old?.card.intent || '';
     const card = {
-      toolCallId: id, name,
+      toolCallId: id, name, intent,
       state: final ? outcome(name, result, isError) : old?.card.state === 'running' ? 'running' : state,
       argumentsText: sensitive ? WITHHELD : argumentsText || old?.card.argumentsText || '',
       resultText: sensitive ? WITHHELD : old?.card.resultText || '',
@@ -234,7 +235,7 @@ function createToolFeed() {
     accept(event) {
       let card;
       switch (event.type) {
-        case 'tool_execution_start': card = update(event.toolCallId, event.toolName, 'requested', event.args); break;
+        case 'tool_execution_start': card = update(event.toolCallId, event.toolName, 'running', event.args); break;
         case 'tool_stream_update': card = update(event.toolCallId, event.toolName, 'requested', null, null, event.update); break;
         case 'tool_execution_update': card = update(event.toolCallId, event.toolName, 'running', event.args, null, null, false, event.partialResult); break;
         case 'tool_execution_end': card = update(event.toolCallId, event.toolName, 'end', null, event.result, null, event.isError === true); break;

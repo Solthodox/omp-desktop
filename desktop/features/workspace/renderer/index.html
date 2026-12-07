@@ -152,6 +152,7 @@
         <button id="refresh-sessions" class="icon-button" type="button" aria-label="Refresh sessions" title="Refresh sessions" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
       </div>
       <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
+      <button id="return-to-other-chat" type="button" hidden>Back to other chat</button>
       <button id="restore-session-archive" type="button" disabled>Restore archive…</button>
       <button id="search-chats" type="button" aria-haspopup="dialog" disabled>Search chats…</button>
       <section id="unsent-section" aria-labelledby="unsent-heading" hidden>
@@ -221,8 +222,9 @@
             <button id="activity-trigger" type="button" aria-haspopup="dialog" aria-controls="activity-popover">Activity · 0</button>
             <div id="activity-popover" role="dialog" aria-label="Chat activity" hidden>
               <div class="activity-heading"><strong>Chat activity</strong><button class="activity-dismiss" type="button" aria-label="Close activity" title="Close activity">×</button></div>
+              <h4 id="activity-subagents-heading" class="activity-section" hidden>Subagents</h4>
+              <ul id="activity-list" aria-label="Subagents"></ul>
               <div id="activity-summary"></div>
-              <ul id="activity-list"></ul>
             </div>
           </aside>
           <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>

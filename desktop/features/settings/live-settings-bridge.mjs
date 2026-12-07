@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { lookup, all as registryAll } from '@oh-my-pi/pi-coding-agent/config/registry';
+import { CURRENT_SETUP_VERSION } from '@oh-my-pi/pi-coding-agent/config/setup-version';
 import { orderedSettings } from '@oh-my-pi/pi-coding-agent/config/all-settings';
 import { getKnownRoleIds, roleCandidatePool } from '@oh-my-pi/pi-coding-agent/config/model-roles';
 import { formatModelString } from '@oh-my-pi/pi-coding-agent/config/model-resolver';
@@ -61,6 +62,14 @@ function assertScope(ctx, settings, scope) {
 async function readOperation(ctx, settings, modelRegistry, request) {
   const { operation, scope, payload = {} } = request;
   if (!assertScope(ctx, settings, scope)) return fail('stale');
+  if (operation === 'eligibility') {
+    const setupVersion = Number(lookup('setupVersion')?.get(settings) ?? 0);
+    const setupWizardEnabled = lookup('startup.setupWizard')?.get(settings) !== false;
+    const rawSkip = String(process.env.OMP_SKIP_SETUP ?? '').trim().toLowerCase();
+    const skipSetup = rawSkip !== '' && !['0', 'false', 'no'].includes(rawSkip);
+    return ok({ setupVersion, currentSetupVersion: CURRENT_SETUP_VERSION, setupWizardEnabled,
+      skipSetup, modelAvailable: null, requiredSteps: [] });
+  }
   if (operation === 'listSettings') {
     const query = String(payload.query || '').toLocaleLowerCase();
     const section = payload.section || 'all';
@@ -83,15 +92,44 @@ async function readOperation(ctx, settings, modelRegistry, request) {
     const roles = getKnownRoleIds(settings);
     const role = payload.role;
     const storage = lookup('modelRoleStorage')?.get(settings) || 'global';
-    if (typeof role !== 'string') return ok({ roles, storage });
+    const readRole = (id, catalog, indexes) => {
+      const candidates = roleCandidatePool(id, settings, modelRegistry);
+      const query = String(payload.query || '').toLocaleLowerCase();
+      const choices = [];
+      const catalogIndexes = [];
+      for (const model of candidates) {
+        if (query && !`${model.provider}/${model.id} ${model.name || ''}`.toLocaleLowerCase().includes(query)) continue;
+        const value = formatModelString(model);
+        const label = `${model.provider}/${model.id}`;
+        if (catalog && indexes) {
+          let index = indexes.get(value);
+          if (index === undefined) {
+            index = catalog.length; indexes.set(value, index); catalog.push({ value, label });
+          }
+          catalogIndexes.push(index);
+        } else choices.push({ value, label });
+      }
+      for (const other of roles) if (other !== id) choices.push({ value: formatModelRoleAlias(other), label: `Use ${other} role` });
+      const targetValue = storage === 'project' ? settings.getProjectModelRole(id) : settings.getGlobalModelRole(id);
+      return {
+        role: id, roles, value: clone(targetValue), assignmentPresent: targetValue !== undefined,
+        resolvedValue: clone(settings.getModelRole(id)), choices, catalogIndexes, writable: true, storage,
+      };
+    };
+    if (typeof role !== 'string') {
+      const catalog = [], indexes = new Map(), roleChoices = {};
+      for (const id of roles) roleChoices[id] = readRole(id, catalog, indexes);
+      const result = { roles, storage, writable: true, catalog, roleChoices };
+      if (Buffer.byteLength(JSON.stringify(result)) > 220 * 1024) {
+        for (const item of Object.values(roleChoices)) delete item.catalogIndexes;
+        return ok({ roles, storage, writable: true, oversized: true, roleChoices });
+      }
+      return ok(result);
+    }
     if (!roles.includes(role)) return fail('unsupported');
-    const candidates = roleCandidatePool(role, settings, modelRegistry);
-    const query = String(payload.query || '').toLocaleLowerCase();
-    const choices = candidates.filter(model => !query || `${model.provider}/${model.id} ${model.name || ''}`.toLocaleLowerCase().includes(query))
-      .slice(0, 200).map(model => ({ value: formatModelString(model), label: `${model.provider}/${model.id}` }));
-    for (const other of roles) if (other !== role) choices.push({ value: formatModelRoleAlias(other), label: `Use ${other} role` });
-    const targetValue = storage === 'project' ? settings.getProjectModelRole(role) : settings.getGlobalModelRole(role);
-    return ok({ role, roles, value: clone(targetValue), assignmentPresent: targetValue !== undefined, resolvedValue: clone(settings.getModelRole(role)), choices, writable: true, storage });
+    const result = readRole(role);
+    delete result.catalogIndexes;
+    return ok(result);
   }
   return fail('unsupported');
 }
@@ -165,6 +203,18 @@ async function mutateOperation(ctx, settings, modelRegistry, request) {
   return fail('unsupported');
 }
 
+export async function handleLiveSettingsRequest(ctx, settings, request) {
+  const { operation } = request || {};
+  if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation)) return fail('unsupported');
+  if (!settings) return fail('unavailable');
+  const result = ['applySetting', 'setRole'].includes(operation)
+    ? await mutateOperation(ctx, settings, ctx?.modelRegistry, request)
+    : await readOperation(ctx, settings, ctx?.modelRegistry, request);
+  if (operation === 'roleChoices' && Buffer.byteLength(JSON.stringify(result)) > 220 * 1024)
+    return { status: 'too-large', message: 'Search to narrow the eligible model list.' };
+  return result;
+}
+
 /** Additive trusted OMP extension; no tools, commands, prompts, or renderer API. */
 export default function liveSettingsBridge(api) {
   let activeContext;
@@ -184,9 +234,7 @@ export default function liveSettingsBridge(api) {
         const settings = activeContext?.settings || api.pi.settings;
         request.stage = 'dispatch-operation';
         if (activeContext && activeContext.agent?.kind === 'main' && settings) {
-          result = ['applySetting', 'setRole'].includes(request.operation)
-            ? await mutateOperation(activeContext, settings, activeContext.modelRegistry, request)
-            : await readOperation(activeContext, settings, activeContext.modelRegistry, request);
+          result = await handleLiveSettingsRequest(activeContext, settings, request);
         }
       } catch (cause) {
         result = { ...fail(cause?.name === 'TypeError' ? 'invalid' : 'unavailable'), failure: { stage: request.stage || 'dispatch', name: String(cause?.name || 'Error') } };

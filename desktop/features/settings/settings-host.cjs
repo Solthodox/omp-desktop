@@ -143,7 +143,27 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
       const visible = new Set(visibleSettingIds(payload.section || 'all'));
       return { ...result, items: result.items.filter(item => visible.has(item.id)).map(item => ({ ...item, writable: Boolean(bridge?.request) && item.writable === true, unavailableReason: bridge?.request ? item.unavailableReason : 'Open a configured-tools chat to edit this profile.' })) };
     }
-    if (operation === 'roleChoices' && result?.status === 'ok' && typeof result.role === 'string') return { ...result, token: roleTokenFor(scope.token, result.role, result) };
+    if (operation === 'roleChoices' && result?.status === 'ok') {
+      if (typeof result.role === 'string') return { ...result, token: roleTokenFor(scope.token, result.role, result) };
+      if (result.roleChoices && typeof result.roleChoices === 'object' && !Array.isArray(result.roleChoices)) {
+        const catalog = Array.isArray(result.catalog) ? result.catalog : [];
+        const roleChoices = {};
+        for (const [role, item] of Object.entries(result.roleChoices)) {
+          if (!/^[a-z][a-z0-9_-]{0,63}$/.test(role) || !item || typeof item !== 'object') continue;
+          const choices = [];
+          for (const index of Array.isArray(item.catalogIndexes) ? item.catalogIndexes : []) {
+            const candidate = Number.isSafeInteger(index) ? catalog[index] : null;
+            if (candidate && typeof candidate.value === 'string' && typeof candidate.label === 'string') choices.push(candidate);
+          }
+          if (Array.isArray(item.choices)) choices.push(...item.choices);
+          const visible = { ...item, choices };
+          delete visible.catalogIndexes;
+          roleChoices[role] = { ...visible, token: roleTokenFor(scope.token, role, visible) };
+        }
+        const { catalog: unusedCatalog, ...meta } = result;
+        return { ...meta, roleChoices };
+      }
+    }
     return result;
   };
   const scoped = async (requested, fn, mutation = false) => {

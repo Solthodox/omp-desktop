@@ -59,6 +59,7 @@ const cancelSwitch = document.getElementById('cancel-switch');
 const discardSwitch = document.getElementById('discard-switch');
 const { closeSessions: closeSessionsRail } = window.createWorkspaceRails();
 const folderName = document.getElementById('chat-folder-name');
+const returnToOtherChat = document.getElementById('return-to-other-chat');
 let selected, selectionProblem = '';
 let highlightedHandle;
 let writerModel, writerProject;
@@ -67,6 +68,7 @@ let admitting = false;
 let accepting = false;
 let pendingSendTo;
 let owner;
+let backgroundSubagentsBusy = false;
 let identityBlocked = false;
 let changingOptions = false;
 let draftKey, filedDraft = false;
@@ -117,7 +119,7 @@ const subagentsView = window.createSubagentsView({
   },
   onSourceOpen: card => {
     if (!card || !turns.contains(card)) return;
-    const disclosure = card.closest('.processing-activity');
+    const disclosure = card.closest('.processing-activity, .live-tool');
     if (disclosure) disclosure.open = true;
     else if (card.closest('.activity-body[hidden]')) card.closest('.activity-body').hidden = false;
     card.scrollIntoView({ block: 'center' });
@@ -131,8 +133,7 @@ const subagentsView = window.createSubagentsView({
 const workspacePanels = window.createWorkspacePanels({ git: gitView, files: filesView, subagents: {
   show: () => subagentsView.show(),
   setScope: (scope, available) => subagentsView.setScope(scope,
-    available && Number.isSafeInteger(scope?.owner) && !interactive,
-    interactive ? 'Open the embedded OMP Agent Hub to inspect this Plan chat’s subagents.' : undefined),
+    available && Number.isSafeInteger(scope?.owner)),
 } });
 const workspaceToggle = document.getElementById('toggle-workspace');
 let workspaceOpen = workspaceToggle.getAttribute('aria-expanded') === 'true';
@@ -153,9 +154,28 @@ const sessionNavigator = window.createSessionNavigator({
   onRestore: () => libraryMutation(window.ompDesktop.restoreSessionArchive),
   onPin: row => libraryMutation(() => window.ompDesktop.setSessionPinned({ handle: row.handle, pinned: !row.pinned }), row.handle),
 });
-const canNavigate = () => (!cannotSwitch() || connected && turnBusy && !busy && !accepting &&
-  !admitting && !aborting && !changingOptions && !dialogWaiting && !followUps.editing() && !identityBlocked) &&
-  cliReady && !catalogBusy && project;
+window.ompDesktop.onRetainedWorkspaces(({ available } = {}) => {
+  returnToOtherChat.hidden = available !== true;
+});
+returnToOtherChat.addEventListener('click', async () => {
+  returnToOtherChat.disabled = true;
+  try {
+    const result = await window.ompDesktop.returnWorkspace();
+    if (result.status !== 'activated') {
+      connectionStatus.className = 'error';
+      connectionStatus.textContent = result.message || 'The other chat window is no longer available.';
+    }
+  } catch {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = 'Could not return to the other chat.';
+  } finally { returnToOtherChat.disabled = false; }
+});
+const canNavigate = () => {
+  const retainedWork = connected && (turnBusy || dialogWaiting || backgroundSubagentsBusy) &&
+    !busy && !accepting && !admitting && !aborting && !changingOptions &&
+    !followUps.editing() && !identityBlocked;
+  return (!cannotSwitch() || retainedWork) && cliReady && !catalogBusy && project;
+};
 const searchView = window.createSessionSearch({ search: window.ompDesktop.searchSessions, canOpen: canNavigate, onOpen: navigate });
 const sessionInfo = window.createSessionInfo({
   read: window.ompDesktop.getChatSessionInfo, copyJournal: window.ompDesktop.copyChatJournalPath,
@@ -207,7 +227,9 @@ async function openSettings(section, trigger) {
     closeView.hidden = true;
   }
   settingsDialog.showModal();
-  settingsPage = window.createSettingsPage({
+  const settingsScopeKey = JSON.stringify([project, currentProfile(), connected,
+    owner?.currentSession?.sessionId || null]);
+  if (!settingsPage) settingsPage = window.createSettingsPage({
     api: {
       listSettings: request => window.ompDesktop.listSettings({ ...request, profile: currentProfile() }),
       applySetting: request => window.ompDesktop.applySetting({ ...request, profile: currentProfile() }),
@@ -220,8 +242,10 @@ async function openSettings(section, trigger) {
     },
     container: document.getElementById('omp-settings-page'),
     initialSection: section,
+    initialScopeKey: settingsScopeKey,
     onClose: () => settingsDialog.close(),
   });
+  else void settingsPage.openSection(section, settingsScopeKey);
   settingsPage.focus();
   settingsDialog.addEventListener('close', () => trigger?.focus(), { once: true });
 }
@@ -384,7 +408,7 @@ function controls() {
   draftImages.inert = promptText.disabled;
   acceptContinuation.disabled = busy || accepting || turnBusy || admitting;
   declineContinuation.hidden = acceptContinuation.hidden;
-  sessionInfo.bind(connected ? owner : undefined, dailyWire, identityBlocked || changingOptions || Boolean(selectionProblem), dialogWaiting);
+  sessionInfo.bind(connected ? owner : undefined, dailyWire || interactive, identityBlocked || changingOptions || Boolean(selectionProblem), dialogWaiting);
   if (!connected) {
     usageTrigger.hidden = !savedPreview;
     if (savedPreview) {
@@ -725,20 +749,34 @@ async function runCli(action) {
   controls();
   const previous = statusText.textContent;
   statusText.textContent = 'Checking omp…';
-  let autoConnect;
+  let autoConnect, target;
   try {
     if (!await confirmDiscard()) { statusText.textContent = previous; return; }
+    target = await window.ompDesktop.navigationTarget().catch(() => null);
     const result = await action();
     if (result.status === 'canceled') { statusText.textContent = previous; return; }
-    showCli(result);
-    autoConnect = result.autoConnect;
+    if (target?.profile) {
+      profileMode.value = target.profile.mode;
+      profileName.value = target.profile.name || '';
+      profileNameField.hidden = profileMode.value !== 'named';
+      rememberScope();
+    }
+    showCli(target ? { ...result, project: target.cwd, autoConnect: false } : result);
+    document.getElementById('return-to-other-chat').hidden = !target?.canReturn;
+    autoConnect = target ? false : result.autoConnect;
+    if (target?.id) setSelected({ id: target.id, cwd: target.cwd, title: 'Opening chat…' });
   } catch {
     showCli({ status: 'error', message: 'Could not check the CLI. Try again.' });
   } finally {
     busy = false;
     controls();
   }
-  void openProjectScope(autoConnect);
+  if (target?.newChat) {
+    await openProjectScope(false);
+    await navigate(undefined, undefined, undefined, undefined, true);
+    return;
+  }
+  await openProjectScope(autoConnect);
 }
 
 rescan.addEventListener('click', () => runCli(() => window.ompDesktop.detect()));
@@ -1534,7 +1572,9 @@ function showIdentity(result) {
   if (!result.continuation) adoptWriterDraftKey(result.draftKey);
   writerPanelHandle = result.continuation ? undefined : result.panelHandle;
   setPanelScope({ handle: selectionProblem ? undefined : writerPanelHandle });
-  document.getElementById('connection-session').textContent = result.sessionId;
+  const idNode = document.getElementById('connection-session');
+  if (idNode.textContent !== result.sessionId) sessionInfo.refresh(true);
+  idNode.textContent = result.sessionId;
 }
 
 acceptContinuation.addEventListener('click', async () => {
@@ -1790,6 +1830,8 @@ window.ompDesktop.onFormState(update => {
 });
 window.ompDesktop.onSubagents(update => {
   if (update.generation !== owner) return;
+  backgroundSubagentsBusy = Array.isArray(update.children) && update.children.some(child =>
+    !['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped'].includes(child.status));
   subagentsView.update(update.children, { handle: writerPanelHandle, owner });
 });
 window.ompDesktop.onTurn(update => {
@@ -2407,7 +2449,6 @@ function chooseNewChatWorkspace() {
   newChatDialog.returnValue = '';
   newChatDialog.showModal();
 }
-
 newChatDialog.addEventListener('close', async () => {
   if (!canNavigate()) return;
   if (newChatDialog.returnValue === 'current') return navigate();
@@ -2424,7 +2465,7 @@ newChatDialog.addEventListener('close', async () => {
   if (choice?.status === 'selected') await navigate(undefined, undefined, undefined, choice);
 });
 
-async function navigate(row, match, unsentKey, folder) {
+async function navigate(row, match, unsentKey, folder, localTarget = false) {
   if (!canNavigate()) return;
   if (row && !match && !sessionNavigator.has(row.handle)) return;
   const sameChat = row && selected?.handle === row.handle;
@@ -2433,8 +2474,33 @@ async function navigate(row, match, unsentKey, folder) {
     promptText.focus();
     return;
   }
-  const interrupt = connected && turnBusy;
-  if (interrupt && !window.confirm('OMP is still working on this reply. Stop it and leave this chat? The unfinished reply may be lost.')) return;
+  const retain = connected && (turnBusy || dialogWaiting || backgroundSubagentsBusy);
+  if (!localTarget && !unsentKey && (row || !folder || folder.token)) {
+    let routed;
+    busy = true;
+    controls();
+    try {
+      const target = row ? { handle: row.handle } : { newChat: true, ...(folder?.token && { folderToken: folder.token }) };
+      routed = await window.ompDesktop.routeChat({ ...target, retain });
+    } catch { routed = undefined; }
+    finally { busy = false; controls(); }
+    if (routed?.status === 'activated') return;
+    if (routed?.status !== 'local') {
+      connectionStatus.className = 'error';
+      connectionStatus.textContent = routed?.message || 'Could not open that chat in another workspace. Your current chat was kept.';
+      return;
+    }
+    if (retain) {
+      connectionStatus.className = 'error';
+      connectionStatus.textContent = 'This active chat must remain open while its work is in progress.';
+      return;
+    }
+  }
+  if (retain && (unsentKey || folder?.path !== undefined && folder.path !== project)) {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = 'This active chat must remain open while its work is in progress.';
+    return;
+  }
   const snapshot = sameChat ? undefined : chatDrafts.capture();
   if (snapshot && !chatDrafts.canPark(draftKey, snapshot, unsentKey, !filedDraft && !selected?.handle)) {
     showDraftLimit();
@@ -2445,7 +2511,7 @@ async function navigate(row, match, unsentKey, folder) {
   busy = true;
   controls();
   try {
-    if (!await closeWriter(!interrupt)) return;
+    if (!await closeWriter(true)) return;
     originalChatRow = undefined;
     viewOriginal.hidden = true;
     let nextProject;

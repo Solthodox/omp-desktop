@@ -136,6 +136,17 @@ Ask for a four-column Markdown table with an escaped pipe inside a cell, emphasi
 
 Enter Plan and ask for work that uses two different tools. Watch the compact processing line while the tools are running: the name should change in place without expanding the history. After approving the plan, watch again during execution. Expand **Processed for…** afterwards and compare the cards with the work OMP actually performed. Record the package hash and results; this recipe is not human sign-off.
 
+### Test the 0.9.21 agent-workspace fixes
+
+Use Linux amd64, OMP 19.4.7 and two disposable chats. To change profile-wide model roles, use a disposable configured profile.
+
+1. In chat A, ask OMP to delegate two distinct tasks (e.g. inspect `north.txt` and `south.txt`). Open and collapse Workspace while other sources and results are present. Find both agents in **Subagents**, tell them apart by icon color and name, and open each detail. Once both finish, send a follow-up in A. It should reach the same parent journal exactly once. Removing or replacing a disposable journal externally must still be refused.
+2. While a turn in A is still running, click saved chat B in Sessions and send a message there. Return to A. Verify that A completes without interruption, B has only B’s output, and **Disconnect** in B does not terminate A. **Quit** should close both desktop-owned writers.
+3. Open **Model & effort → gear**. Find `advisor`, `smol`, `vision`, `plan` and `task`, inspect their real eligible choices, change one and reopen the menu. Changing one role must not reset the others or discard your draft. Try this from a chat whose project differs from the app launch folder. Verify your change with the same profile in OMP.
+4. Approve a plan with fresh execution context. Click usage beside the model selector: verify the **execution** session ID and context capacity, not the old Plan ID. During a multi-tool turn compare the model’s public intent, the current tool and its expandable card. **Thinking** should not replace a running tool. After completion expand **Processed for…** and check the tool history.
+
+Record the package hash, fixture and actual outcomes. This recipe is not human sign-off.
+
 ## Review, promotion and regression
 
 Use the [PR template](.github/pull_request_template.md). Keep the scripted and human evidence for the **same revision**. When reviewers can reproduce or inspect both, change only that row to `Working` and give it two labeled Evidence links: `[Script](test-or-run-url)` and `[Human](dated-report-url)` (PR anchors are fine). Keep the links useful to a new contributor. A docs-only PR runs the checks below and states **no app behavior was exercised**. No desktop verification is needed or implied for the documentation itself. On regression, restore `Not working`, link the failing issue/proof and re-run both gates before re-promotion.

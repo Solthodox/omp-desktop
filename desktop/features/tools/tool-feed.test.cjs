@@ -24,7 +24,7 @@ test('parallel requests use call IDs, project bounded partial text as progress, 
   receive({ type: 'message_end', messageId: 'unrelated-message-id', message: requests });
   receive(start('one', 'read', { path: 'first.txt' }));
   receive(start('two', 'read', { path: 'second.txt' }));
-  assert.equal(cards.get('one').state, 'requested');
+  assert.equal(cards.get('one').state, 'running');
   const update = { type: 'tool_execution_update', toolCallId: 'one', toolName: 'read' };
   receive({ ...update, partialResult: { content: [text('initial')] } });
   receive({ ...update, partialResult: { content: [text('revised')] } });
@@ -63,7 +63,7 @@ test('tool execution partials expose only bounded safe text and keep edit propos
   feed.accept(startEvent);
   const [proposal] = feed.accept({ type: 'tool_stream_update', toolCallId: 'edit-call', toolName: 'edit',
     update: { files: [{ path: 'src/main.js', diff: '-old\n+new' }] } });
-  assert.equal(proposal.state, 'requested');
+  assert.equal(proposal.state, 'running');
   assert.equal(proposal.editChanges.kind, 'proposed');
   assert.equal(proposal.progress, '');
   const [running] = feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
@@ -134,6 +134,19 @@ test('a generation seals interrupted calls; another child can reuse that ID', ()
   assert.doesNotMatch(JSON.stringify(aborted), /PRIVATE/);
 });
 
+test('tool intent is projected as a bounded public status and withheld when sensitive', () => {
+  const feed = createToolFeed();
+  const [visible] = feed.accept(start('intent', 'read', { path: 'settings.yml', i: 'Reviewing settings scope' }));
+  assert.equal(visible.intent, 'Reviewing settings scope');
+  const [updated] = feed.accept({ type: 'tool_execution_update', toolCallId: 'intent', toolName: 'read',
+    partialResult: { content: [text('reading')] } });
+  assert.equal(updated.intent, 'Reviewing settings scope');
+
+  const withheld = createToolFeed().accept(start('private-intent', 'bash',
+    { command: 'inspect', i: 'Authorization: Bearer PRIVATE_INTENT' }))[0];
+  assert.equal(withheld.intent, '');
+  assert.doesNotMatch(JSON.stringify(withheld), /PRIVATE_INTENT/);
+});
 test('only allowlisted, bounded display fields cross the IPC/history boundary', () => {
   const feed = createToolFeed();
   const [requested] = feed.accept({ type: 'message_end', message: assistant(
