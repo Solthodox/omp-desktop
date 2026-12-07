@@ -2,6 +2,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const { test } = require('node:test');
 const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
 const { writeModelFixture } = require('../../test/helpers/model-fixture.cjs');
@@ -77,6 +79,15 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
       DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: project });
     const read = source => window.evaluate(source);
+    const xdotool = promisify(execFile);
+    const xenv = { ...fixture.env, PATH: process.env.PATH, DISPLAY: display.DISPLAY, XAUTHORITY: display.XAUTHORITY };
+    const foregroundWindows = async () => {
+      const { stdout } = await xdotool('xdotool', ['search', '--sync', '--all', '--onlyvisible', '--pid',
+        String(window.pid), '--name', '^OMP desktop$'], { env: xenv, timeout: 5000 });
+      return stdout.trim().split(/\s+/u);
+    };
+    const foregroundId = (await foregroundWindows())[0];
+    assert.match(foregroundId, /^\d+$/u);
     await window.cdp.send('Page.enable');
     await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000)
       .catch(async () => { throw new Error(`Fixture writer unavailable: ${await read('document.body.innerText.slice(0, 1400)')}`); });
@@ -91,6 +102,7 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     await read(`document.querySelector("#attach-png").click();
       document.querySelector('#add-menu [data-mode="plan"]').click();`);
     const dialog = await until(() => window.events.find(event => event.method === 'Page.javascriptDialogOpening'), 5000);
+    assert.ok((await foregroundWindows()).includes(foregroundId), 'Plan handoff confirmation does not replace the native window');
     assert.match(dialog.message, /separate new Plan chat/i);
     await window.cdp.send('Page.handleJavaScriptDialog', { accept: true });
     await until(() => read('!document.querySelector("#active-mode").hidden && document.querySelector("#active-mode-label").textContent === "Plan mode"'), 15000);

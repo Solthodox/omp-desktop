@@ -119,7 +119,7 @@ const subagentsView = window.createSubagentsView({
   },
   onSourceOpen: card => {
     if (!card || !turns.contains(card)) return;
-    const disclosure = card.closest('.processing-activity, .live-tool');
+    const disclosure = card.closest('.processing-activity');
     if (disclosure) disclosure.open = true;
     else if (card.closest('.activity-body[hidden]')) card.closest('.activity-body').hidden = false;
     card.scrollIntoView({ block: 'center' });
@@ -133,7 +133,7 @@ const subagentsView = window.createSubagentsView({
 const workspacePanels = window.createWorkspacePanels({ git: gitView, files: filesView, subagents: {
   show: () => subagentsView.show(),
   setScope: (scope, available) => subagentsView.setScope(scope,
-    available && Number.isSafeInteger(scope?.owner)),
+    available && Number.isSafeInteger(scope?.owner), undefined),
 } });
 const workspaceToggle = document.getElementById('toggle-workspace');
 let workspaceOpen = workspaceToggle.getAttribute('aria-expanded') === 'true';
@@ -986,9 +986,10 @@ function setPanelScope(scope) {
   clearChatImagePreviews();
   fileMentions.invalidate();
   // A chat without a host-validated handle is unavailable, never a request to use Settings.
-  workspacePanels.setScope({ ...scope, ...(connected && writerPanelHandle && { owner }) },
-    Boolean('handle' in scope ? scope.handle : project));
-  const key = JSON.stringify([scope.handle || null, connected ? owner : null]);
+  const sessionId = selected?.id || document.getElementById('connection-session').textContent || undefined;
+  const panelScope = { ...scope, sessionId, ...(connected && writerPanelHandle && { owner }) };
+  workspacePanels.setScope(panelScope, Boolean('handle' in scope ? scope.handle : project));
+  const key = JSON.stringify([scope.handle || null, sessionId, connected ? owner : null]);
   if (key !== activityScopeKey) {
     activityScopeKey = key;
     const cwd = selected?.cwd || writerProject || project;
@@ -1832,7 +1833,9 @@ window.ompDesktop.onSubagents(update => {
   if (update.generation !== owner) return;
   backgroundSubagentsBusy = Array.isArray(update.children) && update.children.some(child =>
     !['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped'].includes(child.status));
-  subagentsView.update(update.children, { handle: writerPanelHandle, owner });
+  subagentsView.update(update.children, {
+    handle: writerPanelHandle, owner, sessionId: update.sessionId,
+  });
 });
 window.ompDesktop.onTurn(update => {
   if (openingEvents && owner === undefined) openingEvents.push(update);

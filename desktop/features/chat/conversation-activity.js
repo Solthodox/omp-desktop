@@ -15,41 +15,10 @@
         group.title.textContent = group.duration === undefined ? 'Processed' : `Processed for ${elapsed(group.duration)}`;
         group.clock.textContent = '';
       } else {
-        const status = group.tool ? group.tool.intent : group.phase;
-        group.title.textContent = status || '';
-        group.clock.textContent = status ? ` · ${elapsed(performance.now() - group.started)}` : '';
+        const tool = group.tool;
+        group.title.textContent = tool ? `${tool.name}${tool.primaryTarget ? ` · ${tool.primaryTarget}` : ''}` : group.phase;
+        group.clock.textContent = ` · ${elapsed(performance.now() - group.started)}`;
       }
-    }
-    function showCurrent(group, running) {
-      if (group.currentNode !== running?.node) {
-        if (group.currentNode) {
-          group.anchor.replaceWith(group.currentNode);
-          group.currentNode = group.anchor = undefined;
-        }
-        if (running) {
-          group.anchor = document.createComment('current tool');
-          running.node.replaceWith(group.anchor);
-          if (!group.live) {
-            group.live = document.createElement('details');
-            group.live.className = 'live-tool';
-            group.liveTitle = document.createElement('summary');
-            group.liveList = document.createElement('ul');
-            group.liveList.className = 'activity-body';
-            group.live.append(group.liveTitle, group.liveList);
-            group.line.after(group.live);
-          }
-          group.liveList.append(running.node);
-          group.live.open = false;
-          group.live.hidden = false;
-          group.currentNode = running.node;
-        } else if (group.live) {
-          group.live.hidden = true;
-          group.live.open = false;
-        }
-      }
-      group.tool = running?.card;
-      if (running) group.liveTitle.textContent = running.card.name +
-        (running.card.primaryTarget ? ` · ${running.card.primaryTarget}` : '');
     }
     function disclosure(group) {
       if (group.details) return;
@@ -92,6 +61,7 @@
       details.append(gallery);
       row.append(details);
       group.body.append(row);
+      disclosure(group);
     }
     function start(userNode, { startedAt } = {}) {
       if (current && !current.finished) {
@@ -115,31 +85,30 @@
       if (userNode) userNode.after(root);
       else turns.append(root);
       current = { root, line, body, title, clock, started: performance.now(), startedAt,
-        duration: undefined, finished: false, active: new Map(), phase: 'Waiting', lastAssistant: null, images: new Set() };
+        duration: undefined, finished: false, tool: null, tools: new Map(), phase: 'Waiting', lastAssistant: null, images: new Set() };
       label(current);
       timer = setInterval(() => label(current), 1000);
       return current;
     }
     function phase(value) {
       if (!current || current.finished) return;
-      if (value === 'working' && current.phase === 'Waiting') return;
-      const labels = { waiting: 'Waiting', reasoning: 'Thinking', responding: 'Responding' };
-      current.phase = labels[value] || '';
+      const labels = { waiting: 'Waiting', working: 'Working', reasoning: 'Thinking', responding: 'Responding' };
+      current.phase = labels[value] || 'Working';
       label(current);
     }
     function tool(card, node) {
       const group = !current || current.finished ? start() : current;
-      if (node !== group.currentNode && node.parentElement !== group.body) group.body.append(node);
-      if (['requested', 'running'].includes(card.state)) group.active.set(card.toolCallId, { node, card });
-      else group.active.delete(card.toolCallId);
-      group.phase = '';
+      if (node.parentElement !== group.body) group.body.append(node);
+      if (['requested', 'running'].includes(card.state)) group.tools.set(card.toolCallId, card);
+      else group.tools.delete(card.toolCallId);
+      group.tool = null;
+      for (const active of group.tools.values()) group.tool = active;
+      if (!group.tool && group.phase !== 'Responding') group.phase = 'Working';
       if (group.lastAssistant?.isConnected) {
-        group.body.insertBefore(group.lastAssistant, node === group.currentNode ? group.anchor : node);
+        group.body.insertBefore(group.lastAssistant, node);
         group.lastAssistant = null;
       }
-      let latest;
-      for (const entry of group.active.values()) latest = entry;
-      showCurrent(group, latest);
+      disclosure(group);
       label(group);
     }
     function assistant(node) {
@@ -157,11 +126,10 @@
       stopClock();
       current.duration = saved ? duration : duration ?? performance.now() - current.started;
       current.finished = true;
-      current.active.clear();
-      showCurrent(current);
-      current.live?.remove();
       if (current.body.childElementCount) disclosure(current);
       else current.body.remove();
+      current.tools.clear();
+      current.tool = null;
       label(current);
     }
     function reset() { stopClock(); current = undefined; }

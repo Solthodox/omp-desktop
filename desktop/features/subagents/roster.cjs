@@ -18,6 +18,7 @@ function childProjection(child, token) {
     child.progress.recentOutput.at(-1) : '';
   return {
     token,
+    key: child.id,
     name: bounded(child.name ?? child.agent, 120),
     task: bounded(child.task ?? child.description, 1000) || 'Background task',
     status,

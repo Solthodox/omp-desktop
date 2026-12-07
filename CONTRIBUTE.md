@@ -147,6 +147,16 @@ Use Linux amd64, OMP 19.4.7 and two disposable chats. To change profile-wide mod
 
 Record the package hash, fixture and actual outcomes. This recipe is not human sign-off.
 
+### Test the 0.9.22 workspace fixes
+
+In a disposable project on Linux amd64 with OMP 19.4.7:
+
+1. Run two read-only subagents. After both finish, check their names and statuses in **Subagents** and in the floating activity menu. Send a follow-up and check both menus again. Another chat must not show these agents.
+2. Start a turn that takes long enough to watch. Switch to a different saved chat and send a message there. Return while the first chat is running or after it finishes. The app should stay in the same native window, and the original prompt and reply should not be interrupted or replayed.
+3. Watch a multi-tool turn. One expandable row should show the current tool and elapsed time, then become **Processed for…**. There should not be a separate intent heading. Expand the settled row to inspect the tool cards.
+
+Record the exact package and observed outcomes; this recipe is not human sign-off.
+
 ## Review, promotion and regression
 
 Use the [PR template](.github/pull_request_template.md). Keep the scripted and human evidence for the **same revision**. When reviewers can reproduce or inspect both, change only that row to `Working` and give it two labeled Evidence links: `[Script](test-or-run-url)` and `[Human](dated-report-url)` (PR anchors are fine). Keep the links useful to a new contributor. A docs-only PR runs the checks below and states **no app behavior was exercised**. No desktop verification is needed or implied for the documentation itself. On regression, restore `Not working`, link the failing issue/proof and re-run both gates before re-promotion.

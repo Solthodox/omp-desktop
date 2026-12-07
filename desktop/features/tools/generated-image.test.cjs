@@ -41,8 +41,8 @@ test('tool activity stays expandable while running and retains verified generate
     const first = document.createElement('li'), second = document.createElement('li');
     feed.tool({ toolCallId: 'read-1', name: 'read', intent: 'Reviewing settings scope', state: 'running', primaryTarget: 'one.txt' }, first);
     feed.tool({ toolCallId: 'edit-2', name: 'edit', intent: 'Preparing disposable profile tests', state: 'running', primaryTarget: 'two.txt' }, second);
-    const disclosure = scratch.querySelector('.live-tool'), status = scratch.querySelector('.activity-title');
-    const before = { rows: scratch.children.length, title: status.textContent, tool: disclosure.querySelector('summary').textContent,
+    const disclosure = scratch.querySelector('.processing-activity'), status = scratch.querySelector('.activity-title');
+    const before = { rows: scratch.children.length, title: status.textContent,
       tools: disclosure.querySelectorAll('.activity-body > li').length, expanded: disclosure.open };
     feed.phase('responding');
     feed.tool({ toolCallId: 'read-1', name: 'read', state: 'completed' }, first);
@@ -58,17 +58,16 @@ test('tool activity stays expandable while running and retains verified generate
   })()`);
   assert.match(compact.waiting, /^Waiting/u, 'a newly admitted turn starts in a neutral phase');
   assert.equal(compact.rows, 1, 'overlapping tools share a single activity row');
-  assert.match(compact.title, /^Preparing disposable profile tests/u, 'the authentic intent is displayed above the current tool');
-  assert.equal(compact.expanded, false, 'in-progress tool history is expandable but initially collapsed');
-  assert.equal(compact.tools, 1, 'only the current full tool card is offered live');
-  assert.match(compact.tool, /edit.*two\.txt/);
-  assert.match(compact.afterOtherTool, /^Preparing disposable profile tests/u, 'a previous tool completing cannot displace the active intent');
-  assert.equal(compact.afterLastTool, '', 'the completed tool clears its stale intent, phase, and duration');
+  assert.equal(compact.title, 'edit · two.txt', 'the summary shows the current tool');
+  assert.equal(compact.expanded, false, 'tool history is initially collapsed');
+  assert.equal(compact.tools, 2, 'the collapsed history retains both tool cards');
+  assert.equal(compact.afterOtherTool, 'edit · two.txt', 'a previous tool completing cannot displace the active tool');
+  assert.equal(compact.afterLastTool, 'Responding', 'the completed tool clears its stale title');
   assert.equal(compact.generated, 'Generated 1 image', 'generated tool output is not labeled as input');
   await evaluate(`${node('#prompt-text')}.value = 'fixture image'; ${node('#prompt-text')}.dispatchEvent(new Event('input',{bubbles:true}))`);
   await click('#send-prompt');
   await held.entered;
-  assert.match(await evaluate(`${node('#turns .processing-status')}.textContent`), /^Waiting/u);
+  assert.match(await evaluate(`${node('#turns .processing-status')}.textContent`), /^(Waiting|Working)/u);
   assert.equal(await evaluate(`!!document.querySelector('#turns .activity-row details')`), false);
   assert.equal(await evaluate(`document.querySelectorAll('#turns > li[data-tool-call-id]').length`), 0);
   held.release();

@@ -25,6 +25,8 @@ test('real child appears in collapsed workspace activity and opens its scoped de
         await new Promise(resolve => setTimeout(resolve, 800));
         return { message: { role: 'assistant', content: 'SCOUT-UI-RESULT' } };
       }
+      if (messages.includes('FOLLOW-UP-AFTER-CHILDREN'))
+        return { message: { role: 'assistant', content: 'PARENT-FOLLOW-UP-RESULT' } };
       if (!messages.includes('LAUNCH-UI-CHILD') || delegated)
         return { message: { role: 'assistant', content: 'PARENT-UI-RESULT [Source](https://example.com/ui-fixture)' } };
       const tools = (body.tools || []).map(item => item.function || item);
@@ -97,6 +99,34 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     await until(() => read('!document.querySelector("#subagent-result").hidden && document.querySelector("#subagent-result").textContent.includes("SCOUT-UI-RESULT")'), 15000);
     await until(() => read('document.querySelector("#subagent-transcript").textContent.includes("SCOUT-UI-RESULT")'), 15000);
     await until(() => read('[...document.querySelectorAll("#activity-list .agent-status")].every(row => /completed/.test(row.textContent))'), 10000);
+    const keptTerminalRows = await read(`const verifiedHandle = writerPanelHandle;
+      writerPanelHandle = undefined;
+      setPanelScope({ handle: undefined });
+      const retainedCount = document.querySelectorAll('#activity-list li').length;
+      writerPanelHandle = verifiedHandle;
+      setPanelScope({ handle: verifiedHandle });
+      retainedCount;`);
+    assert.equal(keptTerminalRows, 2,
+      'same-session identity checks must retain terminal rows during the unavailable interval');
+    await until(() => read('document.querySelectorAll("#subagents-list button").length === 2'), 10000);
+    await read(`document.querySelector('#prompt-text').value='FOLLOW-UP-AFTER-CHILDREN';
+      document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));
+      document.querySelector('#send-prompt').click();`);
+    try {
+      await until(() => read(`document.querySelector("#turns").textContent.includes("PARENT-FOLLOW-UP-RESULT") &&
+        !turnBusy`), 15000);
+    } catch (error) {
+      throw new Error(`${error.message}: ${await read(`JSON.stringify({
+        turns: document.querySelector("#turns").textContent,
+        status: document.querySelector("#turn-status").textContent,
+        connection: document.querySelector("#connection-status").textContent,
+        prompt: document.querySelector("#prompt-text").value,
+        sendDisabled: document.querySelector("#send-prompt").disabled
+      })`)}; requests=${provider.requests.length}`);
+    }
+    await read('document.querySelector("#tab-subagents").click()');
+    await until(() => read('document.querySelectorAll("#subagents-list button").length === 2'), 10000);
+    assert.equal(await read('[...document.querySelectorAll("#activity-list .agent-status")].every(row => /completed/.test(row.textContent))'), true);
     assert.equal(await read('document.querySelector("#subagent-stop").hidden'), true);
     assert.equal(await read('document.querySelector("#activity-popover").hidden'), true);
     await read('document.querySelector("#toggle-workspace").click()');

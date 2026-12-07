@@ -126,7 +126,17 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
     })`)}`);
   }
   await read('document.querySelector("#chat-info-trigger").click(); document.querySelector("#open-interactive-omp").click()');
-  await until(() => read('document.querySelector("#close-interactive-view").hidden === false'));
+  try {
+    await until(() => read('document.querySelector("#close-interactive-view").hidden === false'));
+  } catch (error) {
+    const geometry = await read(`(() => {
+      const rect = document.querySelector('.conversation').getBoundingClientRect();
+      return { x: Math.floor(rect.x), y: Math.floor(rect.y), width: Math.floor(rect.width), height: Math.floor(rect.height),
+        viewport: [innerWidth, innerHeight], status: document.querySelector('#connection-status').textContent };
+    })()`);
+    const retry = await window.evaluate(`window.ompDesktop.showInteractive(owner, ${JSON.stringify(geometry)})`);
+    throw new Error(`${error.message}; showInteractive=${JSON.stringify(retry)}; geometry=${JSON.stringify(geometry)}`);
+  }
   const target = await until(async () => (await (await fetch(`http://127.0.0.1:${window.debugPort}/json/list`)).json())
     .find(item => item.url.endsWith('/desktop/features/chat/interactive/terminal.html')));
   terminal = await connect(target.webSocketDebuggerUrl);
@@ -144,7 +154,7 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
     document.querySelector('#send-prompt').click();`);
   await until(() => read(`document.querySelector("#turns").children.length >= ${turnCount + 2} && !turnBusy && document.querySelector("#active-mode-label").textContent === "Plan mode"`), 30000);
   const otherRow = `#sessions button[data-session-id=${q(other.id)}]`;
-  await until(() => read(`!!document.querySelector(${q(otherRow)})`), 30000);
+  await until(() => read(`!!canNavigate() && document.querySelector(${q(otherRow)})?.disabled === false`), 30000);
   await read(`document.querySelector(${q(otherRow)}).click()`);
   await until(() => read('document.querySelector("#connection-status").textContent.includes("Viewing saved conversation")'), 30000);
   const cli = await fixture.cliWriter(cwd, saved.file, 'default');

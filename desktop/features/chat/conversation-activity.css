@@ -4,10 +4,6 @@
 .processing-status { padding-block: .15rem; color: var(--muted); }
 .activity-title { display: inline-block; max-width: min(60ch, 70vw); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
 .activity-clock { white-space: nowrap; }
-.processing-status:has(.activity-title:empty) { display: none; }
-.live-tool { max-width: 100%; color: var(--secondary); }
-#turns .live-tool > summary { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; max-width: 100%; padding-block: .2rem; }
-.live-tool .tool-intent { display: none; }
 .activity-body { margin: 0; padding: .5rem 0 .9rem 1.1rem; display: grid; gap: .65rem; }
 .activity-body[hidden] { display: none; }
 .activity-body > li { list-style: none; }

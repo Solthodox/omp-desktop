@@ -9,7 +9,7 @@ const cancel = { cancelled: true };
 let isolated;
 const active = new WeakMap();
 
-function showForm(parent, { html, signal }, isCurrent, requestId, onState) {
+function showForm(parent, owner, { html, signal }, isCurrent, requestId, onState, isForeground = () => true) {
   if (!isCurrent() || signal.aborted) return Promise.resolve(cancel);
   if (!isolated) {
     isolated = session.fromPartition('omp-local-question');
@@ -24,22 +24,30 @@ function showForm(parent, { html, signal }, isCurrent, requestId, onState) {
     event.senderFrame === contents.mainFrame && event.senderFrame.url === pageUrl;
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('will-navigate', event => event.preventDefault());
-  let loaded = false, shown = false;
+  let loaded = false, shown = false, dismissed = false;
   function position() {
     if (!shown || parent.isDestroyed()) return;
-    const [w, h] = parent.getContentSize();
+    const { width: w, height: h } = parent.contentView.getBounds();
     const width = Math.max(1, Math.min(w - 24, 570)), height = Math.max(1, Math.min(h - 32, 480));
     view.setBounds({ x: Math.floor((w - width) / 2), y: Math.floor((h - height) / 2), width, height });
   }
+  function hide() {
+    if (!shown) return false;
+    shown = false;
+    view.setVisible(false);
+    if (isForeground()) owner.focus();
+    return true;
+  }
   function show() {
-    if (!loaded || !isCurrent() || signal.aborted || contents.isDestroyed()) return false;
+    if (!loaded || !isCurrent() || signal.aborted || contents.isDestroyed() || !isForeground()) return false;
     shown = true; position(); view.setVisible(true); contents.focus();
     return true;
   }
   parent.contentView.addChildView(view);
   view.setVisible(false);
   parent.on('resize', position);
-  active.set(parent, { id: requestId, show });
+  active.set(owner, { id: requestId, show, hide, activate: () => { if (!dismissed) show(); },
+    reopen: () => { dismissed = false; return show(); } });
   return new Promise(resolve => {
     let settled = false;
     function finish(response) {
@@ -48,7 +56,7 @@ function showForm(parent, { html, signal }, isCurrent, requestId, onState) {
       signal.removeEventListener('abort', abort);
       parent.removeListener('resize', position);
       parent.removeListener('closed', abort);
-      active.delete(parent);
+      active.delete(owner);
       if (!parent.isDestroyed()) parent.contentView.removeChildView(view);
       if (!contents.isDestroyed()) contents.close();
       onState(false);
@@ -62,7 +70,8 @@ function showForm(parent, { html, signal }, isCurrent, requestId, onState) {
     contents.ipc.handle('omp-question:read', event => trusted(event) ? html : null);
     contents.ipc.on('omp-question:hide', event => {
       if (!trusted(event)) return;
-      shown = false; view.setVisible(false); parent.webContents.focus();
+      dismissed = true;
+      hide();
     });
     contents.ipc.on('omp-question:finish', (event, data) => {
       if (!trusted(event) || !shown || !data || typeof data !== 'object' || Array.isArray(data) ||
@@ -73,12 +82,18 @@ function showForm(parent, { html, signal }, isCurrent, requestId, onState) {
     });
     contents.loadFile(page).then(() => {
       loaded = true;
-      if (show()) onState(true); else abort();
+      if (!isCurrent() || signal.aborted) abort();
+      else {
+        onState(true);
+        if (isForeground()) show();
+      }
     }, abort);
   });
 }
-function reopenForm(parent, id) {
-  const form = active.get(parent);
-  return Boolean(form && form.id === id && form.show());
+function reopenForm(owner, id) {
+  const form = active.get(owner);
+  return Boolean(form && form.id === id && form.reopen());
 }
-module.exports = { showForm, reopenForm };
+function activateForm(owner) { active.get(owner)?.activate(); }
+function deactivateForm(owner) { active.get(owner)?.hide(); }
+module.exports = { showForm, reopenForm, activateForm, deactivateForm };

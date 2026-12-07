@@ -97,6 +97,17 @@ for (const saved of [false, true]) test(`a held writer stays live across another
     const initial = await pages();
     assert.equal(initial.length, 1);
     const originalTarget = initial[0].id;
+    const xdotool = promisify(execFile);
+    const xenv = { ...fixture.env, PATH: process.env.PATH, DISPLAY: ui.display.DISPLAY, XAUTHORITY: ui.display.XAUTHORITY };
+    async function nativeWindowId() {
+      const { stdout } = await xdotool('xdotool', ['search', '--all', '--onlyvisible', '--pid',
+        String(ui.win.pid), '--name', '^OMP desktop$'], { env: xenv, timeout: 5000 });
+      const ids = stdout.trim().split(/\s+/u);
+      assert.equal(ids.length, 1, 'the foreground chat remains one native OMP window');
+      assert.match(ids[0], /^\d+$/u);
+      return ids[0];
+    }
+    const originalNativeWindow = await nativeWindowId();
     await ui.type('held original chat turn');
     await ui.click('#send-prompt');
     await running.entered;
@@ -111,6 +122,7 @@ for (const saved of [false, true]) test(`a held writer stays live across another
     await ui.click(`#sessions button[data-session-id=${q(north.id)}]`);
 
     const secondTarget = await until(async () => (await pages()).find(page => page.id !== originalTarget), 20000);
+    assert.equal(await nativeWindowId(), originalNativeWindow, 'switching chats reuses the same native window');
     secondCdp = await connect(secondTarget.webSocketDebuggerUrl);
     const inSecond = async expression => {
       const { result, exceptionDetails } = await secondCdp.send('Runtime.evaluate',
@@ -133,8 +145,10 @@ for (const saved of [false, true]) test(`a held writer stays live across another
     assert.equal(fixture.server.completionCalls, calls + 2, 'each chat submitted exactly one provider request');
     assert.equal(await inSecond('selected.id'), north.id);
     assert.equal(await inSecond('document.getElementById("connection-session").textContent'), north.id);
-    assert.equal(await inSecond(`Array.from(document.querySelectorAll('#turns [data-role=user] .message-body'))
-      .some(node => node.textContent.includes('held original chat turn'))`), false);
+    const secondMessages = await inSecond(`Array.from(document.querySelectorAll('#turns [data-role=user] .message-body'))
+      .map(node => node.textContent)`);
+    assert.equal(secondMessages.some(message => message.includes('held original chat turn')), false,
+      `the retained chat's live turn must not leak into the second view: ${JSON.stringify(secondMessages)}`);
     assert.equal(await inSecond('document.getElementById("return-to-other-chat").hidden'), false);
 
     if (saved) {
@@ -152,6 +166,7 @@ for (const saved of [false, true]) test(`a held writer stays live across another
       await inSecond('document.getElementById("return-to-other-chat").click()');
     }
     await until(() => ui.evaluate(`document.hasFocus() && connected && owner === ${q(originalOwner)} && turnBusy === ${!saved}`), 20000);
+    assert.equal(await nativeWindowId(), originalNativeWindow, 'returning to the held chat reuses that same native window');
     assert.equal(await ui.prop('#connection-session', 'textContent'), originalId);
     assert.equal(await ui.evaluate(`Array.from(document.querySelectorAll('#turns [data-role=user] .message-body'))
       .filter(node => node.textContent.includes('held original chat turn')).length`), 1);

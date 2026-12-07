@@ -12,7 +12,7 @@ const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs
 const { pinnedCliEnvironment } = require('../../test/helpers/pinned-cli.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
-test('live RPC preserves tool intent, public reasoning, and settled history', {
+test('live RPC keeps one compact tool summary and preserves settled history', {
   skip: process.env.OMP_DESKTOP_UI_TEST !== '1' || !omp || process.platform !== 'linux', timeout: 70000,
 }, async t => {
   const f = await createResumeFixture(omp);
@@ -46,24 +46,19 @@ test('live RPC preserves tool intent, public reasoning, and settled history', {
     await read(`document.querySelector('#prompt-text').value=${JSON.stringify(marker)}; document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#send-prompt').click()`);
     await until(() => running?.stage === 1);
     const phase = () => read('document.querySelector("#turns .activity-row:last-of-type .activity-title")?.textContent || [...document.querySelectorAll("#turns .activity-title")].at(-1)?.textContent');
-    assert.match(await phase(), /^Waiting/u);
+    assert.match(await phase(), /^(Waiting|Working)$/u);
     running.send({ tool_calls: [{ index: 0, id: `intent-tool-${surface}`, type: 'function',
       function: { name: 'bash', arguments: JSON.stringify({ command: 'sleep 8; cat intent-private.txt',
         i: 'Reviewing settings scope' }) } }] });
     running.finish('tool_calls');
-    await until(async () => await phase() === 'Reviewing settings scope', 10000).catch(async error => {
-      throw new Error(`${surface}: intent did not reach the live status; stage=${stage}; phase=${await phase()}; timeline=${await read('document.querySelector("#turns").textContent')}`);
-    });
+    await until(async () => /^bash\b/u.test(await phase()), 10000);
     assert.notEqual(await phase(), 'Thinking', 'a tool call does not invent a reasoning phase');
     const latestActivity = 'document.querySelectorAll("#turns .activity-row")[document.querySelectorAll("#turns .activity-row").length - 1]';
-    const liveTool = `${latestActivity}.querySelector(".live-tool")`;
-    await until(() => read(`${liveTool}?.querySelector(":scope > summary")?.textContent`));
-    assert.match(await read(`${liveTool}.querySelector(":scope > summary").textContent`), /bash/i);
-    assert.equal(await read(`${liveTool}.open`), false, 'the current tool starts as one compact expandable line');
-    await read(`${liveTool}.querySelector(":scope > summary").click()`);
-    await until(() => read(`${liveTool}.querySelector(".tool-card-presenter")`));
-    assert.ok(await read(`${liveTool}.querySelector(".tool-card-details")`),
-      'expanding the current line reveals its full tool card');
+    const activity = `${latestActivity}.querySelector(".processing-activity")`;
+    assert.equal(await read(`${activity}.open`), false, 'the tool history starts collapsed');
+    await read(`${activity}.querySelector(":scope > summary").click()`);
+    assert.equal(await read(`${activity}.querySelector(".tool-card-presenter").checkVisibility()`), true);
+    await read(`${activity}.querySelector(":scope > summary").click()`);
     await until(() => read(`${latestActivity}.textContent.includes("Sensitive preview withheld.")`), 10000);
     assert.equal(await read(`${latestActivity}.textContent.includes("PRIVATE_TOOL_RESULT")`), false,
       'credential-bearing tool output is refused in the live timeline');

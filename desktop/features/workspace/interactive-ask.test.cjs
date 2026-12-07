@@ -1,6 +1,8 @@
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 const path = require('node:path');
 const { test } = require('node:test');
 const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
@@ -76,6 +78,17 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   let question;
   const formTargets = async () => (await (await fetch(`http://127.0.0.1:${window.debugPort}/json/list`)).json())
     .filter(target => target.url.endsWith('/tools/form.html'));
+  const xdotool = promisify(execFile);
+  const xenv = { ...fixture.env, PATH: process.env.PATH, DISPLAY: display.DISPLAY, XAUTHORITY: display.XAUTHORITY };
+  async function nativeWindowId() {
+    const { stdout } = await xdotool('xdotool', ['search', '--all', '--onlyvisible', '--pid',
+      String(window.pid), '--name', '^OMP desktop$'], { env: xenv, timeout: 5000 });
+    const ids = stdout.trim().split(/\s+/u);
+    assert.equal(ids.length, 1, 'interactive forms stay owned by one foreground OMP window');
+    assert.match(ids[0], /^\d+$/u, 'the matching OMP top-level window is visible');
+    return ids[0];
+  }
+  const foregroundId = await nativeWindowId();
   const field = async expression => {
     const { result, exceptionDetails } = await question.send('Runtime.evaluate', { expression, returnByValue: true });
     if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
@@ -84,6 +97,7 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   const ask = async prompt => {
     await send(prompt);
     const target = await until(async () => (await formTargets())[0], 15000);
+    assert.equal(await nativeWindowId(), foregroundId, 'the Plan Ask form overlays the retained native workspace window');
     question = await connect(target.webSocketDebuggerUrl);
     await until(() => field('document.querySelector("#submit")?.disabled === false'));
     assert.equal(await read('document.querySelector("#close-interactive-view").hidden'), true);
@@ -92,18 +106,11 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   assert.ok(provider.requests.some(request => (request.tools || []).some(item =>
     (item.function || item).name === 'ask' && (item.function || item).parameters?.required?.includes('i'))),
   'the live Plan protocol advertises i as the ask tool intent field');
-  const summary = await until(() => read('document.querySelector("#turns .live-tool > summary")?.textContent'));
-  assert.match(summary, /ask/u);
-  await until(() => read('document.querySelector("#turns .live-tool .tool-intent")?.textContent'), 3000).catch(async () => {
-    throw new Error(`ask intent missing; live=${await read('document.querySelector("#turns .live-tool")?.textContent')}; cards=${await read('JSON.stringify([...document.querySelectorAll("#turns .live-tool [data-tool-call-id]")].map(item => ({name:item.dataset.toolName,state:item.dataset.toolState,text:item.textContent})))')}`);
-  });
-  assert.equal(await read('document.querySelector("#turns .live-tool .tool-intent").textContent'), 'Choosing a fixture drink');
-  assert.equal(await read('document.querySelector("#turns .live-tool").open'), false);
-  assert.equal(await read('document.querySelector("#turns .live-tool [data-tool-state]").dataset.toolState'), 'running');
-  assert.equal(await read('document.querySelector("#turns .live-tool").textContent.includes("<form")'), false);
-  await read('document.querySelector("#turns .live-tool > summary").click()');
-  assert.ok(await read('document.querySelector("#turns .live-tool .tool-card-presenter")'),
-    'expanding the current ask line reveals its tool card');
+  const summary = await until(() => read('document.querySelector("#turns .processing-activity > summary")?.textContent'));
+  assert.match(summary, /^ask\b/u);
+  assert.equal(await read('document.querySelector("#turns .processing-activity").open'), false);
+  await until(() => read('document.querySelector("#turns [data-tool-name=ask]")?.dataset.toolState === "running"'));
+  assert.equal(await read('document.querySelector("#turns .processing-activity").textContent.includes("<form")'), false);
   await field(`document.querySelector('input[type=text][required]').value='Señal del norte';
     document.querySelector('input[value=COFFEE-MARKER]').click(); document.querySelector('#hide').click()`);
   await until(() => read('document.querySelector("#answer-pending-question").checkVisibility()'));

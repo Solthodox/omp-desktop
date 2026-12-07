@@ -2,7 +2,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID, createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, clipboard, ClipboardItem, dialog, nativeImage, protocol, shell } = require('electron');
+const { app, BrowserWindow, WebContentsView, clipboard, ClipboardItem, dialog, nativeImage, protocol, shell } = require('electron');
 require('./features/files/generated-html-window.cjs').registerPreviewScheme(protocol);
 const { createInteractiveOwner } = require('./features/chat/interactive/interactive-owner.cjs');
 const { createTerminalSurface } = require('./features/chat/interactive/terminal-surface.cjs');
@@ -34,14 +34,16 @@ const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
 const page = path.join(__dirname, 'features', 'workspace', 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
 const chatWindows = require('./features/workspace/chat-windows.cjs').createChatWindows();
+let foregroundWindow;
 let management;
 
 // Each retained workspace keeps its own catalog, generation, OMP child and
-// IPC handlers. Changing the foreground window does not transfer a lease.
+// IPC handlers. Changing the foreground view does not transfer a lease.
 function createWorkspace(initialTarget) {
   let navigation = initialTarget;
   let requestedJournal = initialTarget?.id ? initialTarget : null;
   let mainWindow;
+  let view, contents;
   let selectedExecutable;
   let selectedVersion;
   let catalog;
@@ -128,9 +130,10 @@ function createWorkspace(initialTarget) {
 
   function showOwnedForm(owner, current, request) {
     const id = randomUUID();
-    return require('./features/tools/form-window.cjs').showForm(mainWindow, request, current, id, active => {
-      if (current()) mainWindow.webContents.send('omp:form-state', { generation: owner, id, active });
-    });
+    const forms = require('./features/tools/form-window.cjs');
+    return forms.showForm(mainWindow, contents, request, current, id, active => {
+      if (current()) contents.send('omp:form-state', { generation: owner, id, active });
+    }, () => chatWindows.active === view);
   }
 
   async function startWriter(event, owner, selection, options) {
@@ -142,7 +145,8 @@ function createWorkspace(initialTarget) {
       settingsExtension: selection.mode === 'tools' && selectedVersion === '19.4.7' ?
         unpacked('settings', 'live-settings-bridge.mjs') : undefined,
       showForm: request => showOwnedForm(owner, current, request),
-      showDialog: options => {
+      showDialog: async options => {
+        await chatWindows.waitForActive(view);
         if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
         return dialog.showMessageBox(mainWindow, options);
       },
@@ -150,8 +154,8 @@ function createWorkspace(initialTarget) {
         if (!current() || candidate.stopping || signal.aborted) return reject(new Error('The requesting OMP session has closed.'));
         const requestId = randomUUID();
         const finish = result => {
-          if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.mainFrame.url === pageUrl)
-            mainWindow.webContents.send('omp:ask-cancelled', { requestId, generation: owner });
+          if (mainWindow && !mainWindow.isDestroyed() && contents.mainFrame.url === pageUrl)
+            contents.send('omp:ask-cancelled', { requestId, generation: owner });
           signal.removeEventListener('abort', aborted);
           pendingAsks.delete(requestId);
           resolve(result);
@@ -159,31 +163,31 @@ function createWorkspace(initialTarget) {
         const aborted = () => finish({ cancelled: true });
         pendingAsks.set(requestId, { candidate, owner, finish });
         signal.addEventListener('abort', aborted, { once: true });
-        mainWindow.webContents.send('omp:ask', { requestId, generation: owner, questions });
+        contents.send('omp:ask', { requestId, generation: owner, questions });
       }),
     });
     connection = candidate;
     const current = () => connection === candidate && owner === generation &&
-      mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.mainFrame.url === pageUrl;
+      mainWindow && !mainWindow.isDestroyed() && contents.mainFrame.url === pageUrl;
     candidate.onClose = message => {
       for (const ask of pendingAsks.values()) if (ask.candidate === candidate) ask.finish({ cancelled: true });
       if (current()) {
         if (candidate.mode !== 'startup') panels.block();
-        mainWindow.webContents.send('omp:connection-closed', { generation: owner, message });
+        contents.send('omp:connection-closed', { generation: owner, message });
       }
       if (connection === candidate) connection = undefined;
     };
     candidate.onTurn = update => {
       if (!current()) return;
       if (update.kind === 'subagents') {
-        mainWindow.webContents.send('omp:subagents', { generation: owner, children: update.children });
+        contents.send('omp:subagents', { generation: owner, sessionId: candidate.target?.id, children: update.children });
         return;
       }
       if (update.kind === 'identity-check' || update.kind === 'identity-error') panels.block();
       if (update.kind === 'identity') {
         update = { ...update, panelHandle: panels.writer(candidate, update, selectedVersion), draftKey: writerDraftKey(candidate, update) };
       }
-      mainWindow.webContents.send('omp:turn-event', { ...update, generation: owner });
+      contents.send('omp:turn-event', { ...update, generation: owner });
     };
     try {
       const result = await candidate.start();
@@ -201,8 +205,8 @@ function createWorkspace(initialTarget) {
 
   function trusted(event) {
     if (!mainWindow || mainWindow.isDestroyed() ||
-        event.sender !== mainWindow.webContents ||
-        event.senderFrame !== mainWindow.webContents.mainFrame ||
+        event.sender !== contents ||
+        event.senderFrame !== contents.mainFrame ||
         event.senderFrame.url !== pageUrl) {
       throw new Error('Untrusted desktop document');
     }
@@ -372,7 +376,7 @@ function createWorkspace(initialTarget) {
     const selection = { cwd: scope.cwd, profile: scope.profile, mode };
     let candidate, terminalPending = [];
     const current = () => candidate === connection && owner === generation &&
-      mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.mainFrame.url === pageUrl;
+      mainWindow && !mainWindow.isDestroyed() && contents.mainFrame.url === pageUrl;
     const flushTerminal = () => {
       if (!current()) return;
       while (terminalPending.length && terminalSurface?.write(terminalPending[0])) terminalPending.shift();
@@ -403,17 +407,17 @@ function createWorkspace(initialTarget) {
         onEvent: update => {
           if (!current()) return;
           if (update.type === 'subagents' && update.sessionId === candidate.target?.id) {
-            mainWindow.webContents.send('omp:subagents', { generation: owner, children: update.children });
+            contents.send('omp:subagents', { generation: owner, sessionId: update.sessionId, children: update.children });
           } else if (update.type === 'plan_review_requested' || update.type === 'plan_review_resolved' ||
               update.type === 'plan_review_receipt') {
-            mainWindow.webContents.send('omp:plan-review', { ...update, generation: owner });
+            contents.send('omp:plan-review', { ...update, generation: owner });
           } else if (update.type === 'mode') {
-            mainWindow.webContents.send('omp:interactive-mode', { ...update, generation: owner });
+            contents.send('omp:interactive-mode', { ...update, generation: owner });
           } else if (update.type === 'bridge-error' || update.type === 'closed') {
-            mainWindow.webContents.send('omp:plan-review', { type: update.type, generation: owner });
+            contents.send('omp:plan-review', { type: update.type, generation: owner });
           } else if (update.type === 'session') {
             panels.block();
-            mainWindow.webContents.send('omp:turn-event', { kind: 'identity-check', generation: owner,
+            contents.send('omp:turn-event', { kind: 'identity-check', generation: owner,
               message: 'OMP changed this session. Verifying the continuation identity…' });
             if (update.status === 'materialized' && candidate.target?.newSession &&
                 update.sessionId === candidate.target.id && update.sessionFile === candidate.target.path) {
@@ -422,7 +426,7 @@ function createWorkspace(initialTarget) {
                 candidate.target = update.identity;
                 candidate.sessionFile = update.sessionFile;
                 const panelHandle = panels.writer(candidate, { sessionId: update.sessionId }, selectedVersion);
-                mainWindow.webContents.send('omp:turn-event', { kind: 'identity', generation: owner,
+                contents.send('omp:turn-event', { kind: 'identity', generation: owner,
                   sessionId: update.sessionId, panelHandle,
                   draftKey: writerDraftKey(candidate, { sessionId: update.sessionId }) });
               })();
@@ -434,29 +438,29 @@ function createWorkspace(initialTarget) {
                   update.previous?.sessionId !== candidate.target?.id ||
                   update.status === 'continued' &&
                     ![update.continuationOf, update.parentSession].includes(candidate.target.id)) {
-                if (current()) mainWindow.webContents.send('omp:turn-event', { kind: 'identity-error', generation: owner,
+                if (current()) contents.send('omp:turn-event', { kind: 'identity-error', generation: owner,
                   message: 'OMP changed the session without a verified continuation. Open the saved chat again.' });
                 return;
               }
               candidate.target = update.identity;
               candidate.sessionFile = update.sessionFile;
               const panelHandle = panels.writer(candidate, { sessionId: update.sessionId }, selectedVersion);
-              mainWindow.webContents.send('omp:turn-event', { kind: 'identity', generation: owner,
+              contents.send('omp:turn-event', { kind: 'identity', generation: owner,
                 sessionId: update.sessionId, panelHandle,
                 draftKey: writerDraftKey(candidate, { sessionId: update.sessionId }) });
-              mainWindow.webContents.send('omp:turn-event', { kind: 'limitation', generation: owner,
+              contents.send('omp:turn-event', { kind: 'limitation', generation: owner,
                 message: 'OMP continued the approved plan in a new verified session.' });
             })();
           }
         },
-        onTurn: update => { if (current()) mainWindow.webContents.send('omp:turn-event', { ...update, generation: owner }); },
+        onTurn: update => { if (current()) contents.send('omp:turn-event', { ...update, generation: owner }); },
         onClose: () => {
           if (!current()) return;
-          mainWindow.webContents.send('omp:plan-review', { type: 'closed', generation: owner });
+          contents.send('omp:plan-review', { type: 'closed', generation: owner });
           connection = undefined;
           terminalSurface?.dispose();
           terminalSurface = undefined;
-          mainWindow.webContents.send('omp:connection-closed', { generation: owner, message: 'Interactive OMP closed.' });
+          contents.send('omp:connection-closed', { generation: owner, message: 'Interactive OMP closed.' });
         },
       });
       connection = candidate;
@@ -491,19 +495,33 @@ function createWorkspace(initialTarget) {
     faviconCache = new Map();
     panels = new PanelScope(catalog);
     previewChatImage = createChatImagePreview(panels);
-    mainWindow = new BrowserWindow({
-      width: 1080, height: 750, minWidth: 520, minHeight: 510,
-      show: !initialTarget, backgroundColor: '#18181b',
-      title: 'OMP desktop',
-      icon: path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png'),
-      webPreferences: {
-        preload: path.join(__dirname, 'preload.cjs'),
-        nodeIntegration: false, contextIsolation: true, sandbox: true,
-      },
-    });
-    mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    mainWindow.webContents.on('will-navigate', event => event.preventDefault());
-    mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+    mainWindow = foregroundWindow;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      mainWindow = foregroundWindow = new BrowserWindow({
+        width: 1080, height: 750, minWidth: 520, minHeight: 510,
+        show: false, backgroundColor: '#18181b',
+        title: 'OMP desktop',
+        icon: path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png'),
+      });
+      mainWindow.on('resize', () => {
+        const { width, height } = mainWindow.contentView.getBounds();
+        chatWindows.resize({ x: 0, y: 0, width, height });
+      });
+      mainWindow.on('close', () => { void chatWindows.closeAll(); });
+      mainWindow.on('closed', () => { foregroundWindow = undefined; });
+    }
+    view = new WebContentsView({ webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      nodeIntegration: false, contextIsolation: true, sandbox: true,
+    } });
+    contents = view.webContents;
+    mainWindow.contentView.addChildView(view);
+    const { width, height } = mainWindow.contentView.getBounds();
+    view.setBounds({ x: 0, y: 0, width, height });
+    view.setVisible(false);
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    contents.on('will-navigate', event => event.preventDefault());
+    contents.session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
     const discardDocument = () => {
       if (setupProcess) {
         chatWindows.drain(setupProcess.transport?.close());
@@ -518,33 +536,42 @@ function createWorkspace(initialTarget) {
         chatWindows.drain(stopOwner(writer));
       }
     };
-    mainWindow.webContents.on('did-start-navigation', discardDocument);
-    mainWindow.webContents.on('render-process-gone', discardDocument);
-    mainWindow.on('resize', () => {
-      if (!terminalSurface) return;
-      if (setupProcess) {
-        const { width, height } = mainWindow.getContentBounds();
-        terminalSurface.show({ x: 0, y: 54, width, height: Math.max(1, height - 54) });
-      } else {
-        terminalSurface.hide();
-        mainWindow.webContents.send('omp:terminal-layout', { generation });
-      }
-    });
-    mainWindow.on('closed', () => {
-      discardDocument();
-      mainWindow = undefined;
-    });
-    chatWindows.register(mainWindow, target => {
+    contents.on('did-start-navigation', discardDocument);
+    contents.on('render-process-gone', discardDocument);
+    chatWindows.register(view, target => {
       if ((selectedExecutable ?? initialTarget?.executable) !== target.executable) return false;
       const profile = connection?.effectiveProfile ?? catalog.currentScope()?.scope.profile ?? requestedJournal?.profile;
       if (!profile || profile.mode !== target.profile.mode || profile.name !== target.profile.name) return false;
       const row = connection?.target || catalog.currentScope()?.byHandle.get(highlightedHandle) || requestedJournal;
       return row && row.id === target.id && row.path === target.path &&
         row.cwd === target.cwd && row.identity === target.identity;
-    }, discardDocument);
-    registerHandlers(mainWindow.webContents.ipc);
-    mainWindow.loadFile(page);
-    return mainWindow;
+    }, discardDocument, mainWindow, () => {
+      require('./features/tools/form-window.cjs').activateForm(contents);
+      if (!terminalSurface) return;
+      if (setupProcess) {
+        const { width, height } = mainWindow.contentView.getBounds();
+        terminalSurface.show({ x: 0, y: 54, width, height: Math.max(1, height - 54) });
+      } else {
+        terminalSurface.hide();
+        contents.send('omp:terminal-layout', { generation });
+      }
+    }, () => {
+      require('./features/tools/form-window.cjs').deactivateForm(contents);
+      terminalSurface?.hide();
+    }, isActive => {
+      if (!terminalSurface) return;
+      if (!isActive) return terminalSurface.hide();
+      if (setupProcess) {
+        const { width, height } = mainWindow.contentView.getBounds();
+        terminalSurface.show({ x: 0, y: 54, width, height: Math.max(1, height - 54) });
+      } else {
+        terminalSurface.hide();
+        contents.send('omp:terminal-layout', { generation });
+      }
+    });
+    registerHandlers(contents.ipc);
+    void contents.loadFile(page).catch(error => console.error('Could not load OMP workspace:', error));
+    return view;
   }
 
   function hasOngoingWork(writer) {
@@ -565,7 +592,7 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:return-workspace', event => {
       trusted(event);
-      return chatWindows.back(mainWindow);
+      return chatWindows.back(view);
     });
     ipcMain.handle('omp:route-chat', async (event, request) => {
       trusted(event);
@@ -592,7 +619,7 @@ function createWorkspace(initialTarget) {
       trusted(event);
       if (before !== generation || writer !== connection) return stale();
       const retain = Boolean(writer && (request.retain || hasOngoingWork(writer)));
-      return chatWindows.route(mainWindow, target, retain, createWorkspace);
+      return chatWindows.route(view, target, retain, createWorkspace);
     });
     ipcMain.handle('omp:start-setup', async (event, request) => {
       trusted(event);
@@ -635,9 +662,9 @@ function createWorkspace(initialTarget) {
           setupProcess = undefined;
           terminalSurface?.dispose();
           terminalSurface = undefined;
-          mainWindow?.webContents.send('omp:setup-closed', { generation: owner });
+          contents?.send('omp:setup-closed', { generation: owner });
         });
-        const { width, height } = mainWindow.getContentBounds();
+        const { width, height } = mainWindow.contentView.getBounds();
         terminalSurface.show({ x: 0, y: 54, width, height: height - 54 });
         return { status: 'ready' };
       } catch {
@@ -1001,7 +1028,7 @@ function createWorkspace(initialTarget) {
         return await startInteractive(event, successor, checked.resume);
       } finally {
         switching = false;
-        if (!connection) mainWindow?.webContents.send('omp:connection-closed', { generation: owner,
+        if (!connection) contents?.send('omp:connection-closed', { generation: owner,
           message: 'OMP stopped before the interactive handoff. The saved chat is read-only; refresh and retry.' });
       }
     });
@@ -1026,12 +1053,12 @@ function createWorkspace(initialTarget) {
         return result.status === 'ready' ? { ...result, newIdentity: true } : result;
       } finally {
         switching = false;
-        if (!connection) mainWindow?.webContents.send('omp:connection-closed', { generation: owner,
+        if (!connection) contents?.send('omp:connection-closed', { generation: owner,
           message: 'OMP stopped before the new Plan chat opened. Open a saved chat or retry New chat.' });
       }
     });
     ipcMain.handle('omp:reopen-question', (event, owner, id) => withOwner(event, owner, () =>
-      typeof id === 'string' && require('./features/tools/form-window.cjs').reopenForm(mainWindow, id)));
+      typeof id === 'string' && require('./features/tools/form-window.cjs').reopenForm(contents, id)));
     ipcMain.handle('omp:show-interactive', (event, owner, bounds) =>
       withOwner(event, owner, writer => writer.surface === 'interactive' && terminalSurface?.show(bounds) ?
         { status: 'ready' } : { status: 'unavailable', message: 'Interactive OMP is not available.' }));

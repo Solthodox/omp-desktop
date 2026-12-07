@@ -20,8 +20,23 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
     summary = {}, workspaceOpen = false, dismissed = false, narrowOpen = false;
   const activityHeading = document.getElementById('activity-subagents-heading');
   const displayName = row => row.name || row.task;
-  const agentHue = index => Math.round(index * 360 / Math.max(rows.length, 1));
   const terminal = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped']);
+  const agentHue = row => {
+    let hash = 0;
+    for (const char of `${row.key || ''}\0${row.name}\0${row.task}`) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+    return hash % 360;
+  };
+  const rowKey = row => row.key || row.token;
+  const mergeRows = (current, incoming) => {
+    const merged = new Map((Array.isArray(incoming) ? incoming : []).map(row => [rowKey(row), row]));
+    for (const prior of current) {
+      if (!terminal.has(prior.status)) continue;
+      const key = rowKey(prior), next = merged.get(key);
+      if (!next || !terminal.has(next.status)) merged.set(key, prior);
+      else if (!next.result && prior.result) merged.set(key, { ...next, result: prior.result });
+    }
+    return [...merged.values()];
+  };
   const element = (tag, cls, value) => {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -97,11 +112,13 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
     detail.hidden = false;
     task.textContent = row.task;
     progress.textContent = row.progress?.text || row.status;
-    stop.hidden = !row.canStop;
+    const canStop = available && !busy && row.canStop;
+    const canSteer = available && !busy && row.canSteer;
+    stop.hidden = !canStop;
     if (result) { result.hidden = !row.result; result.textContent = row.result || ''; }
-    stop.disabled = busy || !row.canStop;
-    form.hidden = !row.canSteer;
-    text.disabled = busy;
+    stop.disabled = !canStop;
+    form.hidden = !canSteer;
+    text.disabled = !canSteer;
   }
   function selectRow(row) {
     selected = row.token;
@@ -115,10 +132,10 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
   }
   function paint() {
     list.replaceChildren(); floatList?.replaceChildren();
-    rows.forEach((row, index) => {
+    rows.forEach(row => {
       const name = displayName(row);
       const task = row.name && row.name !== row.task ? element('span', '', row.task) : null;
-      const color = `hsl(${agentHue(index)} 62% 46%)`;
+      const color = `hsl(${agentHue(row)} 62% 46%)`;
       const button = element('button', 'subagent-row');
       button.type = 'button';
       button.style.setProperty('--agent-color', color);
@@ -161,18 +178,19 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
   }
   async function refresh() {
     const current = revision;
-    if (!available) { rows = []; paint(); return; }
+    if (!available) { paint(); return; }
     try {
       const result = await listChildren(scope);
       if (current !== revision) return;
       if (result?.status === 'unavailable') {
         available = false;
         unavailableReason = result.message || 'OMP does not expose a verified subagent list for this chat.';
-        rows = [];
+        rows = rows.filter(row => terminal.has(row.status));
         paint();
         return;
       }
-      rows = Array.isArray(result) ? result : Array.isArray(result?.children) ? result.children : [];
+      const snapshot = Array.isArray(result) ? result : Array.isArray(result?.children) ? result.children : [];
+      rows = mergeRows(rows, snapshot);
       paint();
     } catch { if (current === revision) announce('Could not load background tasks.'); }
   }
@@ -213,12 +231,25 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
   return {
     show() { void refresh(); },
     setScope(nextScope, nextAvailable, reason) {
+      const sameSession = typeof scope?.sessionId === 'string' &&
+        scope.sessionId === nextScope?.sessionId;
+      const sameScope = sameSession && scope?.handle === nextScope?.handle &&
+        scope?.owner === nextScope?.owner;
       revision++;
       scope = nextScope;
       available = nextAvailable === true;
       unavailableReason = typeof reason === 'string' ? reason : '';
-      rows = []; selected = undefined; selectedStatus = undefined; selectedTranscriptAvailable = false; detail.hidden = true;
-      transcript.replaceChildren();
+      if (!sameSession) {
+        rows = []; selected = undefined; selectedStatus = undefined;
+        selectedTranscriptAvailable = false; detail.hidden = true;
+        transcript.replaceChildren();
+      } else if (!sameScope) {
+        rows = rows.filter(row => terminal.has(row.status));
+        if (!available && selected && !rows.some(row => row.token === selected)) {
+          selected = undefined; selectedStatus = undefined; selectedTranscriptAvailable = false;
+          detail.hidden = true; transcript.replaceChildren();
+        }
+      }
       paint();
       transcriptBusy = undefined;
       if (available) void refresh();
@@ -230,8 +261,9 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
       syncFloat();
     },
     update(children, expectedScope) {
-      if (expectedScope?.handle !== scope?.handle || expectedScope?.owner !== scope?.owner) return;
-      rows = Array.isArray(children) ? children : [];
+      if (expectedScope?.handle !== scope?.handle || expectedScope?.owner !== scope?.owner ||
+          expectedScope?.sessionId !== scope?.sessionId) return;
+      rows = mergeRows(rows, children);
       paint();
     },
     updateSummary(nextSummary) { summary = nextSummary && typeof nextSummary === 'object' ? nextSummary : {}; paintSummary(); },

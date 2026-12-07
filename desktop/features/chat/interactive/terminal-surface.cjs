@@ -76,7 +76,7 @@ function createTerminalSurface({ window, onInput, onResize }) {
   window.contentView.addChildView(view);
   const ready = contents.loadFile(html).then(() => { loaded = true; });
   function validateBounds(bounds) {
-    const { width, height } = window.getContentBounds();
+    const { width, height } = window.contentView.getBounds();
     if (!bounds || !['x', 'y', 'width', 'height'].every(key => Number.isFinite(bounds[key]) && Number.isInteger(bounds[key]))) return false;
     const { x, y, width: w, height: h } = bounds;
     return w > 0 && h > 0 && w <= MAX_BOUNDS && h <= MAX_BOUNDS && x >= 0 && y >= 0 && x + w <= width && y + h <= height;
