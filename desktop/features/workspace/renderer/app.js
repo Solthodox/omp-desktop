@@ -986,9 +986,9 @@ function addTurnMessage(label, text = '') {
   turns.append(item);
   return content;
 }
-turns.addEventListener('click', async event => {
+turnPreview.addEventListener('click', async event => {
   const link = event.target.closest?.('a.chat-link[data-external-url]');
-  if (!link || !turns.contains(link)) return;
+  if (!link) return;
   event.preventDefault();
   const url = link.dataset.externalUrl, host = link.dataset.siteHost;
   let result;
@@ -1246,7 +1246,10 @@ function putTool(update) {
   card.update = update;
   setToolState(card, update.state);
   activity.tool(update, card.item);
-  if (update.images?.length) activity.vision(update.images, `tool:${update.toolCallId}`);
+  if (update.images?.length) {
+    const addImages = update.name === 'generate_image' ? activity.generated : activity.vision;
+    addImages.call(activity, update.images, `tool:${update.toolCallId}`);
+  }
   if (!['completed', 'denied', 'failed'].includes(update.state)) return;
   const withReference = (key, label) => recentActivity(key, [{ label, target: card.item }]);
   const refs = {};
@@ -1644,10 +1647,14 @@ function applyTurn(update) {
     }
     renderAttachments(content.parentElement, update, 'Sent PNG');
     activity.start(content.parentElement);
+    activity.phase('waiting');
     activity.vision(update.images, `user:${update.messageId}`);
+  } else if (update.kind === 'phase') {
+    activity.phase(update.phase);
   } else if (update.kind === 'tool') {
     putTool(update);
   } else if (update.kind === 'delta' || update.kind === 'message') {
+    if (update.phase) activity.phase(update.phase);
     let content = turnMessages.get(update.messageId);
     const finalMedia = update.kind === 'message' && (update.images?.length || update.unavailableAttachments);
     if (!update.text && !finalMedia || (update.kind === 'message' || !content) && !/\S/u.test(update.text) && !finalMedia) {
@@ -1668,6 +1675,7 @@ function applyTurn(update) {
           media.className = 'assistant-media';
           renderAttachments(media, update, 'Generated PNG');
           content.parentElement.append(media);
+          activity.generated(update.images, `assistant:${update.messageId}`);
         }
       }
     }
@@ -1678,7 +1686,7 @@ function applyTurn(update) {
     turnBusy = !update.settled;
     turnStatus.className = update.status === 'completed' ? '' : 'error';
     turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
-    if (update.settled || update.status !== 'completed') activity.finish();
+    if (update.settled) activity.finish();
     if (update.settled && update.status === 'completed') requestSettledHistory(owner);
   } else if (update.kind === 'settled') {
     sessionInfo.refresh();
@@ -2001,12 +2009,24 @@ window.ompDesktop.onInteractiveMode(update => {
   controls();
 });
 const modeSuggestions = document.getElementById('mode-suggestions');
+function setComposerMenu(menu = null) {
+  for (const el of [modeSuggestions, addMenu, attachMenu]) {
+    if (el === menu) {
+      el.hidden = false;
+      if (!el.matches(':popover-open')) el.showPopover();
+    } else {
+      if (el.matches(':popover-open')) el.hidePopover();
+      el.hidden = true;
+    }
+  }
+  addTrigger.setAttribute('aria-expanded', String(menu === addMenu || menu === attachMenu));
+}
 function updateModeSuggestions() {
   const match = promptText.value.match(/^\/(p(?:l(?:a(?:n)?)?)?|g(?:o(?:a(?:l)?)?)?)?$/i);
   const query = match ? (match[1] || '').toLowerCase() : undefined;
   for (const option of modeSuggestions.querySelectorAll('[data-mode]'))
     option.hidden = query === undefined || !option.dataset.mode.startsWith(query);
-  modeSuggestions.hidden = query === undefined;
+  setComposerMenu(query === undefined ? null : modeSuggestions);
 }
 promptText.addEventListener('input', updateModeSuggestions);
 modeSuggestions.addEventListener('click', event => {
@@ -2014,7 +2034,6 @@ modeSuggestions.addEventListener('click', event => {
   if (!button) return;
   promptText.value = promptText.value.replace(/^\/\S*\s*/, '');
   promptText.dispatchEvent(new Event('input', { bubbles: true }));
-  modeSuggestions.hidden = true;
   void changeInteractiveMode(button.dataset.mode);
   promptText.focus();
 });
@@ -2022,28 +2041,23 @@ const addMenu = document.getElementById('add-menu');
 const attachMenu = document.getElementById('attach-menu');
 const addTrigger = document.getElementById('attach-png');
 addTrigger.addEventListener('click', () => {
-  addMenu.hidden = !addMenu.hidden;
-  attachMenu.hidden = true;
-  addTrigger.setAttribute('aria-expanded', String(!addMenu.hidden));
+  setComposerMenu(addMenu.hidden && attachMenu.hidden ? addMenu : null);
 });
 addMenu.addEventListener('click', event => {
   const item = event.target.closest('[data-mode], [data-action]');
   if (!item) return;
   if (item.dataset.mode) {
-    addMenu.hidden = true;
-    addTrigger.setAttribute('aria-expanded', 'false');
+    setComposerMenu();
     void changeInteractiveMode(item.dataset.mode);
   } else if (item.dataset.action === 'files') {
-    addMenu.hidden = true;
-    attachMenu.hidden = false;
-    addTrigger.setAttribute('aria-expanded', 'true');
+    setComposerMenu(attachMenu);
+    attachMenu.querySelector('button').focus();
   }
 });
 attachMenu.addEventListener('click', event => {
   const action = event.target.closest('[data-action]')?.dataset.action;
   if (!action) return;
-  attachMenu.hidden = true;
-  addTrigger.setAttribute('aria-expanded', 'false');
+  setComposerMenu();
   if (action === 'png') document.getElementById('png-picker').click();
   else if (action === 'file') {
     promptText.focus();
@@ -2053,19 +2067,15 @@ attachMenu.addEventListener('click', event => {
   }
 });
 document.addEventListener('pointerdown', event => {
-  if (!addTrigger.contains(event.target) && !addMenu.contains(event.target) && !attachMenu.contains(event.target)) {
-    addMenu.hidden = true;
-    attachMenu.hidden = true;
-    addTrigger.setAttribute('aria-expanded', 'false');
-  }
-  if (!promptText.contains(event.target) && !modeSuggestions.contains(event.target)) modeSuggestions.hidden = true;
+  if (!addTrigger.contains(event.target) && !addMenu.contains(event.target) && !attachMenu.contains(event.target) &&
+      !modeSuggestions.contains(event.target) && !(promptText.contains(event.target) && !modeSuggestions.hidden))
+    setComposerMenu();
 });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
-  modeSuggestions.hidden = true;
-  addMenu.hidden = true;
-  attachMenu.hidden = true;
-  addTrigger.setAttribute('aria-expanded', 'false');
+  const menuFocused = addMenu.contains(document.activeElement) || attachMenu.contains(document.activeElement);
+  setComposerMenu();
+  if (menuFocused) addTrigger.focus();
 });
 promptText.addEventListener('keydown', event => {
   if (fileMentions.visible() || modeSuggestions.hidden) return;
@@ -2077,7 +2087,7 @@ promptText.addEventListener('keydown', event => {
     options[(index + step + options.length) % options.length].focus();
     event.preventDefault();
   } else if (event.key === 'Escape') {
-    modeSuggestions.hidden = true;
+    setComposerMenu();
     event.preventDefault();
   } else if (event.key === 'Enter' && !event.shiftKey) {
     (options.includes(document.activeElement) ? document.activeElement : options[0]).click();
@@ -2092,7 +2102,7 @@ modeSuggestions.addEventListener('keydown', event => {
     options[(index + step + options.length) % options.length]?.focus();
     event.preventDefault();
   } else if (event.key === 'Escape') {
-    modeSuggestions.hidden = true;
+    setComposerMenu();
     promptText.focus();
     event.preventDefault();
   }
@@ -2140,6 +2150,8 @@ function connectionClosed({ generation, message }) {
   if (generation !== owner) return;
   planCard.event({ type: 'closed' });
   planRequested = false;
+  activeMode = 'tools';
+  activeGoalObjective = '';
   interactive = false;
   document.getElementById('close-interactive-view').hidden = true;
   const unconfirmed = admitting;

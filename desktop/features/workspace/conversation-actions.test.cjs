@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const { createResumeFixture, OFF_BRANCH } = require('../../test/helpers/resume-fixture.cjs');
 const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
 const { privateDisplay } = require('../../test/helpers/private-display.cjs');
+const { pinnedCliEnvironment } = require('../../test/helpers/pinned-cli.cjs');
 const { blobSizedPng } = require('../../test/helpers/png-fixture.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
@@ -26,13 +27,14 @@ async function setup(t, seed, { noAutoResize = true } = {}) {
   const north = fixture.project('north'), south = fixture.project('south');
   fs.mkdirSync(path.join(north, 'output'), { recursive: true });
   fs.mkdirSync(path.join(south, 'output'), { recursive: true });
+  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\n');
   if (noAutoResize) fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'images:\n  noAutoResize: true\n');
   const northPng = blobSizedPng('north portrait'), southPng = blobSizedPng('south portrait');
   fs.writeFileSync(path.join(north, 'output/portrait.png'), northPng);
   fs.writeFileSync(path.join(south, 'output/portrait.png'), southPng);
   const chats = await seed(fixture, north, south, northPng);
   display = await privateDisplay(fixture.root, fixture.env);
-  win = await fixtureWindow({ ...fixture.env, PATH: `${path.dirname(omp)}:${process.env.PATH}`, OMP_PROFILE: 'qa',
+  win = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env), OMP_PROFILE: 'qa',
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS },
   { ...display, cwd: launch, binary: process.env.OMP_DESKTOP_TEST_BINARY });
   const evaluate = source => win.evaluate(source);

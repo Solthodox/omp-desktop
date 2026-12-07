@@ -72,7 +72,7 @@ function createTerminalSurface({ window, onInput, onResize }) {
   ipcMain.on('omp-terminal:input', inputListener);
   ipcMain.on('omp-terminal:resize', resizeListener);
   ipcMain.on('omp-terminal:output-ack', outputAckListener);
-  view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+  view.setVisible(false);
   window.contentView.addChildView(view);
   const ready = contents.loadFile(html).then(() => { loaded = true; });
   function validateBounds(bounds) {
@@ -86,10 +86,12 @@ function createTerminalSurface({ window, onInput, onResize }) {
     show(bounds) {
       if (disposed || !validateBounds(bounds)) return false;
       view.setBounds(bounds);
-      inputEnabled = true;
-      shown = true;
-      contents.focus();
-      contents.send('omp-terminal:enabled', true);
+      if (!shown) {
+        view.setVisible(true);
+        shown = inputEnabled = true;
+        contents.focus();
+        contents.send('omp-terminal:enabled', true);
+      }
       return true;
     },
     hide() {
@@ -97,7 +99,7 @@ function createTerminalSurface({ window, onInput, onResize }) {
       inputEnabled = false;
       shown = false;
       contents.send('omp-terminal:enabled', false);
-      view.setBounds({ x: 0, y: 0, width: 0, height: 0 });
+      view.setVisible(false);
     },
     write(bytes) {
       if (disposed || !loaded || contents.isDestroyed()) return false;

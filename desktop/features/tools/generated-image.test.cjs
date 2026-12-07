@@ -14,7 +14,7 @@ const options = { skip: !omp || process.platform !== 'linux' || process.env.OMP_
 const q = JSON.stringify;
 const node = selector => `document.querySelector(${q(selector)})`;
 
-test('tool activity stays compact while running and expands to verified images after settlement', options, async t => {
+test('tool activity stays expandable while running and retains verified generated images after settlement', options, async t => {
   const fixture = await createResumeFixture(omp), cwd = fixture.project('generated-media');
   let display, window;
   t.after(async () => {
@@ -37,22 +37,36 @@ test('tool activity stays compact while running and expands to verified images a
     document.body.append(scratch);
     const feed = createConversationActivity({ turns: scratch, onImage() {} });
     feed.start();
+    const waiting = scratch.querySelector('.processing-status').textContent;
     const first = document.createElement('li'), second = document.createElement('li');
-    feed.tool({ name: 'read', state: 'running', primaryTarget: 'one.txt' }, first);
-    feed.tool({ name: 'edit', state: 'running', primaryTarget: 'two.txt' }, second);
-    const state = { rows: scratch.children.length, title: scratch.querySelector('.processing-status').textContent,
-      tools: scratch.querySelectorAll('.activity-body > li').length };
+    feed.tool({ toolCallId: 'read-1', name: 'read', state: 'running', primaryTarget: 'one.txt' }, first);
+    feed.tool({ toolCallId: 'edit-2', name: 'edit', state: 'running', primaryTarget: 'two.txt' }, second);
+    const disclosure = scratch.querySelector('.processing-activity');
+    const before = { rows: scratch.children.length, title: disclosure.querySelector('summary').textContent,
+      tools: scratch.querySelectorAll('.activity-body > li').length, expanded: disclosure.open };
+    feed.phase('responding');
+    feed.tool({ toolCallId: 'read-1', name: 'read', state: 'completed' }, first);
+    const afterOtherTool = disclosure.querySelector('summary').textContent;
+    feed.tool({ toolCallId: 'edit-2', name: 'edit', state: 'completed' }, second);
+    const afterLastTool = disclosure.querySelector('summary').textContent;
+    feed.generated([{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }], 'generated-1');
+    const generated = disclosure.querySelector('.activity-vision > summary')?.textContent;
     feed.discard();
     scratch.remove();
-    return state;
+    return { waiting, ...before, afterOtherTool, afterLastTool, generated };
   })()`);
-  assert.equal(compact.rows, 1, 'overlapping tools share a single collapsed activity row');
-  assert.match(compact.title, /^edit · two\.txt · /u, 'the current tool replaces the previous one-line status');
-  assert.equal(compact.tools, 2, 'the expanded activity still retains each tool');
+  assert.match(compact.waiting, /^Waiting/u, 'a newly admitted turn starts in a neutral phase');
+  assert.equal(compact.rows, 1, 'overlapping tools share a single activity row');
+  assert.match(compact.title, /^edit · two\.txt · /u, 'the latest tool is current');
+  assert.equal(compact.expanded, false, 'in-progress tool history is expandable but initially collapsed');
+  assert.equal(compact.tools, 2, 'the collapsed disclosure retains both tools');
+  assert.match(compact.afterOtherTool, /^edit · two\.txt · /u, 'another tool completing cannot displace the active tool');
+  assert.match(compact.afterLastTool, /^Responding · /u, 'streaming text remains the phase after tools complete');
+  assert.equal(compact.generated, 'Generated 1 image', 'generated tool output is not labeled as input');
   await evaluate(`${node('#prompt-text')}.value = 'fixture image'; ${node('#prompt-text')}.dispatchEvent(new Event('input',{bubbles:true}))`);
   await click('#send-prompt');
   await held.entered;
-  assert.match(await evaluate(`${node('#turns .processing-status')}.textContent`), /^Thinking/u);
+  assert.match(await evaluate(`${node('#turns .processing-status')}.textContent`), /^Waiting/u);
   assert.equal(await evaluate(`!!document.querySelector('#turns .activity-row details')`), false);
   assert.equal(await evaluate(`document.querySelectorAll('#turns > li[data-tool-call-id]').length`), 0);
   held.release();

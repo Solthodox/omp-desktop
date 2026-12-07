@@ -4,7 +4,8 @@ import chatOptions from '../../models/chat-options.cjs';
 
 const MAX_LINE = 256 * 1024;
 const host = createReadStream(null, { fd: 3, autoClose: false });
-let input = '', ready = false, piRef, rootContext, activeAskTool;
+let input = '', ready = false, piRef, rootContext;
+const pendingAskTools = new Set();
 const queuedEvents = [];
 const safeString = (value, limit = 200000) => typeof value === 'string' ? value.slice(0, limit) : '';
 function safeModel(model) {
@@ -94,7 +95,7 @@ async function handle(message) {
     let result;
     if (method === 'cancelAsk') {
       const ctx = await rootContextOf();
-      if (!activeAskTool || activeAskTool !== args.id || typeof ctx.abort !== 'function') throw new Error();
+      if (!pendingAskTools.size || pendingAskTools.values().next().value !== args.id || typeof ctx.abort !== 'function') throw new Error();
       ctx.abort();
       result = { status: 'aborting' };
     } else if (method === 'getChatOptions') {
@@ -216,6 +217,12 @@ host.on('data', chunk => {
   }
 });
 
+function publishMode(state) {
+  if (!state?.plan || !state?.goal) return;
+  const mode = state.plan.status === 'active' ? 'plan' : state.goal.status === 'active' ? 'goal' : 'tools';
+  send({ type: 'mode', mode, ...(mode === 'goal' && { objective: state.goal.objective }) });
+}
+
 export default function registerInteractiveBridge(pi) {
   piRef = pi;
   pi.on('session_start', async (_event, ctx) => {
@@ -229,6 +236,7 @@ export default function registerInteractiveBridge(pi) {
     if (ctx?.agent?.kind !== 'main') return;
     rootContext = ctx;
     sendSession(ctx);
+    publishMode(ctx.sessionModes?.getState());
   });
   pi.on('plan_review_requested', async (event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
@@ -240,9 +248,9 @@ export default function registerInteractiveBridge(pi) {
     if (ctx?.agent?.kind === 'main') send({ type: 'plan_review_resolved', reviewId: event?.reviewId, choice: event?.choice });
   });
   pi.on('mode_changed', async (event, ctx) => {
-    if (ctx?.agent?.kind === 'main') send({ type: 'mode', mode: event?.mode });
+    if (ctx?.agent?.kind === 'main') publishMode(event.state);
   });
-  for (const name of ['message_start', 'message_update', 'message_end', 'tool_execution_start', 'tool_execution_end', 'agent_end']) {
+  for (const name of ['agent_start', 'message_start', 'message_update', 'message_end', 'tool_execution_start', 'tool_execution_end', 'agent_end']) {
     pi.on(name, async (event, ctx) => {
       if (ctx?.agent?.kind !== 'main') return;
       rootContext = ctx;
@@ -251,12 +259,16 @@ export default function registerInteractiveBridge(pi) {
         const toolName = event.toolName || event.toolCall?.name;
         if (toolName === 'ask') {
           const callId = event.toolCallId || event.toolCall?.id;
-          if (name === 'tool_execution_start' && typeof callId === 'string') activeAskTool = callId;
-          else if (activeAskTool === callId) activeAskTool = undefined;
-          send({ type: 'ask_tool', active: Boolean(activeAskTool), id: activeAskTool });
+          const previous = pendingAskTools.values().next().value;
+          if (typeof callId === 'string') {
+            if (name === 'tool_execution_start') pendingAskTools.add(callId);
+            else pendingAskTools.delete(callId);
+            const id = pendingAskTools.values().next().value;
+            if (id !== previous) send({ type: 'ask_tool', active: Boolean(id), id });
+          }
         }
-      } else if (name === 'agent_end' && activeAskTool) {
-        activeAskTool = false;
+      } else if (name === 'agent_end' && pendingAskTools.size) {
+        pendingAskTools.clear();
         send({ type: 'ask_tool', active: false });
       }
       const update = projectBridgeEvent({ ...event, type: name, agent: ctx.agent });

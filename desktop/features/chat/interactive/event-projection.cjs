@@ -4,33 +4,53 @@ const PRIVATE = /^(?:thinking|reasoning|analysis|environment|system|developer)$/
 function visibleText(content) {
   if (typeof content === 'string') return content.slice(0, LIMIT);
   if (!Array.isArray(content)) return '';
-  return content.filter(part => part?.type === 'text' && typeof part.text === 'string')
-    .map(part => part.text).join('').slice(0, LIMIT);
+  return content.filter(part => part?.type === 'text' && typeof part.text === 'string' &&
+    !PRIVATE.test(part.channel || '')).map(part => part.text).join('').slice(0, LIMIT);
 }
 function createEventProjector() {
-  let nextMessage = 0, activeMessageId;
+  let nextMessage = 0, activeMessageId, phase;
+  const setPhase = value => {
+    if (phase === value) return null;
+    phase = value;
+    return { kind: 'phase', phase: value };
+  };
   return function projectBridgeEvent(event) {
     if (!event || typeof event !== 'object' || typeof event.type !== 'string' || event.agent?.kind !== 'main') return null;
-    if (PRIVATE.test(event.type) || PRIVATE.test(event.channel || '')) return null;
+    const privateChannel = PRIVATE.test(event.channel || '');
+    if (event.type === 'agent_start') return setPhase('working');
+    if (event.type === 'thinking_start' || event.type === 'reasoning_start') return setPhase('reasoning');
+    if (event.type === 'thinking_end' || event.type === 'reasoning_end') return setPhase('working');
+    if (privateChannel && event.type !== 'message_start' && event.type !== 'message_update' &&
+        event.type !== 'message_end') return null;
     if (event.type === 'message_start') {
       const message = event.message;
       if (message?.role !== 'assistant') return null;
       activeMessageId = typeof message.id === 'string' && message.id ? message.id : `interactive-message-${++nextMessage}`;
-      return null;
+      return privateChannel || Array.isArray(message.content) && message.content.some(part =>
+        part?.type === 'thinking' || part?.type === 'reasoning') ? setPhase('reasoning') : setPhase('working');
     }
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent;
-      if (update?.type !== 'text_delta' || typeof update.delta !== 'string' || PRIVATE.test(update.channel || '')) return null;
+      if (update?.type === 'thinking_start' || update?.type === 'reasoning_start') return setPhase('reasoning');
+      if (update?.type === 'thinking_end' || update?.type === 'reasoning_end') return setPhase('working');
+      if (update?.type === 'thinking_delta' || update?.type === 'reasoning_delta') return setPhase('reasoning');
+      if (privateChannel || PRIVATE.test(update?.channel || '') || PRIVATE.test(event.message?.channel || '') ||
+          update?.type !== 'text_delta' || typeof update.delta !== 'string') return null;
       const messageId = event.message?.id || activeMessageId || `interactive-message-${++nextMessage}`;
       activeMessageId = messageId;
+      phase = 'responding';
       return { kind: 'delta', messageId, text: update.delta.slice(0, LIMIT) };
     }
     if (event.type === 'message_end') {
       const message = event.message;
-      const text = visibleText(message?.content ?? message?.text);
       const messageId = message?.id || activeMessageId || `interactive-message-${++nextMessage}`;
       activeMessageId = undefined;
-      return message?.role === 'assistant' && text ? { kind: 'message', messageId, text } : null;
+      if (message?.role !== 'assistant') return null;
+      if (privateChannel || PRIVATE.test(message.channel || '')) return setPhase('working');
+      const text = visibleText(message?.content ?? message?.text);
+      if (!text) return setPhase('working');
+      phase = 'responding';
+      return { kind: 'message', messageId, text };
     }
     if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
       const toolCallId = event.toolCallId || event.toolCall?.id;
@@ -40,6 +60,7 @@ function createEventProjector() {
       return { kind: 'tool', toolCallId, name: name.slice(0, 120), state };
     }
     if (event.type === 'agent_end') {
+      phase = undefined;
       const status = event.isError || event.error ? 'error' : event.aborted ? 'interrupted' : 'completed';
       return { kind: 'result', status, settled: true, ...(status === 'error' ? { errorHint: 'OMP reply failed.' } : {}) };
     }

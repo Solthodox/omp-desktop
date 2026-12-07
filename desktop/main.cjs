@@ -124,8 +124,12 @@ async function startWriter(event, owner, selection, options) {
     ...options, isOwner: () => current() && !candidate.stopping,
     settingsExtension: selection.mode === 'tools' && selectedVersion === '19.4.7' ?
       unpacked('settings', 'live-settings-bridge.mjs') : undefined,
-    showForm: request => require('./features/tools/form-window.cjs').showForm(mainWindow, request,
-      () => current() && !candidate.stopping),
+    showForm: request => {
+      const id = randomUUID();
+      return require('./features/tools/form-window.cjs').showForm(mainWindow, request, current, id, active => {
+        if (current()) mainWindow.webContents.send('omp:form-state', { generation: owner, id, active });
+      });
+    },
     showDialog: options => {
       if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
       return dialog.showMessageBox(mainWindow, options);
@@ -381,7 +385,7 @@ async function startInteractive(event, owner, scope, mode = 'tools', newSession 
         if (update.type === 'plan_review_requested' || update.type === 'plan_review_resolved') {
           mainWindow.webContents.send('omp:plan-review', { ...update, generation: owner });
         } else if (update.type === 'mode') {
-          mainWindow.webContents.send('omp:interactive-mode', { mode: update.mode, generation: owner });
+          mainWindow.webContents.send('omp:interactive-mode', { ...update, generation: owner });
         } else if (update.type === 'ask_tool') {
           mainWindow.webContents.send('omp:interactive-ask', { active: update.active, id: update.id, generation: owner });
         } else if (update.type === 'bridge-error' || update.type === 'closed') {
@@ -915,6 +919,8 @@ app.whenReady().then(() => {
         message: 'OMP stopped before the new Plan chat opened. Open a saved chat or retry New chat.' });
     }
   });
+  ipcMain.handle('omp:reopen-question', (event, owner, id) => withOwner(event, owner, () =>
+    typeof id === 'string' && require('./features/tools/form-window.cjs').reopenForm(mainWindow, id)));
   ipcMain.handle('omp:cancel-interactive-ask', (event, owner, id) =>
     withOwner(event, owner, writer => writer.surface === 'interactive' && typeof id === 'string' && id.length <= 256 ?
       writer.cancelAsk(id) : stale()));

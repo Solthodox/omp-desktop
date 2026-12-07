@@ -29,7 +29,25 @@ function planModel() {
       const fields = Object.keys(target.parameters?.properties || {});
       const args = stage === 0 ? {
         [fields.find(name => /path|file/iu.test(name)) || 'path']: 'local://fixture-plan.md',
-        [fields.find(name => /content|text/iu.test(name)) || 'content']: `# Fixture Plan\n\n${revision ? 'PLAN-UI-REVISION' : 'PLAN-UI-ORIGINAL'}\n`,
+        [fields.find(name => /content|text/iu.test(name)) || 'content']: [
+          '# Fixture Plan',
+          '',
+          'A proposed implementation with **clear goals**, `small code samples`, and a [reference](https://example.com/plan).',
+          '',
+          '## Objective',
+          revision ? 'PLAN-UI-REVISION' : 'PLAN-UI-ORIGINAL',
+          '',
+          '## Steps',
+          ...Array.from({ length: 18 }, (_, index) => `${index + 1}. Review stage ${index + 1}, preserve existing behavior, and verify the result.`),
+          '',
+          '### Implementation detail',
+          '',
+          '```js',
+          'const result = await executePlan();',
+          '```',
+          '',
+          'Literal markup stays inert: <img src=x onerror=alert(1)>',
+        ].join('\n'),
       } : { [fields.find(name => /command|cmd/iu.test(name)) || 'command']: 'propose "fixture"' };
       return { message: { role: 'assistant', content: null, tool_calls: [
         { type: 'function', function: { name: target.name, arguments: JSON.stringify(args) } },
@@ -38,7 +56,7 @@ function planModel() {
   };
 }
 
-test('actual desktop plan card revises in OMP and accepts a fresh execution context',
+test('actual desktop plan Markdown review renders, stays readable, and accepts fresh execution context',
   { skip: !omp || process.env.OMP_DESKTOP_UI_TEST !== '1' || process.platform !== 'linux', timeout: 90000 }, async t => {
     const fixture = await createResumeFixture(omp);
     let provider, display, window;
@@ -113,6 +131,55 @@ test('actual desktop plan card revises in OMP and accepts a fresh execution cont
     try {
       await until(() => read('!document.querySelector("#plan-review-card").hidden && document.querySelector("#plan-review-content").textContent.includes("PLAN-UI-ORIGINAL")'), 20000);
     } catch { throw new Error(`Native plan review not projected: ${await read('JSON.stringify({turn:document.querySelector("#turn-status").textContent,card:document.querySelector("#plan-review-content").textContent})')}; requests=${provider.requests.length}`); }
+    assert.deepEqual(await read(`(() => {
+      const content = document.querySelector('#plan-review-content');
+      return {
+        headings: [...content.querySelectorAll('h1,h2,h3')].map(node => [node.tagName, node.textContent]),
+        paragraphs: content.querySelectorAll('p').length,
+        numberedSteps: content.querySelectorAll('ol > li').length,
+        code: content.querySelector('pre code')?.textContent,
+        rawHtmlElements: content.querySelectorAll('img').length,
+        rawHtmlText: content.textContent.includes('<img src=x onerror=alert(1)>'),
+        links: [...content.querySelectorAll('a')].map(link => link.href),
+      };
+    })()`), {
+      headings: [['H1', 'Fixture Plan'], ['H2', 'Objective'], ['H2', 'Steps'], ['H3', 'Implementation detail']],
+      paragraphs: 3, numberedSteps: 18, code: 'const result = await executePlan();\n',
+      rawHtmlElements: 0, rawHtmlText: true, links: ['https://example.com/plan'],
+    });
+    for (const viewport of [{ width: 1280, height: 1000 }, { width: 390, height: 480 }]) {
+      await window.cdp.send('Emulation.setDeviceMetricsOverride', { ...viewport, deviceScaleFactor: 1, mobile: viewport.width < 520 });
+      await until(() => read('document.querySelector("#plan-review-content").clientHeight > 0 && document.querySelector("#plan-review-card").checkVisibility()'));
+      const layout = await read(`(() => {
+        const card = document.querySelector('#plan-review-card');
+        const content = document.querySelector('#plan-review-content');
+        const options = document.querySelector('#plan-review-options');
+        const buttons = [...options.querySelectorAll('button')].map(button => {
+          const rect = button.getBoundingClientRect();
+          return { top: rect.top, bottom: rect.bottom, height: rect.height };
+        });
+        return {
+          cardHeight: card.getBoundingClientRect().height,
+          cardBottom: card.getBoundingClientRect().bottom,
+          contentScrolls: content.scrollHeight > content.clientHeight,
+          optionsBottom: options.getBoundingClientRect().bottom,
+          buttons,
+          viewportHeight: innerHeight,
+        };
+      })()`);
+      assert.equal(layout.contentScrolls, true, `long plan should scroll in ${viewport.height}px viewport`);
+      assert.ok(layout.cardHeight > viewport.height * .4, `plan card should use available viewport at ${viewport.height}px`);
+      assert.ok(layout.cardBottom <= layout.viewportHeight, `plan card must fit viewport at ${viewport.height}px`);
+      assert.ok(layout.optionsBottom <= layout.viewportHeight, `approval actions must stay reachable at ${viewport.height}px`);
+      assert.ok(layout.buttons.every(button => button.height > 0 && button.bottom <= layout.viewportHeight),
+        `approval buttons must not be clipped at ${viewport.height}px`);
+    }
+    await read('document.querySelector("#expand-plan-review").click()');
+    assert.equal(await read('document.querySelector("#plan-reader").open'), true);
+    assert.ok(await read('document.querySelector("#plan-review-content").clientHeight > innerHeight * .5'));
+    assert.equal(await read('document.querySelectorAll("#plan-review-card").length'), 1);
+    await read('document.querySelector("#expand-plan-review").click()');
+    assert.equal(await read('document.querySelector("#plan-reader").open'), false);
     await read('document.querySelector("#tab-subagents").click()');
     await until(() => read('document.querySelector("#subagents-status").textContent.includes("embedded OMP Agent Hub")'), 5000);
     assert.equal(await read('document.querySelector("#plan-review-options [data-choice=execute]")?.disabled'), false);
@@ -132,9 +199,12 @@ test('actual desktop plan card revises in OMP and accepts a fresh execution cont
       document.querySelector('.plan-feedback-dialog textarea').dispatchEvent(new Event('input',{bubbles:true}));
       document.querySelector('.plan-feedback-dialog button[type=submit]').click();`);
     await until(() => read('document.querySelector("#plan-review-content").textContent.includes("PLAN-UI-REVISION") && !document.querySelector("#plan-review-options [data-choice=execute]")?.disabled'), 20000);
+    assert.equal(await read('document.querySelector("#active-mode").hidden'), false, 'revising keeps Plan active');
     responder.approve();
     await read('document.querySelector("#plan-review-options [data-choice=execute]").click()');
     await until(() => read('document.querySelector("#plan-review-card").hidden && document.querySelector("#turns").textContent.includes("PLAN-UI-EXECUTED")'), 20000);
+    assert.equal(await read('document.querySelector("#active-mode").hidden'), true, 'approved execution left Plan mode');
+    assert.equal(await read('document.querySelector("#prompt-text").placeholder'), 'Message…');
     await until(() => read(`document.querySelector('#connection-session').textContent !== ${JSON.stringify(original)}`), 10000);
     assert.equal(provider.requests.some(request => JSON.stringify(request.messages).includes('PLAN-UI-REVISION')), true);
   });

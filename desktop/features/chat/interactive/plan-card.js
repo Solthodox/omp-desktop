@@ -4,13 +4,28 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, on
   const options = root?.querySelector('#plan-review-options');
   const status = root?.querySelector('#plan-review-status');
   if (!root || !title || !content || !options || !status) throw new Error('Plan review card markup is incomplete.');
+  const reader = document.getElementById('plan-reader');
+  const expand = root.querySelector('#expand-plan-review');
+  function collapse() {
+    if (reader.open) reader.close();
+    if (root.parentNode === reader) reader.before(root);
+    expand.textContent = 'Expand plan';
+  }
+  reader.addEventListener('close', () => { if (!reader.open) collapse(); });
+  expand.addEventListener('click', () => {
+    if (reader.open) { collapse(); expand.focus(); return; }
+    reader.append(root);
+    expand.textContent = 'Back to chat';
+    reader.showModal();
+    expand.focus();
+  });
   let current = null, busy = false, feedbackDialog;
   const setStatus = message => { status.textContent = message || ''; };
   const disabled = value => { for (const button of options.querySelectorAll('button')) button.disabled = value || button.dataset.enabled !== 'true'; };
   function render(review) {
     busy = review?.status === 'revising';
     current = review || null;
-    if (!review) { root.hidden = true; options.replaceChildren(); return; }
+    if (!review) { collapse(); root.hidden = true; options.replaceChildren(); return; }
     root.hidden = false;
     title.textContent = review.status === 'revising' ? `${review.title} — Revising…` : review.title;
     content.replaceChildren();
@@ -52,7 +67,7 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, on
     }
     const open = document.createElement('button');
     open.type = 'button'; open.textContent = 'Open interactive OMP';
-    open.addEventListener('click', () => onOpen?.());
+    open.addEventListener('click', () => { collapse(); onOpen?.(); });
     options.append(open);
     setStatus(review.status === 'revising' ? 'The previous plan remains visible while OMP revises it.' : '');
   }
@@ -130,10 +145,7 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, on
         } else if (update.choice === 'refine' && current) {
           render({ ...current, status: 'revising', options: [] });
         } else if (current) {
-          busy = true;
-          options.replaceChildren();
-          root.hidden = true;
-          current = null;
+          render(null);
         }
         return;
       }
@@ -148,6 +160,6 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, on
         setStatus(update.type === 'closed' ? 'Interactive OMP closed before the plan result was confirmed.' : 'Plan review bridge unavailable; check interactive OMP.');
       }
     },
-    destroy() { feedbackDialog?.close('cancel'); root.hidden = true; options.replaceChildren(); },
+    destroy() { feedbackDialog?.close('cancel'); render(null); },
   };
 };

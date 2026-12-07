@@ -48,6 +48,8 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   answerPlan: answer => ipcRenderer.invoke('omp:answer-plan', answer),
   listChildren: owner => ipcRenderer.invoke('omp:list-children', owner),
   answerAsk: (requestId, answer) => ipcRenderer.invoke('omp:answer-ask', requestId, answer),
+  reopenQuestion: (owner, id) => ipcRenderer.invoke('omp:reopen-question', owner, id),
+  onFormState: callback => ipcRenderer.on('omp:form-state', (_event, state) => callback(state)),
   onAsk: callback => ipcRenderer.on('omp:ask', (_event, request) => callback(request)),
   onAskCancelled: callback => ipcRenderer.on('omp:ask-cancelled', (_event, request) => callback(request)),
   readChild: (owner, token) => ipcRenderer.invoke('omp:read-child', owner, token),

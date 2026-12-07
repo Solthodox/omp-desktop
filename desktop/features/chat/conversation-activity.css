@@ -5,6 +5,7 @@
 .activity-title { display: inline-block; max-width: min(60ch, 70vw); overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
 .activity-clock { white-space: nowrap; }
 .activity-body { margin: 0; padding: .5rem 0 .9rem 1.1rem; display: grid; gap: .65rem; }
+.activity-body[hidden] { display: none; }
 .activity-body > li { list-style: none; }
 .activity-body .tool-card { font-size: .87rem; line-height: 1.5; }
 .activity-body > li[data-role=assistant] { color: var(--secondary); font-size: .9rem; }

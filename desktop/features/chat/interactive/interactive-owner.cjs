@@ -11,11 +11,14 @@ const BRIDGE = path.join(__dirname, 'bridge.mjs');
 
 function safeTurn(update) {
   if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
+  if (update.kind === 'phase' && ['waiting', 'working', 'reasoning', 'responding'].includes(update.phase))
+    return { kind: 'phase', phase: update.phase };
   if (update.kind === 'user' || update.kind === 'message' || update.kind === 'delta') {
     if (typeof update.messageId !== 'string' || update.messageId.length > 256 ||
         typeof update.text !== 'string') return null;
     return { kind: update.kind, messageId: update.messageId,
-      text: update.text.slice(0, update.kind === 'user' ? 10000 : 200000) };
+      text: update.text.slice(0, update.kind === 'user' ? 10000 : 200000),
+      ...(update.phase === 'responding' && { phase: 'responding' }) };
   }
   if (update.kind === 'tool') {
     if (typeof update.toolCallId !== 'string' || update.toolCallId.length > 256 ||
@@ -164,7 +167,9 @@ function createInteractiveOwner({
       })();
       return;
     }
-    if (message.type === 'mode' && typeof message.mode === 'string') emit('mode', { mode: message.mode });
+    if (message.type === 'mode' && ['tools', 'plan', 'goal'].includes(message.mode))
+      emit('mode', { mode: message.mode, ...(message.mode === 'goal' && typeof message.objective === 'string' &&
+        { objective: message.objective.slice(0, 10000) }) });
     if (message.type === 'turn' && record(message.update)) {
       const update = safeTurn(message.update);
       if (update) {

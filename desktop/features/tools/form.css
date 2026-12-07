@@ -1,6 +1,6 @@
 :root { color-scheme: dark; font: 14px/1.5 system-ui,sans-serif; background: #19191b; color: #efefed; }
 * { box-sizing: border-box; }
-body { height: 100dvh; display: flex; flex-direction: column; margin: 0; }
+body { height: 100dvh; display: flex; flex-direction: column; margin: 0; border: 1px solid #575759; }
 header, main, footer { padding: 1rem 1.4rem; }
 header { border-bottom: 1px solid #414144; } header h1 { margin: 0; font-size: 1.25rem; } header p { margin: .25rem 0 0; color: #aaa9a5; }
 form { min-height: 0; display: flex; flex-direction: column; flex: 1; }

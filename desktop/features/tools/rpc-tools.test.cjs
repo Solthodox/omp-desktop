@@ -109,7 +109,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   assert.match(editCards.at(-1).diff, /\+\d+\|after/);
   assert.equal(editCards.at(-1).summary.includes('edit'), true);
   await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 740, deviceScaleFactor: 1, mobile: false });
-  if (await evaluate(`${node('#toggle-sessions')}.ariaExpanded === 'true'`)) await click('#toggle-sessions');
+  await until(() => evaluate('innerWidth === 520 && document.querySelector(".conversation").checkVisibility()'));
   const activity = `Array.from(document.querySelectorAll('#turns li[data-tool-name="edit"]')).at(-1)?.closest('.processing-activity')`;
   await until(() => evaluate(`!!${activity} && !turnBusy`));
   if (!await evaluate(`${activity}.open`)) await evaluate(`${activity}.querySelector(':scope > summary').click()`);

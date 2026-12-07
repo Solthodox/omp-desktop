@@ -138,6 +138,36 @@ test('correlates overlapping prompt tickets and ignores stale, duplicate, and ma
   assert.match(malformed.failure, /invalid prompt outcome/i);
 });
 
+test('projects reasoning only as phases and distinguishes streamed response text', () => {
+  const connection = new RpcConnection('/unused/omp', {});
+  const events = [];
+  connection.onTurn = event => events.push(event);
+  connection.activeTurn = { tickets: new Map(), streamedMessages: new Set(), aborting: false };
+  connection.turnFrame({ type: 'agent_start' });
+  connection.turnFrame({ type: 'message_start', message: { role: 'assistant', content: [
+    { type: 'thinking', thinking: 'PRIVATE_REASONING_SENTINEL' },
+  ] } });
+  connection.turnFrame({ type: 'message_update', message: { role: 'assistant' }, messageId: 'reply-1',
+    assistantMessageEvent: { type: 'thinking_delta', delta: 'PRIVATE_REASONING_SENTINEL' } });
+  connection.turnFrame({ type: 'message_update', message: { role: 'assistant' }, messageId: 'reply-1',
+    assistantMessageEvent: { type: 'text_delta', delta: 'Visible response' } });
+  connection.turnFrame({ type: 'message_update', message: { role: 'assistant', channel: 'analysis' }, messageId: 'private-1',
+    assistantMessageEvent: { type: 'text_delta', delta: 'PRIVATE_CHANNEL_SENTINEL' } });
+  connection.turnFrame({ type: 'thinking_start' });
+  connection.turnFrame({ type: 'thinking_end' });
+  connection.turnFrame({ type: 'message_end', messageId: 'private-1', channel: 'analysis',
+    message: { role: 'assistant', content: [{ type: 'text', text: 'PRIVATE_CHANNEL_SENTINEL' }] } });
+  assert.deepEqual(events, [
+    { kind: 'phase', phase: 'working' },
+    { kind: 'phase', phase: 'reasoning' },
+    { kind: 'delta', messageId: 'reply-1', text: 'Visible response' },
+    { kind: 'phase', phase: 'reasoning' },
+    { kind: 'phase', phase: 'working' },
+  ]);
+  assert.equal(JSON.stringify(events).includes('PRIVATE_REASONING_SENTINEL'), false);
+  assert.equal(JSON.stringify(events).includes('PRIVATE_CHANNEL_SENTINEL'), false);
+});
+
 test('projects verified generated image bytes from live messages and saved tool results', () => {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
   const image = { type: 'image', mimeType: 'image/png', data: png };
@@ -148,14 +178,14 @@ test('projects verified generated image bytes from live messages and saved tool 
   connection.turnFrame({ type: 'message_end', messageId: 'generated-1',
     message: { role: 'assistant', content: [image] } });
   const expected = { mimeType: 'image/png', data: png, width: 1, height: 1 };
-  assert.deepEqual(events[0], {
+  assert.deepEqual(events.find(event => event.kind === 'message'), {
     kind: 'message', messageId: 'generated-1', text: '', images: [expected],
   });
 
   connection.toolFeed = createToolFeed();
   connection.turnFrame({ type: 'tool_execution_end', toolCallId: 'generate-1', toolName: 'generate_image',
     result: { content: [image] } });
-  assert.deepEqual(events[1], {
+  assert.deepEqual(events.find(event => event.kind === 'tool'), {
     kind: 'tool', toolCallId: 'generate-1', name: 'generate_image', state: 'completed',
     argumentsText: '', resultText: '', primaryTarget: '', progress: '', images: [expected],
   });

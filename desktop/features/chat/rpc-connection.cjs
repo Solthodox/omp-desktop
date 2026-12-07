@@ -18,6 +18,7 @@ const { projectUsageState, projectSessionStats, safeName, safeCounterName } = re
 const { SubagentRoster } = require('../subagents/roster.cjs');
 const { openChildTranscript, readTranscriptPage, projectChildMessages, DIRECT_LIMIT } =
   require('../subagents/child-transcript.cjs');
+const PRIVATE_CHANNEL = /^(?:thinking|reasoning|analysis|environment|system|developer)$/i;
 const JOURNAL_CHANGED = 'The selected journal was removed, replaced, or no longer matches the OMP writer. Refresh sessions.';
 const SNAPSHOT_CHANGED = 'The OMP session changed while loading its history. Retry after it settles.';
 class SnapshotChanged extends Error {
@@ -476,6 +477,11 @@ class RpcConnection {
   #emitTools(cards) {
     for (const card of cards) this.onTurn({ kind: 'tool', ...card });
   }
+  #setTurnPhase(turn, phase, notify = true) {
+    if (turn.phase === phase) return;
+    turn.phase = phase;
+    if (notify) this.onTurn({ kind: 'phase', phase });
+  }
 
   #interruptTools() {
     if (this.toolFeed) this.#emitTools(this.toolFeed.interrupt());
@@ -484,12 +490,27 @@ class RpcConnection {
   turnFrame(frame) {
     const turn = this.activeTurn;
     if (!turn) return;
-    if (frame.type === 'message_update' && frame.message?.role === 'assistant' &&
-        frame.assistantMessageEvent?.type === 'text_delta' &&
-        typeof frame.assistantMessageEvent.delta === 'string' && frame.assistantMessageEvent.delta &&
-        typeof frame.messageId === 'string') {
-      (turn.streamedMessages ??= new Set()).add(frame.messageId);
-      this.onTurn({ kind: 'delta', messageId: frame.messageId, text: frame.assistantMessageEvent.delta });
+    if (frame.type === 'agent_start') this.#setTurnPhase(turn, 'working');
+    if (frame.type === 'thinking_start' || frame.type === 'reasoning_start')
+      this.#setTurnPhase(turn, 'reasoning');
+    if (frame.type === 'thinking_end' || frame.type === 'reasoning_end')
+      this.#setTurnPhase(turn, 'working');
+    if (frame.type === 'message_start' && frame.message?.role === 'assistant' &&
+        Array.isArray(frame.message.content) && frame.message.content.some(part =>
+          part?.type === 'thinking' || part?.type === 'reasoning'))
+      this.#setTurnPhase(turn, 'reasoning');
+    if (frame.type === 'message_update' && frame.message?.role === 'assistant') {
+      const update = frame.assistantMessageEvent;
+      if (['thinking_start', 'reasoning_start', 'thinking_delta', 'reasoning_delta'].includes(update?.type))
+        this.#setTurnPhase(turn, 'reasoning');
+      else if (['thinking_end', 'reasoning_end'].includes(update?.type))
+        this.#setTurnPhase(turn, 'working');
+      else if (update?.type === 'text_delta' && typeof update.delta === 'string' && update.delta &&
+          typeof frame.messageId === 'string' && !PRIVATE_CHANNEL.test(update.channel || frame.channel || frame.message.channel || '')) {
+        this.#setTurnPhase(turn, 'responding', false);
+        (turn.streamedMessages ??= new Set()).add(frame.messageId);
+        this.onTurn({ kind: 'delta', messageId: frame.messageId, text: update.delta });
+      }
     }
     if (this.dailyWire && frame.type === 'message_end' && typeof frame.messageId === 'string' &&
         frame.message?.role === 'user' && frame.message.synthetic !== true &&
@@ -506,18 +527,24 @@ class RpcConnection {
       }
     }
     if (frame.type === 'message_end' && frame.message?.role === 'assistant' &&
-        typeof frame.messageId === 'string' && Array.isArray(frame.message.content)) {
+        Array.isArray(frame.message.content)) {
       turn.assistantFailed = frame.message.stopReason === 'error' && frame.message.model !== '<synthetic>';
-      const text = frame.message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
-        .map(block => block.text).join('');
-      const streamed = turn.streamedMessages?.delete(frame.messageId);
-      const imageBlocks = frame.message.content.filter(block => block?.type === 'image');
-      const images = imageBlocks.slice(0, 4).map(savedImage).filter(Boolean);
-      const unavailableAttachments = imageBlocks.length - images.length;
-      if (text || streamed || images.length || unavailableAttachments) this.onTurn({
-        kind: 'message', messageId: frame.messageId, text, images,
-        ...(unavailableAttachments > 0 && { unavailableAttachments }),
-      });
+      const privateMessage = PRIVATE_CHANNEL.test(frame.channel || frame.message.channel || '');
+      const text = privateMessage ? '' : frame.message.content
+        .filter(part => part?.type === 'text' && typeof part.text === 'string' && !PRIVATE_CHANNEL.test(part.channel || ''))
+        .map(part => part.text).join('');
+      if (text.trim()) this.#setTurnPhase(turn, 'responding', false);
+      else this.#setTurnPhase(turn, 'working');
+      if (typeof frame.messageId === 'string') {
+        const streamed = turn.streamedMessages?.delete(frame.messageId);
+        const imageBlocks = frame.message.content.filter(block => block?.type === 'image');
+        const images = imageBlocks.slice(0, 4).map(savedImage).filter(Boolean);
+        const unavailableAttachments = imageBlocks.length - images.length;
+        if (text || streamed || images.length || unavailableAttachments) this.onTurn({
+          kind: 'message', messageId: frame.messageId, text, images,
+          ...(unavailableAttachments > 0 && { unavailableAttachments }),
+        });
+      }
     }
     if (turn.replacing && frame.type === 'agent_start') {
       turn.replacing = turn.aborting = false;

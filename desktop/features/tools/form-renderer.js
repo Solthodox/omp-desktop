@@ -80,6 +80,7 @@
       otherInputs.set(name, other);
     }
   }
+  document.getElementById('hide').onclick = () => window.question.hide();
   document.getElementById('cancel').onclick = () => window.question.finish(null);
   document.addEventListener('keydown', event => { if (event.key === 'Escape') window.question.finish(null); });
   form.addEventListener('submit', event => {

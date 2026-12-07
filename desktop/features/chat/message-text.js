@@ -1,6 +1,6 @@
 // Format only final assistant text. HTML and remote images remain inert; safe HTTP(S) links open through named host IPC.
 window.renderMessageText = function renderMessageText(body, text) {
-  if (text.length > 65536 || !/\n|\*\*|`|https?:\/\/|\[[^\]]+\]\(/iu.test(text)) { body.textContent = text; return; }
+  if (text.length > 65536 || !/(?:\n|`|\*\*|https?:\/\/|\[[^\]]+\]\(|^ {0,3}#{1,6}(?:\s|$)|^ {0,3}(?:[-*]|\d{1,6}\.)\s)/mu.test(text)) { body.textContent = text; return; }
   const lines = text.split('\n');
   if (lines.length > 512) { body.textContent = text; return; }
   const fragment = document.createDocumentFragment();
@@ -38,6 +38,13 @@ window.renderMessageText = function renderMessageText(body, text) {
   let paragraph, list;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    const heading = /^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/.exec(line);
+    if (heading) {
+      const content = heading[2].replace(/[ \t]+#+[ \t]*$/u, '').trim();
+      paragraph = list = null;
+      inline(block(`h${heading[1].length}`), content);
+      continue;
+    }
     if (!line.trim()) { paragraph = list = null; continue; }
     if (/^```[\w.+#-]*\s*$/.test(line)) {
       const start = ++i;

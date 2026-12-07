@@ -97,9 +97,19 @@ test('Plan ask auto-surfaces, takes keyboard input, and resumes only after an ex
     assert.equal(focused, true);
   };
   await ask('INTERACTIVE-ASK-ANSWER');
+  await read('document.querySelector("#close-interactive-view").click()');
+  await until(() => read('document.querySelector("#close-interactive-view").hidden && document.querySelector("#answer-pending-question").checkVisibility()'));
+  await read('document.querySelector("#answer-pending-question").click()');
+  await until(() => read('!document.querySelector("#close-interactive-view").hidden'));
+  await until(async () => (await terminal.send('Runtime.evaluate', {
+    expression: 'document.hasFocus() && document.activeElement.matches(".xterm-helper-textarea") && document.querySelector(".xterm-rows").textContent.includes("Coffee")',
+  })).result.value);
   assert.equal(provider.requests.some(req => req.messages?.at(-1)?.role === 'tool'), false);
   await key('Enter', 13);
-  await until(() => read('document.querySelector("#close-interactive-view").hidden && document.querySelector("#turns").textContent.includes("ANSWER-CONFIRMED") && !turnBusy'), 15000);
+  await until(() => read('document.querySelector("#close-interactive-view").hidden && document.querySelector("#turns").textContent.includes("ANSWER-CONFIRMED") && !turnBusy'), 10000).catch(async () => {
+    throw new Error(`After answering: ${await read('JSON.stringify({terminalClosed:document.querySelector("#close-interactive-view").hidden,turnBusy,dialogWaiting,status:document.querySelector("#turn-status").textContent})')}; fixture screen=${(await screen()).slice(-900)}`);
+  });
+  assert.equal(await read('document.querySelector("#question-notice").hidden'), true);
   await ask('INTERACTIVE-ASK-CANCEL');
   await read('document.querySelector("#cancel-interactive-ask").click()');
   await until(() => read('document.querySelector("#close-interactive-view").hidden && !turnBusy'), 6500).catch(async () => {

@@ -112,6 +112,12 @@ Use the packaged Linux amd64 window, OMP 19.4.7, two disposable chats and a proj
 
 Record the exact package hash, CLI version and any failed step. This is a human review recipe, not sign-off.
 
+### Test the 0.9.18 chat fixes
+
+In the packaged Linux amd64 app with OMP 19.4.7 and a disposable project, open `/pl`, **+**, and **Attach files** in an empty chat and a long chat. Click the first and last menu options and dismiss with Escape. Hide and show Workspace; the input should stay in place. Request a long plan with headings, paragraphs, a numbered list and fenced code. Verify reading and approval controls at normal and short window heights. Request changes: the chip stays active. Approve: the chip and Plan placeholder should disappear when OMP leaves Plan.
+
+During a real reply, compare idle waiting, visible text streaming, and a tool call. **Thinking** must not stand in for text or tool work. If no reasoning phase is reported, no thinking indicator is expected. Ask for a multiple-choice question in both ordinary chat and Plan. Return to chat before answering, use **Answer question** to reopen the same question, then submit once. Cancel a second question and check that its defaults were not submitted. Record build, CLI version, tester and outcomes; this is a recipe, not sign-off.
+
 ## Review, promotion and regression
 
 Use the [PR template](.github/pull_request_template.md). Keep the scripted and human evidence for the **same revision**. When reviewers can reproduce or inspect both, change only that row to `Working` and give it two labeled Evidence links: `[Script](test-or-run-url)` and `[Human](dated-report-url)` (PR anchors are fine). Keep the links useful to a new contributor. A docs-only PR runs the checks below and states **no app behavior was exercised**. No desktop verification is needed or implied for the documentation itself. On regression, restore `Not working`, link the failing issue/proof and re-run both gates before re-promotion.

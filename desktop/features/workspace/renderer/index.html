@@ -226,15 +226,23 @@
           </aside>
           <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
           <section id="plan-review-card" aria-label="OMP plan review" tabindex="-1" hidden>
-            <h3 id="plan-review-title"></h3>
-            <div id="plan-review-content"></div>
+            <header class="plan-review-heading">
+              <h3 id="plan-review-title"></h3>
+              <button id="expand-plan-review" type="button" aria-haspopup="dialog">Expand plan</button>
+            </header>
+            <div id="plan-review-content" class="message-body"></div>
             <div id="plan-review-options"></div>
             <p id="plan-review-status" role="status"></p>
           </section>
+          <dialog id="plan-reader" aria-labelledby="plan-review-title"></dialog>
           <button id="jump-reply" class="icon-button" type="button" aria-label="Jump to latest" title="Jump to latest" hidden><svg class="icon" aria-hidden="true"><use href="#i-bottom"/></svg></button>
         </div>
         <p id="clipboard-status" class="scope-note" role="status"></p>
         <div class="composer">
+          <section id="question-notice" aria-label="Pending question" hidden>
+            <strong role="status">OMP needs your answer</strong>
+            <button id="answer-pending-question" type="button">Answer question</button>
+          </section>
           <div id="file-mentions" class="file-mentions" hidden title="OMP reads mentioned project files when the prompt is sent.">
             <p id="file-mention-count" role="status"></p>
             <ul id="file-mention-results" role="listbox" aria-label="Project file suggestions"></ul>
@@ -249,7 +257,7 @@
             <label class="visually-hidden" for="prompt-text">Message</label>
             <div class="composer-input-wrap">
               <textarea id="prompt-text" rows="2" maxlength="10000" placeholder="Message…" aria-controls="file-mention-results mode-suggestions" disabled></textarea>
-              <div id="mode-suggestions" class="mode-suggestions" role="listbox" aria-label="Mode suggestions" hidden>
+              <div id="mode-suggestions" class="mode-suggestions" popover="manual" role="listbox" aria-label="Mode suggestions" hidden>
                 <button type="button" role="option" data-mode="plan">Plan <span>Start a plan</span></button>
                 <button type="button" role="option" data-mode="goal">Goal <span>Set a goal</span></button>
               </div>
@@ -258,12 +266,12 @@
             <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
             <div class="composer-actions">
               <button id="attach-png" class="icon-button" type="button" aria-label="Add to message" title="Add a PNG image or project file mention" aria-haspopup="menu" aria-expanded="false" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
-              <div id="add-menu" class="add-menu" role="menu" hidden>
+              <div id="add-menu" class="add-menu" popover="manual" role="menu" hidden>
                 <button type="button" role="menuitem" data-mode="plan">Plan</button>
                 <button type="button" role="menuitem" data-mode="goal">Goal</button>
                 <button type="button" role="menuitem" data-action="files" aria-haspopup="menu" aria-expanded="false">Attach files</button>
               </div>
-              <div id="attach-menu" class="add-menu" role="menu" hidden>
+              <div id="attach-menu" class="add-menu" popover="manual" role="menu" hidden>
                 <button type="button" role="menuitem" data-action="png">PNG image</button>
                 <button type="button" role="menuitem" data-action="file">Project file mention (@file)</button>
               </div>

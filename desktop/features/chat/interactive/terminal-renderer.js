@@ -17,7 +17,7 @@
   terminal.onResize(({ cols, rows }) => api.resize(cols, rows));
   api.onEnabled(value => {
     terminal.options.disableStdin = !value;
-    if (value) terminal.focus();
+    if (value) { fit.fit(); terminal.focus(); }
   });
   window.addEventListener('resize', () => { fit.fit(); terminal.refresh(0, terminal.rows - 1); });
   fit.fit();

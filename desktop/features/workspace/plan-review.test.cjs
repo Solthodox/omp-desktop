@@ -100,7 +100,7 @@ test('interactive turn projection excludes reasoning and tool arguments', () => 
     { kind: 'tool', toolCallId: 'call-1', name: 'write', state: 'running' });
 });
 
-for (const choice of ['execute', 'compact']) {
+for (const choice of ['execute', 'compact', 'keep']) {
   test(`real standalone OMP reviews, revises twice, then chooses ${choice}`,
   { skip: !omp, timeout: 300000 }, async () => {
     assert.ok(path.isAbsolute(omp));
@@ -108,7 +108,8 @@ for (const choice of ['execute', 'compact']) {
     const project = fixture.project('interactive-plan');
     const responder = planResponse(project);
     const provider = await createPlanProvider({ respond: responder.respond });
-    const planAgent = writeModelFixture(fixture.root, Number(new URL(provider.baseUrl).port));
+    const planAgent = writeModelFixture(fixture.root, Number(new URL(provider.baseUrl).port),
+      { contextWindow: choice === 'keep' ? 262144 : 8192 });
     fs.appendFileSync(path.join(planAgent, 'config.yml'), 'setupVersion: 3\n');
     const events = new (require('node:events').EventEmitter)();
     events.history = [];
@@ -181,6 +182,7 @@ for (const choice of ['execute', 'compact']) {
       review = await reviewEvent(events, secondId);
       assert.notEqual(review.reviewId, secondId);
       assert.ok(review.content.includes('PLAN-FEEDBACK-TWO'));
+      assert.equal(events.history.findLast(event => event.type === 'mode')?.mode, 'plan');
       responder.setApproved();
       assert.ok(review.options.some(option => option.id === choice && option.enabled), `${choice} must be offered by OMP`);
       const decision = await owner.answerPlan(review.reviewId, choice);
@@ -218,11 +220,13 @@ for (const choice of ['execute', 'compact']) {
         }, 15000);
       });
       const current = owner.currentSession;
+      assert.equal(events.history.findLast(event => event.type === 'mode')?.mode, 'tools',
+        `${choice} must report leaving Plan, not just dismissing its review`);
       if (choice === 'execute') {
         assert.notEqual(current.sessionId, ready.sessionId, 'Execute must start a fresh OMP context');
         assert.ok(events.history.some(event => event.type === 'session' && event.status === 'plan-fresh' &&
           event.previous?.sessionId === ready.sessionId && event.sessionId === current.sessionId));
-      } else assert.equal(current.sessionId, ready.sessionId, 'Compact must preserve the OMP session identity');
+      } else assert.equal(current.sessionId, ready.sessionId, `${choice} must preserve the OMP session identity`);
       await owner.close();
       const journal = fs.readFileSync(current.sessionFile, 'utf8');
       if (choice === 'execute') {

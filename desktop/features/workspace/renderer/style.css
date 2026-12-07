@@ -327,6 +327,14 @@ label { display: block; font-size: .9rem; font-weight: 550; }
   padding: .55rem var(--gutter) .7rem;
   overflow: auto;
 }
+@media (width > 960px) {
+  .composer {
+    --compose-lane: calc(100% - var(--closed-inspector-width, 0px));
+    --compose-width: min(var(--compose-lane), calc(var(--measure) + 2 * var(--gutter)));
+    width: var(--compose-width);
+    margin-inline: calc((var(--compose-lane) - var(--compose-width)) / 2) 0;
+  }
+}
 .file-mentions { margin-bottom: .4rem; padding: .4rem; background: var(--surface); border: 1px solid var(--edge); border-radius: .75rem; }
 .file-mentions p { margin: .15rem .35rem; color: var(--muted); font-size: .8rem; }
 .file-mentions ul { max-height: 9rem; overflow: auto; margin: 0; padding: 0; list-style: none; }
@@ -371,12 +379,19 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .composer-actions > :first-child { flex: none; }
 .compose-trailing { display: inline-flex; align-items: center; gap: .4rem; margin-left: auto; }
 .composer-input-wrap { position: relative; }
-.mode-suggestions, .add-menu { position: absolute; z-index: 5; min-width: 12rem; padding: .25rem; border: 1px solid var(--edge); border-radius: .65rem; background: var(--surface); box-shadow: 0 .5rem 1.5rem #0008; }
-.mode-suggestions { inset: auto auto calc(100% + .25rem) .2rem; }
-.composer-actions { position: relative; }
+.mode-suggestions, .add-menu {
+  position: fixed; inset: auto; margin: 0 0 .3rem; position-area: top span-right;
+  position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+  justify-self: start; width: max-content; min-width: min(13rem, 92vw);
+  max-width: calc(100vw - 1rem); max-height: min(45dvh, 20rem); overflow: auto;
+  padding: .3rem; border: 1px solid var(--edge); border-radius: .65rem; background: var(--surface); color: var(--ink); box-shadow: 0 .5rem 1.5rem #0008;
+}
+#prompt-text { anchor-name: --prompt-input; }
+#attach-png { anchor-name: --composer-plus; }
+.mode-suggestions { position-anchor: --prompt-input; }
+.add-menu { position-anchor: --composer-plus; }
 .mode-suggestions button, .add-menu button { display: flex; width: 100%; justify-content: space-between; border: 0; background: transparent; text-align: start; }
 .mode-suggestions span { color: var(--muted); font-size: .8rem; }
-.add-menu { inset: auto auto calc(100% + .25rem) 0; }
 .active-mode { display: inline-flex; align-items: center; gap: .25rem; padding-inline-start: .55rem; border: 1px solid var(--accent); border-radius: 1rem; color: var(--accent); font-size: .84rem; }
 .active-mode button { min-height: 1.5rem; width: 1.5rem; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 1.1rem; }
 #send-prompt { border-radius: 50%; background: #e2dfd8; color: #212120; }

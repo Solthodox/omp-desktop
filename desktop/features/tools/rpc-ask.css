@@ -9,3 +9,5 @@
 .omp-ask-option-detail { white-space: pre-wrap; color: var(--muted, #aaa); }
 .omp-ask-questions .omp-ask-other input { min-width: 0; }
 #omp-ask-dialog .actions { display: flex; justify-content: flex-end; gap: .6rem; }
+#question-notice { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .5rem; padding: .55rem .8rem; border: 1px solid var(--edge); border-inline-start: 3px solid var(--accent); border-radius: .65rem; background: var(--surface); }
+#question-notice strong { color: var(--ink); font-size: .95rem; }
