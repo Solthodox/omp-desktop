@@ -23,8 +23,24 @@ function safeTurn(update) {
   }
   if (update.kind === 'tool') {
     if (typeof update.toolCallId !== 'string' || update.toolCallId.length > 256 ||
-        typeof update.name !== 'string' || !['running', 'completed', 'failed'].includes(update.state)) return null;
-    return { kind: 'tool', toolCallId: update.toolCallId, name: update.name.slice(0, 120), state: update.state };
+        typeof update.name !== 'string' || !['requested', 'running', 'completed', 'denied', 'failed', 'interrupted'].includes(update.state)) return null;
+    const safe = { kind: 'tool', toolCallId: update.toolCallId, name: update.name.slice(0, 120), state: update.state };
+    for (const key of ['argumentsText', 'resultText']) {
+      if (typeof update[key] === 'string') safe[key] = update[key].slice(0, 4096);
+    }
+    if (typeof update.primaryTarget === 'string') safe.primaryTarget = update.primaryTarget.slice(0, 160);
+    if (typeof update.progress === 'string') safe.progress = update.progress.slice(0, 160);
+    const changes = update.editChanges;
+    if (record(changes) && ['proposed', 'applied'].includes(changes.kind)) {
+      safe.editChanges = {
+        kind: changes.kind, ...(changes.withheld === true && { withheld: true }),
+        ...(Array.isArray(changes.files) && { files: changes.files.slice(0, 8).filter(file =>
+          record(file) && typeof file.path === 'string' && typeof file.diff === 'string')
+          .map(file => ({ path: file.path.slice(0, 4096), diff: file.diff.slice(0, 4096) })) }),
+        ...(changes.truncated === true && { truncated: true }),
+      };
+    }
+    return safe;
   }
   if (update.kind === 'result' && ['completed', 'error', 'interrupted'].includes(update.status))
     return { kind: 'result', status: update.status, settled: update.settled === true,

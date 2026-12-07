@@ -102,7 +102,8 @@ async function openGeneratedHtmlWindow({ root, target, BrowserWindow, parent, is
     child.close();
     return { status: 'error', message: 'The selected project changed. Select the page again.' };
   }
-  await child.loadURL(`${scheme}://${host}/${relative.split('/').map(encodeURIComponent).join('/')}${new URL(target).hash}`);
+  const hash = /^file:/iu.test(target) ? new URL(target).hash : target.includes('#') ? `#${target.split('#').slice(1).join('#')}` : '';
+  await child.loadURL(`${scheme}://${host}/${relative.split('/').map(encodeURIComponent).join('/')}${hash}`);
   return { status: 'ready' };
 }
 

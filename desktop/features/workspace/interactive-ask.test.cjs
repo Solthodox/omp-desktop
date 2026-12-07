@@ -87,6 +87,11 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
     assert.equal(await read('document.querySelector("#close-interactive-view").hidden'), true);
   };
   await ask('INTERACTIVE-ASK-ANSWER');
+  const summary = await until(() => read('document.querySelector("#turns .processing-activity > summary") && document.querySelector("#turns .processing-activity > summary").textContent'));
+  assert.match(summary, /ask/u);
+  assert.equal(await read('document.querySelector("#turns .processing-activity").open'), false);
+  assert.equal(await read('document.querySelector("#turns .processing-activity .activity-body li").dataset.toolState'), 'running');
+  assert.equal(await read('document.querySelector("#turns .processing-activity .activity-body").textContent.includes("<form")'), false);
   await field(`document.querySelector('input[type=text][required]').value='Señal del norte';
     document.querySelector('input[value=COFFEE-MARKER]').click(); document.querySelector('#hide').click()`);
   await until(() => read('document.querySelector("#answer-pending-question").checkVisibility()'));
@@ -97,6 +102,8 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   assert.equal(await field('document.querySelector("input[value=COFFEE-MARKER]").checked'), true);
   await field(`setTimeout(() => document.querySelector('#submit').click(), 0); true`);
   await until(() => read('document.querySelector("#turns").textContent.includes("ANSWER-CONFIRMED") && !turnBusy'));
+  await until(() => read('document.querySelector("#turns .processing-activity .activity-body li").dataset.toolState === "completed"'));
+  assert.equal(await read('document.querySelector("#turns .processing-activity").open'), false);
   question.close();
   assert.equal(await read('document.querySelector("#question-notice").hidden'), true);
   await ask('INTERACTIVE-ASK-CANCEL');

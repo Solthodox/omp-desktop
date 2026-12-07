@@ -28,7 +28,7 @@ async function setup(t, fixtureOptions) {
   const south = await fixture.seedChat(fixture.project('south'), { title: 'South draft fixture', text: 'seed south workspace' });
   const bytes = blobSizedPng(), png = path.join(launch, 'draft.png');
   fs.writeFileSync(png, bytes);
-  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'images:\n  noAutoResize: true\n');
+  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\nimages:\n  noAutoResize: true\n');
   display = await privateDisplay(fixture.root, fixture.env);
   win = await fixtureWindow({ ...fixture.env, PATH: `${path.dirname(omp)}:${fixture.env.PATH}`, OMP_PROFILE: 'qa',
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS },

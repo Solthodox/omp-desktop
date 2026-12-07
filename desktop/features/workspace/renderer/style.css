@@ -252,6 +252,12 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .message-body blockquote { margin: 0; padding-inline-start: 1rem; border-inline-start: 2px solid var(--edge); color: var(--secondary); }
 .message-body :not(pre) > code { padding: .08em .32em; border-radius: .3rem; background: var(--surface); font-size: .91em; }
 .message-body pre { padding: .75rem 1rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--rail); overflow: auto; font-size: .88rem; }
+.markdown-table { max-width: 100%; margin-block: .8rem; overflow-x: auto; }
+.markdown-table table { border-collapse: collapse; width: max-content; min-width: min(100%, 24rem); max-width: 100%; white-space: normal; }
+.markdown-table :is(th, td) { border: 1px solid var(--edge); padding: .45rem .7rem; text-align: start; vertical-align: top; overflow-wrap: normal; }
+.markdown-table th { background: var(--surface); font-weight: 650; }
+.markdown-table [data-align="right"] { text-align: right; }
+.markdown-table [data-align="center"] { text-align: center; }
 .chat-copy { align-self: start; padding: .2rem .48rem; font-size: .78rem; }
 .chat-copy-reply { display: inline-grid; place-items: center; }
 .chat-copy-code { margin-top: .25rem; }
@@ -262,9 +268,9 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .chat-link:hover { color: var(--ink); text-decoration-color: var(--ink); }
 .chat-link:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 .chat-link-label { min-width: 0; overflow-wrap: anywhere; }
-.project-html-link { color: var(--link); text-decoration: underline; text-underline-offset: .15em; cursor: pointer; }
-.project-html-link:hover { color: var(--ink); }
-.project-html-link:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+.project-html-link, .project-image-link { color: var(--link); text-decoration: underline; text-underline-offset: .15em; cursor: pointer; }
+:is(.project-html-link, .project-image-link):hover { color: var(--ink); }
+:is(.project-html-link, .project-image-link):focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 .site-favicon { display: inline-grid; place-items: center; flex: none; width: 1.25em; height: 1.25em; border: 1px solid var(--edge); border-radius: .3em; background: var(--surface); color: var(--link); overflow: hidden; }
 .site-favicon svg { display: block; width: 78%; height: 78%; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 .site-favicon img { display: block; width: 100%; height: 100%; object-fit: contain; }

@@ -317,13 +317,15 @@ export default function registerInteractiveBridge(pi) {
   pi.on('mode_changed', async (event, ctx) => {
     if (ctx?.agent?.kind === 'main') publishMode(event.state);
   });
-  for (const name of ['agent_start', 'message_start', 'message_update', 'message_end', 'agent_end']) {
+  for (const name of ['agent_start', 'message_start', 'message_update', 'message_end',
+    'tool_execution_start', 'tool_stream_update', 'tool_execution_update', 'tool_execution_end', 'agent_end']) {
     pi.on(name, async (event, ctx) => {
       if (ctx?.agent?.kind !== 'main') return;
       rootContext = ctx;
       if (name === 'message_end') sendSession(ctx);
-      const update = projectBridgeEvent({ ...event, type: name, agent: ctx.agent });
-      if (update) send({ type: 'turn', update });
+      const projected = projectBridgeEvent({ ...event, type: name, agent: ctx.agent });
+      for (const update of Array.isArray(projected) ? projected : projected ? [projected] : [])
+        send({ type: 'turn', update });
     });
   }
 }

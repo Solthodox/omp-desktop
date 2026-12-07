@@ -18,10 +18,39 @@ test('projects main-agent working, reasoning, responding, and ask-tool events wi
   assert.deepEqual(project({ type: 'message_update', agent, message: { id: 'answer' }, assistantMessageEvent: {
     type: 'text_delta', delta: 'Visible response',
   } }), { kind: 'delta', messageId: 'answer', text: 'Visible response' });
-  assert.deepEqual(project({ type: 'tool_execution_start', agent, toolCallId: 'ask-1', toolName: 'ask' }), {
-    kind: 'tool', toolCallId: 'ask-1', name: 'ask', state: 'running',
-  });
+  const start = project({ type: 'tool_execution_start', agent, toolCallId: 'edit-1', toolName: 'edit',
+    args: { path: 'change.txt', input: 'safe patch', private: 'PRIVATE_ARGUMENT_SENTINEL' } });
+  assert.equal(start.kind, 'tool');
+  assert.equal(start.toolCallId, 'edit-1');
+  assert.equal(start.state, 'running');
+  assert.equal(start.primaryTarget, 'change.txt');
+  assert.doesNotMatch(JSON.stringify(start), /PRIVATE_ARGUMENT_SENTINEL/);
+  const progress = project({ type: 'tool_execution_update', agent, toolCallId: 'edit-1', toolName: 'edit',
+    partialResult: { content: [{ type: 'text', text: 'Applying the change' }] } });
+  assert.equal(progress.state, 'running');
+  assert.equal(progress.progress, 'Applying the change');
+  const applied = project({ type: 'tool_execution_end', agent, toolCallId: 'edit-1', toolName: 'edit',
+    result: { content: [{ type: 'text', text: 'token=PRIVATE_RESULT_SENTINEL' }], details: { perFileResults: [
+      { path: 'change.txt', diff: '--- a/change.txt\n+++ b/change.txt\n@@\n-before\n+after\n' },
+    ] } } });
+  assert.equal(applied.state, 'completed');
+  assert.equal(applied.editChanges.kind, 'applied');
+  assert.match(applied.editChanges.files[0].diff, /\+after/);
+  assert.doesNotMatch(JSON.stringify(applied), /PRIVATE_RESULT_SENTINEL|PRIVATE_ARGUMENT_SENTINEL/);
+  assert.equal(project({ type: 'tool_execution_start', agent: { kind: 'subagent' },
+    toolCallId: 'other', toolName: 'read' }), null);
   assert.equal(project({ type: 'agent_start', agent: { kind: 'subagent' } }), null);
+});
+
+test('terminal agent end interrupts held tools before reporting the settled result', () => {
+  const project = createEventProjector(), agent = { kind: 'main' };
+  project({ type: 'tool_execution_start', agent, toolCallId: 'held-1', toolName: 'read', args: { path: 'notes.txt' } });
+  const updates = project({ type: 'agent_end', agent, isError: true });
+  assert.equal(updates[0].kind, 'tool');
+  assert.equal(updates[0].toolCallId, 'held-1');
+  assert.equal(updates[0].state, 'interrupted');
+  assert.equal(updates[1].kind, 'result');
+  assert.equal(updates[1].status, 'error');
 });
 
 test('message start/end distinguish ordinary work from reasoning without disclosing private bytes', () => {

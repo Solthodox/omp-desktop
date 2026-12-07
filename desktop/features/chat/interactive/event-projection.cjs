@@ -1,6 +1,7 @@
+const { createToolFeed } = require('../../tools/tool-feed.cjs');
+
 const LIMIT = 200000;
 const PRIVATE = /^(?:thinking|reasoning|analysis|environment|system|developer)$/i;
-
 function visibleText(content) {
   if (typeof content === 'string') return content.slice(0, LIMIT);
   if (!Array.isArray(content)) return '';
@@ -9,6 +10,7 @@ function visibleText(content) {
 }
 function createEventProjector() {
   let nextMessage = 0, activeMessageId, phase;
+  const tools = createToolFeed();
   const setPhase = value => {
     if (phase === value) return null;
     phase = value;
@@ -20,6 +22,12 @@ function createEventProjector() {
     if (event.type === 'agent_start') return setPhase('working');
     if (event.type === 'thinking_start' || event.type === 'reasoning_start') return setPhase('reasoning');
     if (event.type === 'thinking_end' || event.type === 'reasoning_end') return setPhase('working');
+    if (event.type === 'tool_execution_start' || event.type === 'tool_stream_update' ||
+        event.type === 'tool_execution_update' || event.type === 'tool_execution_end') {
+      const card = tools.accept(event)[0];
+      if (!card) return null;
+      return { kind: 'tool', ...card, state: event.type === 'tool_execution_start' ? 'running' : card.state };
+    }
     if (privateChannel && event.type !== 'message_start' && event.type !== 'message_update' &&
         event.type !== 'message_end') return null;
     if (event.type === 'message_start') {
@@ -52,17 +60,12 @@ function createEventProjector() {
       phase = 'responding';
       return { kind: 'message', messageId, text };
     }
-    if (event.type === 'tool_execution_start' || event.type === 'tool_execution_end') {
-      const toolCallId = event.toolCallId || event.toolCall?.id;
-      const name = event.toolName || event.toolCall?.name;
-      if (typeof toolCallId !== 'string' || !toolCallId || typeof name !== 'string' || !name) return null;
-      const state = event.type === 'tool_execution_start' ? 'running' : event.isError ? 'failed' : 'completed';
-      return { kind: 'tool', toolCallId, name: name.slice(0, 120), state };
-    }
     if (event.type === 'agent_end') {
-      phase = undefined;
       const status = event.isError || event.error ? 'error' : event.aborted ? 'interrupted' : 'completed';
-      return { kind: 'result', status, settled: true, ...(status === 'error' ? { errorHint: 'OMP reply failed.' } : {}) };
+      const updates = tools.interrupt().map(card => ({ kind: 'tool', ...card }));
+      const result = { kind: 'result', status, settled: true, ...(status === 'error' ? { errorHint: 'OMP reply failed.' } : {}) };
+      phase = undefined;
+      return updates.length ? [...updates, result] : result;
     }
     return null;
   };

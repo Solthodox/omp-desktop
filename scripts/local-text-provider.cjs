@@ -18,8 +18,8 @@ const workspaceReplies = new Map([
   ['check literal markup', 'Examples stay **inert**:\n\n```html\n<img src=x onerror=alert(1)>\n```\n\n- A `code` span\n- Literal <script> text'],
   ['copy markdown fixture', 'Keep **Unicode 世界** and `punctuation`.\n\n```js\n  const word = "λ";  \n\n```\n\n> A final line.'],
   ['fixture portrait reference', 'A current project image: [Portrait](./output/portrait.png)'],
-  ['fixture portrait mixed reference', 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)'],
-  ['fixture links', '- [The Horse](https://example.test/horse)\n- Plain https://example.test/plain.\n\n`https://code.example/test`\n\n```txt\nhttps://fenced.example/test\n```\n\n<em>https://html.example/test</em>\n\n[unsafe](javascript:alert(1))'],
+  ['fixture portrait mixed reference', 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)\n\n~~~md\n[code](output/not-a-preview.png)\n~~~'],
+  ['fixture links', '- [The Horse](https://example.test/horse)\n- Plain https://example.test/plain.\n\n`https://code.example/test`\n\n```txt\nhttps://fenced.example/test\n```\n\n<em>https://html.example/test</em>\n\n[unsafe](javascript:alert(1))\n\n**Size comparison**\n\n| Audit | Footprint | In-scope source | Code type |\n|---|---:|---|---|\n| **Site** | 548 KB | `SCOPE.md` | *HTML* |\n| App | 2 GB | 4 \\| 5 | ~~retired~~ |\n\n- Parent\n  - Child'],
   ['fixture portrait alternatives', '![Portrait](output/portrait.png)\n`output/portrait.png`\n\n```md\n[Not a preview](./output/private.png)\n```\nhttps://example.test/remote.png'],
   ['edited first marker', 'EDITED-FIRST-REPLY'],
 ]);
@@ -29,7 +29,7 @@ function generatedSiteReply(prompt) {
   let url;
   try { url = new URL(prompt.slice(prefix.length)); } catch { return undefined; }
   if (url.protocol !== 'file:' || url.host || url.search || !/\.html?$/iu.test(url.pathname)) return undefined;
-  return `[View generated site](${url.href})`;
+  return `[View generated site](${url.href})\n[personal-site/index.html](personal-site/index.html)`;
 }
 
 // OMP prepends its date/cwd reminder to the first user turn. It is either a separate

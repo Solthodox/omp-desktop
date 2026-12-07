@@ -15,6 +15,8 @@ module.exports = {
     'desktop/features/chat/interactive/bridge.mjs',
     'desktop/features/chat/interactive/ask-form-bridge.mjs',
     'desktop/features/chat/interactive/event-projection.cjs',
+    'desktop/features/tools/tool-feed.cjs',
+    'desktop/features/attachments/image-input.cjs',
     'desktop/features/models/chat-options.cjs',
     'desktop/features/settings/settings-bridge.mjs',
     'desktop/features/settings/live-settings-bridge.mjs',

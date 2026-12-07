@@ -1088,11 +1088,11 @@ function clearChatImagePreviews() {
   imagePreviewReleases.clear();
 }
 
-function offerProjectImages(content, paths) {
+function projectImagesForReply(content) {
+  let openers;
   const currentHandle = () => connected ? writerPanelHandle : highlightedHandle || selected?.handle;
-  if (!currentHandle()) return;
   const chatId = selected?.id, key = draftKey;
-  for (const relative of paths) {
+  function offer(relative) {
     const region = document.createElement('figure');
     region.className = 'project-image-offer';
     const view = document.createElement('button');
@@ -1165,10 +1165,15 @@ function offerProjectImages(content, paths) {
       view.hidden = false;
       status.textContent = '';
     }
-    view.addEventListener('click', () => {
+    async function open() {
+      if (!region.isConnected || !sameChat()) return;
+      if (!picture) await load();
       if (picture) imageComposer.showImage({ uri: picture.src, name: `Current project image: ${relative}`,
         width: picture.naturalWidth, height: picture.naturalHeight });
-    });
+      else if (region.isConnected) region.scrollIntoView({ block: 'nearest' });
+    }
+    view.addEventListener('click', open);
+    openers.set(relative, open);
     view.addEventListener('contextmenu', event => {
       if (!picture) return;
       event.preventDefault();
@@ -1211,6 +1216,28 @@ function offerProjectImages(content, paths) {
     }, { root: turns, rootMargin: '120px 0px' });
     observer.observe(region);
   }
+  return (destination, label, standalone) => {
+    if (!destination || destination.length > 2048 || !/\.(?:png|jpe?g|webp)$/iu.test(destination) ||
+        /%2f|%5c/iu.test(destination)) return null;
+    let path;
+    try { path = decodeURIComponent(destination.replace(/^\.\//u, '')); } catch { return null; }
+    if (/[\\?#\p{C}]/u.test(path) || /^[a-z][a-z\d+.-]*:/iu.test(path) ||
+        path.split('/').some(part => !part || part.startsWith('.'))) return null;
+    openers ??= new Map();
+    if (!openers.has(path)) {
+      if (openers.size >= 4) return null;
+      offer(path);
+    }
+    if (standalone) return document.createDocumentFragment();
+    const open = openers.get(path);
+    const link = document.createElement('a');
+    link.href = '#';
+    link.className = 'project-image-link';
+    link.textContent = label || path;
+    link.title = path;
+    link.addEventListener('click', event => { event.preventDefault(); void open(); });
+    return link;
+  };
 }
 
 function recentActivity(key, fresh) {
@@ -1226,28 +1253,15 @@ function finishAssistantMessage(content, text) {
   imageReleasesByContent.delete(content);
   content.parentElement.querySelector('.chat-copy-reply')?.remove();
   for (const offer of content.parentElement.querySelectorAll('.project-image-offer')) offer.remove();
-  const references = window.projectImageReferences(text);
-  let shown = text;
-  if (references.ranges.length) {
-    const pieces = [];
-    let at = 0;
-    for (const { start, end } of references.ranges) {
-      pieces.push(text.slice(at, start));
-      at = end;
-    }
-    pieces.push(text.slice(at));
-    shown = pieces.join('');
-  }
-  window.renderMessageText(content, shown);
+  window.renderMessageText(content, text, projectImagesForReply(content));
   const citations = Array.from(content.querySelectorAll('a.chat-link[data-external-url]')).slice(0, 3)
     .map(link => ({ label: link.textContent.trim() || link.dataset.siteHost, target: link }));
-  const excerpt = shown.trim().split('\n', 1)[0];
+  const excerpt = text.trim().split('\n', 1)[0];
   if (citations.length || excerpt) publishActivitySummary({
     ...(citations.length && { sources: recentActivity('sources', citations) }),
     ...(excerpt && { results: recentActivity('results', [{ label: excerpt.slice(0, 140), target: content.parentElement }]) }),
   });
   if (/\S/u.test(text)) content.parentElement.append(window.createChatCopyButton(text, 'reply'));
-  offerProjectImages(content, references.paths);
 }
 
 function renderAttachments(container, entry, name) {

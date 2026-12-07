@@ -13,6 +13,10 @@ async function fixture(run) {
   const other = path.join(temp, 'outside.html');
   await fs.mkdir(root);
   await fs.writeFile(path.join(root, 'index.html'), '<h1>Generated site</h1>');
+  await fs.mkdir(path.join(root, 'personal-site'));
+  await fs.writeFile(path.join(root, 'personal-site', 'index.html'), '<h1>Personal site</h1>');
+  await fs.mkdir(path.join(root, 'output website'));
+  await fs.writeFile(path.join(root, 'output website', 'index.html'), '<h1>Spaced site</h1>');
   await fs.writeFile(path.join(root, 'theme.css'), 'h1 { color: blue }');
   await fs.writeFile(path.join(root, 'secrets.json'), '{"password":"private"}');
   await fs.writeFile(path.join(root, 'script.js'), 'document.body.textContent = \"must not execute\";');
@@ -42,10 +46,35 @@ test('opens only existing HTML contained in the freshly inspected selected proje
   });
 });
 
+test('resolves relative project pages, including dot prefixes and encoded spaces, within the fresh selection', async () => {
+  await fixture(async root => {
+    for (const [target, expected, heading] of [
+      ['./personal-site/index.html', 'personal-site/index.html', 'Personal site'],
+      ['output%20website/index.html', 'output website/index.html', 'Spaced site'],
+      ['<output website/index.html>', 'output website/index.html', 'Spaced site'],
+    ]) {
+      const destination = target.startsWith('<') ? target.slice(1, -1) : target;
+      let opened;
+      const result = await openGeneratedHtmlFromSelection({
+        selection: { handle: 'selected' }, target: destination,
+        inspect: async () => ({ status: 'ready', root }), isCurrent: () => true,
+        open: async (verifiedRoot, href) => {
+          opened = { verifiedRoot, href };
+          return readPreviewAsset(verifiedRoot, relativeHtmlPath(verifiedRoot, href));
+        },
+      });
+      assert.equal(relativeHtmlPath(root, destination), expected);
+      assert.equal(result.mime, 'text/html; charset=utf-8');
+      assert.match(result.bytes.toString(), new RegExp(heading));
+      assert.deepEqual(opened, { verifiedRoot: root, href: destination });
+    }
+  });
+});
+
 test('refuses stale project selection before opening a page', async () => {
   let opened = false;
   const result = await openGeneratedHtmlFromSelection({
-    selection: { handle: 'old' }, target: 'file:///tmp/old.html',
+    selection: { handle: 'old' }, target: 'personal-site/index.html',
     inspect: async () => ({ status: 'ready', root: '/tmp' }), isCurrent: () => false,
     open: async () => { opened = true; },
   });
@@ -60,10 +89,16 @@ test('rejects escapes, symlinks, missing pages, and bad URL schemes or extension
     for (const target of [
       pathToFileURL(other).href, 'file:///etc/passwd', 'file://remotehost/tmp/page.html',
       'https://example.test/page.html', 'javascript:alert(1)', valid.replace('.html', '.txt'), `${valid}?download=1`,
+      '../outside.html', './personal-site/../../outside.html', 'personal-site/%2e%2e/index.html',
+      'personal-site/%2f..%2findex.html', 'personal-site/index.html?download=1',
+      'personal-site/script.js', 'personal-site/theme.css', 'personal-site/secrets.json',
     ]) {
       const relative = relativeHtmlPath(root, target);
       assert.equal(relative ? await readPreviewAsset(root, relative) : null, null, target);
     }
+    assert.equal(relativeHtmlPath(root, 'personal-site/escape.html'), 'personal-site/escape.html');
+    await fs.symlink(other, path.join(root, 'personal-site', 'escape.html'));
+    assert.equal(await readPreviewAsset(root, relativeHtmlPath(root, 'personal-site/escape.html')), null);
     const missing = pathToFileURL(path.join(root, 'missing.html')).href;
     assert.equal(await readPreviewAsset(root, relativeHtmlPath(root, missing)), null);
     await fs.symlink(other, path.join(root, 'escape.html'));
@@ -90,7 +125,7 @@ test('uses a non-file origin, serves descriptor-verified safe assets only, and d
       loadURL: async url => { requested = url; },
     };
     const result = await openGeneratedHtmlWindow({
-      root, target: pathToFileURL(path.join(root, 'index.html')).href,
+      root, target: './output%20website/index.html',
       BrowserWindow: class { constructor(value) { options = value; return child; } },
     });
     assert.equal(result.status, 'ready');
@@ -98,7 +133,7 @@ test('uses a non-file origin, serves descriptor-verified safe assets only, and d
     assert.equal(options.webPreferences.contextIsolation, true);
     assert.equal(options.webPreferences.sandbox, true);
     assert.equal(options.webPreferences.webSecurity, true);
-    assert.match(requested, /^omp-preview:\/\/[a-f0-9-]+\/index\.html$/);
+    assert.match(requested, /^omp-preview:\/\/[a-f0-9-]+\/output%20website\/index\.html$/);
     const originUrl = new URL(requested);
     const origin = `${originUrl.protocol}//${originUrl.host}`;
     assert.equal(handlers.scheme, 'omp-preview');
@@ -113,7 +148,7 @@ test('uses a non-file origin, serves descriptor-verified safe assets only, and d
     const page = await handlers.serve({ url: requested });
     assert.equal(page.status, 200);
     assert.match(page.headers.get('Content-Security-Policy'), /script-src 'none'/);
-    assert.match(await page.text(), /Generated site/);
+    assert.match(await page.text(), /Spaced site/);
     const script = await handlers.serve({ url: `${origin}/script.js` });
     assert.equal(script.status, 404);
     await fs.writeFile(path.join(root, 'oversized.css'), Buffer.alloc(1024 * 1024 + 1));

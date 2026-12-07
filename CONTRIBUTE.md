@@ -128,6 +128,14 @@ Use the packaged Linux amd64 app, OMP 19.4.7 and a disposable project/profile.
 
 Record the package hash, CLI version and actual outcomes. This recipe is not human sign-off.
 
+### Test the 0.9.20 chat fixes
+
+In a disposable project, ask OMP to create `personal-site/index.html` and link to it as `[Open the site](personal-site/index.html)`. Click **Open the site** in the final reply, then reopen the chat and click again. Check that both show the same project page and **Copy reply** still contains the original Markdown. Include an inline link to a project illustration and check that its label remains part of the sentence. An outside-project link must not open the file.
+
+Ask for a four-column Markdown table with an escaped pipe inside a cell, emphasis and inline code. Check the headers and rows in the reply and again after reopening the chat. On a narrow window the table should stay inside the chat. Try the same formatting in a Plan review. **Copy reply** should still return the Markdown, not flattened table text.
+
+Enter Plan and ask for work that uses two different tools. Watch the compact processing line while the tools are running: the name should change in place without expanding the history. After approving the plan, watch again during execution. Expand **Processed for…** afterwards and compare the cards with the work OMP actually performed. Record the package hash and results; this recipe is not human sign-off.
+
 ## Review, promotion and regression
 
 Use the [PR template](.github/pull_request_template.md). Keep the scripted and human evidence for the **same revision**. When reviewers can reproduce or inspect both, change only that row to `Working` and give it two labeled Evidence links: `[Script](test-or-run-url)` and `[Human](dated-report-url)` (PR anchors are fine). Keep the links useful to a new contributor. A docs-only PR runs the checks below and states **no app behavior was exercised**. No desktop verification is needed or implied for the documentation itself. On regression, restore `Not working`, link the failing issue/proof and re-run both gates before re-promotion.
