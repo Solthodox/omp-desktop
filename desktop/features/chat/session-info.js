@@ -56,14 +56,14 @@ window.createSessionInfo = function createSessionInfo({ read, copyJournal }) {
     button.hidden = owner === undefined;
     button.textContent = window.formatCompactSessionUsage(data);
     const context = data?.context;
-    button.title = !supported ? 'Session usage requires OMP 19.4.5 RPC v2.' :
+    button.title = !supported ? 'Session usage requires a verified OMP RPC v2 chat.' :
       `${context?.tokens == null ? 'Unknown' : usageValue(context.tokens)} of ${context?.capacity == null ? 'unknown' : usageValue(context.capacity)} tokens · ${data?.stats?.cost == null ? 'Session cost unavailable' : 'OMP cost estimate'}`;
     button.setAttribute('aria-label', `Session info: ${button.textContent}`);
     if (!dialog.open) return;
     content.replaceChildren();
     copy.hidden = !data?.journal;
     copy.disabled = deferred;
-    message.textContent = !supported ? 'Session usage requires OMP 19.4.5 RPC v2.' :
+    message.textContent = !supported ? 'Session usage requires a verified OMP RPC v2 chat.' :
       blocked ? 'Waiting for the current chat to be verified.' : !data ? 'Session usage is not available yet.' : '';
     if (!data) return;
     const { activity, profile, stats } = data;

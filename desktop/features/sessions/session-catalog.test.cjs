@@ -7,10 +7,12 @@ const { createHash, randomUUID } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { SessionCatalog } = require('./session-catalog.cjs');
+const { newSessionDirectory } = require('./catalog/omp-metadata.cjs');
 const { probe } = require('../installation/discovery.cjs');
 const { RpcConnection } = require('../chat/rpc-connection.cjs');
 const { createServer } = require('../../../scripts/local-text-provider.cjs');
 const { writeModelFixture } = require('../../test/helpers/model-fixture.cjs');
+const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 const fixture = path.resolve(__dirname, '../../../scripts/make_session_fixture.py');
@@ -174,6 +176,54 @@ test('unknown journal and title-slot schemas are unavailable, not an empty or pa
     assert.equal(result.status, 'unavailable');
   }
 });
+
+test('19.4.7 synthetic v3 journals with title slots list and resolve in the computed bucket', async t => {
+  const root = scratch(t), opts = { ...scope(root), version: '19.4.7' }, catalog = new SessionCatalog();
+  const destination = await newSessionDirectory(opts);
+  const seeded = journal(destination.directory, root, 'fallback title', {
+    slot: { type: 'title', v: 1, title: 'saved title', updatedAt: stamp, pad: '' },
+  });
+  await passive(root, async () => {
+    const listed = await rows(catalog, opts);
+    assert.deepEqual(listed.map(({ id, title }) => [id, title]), [[seeded.id, 'saved title']]);
+    const preview = await catalog.preview(listed[0].handle);
+    assert.equal(preview.status, 'ready', preview.message);
+    assert.equal(preview.history[0].text, 'fallback title');
+    assert.equal((await catalog.resolve(listed[0].handle)).status, 'ready');
+  });
+  assert.equal(destination.directory, path.join(opts.env.HOME, '.omp', 'agent', 'sessions',
+    `--${root.slice(1).replaceAll('/', '-').replaceAll(':', '-')}--`));
+  assert.notEqual((await new SessionCatalog().list({ ...opts, version: '19.4.8' })).status, 'ready');
+});
+
+test('installed OMP 19.4.7 lists two disposable sessions read-only and creates a writer in its verified bucket',
+  { skip: !omp, timeout: 60000 }, async t => {
+    const f = await createResumeFixture(omp);
+    t.after(() => f.close());
+    if (f.version !== '19.4.7') return t.skip('Requires standalone OMP 19.4.7.');
+    const firstCwd = f.project('first'), secondCwd = f.project('second');
+    const first = await f.seedChat(firstCwd, { text: 'first disposable conversation', title: 'First 19.4.7' });
+    const second = await f.seedChat(secondCwd, { text: 'second disposable conversation', title: 'Second 19.4.7' });
+    const options = { cwd: firstCwd, profile: f.profile, version: f.version, env: f.env };
+    const destination = await newSessionDirectory(options);
+    const catalog = new SessionCatalog();
+    await passive(f.agent, async () => {
+      const listed = await rows(catalog, options);
+      assert.deepEqual(new Set(listed.map(row => row.id)), new Set([first.id, second.id]));
+      const firstRow = listed.find(row => row.id === first.id);
+      assert.equal(firstRow.title, 'First 19.4.7');
+      const preview = await catalog.preview(firstRow.handle);
+      assert.equal(preview.status, 'ready', preview.message);
+      assert.ok(preview.history.some(message => message.text === 'first disposable conversation'));
+      assert.deepEqual(await f.lease(firstCwd, first.id), { held: [], unknown: [] });
+    });
+    const writer = await f.cliWriter(firstCwd, undefined, 'qa');
+    try {
+      const state = await writer.command('get_state');
+      assert.equal(path.dirname(state.sessionFile), destination.directory);
+    } finally { await writer.close(); }
+  });
+
 
 test('refresh cannot silently rebind a selected handle to a replacement with the same ID/path', async t => {
   const root = scratch(t), opts = { ...scope(root), sessionDir: 'flat' };
@@ -452,6 +502,7 @@ test('flat journal scope permits saved search and CLI pins but refuses archive r
   const { setSessionPinned } = require('./session-pin.cjs');
   const { restoreSessionArchive } = require('./session-restore.cjs');
   const root = scratch(t), opts = scope(root), flat = path.join(root, 'flat'), catalog = new SessionCatalog();
+  opts.version = (await probe(omp)).version;
   opts.env.PI_CODING_AGENT_SESSION_DIR = flat;
   const { id } = journal(flat, root, 'flat shared response');
   const page = await catalog.list(opts);

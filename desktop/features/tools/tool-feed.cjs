@@ -2,6 +2,9 @@ const { stripVTControlCharacters } = require('node:util');
 const { savedImage, MAX_IMAGES } = require('../attachments/image-input.cjs');
 
 const LIMIT = 4096;
+const MAX_EDIT_FILES = 8;
+const MAX_TARGET = 160;
+const MAX_PROGRESS = 160;
 const TRUNCATED = '\n[Preview truncated]';
 const WITHHELD = 'Sensitive preview withheld.';
 const NONE = Object.freeze([]);
@@ -25,8 +28,43 @@ function validToolCall(block) {
 }
 
 function displayText(value) {
+  if (typeof value !== 'string') return '';
   const clean = stripVTControlCharacters(value).replace(NON_DISPLAY, '');
   return CREDENTIAL_TEXT.test(clean) ? WITHHELD : clean;
+}
+
+function boundedText(value, max) {
+  if (typeof value !== 'string') return '';
+  const clipped = value.length > max ? value.slice(0, max) : value;
+  return displayText(clipped);
+}
+
+function primaryTarget(name, args) {
+  const values = INPUTS.get(name) || NONE;
+  const key = values.includes('path') ? 'path' : values[0];
+  const value = typeof args?.[key] === 'string' ? args[key] : '';
+  if (!value || sensitiveField(key, value)) return '';
+  return boundedText(value.replace(/\s+/g, ' ').trim(), MAX_TARGET);
+}
+
+function editChanges(files, kind) {
+  if (!Array.isArray(files)) return undefined;
+  const output = [];
+  let size = 0, truncated = false;
+  for (const file of files) {
+    if (!file || typeof file.path !== 'string' || typeof file.diff !== 'string') continue;
+    if (output.length >= MAX_EDIT_FILES) { truncated = true; break; }
+    if (sensitiveField('path', file.path) || sensitiveField('content', file.diff)) return { withheld: true, kind };
+    const path = boundedText(file.path, LIMIT);
+    const remaining = LIMIT - size - path.length;
+    if (remaining <= 0) { truncated = true; break; }
+    const diff = boundedText(file.diff, remaining);
+    if (diff === WITHHELD) return { withheld: true, kind };
+    output.push({ path, diff });
+    size += path.length + diff.length;
+    if (diff.length < file.diff.length) { truncated = true; break; }
+  }
+  return output.length || truncated ? { kind, files: output, truncated } : undefined;
 }
 
 // Size the complete preview, not each line of a potentially large result.
@@ -96,14 +134,17 @@ function outcome(name, result, isError) {
 function createToolFeed() {
   const pending = new Map(), finished = new Set();
 
-  function update(id, name, state, args, result, stream, isError) {
+  function update(id, name, state, args, result, stream, isError, partialResult) {
     if (!validKey(id, 1024) || !validKey(name, 256) || finished.has(id)) return;
     const old = pending.get(id);
     if (old && old.card.name !== name) return;
     const final = state === 'end';
+    const partialParts = Array.isArray(partialResult?.content) ? partialResult.content : NONE;
+    const partialText = partialResult ? preview(resultLines(partialParts)) : '';
     const sensitive = old?.sensitive || CREDENTIAL_TOOL.test(name) ||
       (args && INPUTS.get(name)?.some(key => sensitiveField(key, args[key]))) ||
-      (name === 'edit' && Array.isArray(stream?.files) && stream.files.some(file => sensitiveField('path', file?.path)));
+      (name === 'edit' && Array.isArray(stream?.files) && stream.files.some(file => sensitiveField('path', file?.path) || sensitiveField('content', file?.diff))) ||
+      partialText === WITHHELD || partialParts.some(part => part?.type === 'text' && sensitiveField('content', part.text));
     const knownPath = old?.knownPath || typeof args?.path === 'string' && !!args.path;
     const withholdResult = sensitive || (name === 'read' || name === 'write') && !knownPath;
     const argumentsText = args && (name !== 'write' || knownPath) && !sensitive ? preview(argumentLines(name, args)) : '';
@@ -112,13 +153,31 @@ function createToolFeed() {
       state: final ? outcome(name, result, isError) : old?.card.state === 'running' ? 'running' : state,
       argumentsText: sensitive ? WITHHELD : argumentsText || old?.card.argumentsText || '',
       resultText: sensitive ? WITHHELD : old?.card.resultText || '',
+      primaryTarget: sensitive ? '' : primaryTarget(name, args) || old?.card.primaryTarget || '',
+      progress: sensitive ? '' : old?.card.progress || '',
     };
-    if (stream && !sensitive) card.argumentsText = preview(streamLines(name, stream)) || card.argumentsText;
+    if (partialResult && !sensitive) {
+      const progress = boundedText(partialText.replace(/\s+/g, ' ').trim(), MAX_PROGRESS);
+      if (progress) card.progress = progress;
+    }
+    if (stream && !sensitive && name === 'edit') {
+      card.argumentsText = preview(streamLines(name, stream)) || card.argumentsText;
+      const changes = editChanges(stream.files, 'proposed');
+      if (changes?.withheld) {
+        card.argumentsText = WITHHELD;
+        card.editChanges = { kind: 'proposed', withheld: true };
+      } else if (changes) card.editChanges = changes;
+      else card.editChanges = old?.card.editChanges;
+    } else if (old?.card.editChanges) card.editChanges = old.card.editChanges;
+    if (result && !sensitive) {
+      const progress = boundedText(preview(resultLines(Array.isArray(result.content) ? result.content : NONE))
+        .replace(/\s+/g, ' ').trim(), MAX_PROGRESS);
+      if (progress) card.progress = progress;
+    }
     if (result || final) {
       const content = Array.isArray(result?.content) ? result.content : NONE;
       if (withholdResult) card.resultText = WITHHELD;
       else if (result?.details?.__synthetic === true && result.details.source === 'assistant_stop_error') {
-        // OMP's synthetic text can include a raw upstream provider error body.
         card.resultText = 'Tool did not execute because the model request failed.';
       } else {
         card.resultText = preview(resultLines(content));
@@ -133,17 +192,33 @@ function createToolFeed() {
           if (!card.resultText && !seen) card.resultText = 'No displayable result.';
         }
       }
+      if (final && name === 'edit' && !sensitive && card.state === 'completed') {
+        const details = result?.details;
+        let files;
+        if (Array.isArray(details?.perFileResults)) {
+          files = details.perFileResults.filter(file => file?.success !== false && file?.error == null)
+            .map(file => ({ path: file.path, diff: file.diff }));
+        } else if (typeof details?.diff === 'string' && typeof details?.path === 'string') {
+          files = [{ path: details.path, diff: details.diff }];
+        }
+        const changes = editChanges(files, 'applied');
+        if (changes?.withheld) card.editChanges = { kind: 'applied', withheld: true };
+        else if (changes) card.editChanges = changes;
+      }
+    }
+    if (card.resultText === WITHHELD || card.editChanges?.withheld) {
+      card.argumentsText = WITHHELD;
+      card.primaryTarget = '';
+      card.progress = '';
     }
     if (final) {
       finished.add(id);
       pending.delete(id);
     } else {
-      // A subsequent partial can omit the header/argument that first revealed
-      // this was credential material. Do not expose the remaining value.
+      // Redaction is sticky across partials that omit the sensitive field.
       pending.set(id, { card, knownPath, sensitive: sensitive || card.argumentsText === WITHHELD ||
-        (!withholdResult && card.resultText === WITHHELD) });
-      if (old && old.card.state === card.state && old.card.argumentsText === card.argumentsText &&
-          old.card.resultText === card.resultText) return;
+        card.editChanges?.withheld === true || (!withholdResult && card.resultText === WITHHELD) });
+      if (old && JSON.stringify(old.card) === JSON.stringify(card)) return;
     }
     return card;
   }
@@ -161,7 +236,7 @@ function createToolFeed() {
       switch (event.type) {
         case 'tool_execution_start': card = update(event.toolCallId, event.toolName, 'requested', event.args); break;
         case 'tool_stream_update': card = update(event.toolCallId, event.toolName, 'requested', null, null, event.update); break;
-        case 'tool_execution_update': card = update(event.toolCallId, event.toolName, 'running', event.args, event.partialResult); break;
+        case 'tool_execution_update': card = update(event.toolCallId, event.toolName, 'running', event.args, null, null, false, event.partialResult); break;
         case 'tool_execution_end': card = update(event.toolCallId, event.toolName, 'end', null, event.result, null, event.isError === true); break;
         case 'message_update': {
           const delta = event.assistantMessageEvent;
@@ -193,4 +268,4 @@ function createToolFeed() {
   };
 }
 
-module.exports = { createToolFeed, displayText, validToolCall, WITHHELD };
+module.exports = { createToolFeed, displayText, validToolCall, WITHHELD, MAX_EDIT_FILES, primaryTarget };

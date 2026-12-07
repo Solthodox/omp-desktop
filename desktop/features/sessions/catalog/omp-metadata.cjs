@@ -53,7 +53,7 @@ async function openDirectory(anchor, parts) {
 }
 
 function supportsAdapter(version) {
-  return process.platform === 'linux' && (version === '19.4.4' || version === '19.4.5');
+  return process.platform === 'linux' && ['19.4.4', '19.4.5', '19.4.7'].includes(version);
 }
 
 function requireAdapter(version) {

@@ -8,6 +8,10 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
   const pinnedRows = document.getElementById('pinned-sessions');
   const status = document.getElementById('session-list-status');
   const menu = document.getElementById('session-actions');
+  const rename = menu.querySelector('[data-action=rename]');
+  const renameDialog = document.getElementById('rename-chat');
+  const renameTitle = document.getElementById('rename-title');
+  const renameSave = document.getElementById('rename-save');
   const pin = menu.querySelector('[data-action="pin"]');
   const pinUnavailable = document.getElementById('pin-unavailable');
   const management = document.getElementById('management-status');
@@ -30,6 +34,21 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
     if (action === 'pin') onPin(row);
     else onManage(action, scope, row);
   });
+  renameTitle.addEventListener('input', () => { renameSave.disabled = !renameTitle.value.trim(); });
+  document.getElementById('rename-cancel').addEventListener('click', () => renameDialog.close());
+
+  function requestTitle(row) {
+    renameTitle.value = row.title || '';
+    renameSave.disabled = !renameTitle.value.trim();
+    renameDialog.returnValue = '';
+    return new Promise(resolve => {
+      renameDialog.addEventListener('close', () => {
+        resolve(renameDialog.returnValue === 'rename' ? renameTitle.value.trim() : undefined);
+      }, { once: true });
+      renameDialog.showModal();
+      renameTitle.select();
+    });
+  }
 
   function clearRows() {
     menu.hidePopover();
@@ -88,6 +107,7 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
     actions.append(icon('more'));
     actions.addEventListener('click', () => {
       actionTarget = { row, scope };
+      rename.hidden = scope !== 'session';
       pin.hidden = scope !== 'session';
       pinUnavailable.hidden = true;
       if (pin.hidden) return;
@@ -154,6 +174,7 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
 
   return {
     addRow,
+    requestTitle,
     clearRows,
     setPinsAvailable(available) { pinsAvailable = available; },
     reset() {

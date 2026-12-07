@@ -42,8 +42,8 @@ function expectedModel({ entries, leafId }) {
 // Both the passive reader and the writer's public RPC pages use this allowlist.
 function historyProjection({ textOnly = false } = {}) {
   const rows = [], positions = textOnly ? null : new Map(), tools = textOnly ? null : createToolFeed();
-  function put(card) {
-    const row = { role: 'tool', ...card };
+  function put(card, at) {
+    const row = { role: 'tool', ...card, ...(at !== undefined && { at }) };
     const index = positions.get(card.toolCallId);
     if (index === undefined) {
       positions.set(card.toolCallId, rows.length);
@@ -52,14 +52,17 @@ function historyProjection({ textOnly = false } = {}) {
   }
   return {
     notice(text) { rows.push({ role: 'notice', text: displayText(text) }); },
-    add(messages, entryId) {
+    add(messages, entryId, timestamp) {
       if (!Array.isArray(messages)) throw new Error('Invalid saved messages page.');
+      const at = !textOnly && typeof timestamp === 'string' && /^\d{4}-\d\d-\d\dT/u.test(timestamp) ?
+        Date.parse(timestamp) : NaN;
+      const recordedAt = Number.isFinite(at) ? at : undefined;
       for (const message of messages) {
         if (!message || message.synthetic === true) continue;
         if (textOnly && message.role !== 'user' && message.role !== 'assistant') continue;
         if (!textOnly && message.role === 'toolResult') {
           const card = tools.result(message);
-          if (card) put(card);
+          if (card) put(card, recordedAt);
           continue;
         }
         const custom = !textOnly && message.role === 'custom' && message.display === true && message.customType !== 'skill-prompt';
@@ -67,18 +70,25 @@ function historyProjection({ textOnly = false } = {}) {
         if (!textOnly && (!custom && message.role !== 'user' && message.role !== 'assistant' ||
             message.role === 'user' && message.attribution === 'agent')) continue;
         const role = custom ? 'notice' : message.role;
-        let images = [], texts = [], unavailableAttachments = 0;
+        let images = [], texts = [], unavailableAttachments = 0, textBlocks = 0;
         function flush() {
-          const text = displayText(texts.join('\n'));
+          const originalText = texts.join('\n');
+          const text = displayText(originalText);
           if ((role === 'assistant' ? /\S/u.test(text) : Boolean(text)) || !textOnly && (images.length || unavailableAttachments)) {
+            const originalPrompt = role === 'user' && entryId && textBlocks <= 1 &&
+              (!message.attribution || message.attribution === 'user') &&
+              !message.command && !message.redacted && text === originalText ?
+              { text: originalText, images, unavailableAttachments } : undefined;
             rows.push({ role, text, images, unavailableAttachments,
-              ...(entryId && (role === 'user' || role === 'assistant') && { entryId }) });
+              ...(recordedAt !== undefined && { at: recordedAt }),
+              ...(entryId && (role === 'user' || role === 'assistant') && { entryId }),
+              ...(originalPrompt && { originalPrompt }) });
           }
         }
-        if (typeof message.content === 'string') texts.push(message.content);
+        if (typeof message.content === 'string') { texts.push(message.content); textBlocks++; }
         else if (Array.isArray(message.content)) {
           for (const block of message.content) {
-            if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text);
+            if (block?.type === 'text' && typeof block.text === 'string') { texts.push(block.text); textBlocks++; }
             else if (!textOnly && block?.type === 'image') {
               const image = savedImage(block);
               if (image) images.push(image);
@@ -88,7 +98,7 @@ function historyProjection({ textOnly = false } = {}) {
               if (textOnly || card) {
                 flush();
                 images = []; texts = []; unavailableAttachments = 0;
-                if (card) put(card);
+                if (card) put(card, recordedAt);
               }
             }
           }

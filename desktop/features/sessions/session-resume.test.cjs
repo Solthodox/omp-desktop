@@ -232,11 +232,11 @@ test('a writer wins after the free probe: preserve original, verify the sibling 
   const calls = f.server.completionCalls;
   await assert.rejects(c.prompt('Must be blocked until explicit acceptance'));
   assert.equal(f.server.completionCalls, calls);
-  if (f.version === '19.4.5') assert.equal((await c.getSessionInfo()).status, 'unavailable');
+  if (['19.4.5', '19.4.7'].includes(f.version)) assert.equal((await c.getSessionInfo()).status, 'unavailable');
   const accepted = await c.acceptContinuation();
   assert.equal(accepted.sessionId, change.to);
   assert.notEqual(c.sessionFile, chat.file);
-  if (f.version === '19.4.5') {
+  if (['19.4.5', '19.4.7'].includes(f.version)) {
     const usage = await c.getSessionInfo();
     assert.equal(usage.status, 'ready');
     assert.equal(usage.info.id, change.to);

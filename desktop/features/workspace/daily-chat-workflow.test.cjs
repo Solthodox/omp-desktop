@@ -37,10 +37,10 @@ async function setup(t, fixtureOptions) {
   const ready = selector => until(() => evaluate(`!!${node(selector)} && !${node(selector)}.disabled`));
   async function click(selector) {
     await ready(selector);
-    const opensWriter = ['#send-prompt', '#retry-reply', '#session-usage', '#model-options-trigger', '#new-chat-here'].includes(selector) &&
-      (selector === '#new-chat-here' || !await evaluate('connected'));
+    const previous = selector === '#new-chat-here' ? await evaluate('owner') : undefined;
     await evaluate(`${node(selector)}.click()`);
-    if (opensWriter) await display.button(win.pid, 'Chat with configured tools', 'Start tool-enabled chat');
+    if (selector === '#new-chat-here') await until(() => evaluate(
+      `connected && !busy && owner !== ${q(previous)} && !identityBlocked`));
   }
   const settled = () => until(() => evaluate('!busy && !turnBusy && !admitting')).catch(async error => {
     throw new Error(`${error.message}; ${await evaluate('JSON.stringify({busy, turnBusy, admitting, queueReady, status: turnStatus.textContent, connection: connectionStatus.textContent})')}`);

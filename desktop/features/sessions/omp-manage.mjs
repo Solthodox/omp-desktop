@@ -140,6 +140,34 @@ function protectProjects(paths, plan) {
   return projects;
 }
 
+async function renameChat(pi, plan, fds, leases) {
+  if (typeof pi.SessionManager?.renameSessionTitle !== 'function') fail('unsupported');
+  const [row] = plan.targets;
+  const parent = path.dirname(row.path);
+  if ((plan.flat ? parent : path.dirname(parent)) !== plan.root) fail('unsafe');
+  const fd = directory(parent);
+  fds.push(fd);
+  row.file = path.join(pinned(fd), path.basename(row.path));
+  checkJournal(row);
+  if (fs.readdirSync(pinned(fd)).some(n => n.startsWith(path.basename(row.file) + '.') && n.endsWith('.bak'))) fail('renameBackup');
+  if (await pi.readSessionHeaderId(row.file) !== row.id || pi.isSessionLeaseHeld(row.id) !== false) fail('held');
+  // Use the same reentrant lease registry as the installed picker API. Keep
+  // ownership across the final host revalidation and its own load/write.
+  const release = new pi.FileSessionStorage().claimSession(row.id, row.file);
+  if (!release) fail('held');
+  leases.push({ release });
+  if (pi.isSessionLeaseHeld(row.id) !== true) fail('held');
+  send('prepared');
+  if (JSON.parse(fs.readFileSync(5, 'utf8')).apply !== true) fail('stale');
+  checkJournal(row);
+  send('removing');
+  const title = await pi.SessionManager.renameSessionTitle(row.file, plan.title, { cwd: plan.cwd });
+  const stat = noEntry(row.file);
+  if (!title || !stat?.isFile() || fs.realpathSync(row.file) !== row.path ||
+      await pi.readSessionHeaderId(row.file) !== row.id) fail('rename');
+  send('renamed', { title, identity: identity(stat) });
+}
+
 export default async function manage(api) {
   const leases = [], fds = [], unpublished = new Set();
   let reason, fallback = 'unsafe';
@@ -151,6 +179,7 @@ export default async function manage(api) {
     send('started');
     const standard = path.resolve(getSessionsDir());
     if (!plan.flat && standard !== plan.root) fail('stale');
+    if (plan.action === 'rename') return await renameChat(pi, plan, fds, leases);
     let projects = protectProjects(plan.projects, plan);
     const buckets = new Map(), owners = new Set(), storage = new pi.FileSessionStorage();
     for (const row of plan.targets) {
@@ -229,6 +258,6 @@ export default async function manage(api) {
       try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') reason ||= 'storage'; }
     }
     for (const fd of fds.reverse()) fs.closeSync(fd);
+    send(reason ? 'failed' : 'done', reason ? { reason } : undefined);
   }
-  send(reason ? 'failed' : 'done', reason ? { reason } : undefined);
 }

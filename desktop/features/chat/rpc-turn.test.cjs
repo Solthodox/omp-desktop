@@ -116,7 +116,7 @@ test('installed OMP correlates native steer and restores an undelivered follow-u
     let writer;
     let barrier;
     try {
-      assert.match(fixture.version, /^19\.4\.5(?:\b|$)/);
+      assert.ok(['19.4.5', '19.4.7'].includes(fixture.version));
       const cwd = fixture.project('queue-native');
       writer = await fixture.cliWriter(cwd);
       await writer.command('negotiate_protocol', { protocolVersion: 2 });

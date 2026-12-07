@@ -2,6 +2,7 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { profileArgs } = require('../workspace/workspace.cjs');
+const { supportsAdapter } = require('./catalog/omp-metadata.cjs');
 
 const stale = 'The saved selection or its contents changed. Refresh sessions and retry.';
 const held = 'An affected chat has a writer or unknown ownership. Close the writer normally and retry.';
@@ -12,6 +13,8 @@ const reasons = {
   archive: 'OMP could not pack and verify every journal, attachment and referenced blob. The affected original was not removed.',
   storage: 'OMP could not finish the storage operation. Refresh sessions before retrying.',
   unsupported: 'This installed OMP does not provide the required safe session management APIs.',
+  rename: 'OMP could not verify the new title. Refresh sessions before retrying.',
+  renameBackup: 'A recovery backup exists. Resolve it in OMP before renaming this chat.',
 };
 const unavailable = message => ({ status: 'unavailable', changed: 0, message });
 const displayable = value => typeof value === 'string' && !/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value);
@@ -80,10 +83,10 @@ async function withMaintenanceWorker({ executable, helper, plan, env, signal, cw
   }
 }
 
-async function runManagement(executable, helper, plan, action, version, env, signal, revalidate) {
-  let changed = 0, destination, authorized = false, finished = false, reason = 'unsupported', inFlight = false;
+async function runManagement(executable, helper, plan, action, title, version, env, signal, revalidate) {
+  let changed = 0, destination, renamed, authorized = false, finished = false, reason = 'unsupported', inFlight = false;
   try {
-    await withMaintenanceWorker({ executable, helper, plan: { ...plan, action, version }, env, signal }, async ({ messages, apply }) => {
+    await withMaintenanceWorker({ executable, helper, plan: { ...plan, action, title, version }, env, signal }, async ({ messages, apply }) => {
       for await (const msg of messages) {
         if (msg.event === 'started') reason = 'storage';
         else if (msg.event === 'folder' && path.isAbsolute(msg.path) && displayable(msg.path)) destination = msg.path;
@@ -94,13 +97,23 @@ async function runManagement(executable, helper, plan, action, version, env, sig
           if (!authorized) break;
         } else if (msg.event === 'removing' && authorized && !inFlight) inFlight = true;
         else if (msg.event === 'removed' && inFlight && changed < plan.targets.length) { changed++; inFlight = false; }
-        else if (msg.event === 'done' && authorized && !inFlight && changed === plan.targets.length && (action !== 'archive' || destination)) {
+        else if (msg.event === 'renamed' && action === 'rename' && authorized && inFlight &&
+            displayable(msg.title) && /^\d+:\d+:-?\d+$/.test(msg.identity)) {
+          renamed = { title: msg.title, identity: msg.identity };
+          changed = 1;
+          inFlight = false;
+        } else if (msg.event === 'done' && authorized && !inFlight &&
+            changed === plan.targets.length && (action !== 'archive' || destination)) {
           finished = true; break;
         } else if (msg.event === 'failed') { reason = Object.hasOwn(reasons, msg.reason) ? msg.reason : 'storage'; break; }
         else break;
       }
     });
   } catch { reason = 'storage'; }
+  if (action === 'rename') {
+    return finished && renamed ? { status: 'done', changed, message: 'Chat renamed.', renamed } :
+      { status: authorized ? 'partial' : 'unavailable', changed, message: reasons[reason] };
+  }
   const n = plan.targets.length, profile = plan.profile.name || 'default';
   let message = finished ? `${action === 'archive' ? 'Archived' : 'Deleted'} ${changed} saved chat${changed === 1 ? '' : 's'}.` :
     `${reasons[signal?.aborted ? 'stale' : reason]} ${changed} of ${n} removals confirmed.${inFlight ? ' One removal was interrupted; inspect its journal and artifacts before retrying.' : ''}`;
@@ -110,19 +123,21 @@ async function runManagement(executable, helper, plan, action, version, env, sig
 
 async function manageSessions(request, { catalog, executable, version, env = process.env, signal,
   writer = () => null, confirm, helper = path.join(__dirname, './omp-manage.mjs') }) {
-  if (!request || typeof request !== 'object' || Object.keys(request).length !== 3 || typeof request.handle !== 'string' ||
-      !['session', 'workspace'].includes(request.scope) || !['archive', 'delete'].includes(request.action)) return unavailable(stale);
-  if (!executable || !path.isAbsolute(executable) || !['19.4.4', '19.4.5'].includes(version)) return unavailable(reasons.unsupported);
+  if (!request || typeof request !== 'object' || typeof request.handle !== 'string' ||
+      !['session', 'workspace'].includes(request.scope)) return unavailable(stale);
   const { scope, handle, action } = request;
+  const rename = action === 'rename';
+  if (Object.keys(request).length !== (rename ? 4 : 3) ||
+      !(rename ? scope === 'session' : ['archive', 'delete'].includes(action))) return unavailable(stale);
+  const title = rename && typeof request.title === 'string' && request.title.trim();
+  if (rename && (!title || title.length > 120 || !displayable(title))) {
+    return unavailable('Enter a title between 1 and 120 characters.');
+  }
+  if (!executable || !path.isAbsolute(executable) || !supportsAdapter(version)) return unavailable(reasons.unsupported);
   const plan = await catalog.managementPlan(handle, scope);
   if (plan.status !== 'ready') return unavailable(plan.message);
   if (signal?.aborted || !displayable(plan.cwd) || !plan.targets.every(row => displayable(row.id))) return unavailable(stale);
   if (touchesWriter(plan, writer())) return unavailable(held);
-  const verb = action === 'delete' ? 'Delete' : 'Archive';
-  const n = plan.targets.length, label = `${n} saved chat${n === 1 ? '' : 's'}`;
-  const detail = `${scope === 'workspace' ? 'All saved chats with this exact recorded project' : `Session ID: ${plan.id}\nRecorded project`}: ${plan.cwd}\nProfile: ${plan.profile.name || 'default'}\n\n` +
-    (action === 'archive' ? 'OMP will pack each journal, its artifacts and referenced blobs into a restorable tar under this profile’s archive folder, then remove the verified original from active chats.' :
-      'OMP will permanently delete the selected saved journals, their session artifacts and recovery backups. This cannot be undone.') + '\nProject files and the project directory will not be removed.';
   async function revalidate() {
     if (signal?.aborted) return 'stale';
     const next = await catalog.managementPlan(handle, scope);
@@ -132,12 +147,25 @@ async function manageSessions(request, { catalog, executable, version, env = pro
     plan.projects = next.projects; // protect newly recorded workspaces without adding mutation targets
   }
   try {
+    if (rename) {
+      const result = await runManagement(executable, helper, plan, action, title, version, env, signal, revalidate);
+      if (!result.renamed) return result;
+      const { renamed, ...response } = result;
+      const rekey = await catalog.acknowledgeRename(handle, plan.targets[0], renamed);
+      if (!rekey) return { status: 'partial', changed: 1, message: reasons.rename };
+      return { ...response, ...(rekey.before !== rekey.after && { rekey }) };
+    }
+    const verb = action === 'delete' ? 'Delete' : 'Archive';
+    const n = plan.targets.length, label = `${n} saved chat${n === 1 ? '' : 's'}`;
+    const detail = `${scope === 'workspace' ? 'All saved chats with this exact recorded project' : `Session ID: ${plan.id}\nRecorded project`}: ${plan.cwd}\nProfile: ${plan.profile.name || 'default'}\n\n` +
+      (action === 'archive' ? 'OMP will pack each journal, its artifacts and referenced blobs into a restorable tar under this profile’s archive folder, then remove the verified original from active chats.' :
+        'OMP will permanently delete the selected saved journals, their session artifacts and recovery backups. This cannot be undone.') + '\nProject files and the project directory will not be removed.';
     const { response } = await confirm({ type: 'warning', title: `${verb} saved chats`, message: `${verb} ${label}?`, detail,
       buttons: ['Cancel', verb], defaultId: 0, cancelId: 0, noLink: true, signal });
     if (response !== 1) return { status: 'canceled', changed: 0, message: 'Canceled. No saved chats were changed.' };
     const error = await revalidate();
     if (error) return unavailable(reasons[error]);
-    return await runManagement(executable, helper, plan, action, version, env, signal, revalidate);
+    return await runManagement(executable, helper, plan, action, undefined, version, env, signal, revalidate);
   } catch { return unavailable(signal?.aborted ? stale : reasons.storage); }
 }
 

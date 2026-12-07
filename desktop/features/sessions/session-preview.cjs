@@ -97,7 +97,7 @@ function blobReader(scope, request, check) {
   }
   return {
     async hydrate(block) {
-      if (block.mimeType !== 'image/png' || typeof block.data !== 'string') return;
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(block.mimeType) || typeof block.data !== 'string') return;
       const hash = BLOB.exec(block.data)?.[1];
       if (!hash && block.data.startsWith('blob:')) return; // never resolve a path or URL
       if (++count > MAX_PICTURES) { limited = true; block.data = undefined; return; }
@@ -164,7 +164,7 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false) {
     if (message.role === 'custom' && message.customType === 'skill-prompt') {
       if (message.attribution !== 'user') continue;
       const prompt = skillPrompt(message.details);
-      if (prompt) projection.add([{ role: 'user', content: prompt }], id);
+      if (prompt) projection.add([{ role: 'user', content: prompt }], id, entry.timestamp);
       else if (!textOnly) projection.notice('The saved skill invocation has no displayable prompt.');
       continue;
     }
@@ -173,7 +173,7 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false) {
         blocks += message.content.length;
         if (blocks > MAX_BLOCKS) throw new CatalogError('This conversation exceeds the passive preview limit of 100,000 content blocks.');
       }
-      if (message.role === 'user' || message.role === 'assistant') projection.add([message], id);
+      if (message.role === 'user' || message.role === 'assistant') projection.add([message], id, entry.timestamp);
       continue;
     }
     if (message.role === 'custom' && message.display !== true) continue;
@@ -195,7 +195,7 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false) {
         else if (block?.type !== 'thinking' && block?.type !== 'redactedThinking') unsupported = true;
       }
     } else if (typeof content !== 'string') unsupported = true;
-    if (!syntheticFailure) projection.add([message], id);
+    if (!syntheticFailure) projection.add([message], id, entry.timestamp);
     if (unsupported) projection.notice('This saved message contains content the desktop cannot display.');
     if (message.role === 'assistant') {
       if (message.stopReason === 'error') projection.notice('The saved model request failed.');
@@ -234,7 +234,7 @@ async function readSessionPreview(scope, request, row, check) {
         for (let i = branch.length - 1; i >= 0; i--) yield parse(bytes, branch[i].start, branch[i].end);
       }
       const failedEntryId = latestFailedAssistant(newestFirst());
-      return { history, ...(failedEntryId && { failedEntryId }) };
+      return { history, leafId: branch.at(-1)?.id ?? null, ...(failedEntryId && { failedEntryId }) };
     });
   } finally { await blobs.close(); }
 }

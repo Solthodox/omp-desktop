@@ -48,7 +48,7 @@ async function withProjectEntry(root, relative, visit) {
   } finally { await directory?.close(); }
 }
 
-async function readSnapshot(file, stat) {
+async function readSnapshot(file, stat, imageOnly = false) {
   const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
   try {
     const opened = await handle.stat();
@@ -58,8 +58,17 @@ async function readSnapshot(file, stat) {
     const header = Buffer.alloc(12);
     const { bytesRead } = await handle.read(header, 0, 12, 0);
     const mime = imageMime(header.subarray(0, bytesRead));
-    const limit = mime ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES;
-    if (opened.size > limit) return { status: 'unsupported', message: `File exceeds the ${mime ? '8 MiB image' : '1 MiB text'} preview limit.` };
+    const extension = path.extname(file).toLowerCase();
+    const imageExtension = ['.png', '.jpg', '.jpeg', '.webp'].includes(extension);
+    const limit = imageOnly || mime ? MAX_IMAGE_BYTES : MAX_TEXT_BYTES;
+    if (imageOnly && (!imageExtension || !['image/png', 'image/jpeg', 'image/webp'].includes(mime))) {
+      return { status: 'unsupported', message: 'Unsupported project image.' };
+    }
+    if (imageOnly && (extension === '.png' ? mime !== 'image/png' :
+        ['.jpg', '.jpeg'].includes(extension) ? mime !== 'image/jpeg' : mime !== 'image/webp')) {
+      return { status: 'unsupported', message: 'Image extension does not match its file signature.' };
+    }
+    if (opened.size > limit) return { status: 'unsupported', message: `File exceeds the ${imageOnly || mime ? '8 MiB image' : '1 MiB text'} preview limit.` };
     const bytes = Buffer.allocUnsafe(opened.size);
     let offset = 0;
     while (offset < bytes.length) {
@@ -102,7 +111,7 @@ async function inspectProjectFiles(selection) {
         return { status: 'ready', root, relative, entries };
       }
       if (!stat.isFile()) throw new Error('Choose a regular file to preview.');
-      return { root, relative, ...await readSnapshot(target, stat) };
+      return { root, relative, ...await readSnapshot(target, stat, selection.action === 'image') };
     });
   } catch (error) {
     const message = error.message;
@@ -123,4 +132,4 @@ async function inspectProjectFiles(selection) {
   }
 }
 
-module.exports = { inspectProjectFiles, imageMime, withProjectEntry };
+module.exports = { inspectProjectFiles, imageMime, withProjectEntry, readSnapshot };

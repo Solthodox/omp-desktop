@@ -63,7 +63,6 @@ async function fixture(t) {
       await evaluate(input('#prompt-text', message));
       await ready('#send-prompt');
       await click('#send-prompt');
-      if (await evaluate('!connected')) await display.button(window.pid, 'Chat with configured tools', 'Start tool-enabled chat');
     }
     async function key(selector, key = 'Enter') {
       await prop(selector, 'focus()');
@@ -360,7 +359,6 @@ test('saved history is passive; first Send acquires the original journal exactly
   // exactly one admission, to South. Use the preserved draft, not a new input.
   const roundTrip = ui.turnSettled();
   await ui.evaluate(`${node('#send-prompt')}.click(); ${node('#send-prompt')}.click(); ${node(row(north.id))}.click()`);
-  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
   await roundTrip;
   await ui.ready('#prompt-text');
   assert.equal(await ui.text('#connection-session'), south.id);
@@ -378,7 +376,6 @@ test('saved history is passive; first Send acquires the original journal exactly
   await ui.ready('#new-chat');
   await ui.click('#new-chat');
   await ui.click('#new-chat-here');
-  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
   await until(async () => await ui.enabled('#prompt-text') && await ui.text('#connection-session') !== south.id);
   const fresh = await ui.text('#connection-session');
   assert.ok(fresh && fresh !== north.id);
@@ -430,7 +427,6 @@ test('an intervening CLI turn on the original journal is not lost when a preview
   assert.equal(await ui.prop('#prompt-text', 'value'), mark);
   const roundTrip = ui.turnSettled();
   await ui.click('#send-prompt');
-  await ui.native('Chat with configured tools', 'Start tool-enabled chat');
   await roundTrip;
   assert.equal(await ui.text('#connection-session'), south.id);
   assert.equal(ui.writerStarts().length, starts.length + 1);
