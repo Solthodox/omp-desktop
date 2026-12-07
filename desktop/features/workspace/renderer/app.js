@@ -78,13 +78,67 @@ let activeLeafId;
 let displayedEntryIds = [];
 let branchSelection, originalChatRow;
 let settlingHistory = false, settledRefreshStarted = false;
+let interactive = false;
+let planRequested = false;
+let setupPurpose;
+let providerFromFirstRun = false;
+const firstRun = document.getElementById('first-run');
+const firstRunStatus = document.getElementById('first-run-status');
+function showFirstRun(visible) {
+  firstRun.hidden = !visible;
+  document.querySelector('.workspace-layout').inert = visible;
+  if (visible) document.getElementById('first-run-setup').focus();
+}
+const settingsDialog = document.getElementById('omp-settings-dialog');
+let activityScopeKey = '', activitySummary = {};
+function publishActivitySummary(patch) {
+  activitySummary = { ...activitySummary, ...patch };
+  subagentsView.updateSummary(activitySummary);
+}
+let settingsPage;
 const gitView = window.createGitView({
   inspectGit: window.ompDesktop.inspectGit, text: explorerText, onUnavailable: unbindUnavailableChat,
 });
 const filesView = window.createFilesView({
   projectFiles: window.ompDesktop.projectFiles, icon: explorerIcon, text: explorerText, onUnavailable: unbindUnavailableChat,
 });
-const workspacePanels = window.createWorkspacePanels({ git: gitView, files: filesView });
+const subagentsView = window.createSubagentsView({
+  listChildren: scope => window.ompDesktop.listChildren(scope?.owner),
+  readChild: (scope, token) => window.ompDesktop.readChild(scope?.owner, token),
+  steerChild: (scope, token, text) => window.ompDesktop.steerChild(scope?.owner, token, text),
+  stopChild: (scope, token) => window.ompDesktop.stopChild(scope?.owner, token),
+  onPlanOpen: () => {
+    const card = document.getElementById('plan-review-card');
+    if (!card.hidden) { card.scrollIntoView({ block: 'center' }); card.focus(); }
+  },
+  onSourceOpen: token => {
+    if (typeof token !== 'string') return;
+    const card = toolCards.get(token)?.item;
+    if (card?.isConnected) { card.scrollIntoView({ block: 'center' }); card.focus(); }
+  },
+  onOpen: () => {
+    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+    workspacePanels.selectSubagents();
+  },
+});
+const workspacePanels = window.createWorkspacePanels({ git: gitView, files: filesView, subagents: {
+  show: () => subagentsView.show(),
+  setScope: (scope, available) => subagentsView.setScope(scope,
+    available && Number.isSafeInteger(scope?.owner) && !interactive,
+    interactive ? 'Open the embedded OMP Agent Hub to inspect this Plan chat’s subagents.' : undefined),
+} });
+const workspaceToggle = document.getElementById('toggle-workspace');
+let workspaceOpen = workspaceToggle.getAttribute('aria-expanded') === 'true';
+subagentsView.setWorkspaceOpen(workspaceOpen);
+function updateActivityVisibility() {
+  const next = workspaceToggle.getAttribute('aria-expanded') === 'true';
+  if (next !== workspaceOpen) {
+    workspaceOpen = next;
+    subagentsView.setWorkspaceOpen(next);
+  }
+  document.getElementById('activity-float').hidden = workspaceOpen || !connected;
+}
+new MutationObserver(updateActivityVisibility).observe(workspaceToggle, { attributes: true, attributeFilter: ['aria-expanded'] });
 const sessionNavigator = window.createSessionNavigator({
   icon: explorerIcon, text: explorerText,
   onRefresh: () => loadSessions(), onMore: () => loadSessions(nextCursor),
@@ -124,6 +178,48 @@ const chatDrafts = window.createChatDrafts({
 const searchDialog = document.getElementById('search-chats-dialog');
 document.getElementById('search-chats').addEventListener('click', () => chatDrafts.holdSelection(), { capture: true });
 searchDialog.addEventListener('close', controls);
+const planCard = window.createPlanReviewCard({
+  root: document.getElementById('plan-review-card'),
+  onAnswer: async answer => {
+    const result = await window.ompDesktop.answerPlan({ owner, ...answer });
+    if (result?.status === 'resolved' && answer.choice !== 'save')
+      publishActivitySummary({ plan: { title: activitySummary.plan?.title,
+        status: answer.choice === 'refine' ? 'Revising' : 'Resolved' } });
+    return result;
+  },
+  onOpen: () => showInteractiveView(),
+});
+async function openSettings(section, trigger) {
+  if (!cliReady || !project || setupPurpose) return;
+  settings.open = false;
+  document.getElementById('model-options').hidePopover?.();
+  const closeView = document.getElementById('close-interactive-view');
+  if (interactive && !closeView.hidden) {
+    await window.ompDesktop.hideInteractive(owner);
+    closeView.hidden = true;
+  }
+  settingsDialog.showModal();
+  settingsPage = window.createSettingsPage({
+    api: {
+      listSettings: request => window.ompDesktop.listSettings({ ...request, profile: currentProfile() }),
+      applySetting: request => window.ompDesktop.applySetting({ ...request, profile: currentProfile() }),
+      openSecretEditor: request => window.ompDesktop.openSecretEditor({
+        scope: request.scope, token: request.token, profile: currentProfile(),
+      }),
+      knownRoles: request => window.ompDesktop.getKnownRoleIds({ ...request, profile: currentProfile() }),
+      roleChoices: request => window.ompDesktop.roleChoices({ ...request, profile: currentProfile() }),
+      setRole: request => window.ompDesktop.setRole({ ...request, profile: currentProfile() }),
+    },
+    container: document.getElementById('omp-settings-page'),
+    initialSection: section,
+    onClose: () => settingsDialog.close(),
+  });
+  settingsPage.focus();
+  settingsDialog.addEventListener('close', () => trigger?.focus(), { once: true });
+}
+document.getElementById('open-omp-settings').addEventListener('click', event => openSettings('all', event.currentTarget));
+document.getElementById('model-settings-gear').addEventListener('click', event => openSettings('models', event.currentTarget));
+document.getElementById('omp-settings-close').addEventListener('click', () => settingsDialog.close());
 
 const followUps = window.createFollowUpQueue({ onSteer: steerFollowUp, onResume: resumeFollowUps, onChange: controls });
 const fileMentions = window.createFileMentions({ editor: promptText, complete: window.ompDesktop.completeProjectFiles });
@@ -195,8 +291,8 @@ function showDraftLimit() {
 }
 
 function cannotSwitch() {
-  return busy || accepting || admitting || aborting || turnBusy || changingOptions || dialogWaiting ||
-    followUps.editing() || (connected && identityBlocked);
+  return busy || Boolean(setupPurpose) || accepting || admitting || aborting || turnBusy ||
+    changingOptions || dialogWaiting || followUps.editing() || (connected && identityBlocked);
 }
 
 function showProject(path) {
@@ -219,9 +315,19 @@ function showSummary() {
 }
 
 function controls() {
-  rescan.disabled = locate.disabled = profileMode.disabled = profileName.disabled = busy || connected;
+  rescan.disabled = locate.disabled = profileMode.disabled = profileName.disabled =
+    busy || connected || Boolean(setupPurpose);
+  document.getElementById('run-setup-again').disabled =
+    document.getElementById('open-provider-signin').disabled = busy || connected ||
+      Boolean(setupPurpose) || !cliReady || version.textContent !== '19.4.7';
+  updateActivityVisibility();
   chooseProject.disabled = cannotSwitch() || catalogBusy;
   chatMode.disabled = cannotSwitch();
+  document.getElementById('plan-mode').disabled = !cliReady || !connected || cannotSwitch() ||
+    chatMode.value !== 'tools' || version.textContent !== '19.4.7' || !document.getElementById('plan-review-card').hidden;
+  document.getElementById('plan-mode').setAttribute('aria-pressed', String(planRequested));
+  document.getElementById('open-interactive-omp').disabled = !connected || busy ||
+    (!interactive && cannotSwitch()) || chatMode.value !== 'tools';
   const preview = unfiledPreview || Boolean(highlightedHandle && highlightedHandle === selected?.handle && !catalogBusy);
   const mode = connected ? writerMode : preview ? chatMode.value : undefined;
   composerPolicy.textContent = mode === 'tools' ? 'Configured tools' : '';
@@ -232,7 +338,7 @@ function controls() {
   disconnectOmp.disabled = busy || accepting || admitting || changingOptions || !connected;
   const savedPreview = preview && Boolean(highlightedHandle);
   const canOpenControls = !busy && !accepting && !admitting && !turnBusy && !identityBlocked && !selectionProblem;
-  modelOptions.enable((connected || savedPreview) && canOpenControls);
+  modelOptions.enable(!interactive && (connected || savedPreview) && canOpenControls);
   const inFlightQueue = dailyWire && connected && turnBusy;
   chatDrafts.setEditorDisabled((!connected && !preview) || queueMutationBlocked() ||
     turnBusy && !inFlightQueue, searchDialog.open || document.getElementById('prompt-history-dialog').open);
@@ -240,7 +346,7 @@ function controls() {
   fileMentions.setScope(promptText.disabled ? undefined :
     connected && !identityBlocked ? { owner } : highlightedHandle ? { handle: highlightedHandle } : undefined);
   const hasInput = Boolean(promptText.value.trim() || imageComposer.count() || imageComposer.busy());
-  const showStop = connected && turnBusy && !hasInput;
+  const showStop = connected && turnBusy && !hasInput && !interactive;
   sendPrompt.hidden = showStop;
   sendPrompt.disabled = showStop || promptText.disabled || imageComposer.busy() || !hasInput;
   stopPrompt.hidden = !showStop;
@@ -481,6 +587,10 @@ function confirmDiscard() {
 }
 
 function clearConversation() {
+  planRequested = false;
+  interactive = false;
+  planCard.clear();
+  subagentsView.setScope(undefined, false);
   changingOptions = false;
   modelOptions.session(undefined);
   writerModel = writerProject = undefined;
@@ -564,10 +674,29 @@ function showCli(result) {
   controls();
 }
 
-function openProjectScope(startChat) {
+async function openProjectScope(startChat) {
   if (!cliReady || !project) return;
-  // The catalog reads metadata independently of whether a writer can start.
-  if (startChat) void navigate();
+  if (startChat) {
+    if (version.textContent !== '19.4.7') {
+      void navigate();
+      void loadSessions();
+      return;
+    }
+    const targetScope = draftScope(), targetSelection = selected;
+    const result = await window.ompDesktop.startupEligibility({ profile: currentProfile() })
+      .catch(() => ({ status: 'unknown', modelAvailable: null }));
+    if (targetScope !== draftScope() || targetSelection !== selected || connected || setupPurpose) return;
+    if (result.status === 'ready') void navigate();
+    else {
+      showFirstRun(true);
+      document.getElementById('first-run-scope').textContent = `${projectFolder.textContent} · ${currentProfile().mode === 'named' ? currentProfile().name : currentProfile().mode}`;
+      firstRunStatus.textContent = result.status === 'unknown' ?
+        'OMP setup status could not be verified. Choose setup or continue with your existing configuration.' :
+        result.modelAvailable === false ? 'No usable default model is selected. Configure a provider before sending.' :
+          'OMP setup has applicable steps for this profile; OMP will choose which scenes to show.';
+      document.getElementById('first-run-setup').focus();
+    }
+  }
   void loadSessions();
 }
 
@@ -590,11 +719,129 @@ async function runCli(action) {
     busy = false;
     controls();
   }
-  openProjectScope(autoConnect);
+  void openProjectScope(autoConnect);
 }
 
 rescan.addEventListener('click', () => runCli(() => window.ompDesktop.detect()));
 locate.addEventListener('click', () => runCli(() => window.ompDesktop.locate()));
+document.getElementById('official-install-help').addEventListener('click', event => {
+  event.preventDefault();
+  void window.ompDesktop.openChatLink('https://omp.sh/docs/install');
+});
+document.getElementById('first-run-existing').addEventListener('click', () => {
+  showFirstRun(false);
+  void navigate();
+});
+document.getElementById('first-run-setup').addEventListener('click', async () => {
+  const setup = document.getElementById('first-run-setup');
+  setup.disabled = true;
+  setupPurpose = 'starting';
+  controls();
+  firstRunStatus.textContent = 'Opening OMP setup in this window…';
+  try {
+    const result = await window.ompDesktop.startSetup({ profile: currentProfile() });
+    if (result.status !== 'ready') firstRunStatus.textContent = result.message || 'OMP setup could not start.';
+    else {
+      setupPurpose = 'first-run';
+      showFirstRun(false);
+      const close = document.getElementById('close-interactive-view');
+      close.dataset.setup = 'true';
+      close.textContent = 'Cancel setup';
+      close.hidden = false;
+    }
+  } catch { firstRunStatus.textContent = 'OMP setup could not start.'; }
+  finally {
+    if (setupPurpose === 'starting') setupPurpose = undefined;
+    setup.disabled = false;
+    controls();
+  }
+});
+async function reopenSetup(kind) {
+  if (busy || connected || !cliReady || setupPurpose) return;
+  settings.open = false;
+  setupPurpose = 'starting';
+  controls();
+  let result;
+  try { result = await window.ompDesktop.startSetup({ profile: currentProfile(), ...(kind === 'providers' && { kind }) }); }
+  catch { result = { status: 'unavailable', message: 'OMP could not open this interactive setup.' }; }
+  if (result.status !== 'ready') {
+    setupPurpose = undefined;
+    controls();
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = result.message || 'OMP could not open this interactive setup.';
+    return;
+  }
+  if (kind === 'providers' && !firstRun.hidden) {
+    providerFromFirstRun = true;
+    showFirstRun(false);
+  }
+  setupPurpose = kind || 'manual';
+  controls();
+  const hint = document.getElementById('interactive-hint');
+  hint.hidden = kind !== 'providers';
+  hint.textContent = kind === 'providers' ? 'Type /providers in OMP to sign in.' : '';
+  const close = document.getElementById('close-interactive-view');
+  close.dataset.setup = 'true';
+  close.textContent = kind === 'providers' ? 'Close provider sign-in' : 'Cancel setup';
+  close.hidden = false;
+}
+document.getElementById('run-setup-again').addEventListener('click', () => void reopenSetup());
+document.getElementById('open-provider-signin').addEventListener('click', () => void reopenSetup('providers'));
+document.getElementById('first-run-provider').addEventListener('click', () => void reopenSetup('providers'));
+window.ompDesktop.onSetupClosed(async () => {
+  const purpose = setupPurpose;
+  setupPurpose = undefined;
+  document.getElementById('interactive-hint').hidden = true;
+  document.getElementById('close-interactive-view').hidden = true;
+  if (!cliReady || !project) return;
+  if (providerFromFirstRun) {
+    providerFromFirstRun = false;
+    showFirstRun(true);
+    firstRunStatus.textContent = 'Provider sign-in closed. Choose Use existing configuration to retry OMP.';
+    return;
+  }
+  if (purpose !== 'first-run') {
+    connectionStatus.textContent = purpose === 'providers' ?
+      'Provider sign-in closed. Changes saved by OMP apply to your selected profile.' :
+      'OMP setup closed. Changes saved by OMP remain in your selected profile.';
+    return;
+  }
+  const result = await window.ompDesktop.startupEligibility({ profile: currentProfile() })
+    .catch(() => ({ status: 'unknown', modelAvailable: null }));
+  if (result.status === 'ready') {
+    showFirstRun(false);
+    void navigate();
+  } else {
+    showFirstRun(true);
+    firstRunStatus.textContent = result.status === 'unknown' ?
+      'OMP setup ended. Verify this profile before starting a chat.' :
+      'OMP setup ended. Configure a usable default model or continue with the current configuration.';
+  }
+});
+document.getElementById('close-interactive-view').addEventListener('click', async () => {
+  const button = document.getElementById('close-interactive-view');
+  button.disabled = true;
+  const result = button.dataset.setup === 'true' ?
+    await window.ompDesktop.stopSetup() : await window.ompDesktop.hideInteractive(owner);
+  button.hidden = true;
+  document.getElementById('interactive-hint').hidden = true;
+  button.disabled = false;
+  button.dataset.setup = '';
+  if (result.status === 'closed') {
+    if (providerFromFirstRun) {
+      providerFromFirstRun = false;
+      showFirstRun(true);
+      firstRunStatus.textContent = 'Provider sign-in canceled. Choices already saved by OMP remain.';
+    } else if (setupPurpose === 'first-run') {
+      showFirstRun(true);
+      firstRunStatus.textContent = 'Setup was canceled. Choices already saved by OMP remain in this profile.';
+    } else connectionStatus.textContent = 'OMP interactive setup closed; choices already saved by OMP remain.';
+    setupPurpose = undefined;
+  }
+  if (!firstRun.hidden) document.getElementById('first-run-setup').focus();
+  else if (connected && !promptText.disabled) promptText.focus();
+  else chatTitle.focus();
+});
 const scopeInputs = [profileMode, profileName];
 let previousScope;
 function rememberScope() { previousScope = scopeInputs.map(input => input.value); }
@@ -682,7 +929,22 @@ function setPanelScope(scope) {
   clearChatImagePreviews();
   fileMentions.invalidate();
   // A chat without a host-validated handle is unavailable, never a request to use Settings.
-  workspacePanels.setScope(scope, Boolean('handle' in scope ? scope.handle : project));
+  workspacePanels.setScope({ ...scope, ...(connected && writerPanelHandle && { owner }) },
+    Boolean('handle' in scope ? scope.handle : project));
+  const key = JSON.stringify([scope.handle || null, connected ? owner : null]);
+  if (key !== activityScopeKey) {
+    activityScopeKey = key;
+    const cwd = selected?.cwd || writerProject || project;
+    activitySummary = { project: cwd?.split('/').filter(Boolean).pop() || undefined };
+    subagentsView.updateSummary(activitySummary);
+    if (connected && scope.handle && owner !== undefined) {
+      const when = key;
+      void window.ompDesktop.inspectGit({ handle: scope.handle }).then(result => {
+        if (activityScopeKey === when && result.status === 'ready' && result.summary)
+          publishActivitySummary(result.summary);
+      }).catch(() => {});
+    }
+  }
   controls();
 }
 
@@ -954,6 +1216,11 @@ function putTool(update) {
   setToolState(card, update.state);
   activity.tool(update, card.item);
   if (update.images?.length) activity.vision(update.images, `tool:${update.toolCallId}`);
+  if (update.name === 'read' && update.state === 'completed' && update.primaryTarget) {
+    const sources = (activitySummary.sources || []).filter(source => source.token !== update.toolCallId);
+    sources.unshift({ label: update.primaryTarget, token: update.toolCallId });
+    publishActivitySummary({ sources: sources.slice(0, 3) });
+  }
 }
 
 function installHistory(history, match, leafId) {
@@ -1386,6 +1653,22 @@ function applyTurn(update) {
   }
   controls();
 }
+window.ompDesktop.onPlanReview(update => {
+  if (update.generation !== owner) return;
+  planCard.event(update);
+  if (update.type === 'plan_review_requested' && update.review)
+    publishActivitySummary({ plan: { title: update.review.title, status: 'Review' } });
+  else if (update.type === 'plan_review_resolved')
+    publishActivitySummary({ plan: { title: activitySummary.plan?.title, status: update.choice === 'refine' ? 'Revising' : 'Resolved' } });
+  if (update.type === 'plan_review_requested' && !document.getElementById('close-interactive-view').hidden) {
+    void window.ompDesktop.hideInteractive(owner);
+    document.getElementById('close-interactive-view').hidden = true;
+  }
+});
+window.ompDesktop.onSubagents(update => {
+  if (update.generation !== owner) return;
+  subagentsView.update(update.children, { handle: writerPanelHandle, owner });
+});
 window.ompDesktop.onTurn(update => {
   if (openingEvents && owner === undefined) openingEvents.push(update);
   else applyTurn(update);
@@ -1429,7 +1712,8 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
   let result;
   const uncertain = { status: 'uncertain', message: 'OMP did not confirm admission. Check the chat before sending again.' };
   try {
-    const invoke = steer ? window.ompDesktop.steer : window.ompDesktop.prompt;
+    const invoke = steer ? window.ompDesktop.steer :
+      planRequested ? (current, message) => window.ompDesktop.startPlan(current, message) : window.ompDesktop.prompt;
     result = await invoke(current, text, imageComposer.payload(images));
   } catch { result = uncertain; }
   if (current !== owner || key !== draftKey) {
@@ -1441,6 +1725,7 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
     promptRecall.clear();
     savedRetryEntry = undefined;
     didAdmit?.();
+    if (planRequested) planRequested = false;
   } else {
     optimistic?.remove();
     if (!steer) activity.discard();
@@ -1588,8 +1873,82 @@ stopPrompt.addEventListener('click', async () => {
   }
 });
 
+document.getElementById('plan-mode').addEventListener('click', async () => {
+  if (!connected || turnBusy || chatMode.value !== 'tools' || busy) return;
+  if (!interactive) {
+    busy = true;
+    controls();
+    let result;
+    try {
+      result = await window.ompDesktop.switchInteractive(owner);
+      if (result.reason === 'unfiled') {
+        if (!window.confirm('This new chat has no saved conversation to resume. Start a separate new Plan chat? Your unsent draft will be kept.')) return;
+        result = await window.ompDesktop.newPlanChat(owner);
+      }
+      if (result.status !== 'ready') {
+        turnStatus.className = 'error';
+        turnStatus.textContent = result.message || 'Cannot open interactive OMP for this chat.';
+        return;
+      }
+      owner = result.generation;
+      interactive = true;
+      writerMode = 'tools';
+      writerProject = result.cwd;
+      if (result.newIdentity) installHistory([]);
+      showIdentity(result);
+      if (result.pendingReview) planCard.render(result.pendingReview);
+      connectionStatus.textContent = result.newIdentity ? 'New Plan chat started with a separate OMP identity.' :
+        'The same saved OMP chat is now interactive.';
+    } finally {
+      busy = false;
+      controls();
+    }
+  }
+  planRequested = !planRequested;
+  controls();
+  promptText.focus();
+});
+async function showInteractiveView() {
+  if (!connected) return;
+  if (!interactive) {
+    const result = await window.ompDesktop.switchInteractive(owner);
+    if (result.status !== 'ready') {
+      connectionStatus.textContent = result.message || 'Interactive OMP is unavailable.';
+      return;
+    }
+    owner = result.generation;
+    interactive = true;
+    writerProject = result.cwd;
+    showIdentity(result);
+    if (result.pendingReview) planCard.render(result.pendingReview);
+    controls();
+  }
+  const rect = document.querySelector('.conversation').getBoundingClientRect();
+  const result = await window.ompDesktop.showInteractive(owner, {
+    x: Math.floor(rect.x), y: Math.floor(rect.y), width: Math.floor(rect.width), height: Math.floor(rect.height),
+  });
+  if (result.status !== 'ready') connectionStatus.textContent = result.message || 'Terminal view could not open.';
+  else {
+    const close = document.getElementById('close-interactive-view');
+    close.dataset.setup = '';
+    close.textContent = 'Return to chat';
+    close.hidden = false;
+  }
+}
+document.getElementById('open-interactive-omp').addEventListener('click', showInteractiveView);
+window.ompDesktop.onTerminalLayout(update => {
+  if (update.generation === owner && interactive && !document.getElementById('close-interactive-view').hidden)
+    void showInteractiveView();
+});
+new ResizeObserver(() => {
+  if (interactive && !document.getElementById('close-interactive-view').hidden) void showInteractiveView();
+}).observe(document.querySelector('.conversation'));
 function connectionClosed({ generation, message }) {
   if (generation !== owner) return;
+  planCard.event({ type: 'closed' });
+  planRequested = false;
+  interactive = false;
+  document.getElementById('close-interactive-view').hidden = true;
   const unconfirmed = admitting;
   followUps.pause('', true);
   followUps.count(0);
@@ -1724,6 +2083,11 @@ async function startWriter(row) {
     if (result.status !== 'ready') {
       connectionStatus.className = 'error';
       connectionStatus.textContent = result.message;
+      if (typeof result.message === 'string' && /No default OMP model/i.test(result.message)) {
+        showFirstRun(true);
+        document.getElementById('first-run-provider').hidden = false;
+        firstRunStatus.textContent = 'No default OMP model is selected. Configure a provider or run setup, then retry.';
+      }
       if (row && result.invalidSelection) {
         setSelected(row, result.message);
       } else if (row && result.status === 'error') {

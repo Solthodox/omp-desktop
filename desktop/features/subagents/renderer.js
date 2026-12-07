@@ -1,0 +1,193 @@
+window.createSubagentsView = function createSubagentsView({ listChildren, readChild, steerChild, stopChild, onOpen = () => {}, onPlanOpen = () => {}, onSourceOpen = () => {} }) {
+  const status = document.getElementById('subagents-status');
+  const list = document.getElementById('subagents-list');
+  const detail = document.getElementById('subagent-detail');
+  const task = document.getElementById('subagent-task');
+  const progress = document.getElementById('subagent-progress');
+  const transcript = document.getElementById('subagent-transcript');
+  const more = document.getElementById('subagent-more');
+  const result = document.getElementById('subagent-result');
+  const form = document.getElementById('subagent-steer-form');
+  const text = document.getElementById('subagent-steer-text');
+  const stop = document.getElementById('subagent-stop');
+  const floatTrigger = document.getElementById('activity-trigger');
+  const float = document.getElementById('activity-popover');
+  const floatSummary = document.getElementById('activity-summary');
+  const floatList = document.getElementById('activity-list');
+  const dismiss = float?.querySelector('.activity-dismiss');
+  let scope, available = false, revision = 0, rows = [], selected, selectedStatus,
+    selectedTranscriptAvailable = false, busy = false, transcriptBusy, unavailableReason,
+    summary = {}, workspaceOpen = false, dismissed = false, narrowOpen = false;
+  const terminal = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped']);
+  const element = (tag, cls, value) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (value !== undefined) node.textContent = value;
+    return node;
+  };
+  const compact = window.matchMedia('(max-width: 960px)');
+  function syncFloat() {
+    const wideCard = !compact.matches && !workspaceOpen && !dismissed;
+    if (floatTrigger) floatTrigger.hidden = workspaceOpen || wideCard || !compact.matches;
+    if (float) float.hidden = workspaceOpen || (compact.matches ? !narrowOpen : dismissed);
+  }
+  compact.addEventListener('change', syncFloat);
+  syncFloat();
+  function announce(message) { status.textContent = message; }
+  function paintSummary() {
+    if (!floatSummary) return;
+    floatSummary.replaceChildren();
+    if (summary.project) floatSummary.append(element('p', '', `Project · ${summary.project}`));
+    if (summary.branch) floatSummary.append(element('p', '', `Git · ${summary.branch} · ${summary.changedFiles ?? 0} changed`));
+    if (summary.plan?.title) {
+      const button = element('button', '', `${summary.plan.title} · ${summary.plan.status}`);
+      button.type = 'button'; button.addEventListener('click', onPlanOpen); floatSummary.append(button);
+    }
+    for (const source of (Array.isArray(summary.sources) ? summary.sources.slice(0, 3) : [])) {
+      if (typeof source?.label !== 'string') continue;
+      const button = element('button', '', source.label);
+      button.type = 'button'; button.addEventListener('click', () => onSourceOpen(source.token)); floatSummary.append(button);
+    }
+    const active = rows.filter(row => !terminal.has(row.status)).length;
+    floatSummary.append(element('p', '', `${active} running · ${rows.length} total`));
+  }
+  async function loadTranscript(current, token) {
+    if (!token || transcriptBusy?.revision === current && transcriptBusy.token === token) return;
+    const attempt = { revision: current, token };
+    transcriptBusy = attempt;
+    more.hidden = true;
+    try {
+      const response = await readChild(scope, token);
+      if (current !== revision || selected !== token) return;
+      if (!response || response.status === 'unavailable' || !Array.isArray(response.entries)) {
+        transcript.textContent = 'Transcript unavailable for this task.';
+        return;
+      }
+      transcript.replaceChildren();
+      for (const entry of response.entries) {
+        if (typeof entry?.text === 'string') transcript.append(element('p', `subagent-entry ${entry.role || ''}`, entry.text));
+      }
+      more.hidden = response.more !== true;
+    } catch {
+      if (current === revision && selected === token) transcript.textContent = 'Transcript unavailable for this task.';
+    } finally { if (transcriptBusy === attempt) transcriptBusy = undefined; }
+  }
+  more?.addEventListener('click', () => void loadTranscript(revision, selected));
+
+  function updateDetail(row) {
+    detail.hidden = false;
+    task.textContent = row.task;
+    progress.textContent = row.progress?.text || row.status;
+    stop.hidden = !row.canStop;
+    if (result) { result.hidden = !row.result; result.textContent = row.result || ''; }
+    stop.disabled = busy || !row.canStop;
+    form.hidden = !row.canSteer;
+    text.disabled = busy;
+  }
+  function selectRow(row) {
+    selected = row.token;
+    selectedStatus = row.status;
+    selectedTranscriptAvailable = row.transcriptAvailable;
+    updateDetail(row);
+    transcript.replaceChildren();
+    more.hidden = true;
+    onOpen(row.token);
+    if (row.transcriptAvailable) void loadTranscript(revision, row.token);
+  }
+  function paint() {
+    list.replaceChildren(); floatList?.replaceChildren();
+    for (const row of rows) {
+      const button = element('button', 'subagent-row');
+      button.type = 'button';
+      button.append(element('strong', '', row.task), element('span', '', `${row.status}${row.progress?.text ? ` · ${row.progress.text}` : ''}`));
+      button.addEventListener('click', () => selectRow(row));
+      const item = element('li'); item.append(button); list.append(item);
+      if (floatList) {
+        const compact = element('button', 'activity-row', `${row.task} · ${row.status}`);
+        compact.type = 'button'; compact.addEventListener('click', () => {
+          selectRow(row); narrowOpen = false; syncFloat();
+        });
+        const line = element('li'); line.append(compact); floatList.append(line);
+      }
+    }
+    const active = rows.filter(row => !terminal.has(row.status)).length;
+    if (floatTrigger) floatTrigger.textContent = `Activity · ${active}`;
+    paintSummary();
+    if (!rows.length) announce(available ? 'No background tasks for this chat.' :
+      unavailableReason || 'Background tasks are unavailable.');
+    else announce(`${active} running background ${active === 1 ? 'task' : 'tasks'}.`);
+    if (selected) {
+      const row = rows.find(item => item.token === selected);
+      if (!row) { selected = undefined; selectedStatus = undefined; selectedTranscriptAvailable = false; detail.hidden = true; }
+      else {
+        const refresh = row.transcriptAvailable &&
+          (!selectedTranscriptAvailable || !terminal.has(selectedStatus) && terminal.has(row.status));
+        selectedStatus = row.status;
+        selectedTranscriptAvailable = row.transcriptAvailable;
+        updateDetail(row);
+        if (refresh) void loadTranscript(revision, row.token);
+      }
+    }
+  }
+  async function refresh() {
+    const current = revision;
+    if (!available) { rows = []; paint(); return; }
+    try {
+      const result = await listChildren(scope);
+      if (current !== revision) return;
+      rows = Array.isArray(result) ? result : Array.isArray(result?.children) ? result.children : [];
+      paint();
+    } catch { if (current === revision) announce('Could not load background tasks.'); }
+  }
+  form?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const message = text.value;
+    if (busy || !message.trim() || !selected) return;
+    busy = true;
+    try {
+      const result = await steerChild(scope, selected, message);
+      if (result?.status === 'accepted' || result?.status === 'completed') {
+        text.value = '';
+        announce(result.status === 'completed' ? 'Steer completed.' : 'Steer accepted by OMP.');
+      } else announce('OMP did not confirm the steer. Check task status before retrying.');
+    } catch { announce('OMP could not steer this task. Check task status before retrying.'); }
+    finally { busy = false; void refresh(); }
+  });
+  stop?.addEventListener('click', async () => {
+    if (busy || !selected) return;
+    busy = true;
+    try {
+      const result = await stopChild(scope, selected);
+      announce(result?.status === 'accepted' || result?.status === 'completed' ?
+        'Stop accepted by OMP.' : 'OMP did not confirm the stop. Check task status before retrying.');
+    } catch { announce('OMP could not stop this task. Check task status before retrying.'); }
+    finally { busy = false; void refresh(); }
+  });
+  floatTrigger?.addEventListener('click', () => { narrowOpen = true; syncFloat(); });
+  dismiss?.addEventListener('click', () => { dismissed = true; narrowOpen = false; syncFloat(); });
+  return {
+    show() { void refresh(); },
+    setScope(nextScope, nextAvailable, reason) {
+      revision++;
+      scope = nextScope;
+      available = nextAvailable === true;
+      unavailableReason = typeof reason === 'string' ? reason : '';
+      rows = []; selected = undefined; selectedStatus = undefined; selectedTranscriptAvailable = false; detail.hidden = true;
+      transcript.replaceChildren();
+      paint();
+      transcriptBusy = undefined;
+      if (available) void refresh();
+    },
+    setWorkspaceOpen(open) {
+      workspaceOpen = open === true;
+      if (!workspaceOpen) dismissed = false;
+      syncFloat();
+    },
+    update(children, expectedScope) {
+      if (expectedScope?.handle !== scope?.handle || expectedScope?.owner !== scope?.owner) return;
+      rows = Array.isArray(children) ? children : [];
+      paint();
+    },
+    updateSummary(nextSummary) { summary = nextSummary && typeof nextSummary === 'object' ? nextSummary : {}; paintSummary(); },
+  };
+};

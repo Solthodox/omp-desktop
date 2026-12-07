@@ -1,8 +1,14 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } = require('electron');
+const { createInteractiveOwner } = require('./features/chat/interactive/interactive-owner.cjs');
+const { createTerminalSurface } = require('./features/chat/interactive/terminal-surface.cjs');
+const { createPtyTransport } = require('./features/chat/interactive/pty-transport.cjs');
+const { createSettingsHostAdapter } = require('./features/settings/settings-host.cjs');
+const { profileArgs } = require('./features/workspace/workspace.cjs');
+const { openSecretEditor } = require('./features/settings/secret-editor.cjs');
 const { detect, probe } = require('./features/installation/discovery.cjs');
 const { inspectWorkspace } = require('./features/workspace/workspace.cjs');
 const { inspectGit } = require('./features/git/git-panel.cjs');
@@ -15,6 +21,8 @@ const { createChatImagePreview } = require('./features/files/chat-image-preview.
 const { validatePngImages } = require('./features/attachments/image-input.cjs');
 const { SessionCatalog } = require('./features/sessions/session-catalog.cjs');
 const { prepareResume } = require('./features/sessions/session-resume.cjs');
+const { readChosenJournal, resolveScope: resolveMetadataScope, newSessionDirectory } =
+  require('./features/sessions/catalog/omp-metadata.cjs');
 const { PanelScope } = require('./features/workspace/panel-scope.cjs');
 const { manageSessions } = require('./features/sessions/session-management.cjs');
 const { restoreSessionArchive } = require('./features/sessions/session-restore.cjs');
@@ -34,6 +42,8 @@ let highlightedHandle;
 let management;
 let project, proposedFolder, bootPending;
 let faviconCache = new Map();
+let settingsAdapters = new Map();
+let terminalSurface, switching = false, setupProcess;
 
 function launchFolder() {
   const cwd = process.cwd();
@@ -54,6 +64,7 @@ function panelRequest(request = {}) {
 }
 
 function nextGeneration() {
+  settingsAdapters.clear();
   management?.abort();
   proposedFolder = undefined;
   return ++generation;
@@ -69,10 +80,23 @@ function invalidateScope() {
 const stale = () => ({ status: 'unavailable', message: 'This selection changed. Refresh sessions and retry.' });
 const isHandle = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 
+async function withOwner(event, owner, action) {
+  trusted(event);
+  const writer = connection;
+  if (!writer || switching || owner !== generation) return stale();
+  try {
+    const result = await action(writer);
+    if (connection === writer && owner === generation) return result;
+    return ['admitted', 'accepted', 'completed', 'saved', 'resolved'].includes(result?.status) ?
+      { status: 'uncertain', message: 'OMP may have accepted the action. Check its current state before retrying.' } : stale();
+  } catch {
+    return { status: 'unavailable', message: 'OMP could not verify this action. Refresh and retry.' };
+  }
+}
 async function withChatWriter(event, owner, operation) {
   trusted(event);
   const writer = connection;
-  if (!writer || owner !== generation) return stale();
+  if (!writer || switching || owner !== generation || typeof writer.getChatOptions !== 'function') return stale();
   try {
     const result = await operation(writer);
     if (owner !== generation) return stale();
@@ -92,11 +116,13 @@ function writerDraftKey(writer, result) {
 }
 
 async function startWriter(event, owner, selection, options) {
-  if (owner !== generation || connection) return stale();
+  if (owner !== generation || connection || switching || setupProcess) return stale();
   if (management) return { status: 'unavailable', message: 'Wait for the saved chat operation to finish.' };
   trusted(event);
   const candidate = new RpcConnection(selectedExecutable, selection, {
     ...options, isOwner: () => current() && !candidate.stopping,
+    settingsExtension: selection.mode === 'tools' && selectedVersion === '19.4.7' ?
+      unpacked('settings', 'live-settings-bridge.mjs') : undefined,
     showDialog: options => {
       if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
       return dialog.showMessageBox(mainWindow, options);
@@ -114,6 +140,10 @@ async function startWriter(event, owner, selection, options) {
   };
   candidate.onTurn = update => {
     if (!current()) return;
+    if (update.kind === 'subagents') {
+      mainWindow.webContents.send('omp:subagents', { generation: owner, children: update.children });
+      return;
+    }
     if (update.kind === 'identity-check' || update.kind === 'identity-error') panels.block();
     if (update.kind === 'identity') {
       update = { ...update, panelHandle: panels.writer(candidate, update, selectedVersion), draftKey: writerDraftKey(candidate, update) };
@@ -157,6 +187,254 @@ async function inMaintenance(event, perform) {
   try { return await perform(controller.signal); }
   finally { management = undefined; resolve(); }
 }
+function unpacked(feature, file) {
+  const desktop = app.isPackaged ? path.join(process.resourcesPath, 'app.asar.unpacked', 'desktop') : __dirname;
+  return path.join(desktop, 'features', feature, file);
+}
+
+async function stopOwner(writer = connection) {
+  if (!writer) return;
+  try {
+    if (writer.surface === 'interactive') await writer.close();
+    else await writer.stop();
+  } finally {
+    if (connection === writer) connection = undefined;
+    terminalSurface?.dispose();
+    terminalSurface = undefined;
+  }
+}
+
+async function verifiedInteractive(scope) {
+  const id = scope?.sessionId || scope?.id;
+  const file = scope?.sessionFile || scope?.path;
+  if (!id || !file || !scope.cwd) return false;
+  const journal = await readChosenJournal(file, selectedVersion);
+  return journal.status === 'ready' && journal.id === id && journal.cwd === scope.cwd &&
+    (!scope.identity || scope.identity === journal.identity);
+}
+
+async function writerHandle(writer) {
+  const target = writer.target;
+  if (!target?.identity || !writer.hasVerifiedProject() || writer.activeTurn || writer.checking ||
+      writer.dialogWaiting || writer.proposed || !await writer.handoffReady()) return null;
+  const scope = catalog.currentScope()?.request;
+  let cursor;
+  do {
+    const page = await catalog.list({ cwd: project, profile: scope?.profile ?? writer.effectiveProfile,
+      cursor, version: selectedVersion, env: process.env });
+    if (page.status !== 'ready') return null;
+    for (const row of page.sessions) {
+      if (row.id !== target.id || row.cwd !== target.cwd) continue;
+      const resolved = await catalog.resolve(row.handle);
+      if (resolved.status === 'ready' && resolved.path === target.path && resolved.identity === target.identity)
+        return row.handle;
+    }
+    cursor = page.nextCursor;
+  } while (cursor);
+  return null;
+}
+async function resolveSettingsScope(requested, selectedProfile) {
+  if (!selectedExecutable || selectedVersion !== '19.4.7' || !project) throw new Error('Settings are unavailable.');
+  const fromCatalog = catalog.currentScope()?.request?.profile;
+  const profile = connection?.effectiveProfile ?? fromCatalog ?? { mode: 'inherited' };
+  if (JSON.stringify(selectedProfile) !== JSON.stringify(profile) &&
+      !(selectedProfile?.mode === 'inherited' && profile?.mode === 'default')) throw new Error('Profile selection changed.');
+  const args = profileArgs(selectedProfile);
+  const resolved = await resolveMetadataScope({
+    cwd: project, profile: selectedProfile, version: selectedVersion, env: process.env,
+  });
+  const cwd = await fs.realpath(project);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+    key === 'HOME' || /^(?:OMP_|PI_|XDG_)/.test(key)));
+  // OMP reads PI_CONFIG_FILES from the scoped environment itself. Passing the
+  // same entries as configFiles would apply every overlay twice.
+  const configFiles = [];
+  const expectedConfigFiles = (env.PI_CONFIG_FILES || '').split(path.delimiter).filter(Boolean)
+    .map(file => path.resolve(cwd, file.startsWith('~/') ?
+      path.join(env.HOME || app.getPath('home'), file.slice(2)) : file));
+  const token = createHash('sha256').update(JSON.stringify([
+    generation, selectedExecutable, selectedVersion, cwd, resolved.agentConfig.root, args, expectedConfigFiles,
+  ])).digest('hex');
+  return { token, executable: selectedExecutable, version: selectedVersion, cwd,
+    agentDir: resolved.agentConfig.root, profile: selectedProfile, profileArgs: args,
+    env, readEnv: env, configFiles, expectedConfigFiles };
+}
+function settingsFor(profile) {
+  const key = JSON.stringify([generation, profile, connection?.surface, connection?.settingsEnabled === true]);
+  let adapter = settingsAdapters.get(key);
+  if (adapter) return adapter;
+  const writer = connection;
+  adapter = createSettingsHostAdapter({
+    resolveScope: requested => resolveSettingsScope(requested, profile),
+    bridge: writer?.settingsEnabled === true && writer.validated && writer.mode === 'tools' ? {
+      request: (_namespace, payload) => writer === connection ?
+        writer.settingsRequest(payload.operation, payload) : { status: 'stale' },
+    } : null,
+    helper: unpacked('settings', 'settings-bridge.mjs'),
+  });
+  if (settingsAdapters.size > 8) settingsAdapters.clear();
+  settingsAdapters.set(key, adapter);
+  return adapter;
+}
+async function settingsAction(event, request, method, confirm = false) {
+  trusted(event);
+  if (!request || typeof request !== 'object' || Array.isArray(request) ||
+      !request.profile || typeof request.profile !== 'object' || switching || setupProcess ||
+      !selectedExecutable || selectedVersion !== '19.4.7') return { status: 'unavailable' };
+  try { profileArgs(request.profile); }
+  catch { return stale(); }
+  const owner = generation;
+  const profile = request.profile;
+  const adapter = settingsFor(profile);
+  const { profile: unused, ...operation } = request;
+  try { if (Buffer.byteLength(JSON.stringify(operation), 'utf8') > 65536) return { status: 'unavailable' }; }
+  catch { return { status: 'unavailable' }; }
+  if (confirm) {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+      type: 'question', title: 'Change OMP settings',
+      message: operation.scope === 'project' ? 'Change this project’s OMP settings?' :
+        'Change the selected OMP profile’s global settings?',
+      detail: 'Other profiles and read-only overlays are not changed. OMP decides when the new value takes effect.',
+      buttons: ['Cancel', 'Apply setting'], cancelId: 0, defaultId: 0, noLink: true,
+    });
+    if (response !== 1) return { status: 'canceled' };
+    trusted(event);
+    if (generation !== owner || adapter !== settingsFor(profile)) return stale();
+  }
+  try {
+    const result = await adapter[method]?.(operation);
+    trusted(event);
+    return generation === owner ? result ?? { status: 'unavailable' } : stale();
+  } catch { return { status: 'unavailable', message: 'OMP could not verify these settings.' }; }
+}
+
+async function startInteractive(event, owner, scope, mode = 'tools', newSession = false) {
+  trusted(event);
+  if (connection || setupProcess || owner !== generation || selectedVersion !== '19.4.7') return stale();
+  const fresh = newSession ? await newSessionDirectory({
+    cwd: scope.cwd, profile: scope.profile, version: selectedVersion, env: process.env,
+  }).catch(() => null) : null;
+  if (newSession && !fresh) return { status: 'unavailable', message: 'OMP could not verify a new persistent chat here.' };
+  const validateIdentity = async identity => {
+    if (newSession && identity?.newSession && !identity.identity) {
+      if (identity.cwd !== scope.cwd || identity.sessionDir !== fresh.directory ||
+          !identity.sessionId || typeof identity.sessionFile !== 'string' ||
+          path.dirname(identity.sessionFile) !== fresh.directory ||
+          !path.basename(identity.sessionFile).endsWith(`_${identity.sessionId}.jsonl`)) return false;
+      try { await fs.lstat(identity.sessionFile); }
+      catch (error) { return error.code === 'ENOENT'; }
+      return verifiedInteractive(identity);
+    }
+    return verifiedInteractive(identity);
+  };
+  const selection = { cwd: scope.cwd, profile: scope.profile, mode };
+  let candidate, terminalPending = [];
+  const current = () => candidate === connection && owner === generation &&
+    mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.mainFrame.url === pageUrl;
+  const flushTerminal = () => {
+    if (!current()) return;
+    while (terminalPending.length && terminalSurface?.write(terminalPending[0])) terminalPending.shift();
+    if (!terminalPending.length) candidate.resumeTerminal?.();
+  };
+  try {
+    terminalSurface = createTerminalSurface({
+      window: mainWindow,
+      onInput: data => { if (current()) candidate.write(data); },
+      onResize: (cols, rows) => { if (current()) candidate.resize(cols, rows); },
+    });
+    terminalSurface.onDrain(flushTerminal);
+    await terminalSurface.ready;
+    candidate = createInteractiveOwner({
+      executable: selectedExecutable, selection, resume: newSession ? undefined : scope, newSession,
+      version: selectedVersion, env: process.env,
+      extensionEntry: unpacked('chat/interactive', 'bridge.mjs'),
+      isOwner: current, validateIdentity,
+      onTerminal: data => {
+        if (!current()) return false;
+        if (terminalPending.length || !terminalSurface?.write(data)) {
+          terminalPending.push(data);
+          return false;
+        }
+        return true;
+      },
+      onEvent: update => {
+        if (!current()) return;
+        if (update.type === 'plan_review_requested' || update.type === 'plan_review_resolved') {
+          mainWindow.webContents.send('omp:plan-review', { ...update, generation: owner });
+        } else if (update.type === 'bridge-error' || update.type === 'closed') {
+          mainWindow.webContents.send('omp:plan-review', { type: update.type, generation: owner });
+        } else if (update.type === 'session') {
+          panels.block();
+          mainWindow.webContents.send('omp:turn-event', { kind: 'identity-check', generation: owner,
+            message: 'OMP changed this session. Verifying the continuation identity…' });
+          if (update.status === 'materialized' && candidate.target?.newSession &&
+              update.sessionId === candidate.target.id && update.sessionFile === candidate.target.path) {
+            void (async () => {
+              if (!current() || !await verifiedInteractive(update.identity) || !current()) return;
+              candidate.target = update.identity;
+              candidate.sessionFile = update.sessionFile;
+              const panelHandle = panels.writer(candidate, { sessionId: update.sessionId }, selectedVersion);
+              mainWindow.webContents.send('omp:turn-event', { kind: 'identity', generation: owner,
+                sessionId: update.sessionId, panelHandle,
+                draftKey: writerDraftKey(candidate, { sessionId: update.sessionId }) });
+            })();
+            return;
+          }
+          if (!['continued', 'plan-fresh'].includes(update.status)) return;
+          void (async () => {
+            if (!current() || !await verifiedInteractive(update.identity) || !current() ||
+                update.previous?.sessionId !== candidate.target?.id ||
+                update.status === 'continued' &&
+                  ![update.continuationOf, update.parentSession].includes(candidate.target.id)) {
+              if (current()) mainWindow.webContents.send('omp:turn-event', { kind: 'identity-error', generation: owner,
+                message: 'OMP changed the session without a verified continuation. Open the saved chat again.' });
+              return;
+            }
+            candidate.target = update.identity;
+            candidate.sessionFile = update.sessionFile;
+            const panelHandle = panels.writer(candidate, { sessionId: update.sessionId }, selectedVersion);
+            mainWindow.webContents.send('omp:turn-event', { kind: 'identity', generation: owner,
+              sessionId: update.sessionId, panelHandle,
+              draftKey: writerDraftKey(candidate, { sessionId: update.sessionId }) });
+            mainWindow.webContents.send('omp:turn-event', { kind: 'limitation', generation: owner,
+              message: 'OMP continued the approved plan in a new verified session.' });
+          })();
+        }
+      },
+      onTurn: update => { if (current()) mainWindow.webContents.send('omp:turn-event', { ...update, generation: owner }); },
+      onClose: () => {
+        if (!current()) return;
+        mainWindow.webContents.send('omp:plan-review', { type: 'closed', generation: owner });
+        connection = undefined;
+        terminalSurface?.dispose();
+        terminalSurface = undefined;
+        mainWindow.webContents.send('omp:connection-closed', { generation: owner, message: 'Interactive OMP closed.' });
+      },
+    });
+    connection = candidate;
+    const result = await candidate.start();
+    if (!current() || result.status !== 'ready') throw new Error('Interactive OMP did not verify the selected session.');
+    candidate.surface = 'interactive';
+    candidate.target = newSession ? result.identity : scope;
+    candidate.sessionFile = result.sessionFile;
+    candidate.cwd = scope.cwd;
+    candidate.effectiveProfile = newSession ? result.identity.profile : scope.profile;
+    const panelHandle = result.identity?.identity ? panels.writer(candidate, result, selectedVersion) : null;
+    let pendingReview = candidate.pendingReview;
+    if (!pendingReview) {
+      try { pendingReview = await candidate.pendingPlan(); }
+      catch { /* A missing plan API does not grant plan review authority. */ }
+    }
+    return { ...result, status: 'ready', generation: owner, panelHandle,
+      pendingReview, draftKey: writerDraftKey(candidate, result), interactive: true, protocolVersion: 2 };
+  } catch {
+    if (connection === candidate) connection = undefined;
+    await candidate?.close().catch(() => {});
+    terminalSurface?.dispose();
+    terminalSurface = undefined;
+    return { status: 'unavailable', message: 'Interactive OMP could not verify this chat. It remains read-only; refresh and retry.' };
+  }
+}
 
 function createWindow() {
   project = launchFolder();
@@ -178,11 +456,27 @@ function createWindow() {
   mainWindow.webContents.on('will-navigate', event => event.preventDefault());
   mainWindow.webContents.session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
   const discardDocument = () => {
+    if (setupProcess) {
+      void setupProcess.transport?.close();
+      setupProcess = undefined;
+      terminalSurface?.dispose();
+      terminalSurface = undefined;
+    }
     invalidateScope();
-    void connection?.stop();
+    void stopOwner();
   };
   mainWindow.webContents.on('did-start-navigation', discardDocument);
   mainWindow.webContents.on('render-process-gone', discardDocument);
+  mainWindow.on('resize', () => {
+    if (!terminalSurface) return;
+    if (setupProcess) {
+      const { width, height } = mainWindow.getContentBounds();
+      terminalSurface.show({ x: 0, y: 54, width, height: Math.max(1, height - 54) });
+    } else {
+      terminalSurface.hide();
+      mainWindow.webContents.send('omp:terminal-layout', { generation });
+    }
+  });
   mainWindow.on('closed', () => {
     discardDocument();
     mainWindow = undefined;
@@ -191,23 +485,125 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  ipcMain.handle('omp:start-setup', async (event, request) => {
+    trusted(event);
+    if (connection || setupProcess || !selectedExecutable || selectedVersion !== '19.4.7' ||
+        !request || Object.keys(request).some(key => !['profile', 'kind'].includes(key)) ||
+        (request.kind && request.kind !== 'providers')) return stale();
+    let args;
+    try { args = [...profileArgs(request.profile), ...(request.kind === 'providers' ? ['--no-session', '--no-tools'] : ['setup'])]; }
+    catch { return stale(); }
+    const owner = generation;
+    const holder = { transport: null, pending: [] };
+    setupProcess = holder;
+    try {
+      terminalSurface = createTerminalSurface({
+        window: mainWindow,
+        onInput: data => { if (setupProcess === holder) holder.transport?.write(data); },
+        onResize: (cols, rows) => { if (setupProcess === holder) holder.transport?.resize(cols, rows); },
+      });
+      await terminalSurface.ready;
+      holder.transport = await createPtyTransport({
+        executable: selectedExecutable, cwd: project, args, env: process.env, rows: 28, cols: 90,
+      });
+      if (setupProcess !== holder || owner !== generation) throw new Error('Setup scope changed.');
+      const streams = [holder.transport.stdout, holder.transport.stderr];
+      const flush = () => {
+        if (setupProcess !== holder) return;
+        while (holder.pending.length && terminalSurface?.write(holder.pending[0])) holder.pending.shift();
+        if (!holder.pending.length) streams.forEach(stream => stream.resume());
+      };
+      terminalSurface.onDrain(flush);
+      for (const stream of streams) stream.on('data', data => {
+        if (setupProcess !== holder) return;
+        if (holder.pending.length || !terminalSurface?.write(data)) {
+          holder.pending.push(Buffer.from(data));
+          stream.pause();
+        }
+      });
+      void holder.transport.exited.then(() => {
+        if (setupProcess !== holder) return;
+        setupProcess = undefined;
+        terminalSurface?.dispose();
+        terminalSurface = undefined;
+        mainWindow?.webContents.send('omp:setup-closed', { generation: owner });
+      });
+      const { width, height } = mainWindow.getContentBounds();
+      terminalSurface.show({ x: 0, y: 54, width, height: height - 54 });
+      return { status: 'ready' };
+    } catch {
+      if (setupProcess === holder) setupProcess = undefined;
+      await holder.transport?.close().catch(() => {});
+      terminalSurface?.dispose();
+      terminalSurface = undefined;
+      return { status: 'unavailable', message: 'OMP setup could not open in this window.' };
+    }
+  });
+  ipcMain.handle('omp:stop-setup', async event => {
+    trusted(event);
+    if (!setupProcess) return stale();
+    const holder = setupProcess;
+    setupProcess = undefined;
+    await holder.transport?.close();
+    terminalSurface?.dispose();
+    terminalSurface = undefined;
+    return { status: 'closed' };
+  });
   ipcMain.handle('omp:detect', async (event) => {
     trusted(event);
     if (connection?.stopping) await connection.stop();
     trusted(event);
-    if (connection) return { status: 'error', message: 'Disconnect before changing the executable.' };
+    if (connection || setupProcess) return { status: 'error', message: 'Close OMP before changing the executable.' };
     const revision = generation;
     const result = await detect();
     trusted(event);
-    if (revision !== generation || connection) return stale();
+    if (revision !== generation || connection || setupProcess) return stale();
     invalidateScope();
     selectedVersion = result.version;
     selectedExecutable = result.status === 'ready' ? result.path : undefined;
     return detectionResult(result);
   });
+  ipcMain.handle('omp:startup-eligibility', async (event, request) => {
+    trusted(event);
+    if (!request || Object.keys(request).some(key => key !== 'profile') || !request.profile) return stale();
+    try { profileArgs(request.profile); }
+    catch { return stale(); }
+    const owner = generation;
+    try {
+      const result = await settingsFor(request.profile).eligibility();
+      return owner === generation ? result : stale();
+    } catch {
+      return { status: 'unknown', setupVersion: null, requiredSteps: [], skip: false, modelAvailable: null };
+    }
+  });
+  ipcMain.handle('omp:list-settings', (event, request) => settingsAction(event, request, 'read'));
+  ipcMain.handle('omp:apply-setting', (event, request) => settingsAction(event, request, 'apply', true));
+  ipcMain.handle('omp:role-choices', (event, request) => settingsAction(event, request, 'roles'));
+  ipcMain.handle('omp:known-roles', (event, request) => settingsAction(event, request, 'knownRoles'));
+  ipcMain.handle('omp:set-role', (event, request) => settingsAction(event, request, 'setRole'));
+  ipcMain.handle('omp:open-secret-editor', async (event, request) => {
+    trusted(event);
+    if (!request || Object.keys(request).some(key => !['profile', 'scope', 'token'].includes(key)) ||
+        typeof request.token !== 'string' || request.token.length > 128 ||
+        !connection?.settingsEnabled || connection.stopping || selectedVersion !== '19.4.7') return { status: 'unavailable' };
+    try { profileArgs(request.profile); }
+    catch { return stale(); }
+    const owner = generation, writer = connection;
+    const adapter = settingsFor(request.profile);
+    let info;
+    try { info = await adapter.secretEditorInfo({ scope: request.scope, token: request.token }); }
+    catch { return { status: 'unavailable' }; }
+    if (info?.status !== 'ready' || writer !== connection || owner !== generation) return { status: 'unavailable' };
+    return openSecretEditor({
+      parent: mainWindow, info,
+      scopeLabel: request.scope === 'project' ? 'This project' : 'Selected profile · global layer',
+      isCurrent: () => writer === connection && owner === generation && !writer.stopping,
+      apply: edit => adapter.applySetting({ scope: request.scope, token: request.token, edit }),
+    });
+  });
   ipcMain.handle('omp:locate', async (event) => {
     trusted(event);
-    if (connection) return { status: 'error', message: 'Disconnect before changing the executable.' };
+    if (connection || setupProcess) return { status: 'error', message: 'Close OMP before changing the executable.' };
     const revision = generation;
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
       title: 'Select the installed omp executable', properties: ['openFile'],
@@ -215,7 +611,7 @@ app.whenReady().then(() => {
     if (canceled || !filePaths.length) return { status: 'canceled' };
     const result = await probe(filePaths[0]);
     trusted(event);
-    if (revision !== generation || connection) return stale();
+    if (revision !== generation || connection || setupProcess) return stale();
     if (result.status === 'ready') {
       invalidateScope();
       selectedExecutable = result.path;
@@ -225,6 +621,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:choose-project', async (event) => {
     trusted(event);
+    if (setupProcess) return { status: 'unavailable', message: 'Finish OMP setup before changing the project.' };
     const revision = generation;
     proposedFolder = undefined;
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
@@ -232,13 +629,13 @@ app.whenReady().then(() => {
     });
     trusted(event);
     if (canceled || filePaths.length !== 1) return { status: 'canceled' };
-    if (revision !== generation) return stale();
+    if (revision !== generation || setupProcess) return stale();
     proposedFolder = { token: randomUUID(), path: filePaths[0] };
     return { status: 'selected', ...proposedFolder };
   });
   ipcMain.handle('omp:use-project', async (event, token) => {
     trusted(event);
-    if (connection || !proposedFolder || proposedFolder.token !== token) return stale();
+    if (connection || setupProcess || !proposedFolder || proposedFolder.token !== token) return stale();
     const chosen = proposedFolder.path;
     proposedFolder = undefined;
     const revision = generation;
@@ -246,7 +643,7 @@ app.whenReady().then(() => {
       const dir = await fs.realpath(chosen);
       if (!(await fs.stat(dir)).isDirectory()) throw new Error();
       trusted(event);
-      if (revision !== generation || connection) return stale();
+      if (revision !== generation || connection || setupProcess) return stale();
       invalidateScope();
       project = dir;
       return { status: 'selected', path: project };
@@ -254,16 +651,16 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:inspect-workspace', async (event, selection) => {
     trusted(event);
-    if (selection && (typeof selection !== 'object' || 'cwd' in selection)) return stale();
+    if (setupProcess || selection && (typeof selection !== 'object' || 'cwd' in selection)) return stale();
     return inspectWorkspace(selectedExecutable, { cwd: project, profile: selection?.profile });
   });
   ipcMain.handle('omp:clear-session-selection', event => {
     trusted(event);
-    if (!connection) invalidateScope();
+    if (!connection && !setupProcess) invalidateScope();
   });
   ipcMain.handle('omp:select-session', async (event, request) => {
     trusted(event);
-    if (connection || typeof request?.handle !== 'string' || Object.keys(request).length !== 1) return stale();
+    if (connection || setupProcess || typeof request?.handle !== 'string' || Object.keys(request).length !== 1) return stale();
     const owner = nextGeneration();
     highlightedHandle = request.handle;
     panels.select(highlightedHandle);
@@ -299,8 +696,10 @@ app.whenReady().then(() => {
     return owner === generation ? result : stale();
   });
   ipcMain.handle('omp:verified-chat-history', (event, owner, ...extra) =>
-    withChatWriter(event, owner, async writer => {
-      if (extra.length || !writer.hasVerifiedProject() || writer.activeTurn) return stale();
+    withOwner(event, owner, async writer => {
+      if (extra.length || (writer.surface === 'interactive' ?
+        !writer.target?.identity || !await verifiedInteractive(writer.target) :
+        !writer.hasVerifiedProject() || writer.activeTurn)) return stale();
       const selection = catalog.currentScope()?.request;
       let cursor, row, pages = 0;
       do {
@@ -410,7 +809,7 @@ app.whenReady().then(() => {
     trusted(event);
     if (!selection || selection.newChat !== true || !['text', 'tools'].includes(selection.mode) ||
         Object.keys(selection).some(key => !['newChat', 'mode', 'profile'].includes(key))) return stale();
-    if (connection) return { status: 'error', message: 'Disconnect the active OMP session first.' };
+    if (connection || setupProcess) return { status: 'error', message: 'Close the active OMP surface first.' };
     const owner = nextGeneration();
     panels.block();
     highlightedHandle = undefined;
@@ -420,7 +819,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:resume-session', async (event, request) => {
     trusted(event);
-    if (connection) return { status: 'unavailable', message: 'Disconnect the active OMP session first.' };
+    if (connection || setupProcess) return { status: 'unavailable', message: 'Close the active OMP surface first.' };
     if (!request || !['text', 'tools'].includes(request.mode) || typeof request.handle !== 'string' ||
         Object.keys(request).some(key => key !== 'handle' && key !== 'mode')) return stale();
     if (request.handle !== highlightedHandle) return stale();
@@ -431,6 +830,106 @@ app.whenReady().then(() => {
     const { resume } = checked;
     return startWriter(event, owner, { cwd: resume.cwd, profile: resume.profile, mode: request.mode }, { resume });
   });
+  ipcMain.handle('omp:switch-interactive', async (event, owner) => {
+    trusted(event);
+    if (switching || !connection || connection.surface === 'interactive' || owner !== generation ||
+        selectedVersion !== '19.4.7' || connection.mode !== 'tools') {
+      return { status: 'unavailable', message: 'This OMP writer cannot switch to interactive mode.' };
+    }
+    const writer = connection;
+    if (writer.activeTurn || writer.checking || writer.dialogWaiting || writer.proposed)
+      return { status: 'unavailable', message: 'Wait for the reply, approval and continuation to settle.' };
+    const children = writer.listChildren?.() ?? [];
+    if (children.some(child => !['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped'].includes(child.status)))
+      return { status: 'unavailable', message: 'Wait for the active subagents before switching surfaces.' };
+    const handle = await writerHandle(writer);
+    if (connection !== writer || owner !== generation) return stale();
+    if (!handle) return { status: 'unavailable',
+      reason: writer.newSession && !writer.firstWriteChecked &&
+        await writer.handoffReady({ allowUnmaterialized: true }) ? 'unfiled' : undefined,
+      message: 'This chat has no verified saved journal to resume. Start a new Plan chat explicitly.' };
+    switching = true;
+    const successor = nextGeneration();
+    panels.block();
+    try {
+      await stopOwner(writer);
+      if (connection === writer) connection = undefined;
+      const checked = await prepareResume(catalog, handle, selectedExecutable, { version: selectedVersion });
+      if (checked.status !== 'ready') return checked;
+      return await startInteractive(event, successor, checked.resume);
+    } finally {
+      switching = false;
+      if (!connection) mainWindow?.webContents.send('omp:connection-closed', { generation: owner,
+        message: 'OMP stopped before the interactive handoff. The saved chat is read-only; refresh and retry.' });
+    }
+  });
+  ipcMain.handle('omp:new-plan-chat', async (event, owner) => {
+    trusted(event);
+    const writer = connection;
+    if (switching || !writer || writer.surface === 'interactive' || owner !== generation ||
+        selectedVersion !== '19.4.7' || writer.mode !== 'tools' || !writer.newSession ||
+        !writer.validated || writer.firstWriteChecked || writer.activeTurn ||
+        writer.checking || writer.dialogWaiting || writer.proposed || writer.listChildren?.().some(child =>
+          child.canSteer || child.canStop)) return stale();
+    if (!await writer.handoffReady({ allowUnmaterialized: true }) || connection !== writer || owner !== generation)
+      return { status: 'unavailable', message: 'OMP has pending work. Wait until this chat is idle.' };
+    switching = true;
+    const successor = nextGeneration();
+    panels.block();
+    const scope = { cwd: writer.cwd, profile: writer.effectiveProfile };
+    try {
+      await stopOwner(writer);
+      if (connection === writer) connection = undefined;
+      const result = await startInteractive(event, successor, scope, 'tools', true);
+      return result.status === 'ready' ? { ...result, newIdentity: true } : result;
+    } finally {
+      switching = false;
+      if (!connection) mainWindow?.webContents.send('omp:connection-closed', { generation: owner,
+        message: 'OMP stopped before the new Plan chat opened. Open a saved chat or retry New chat.' });
+    }
+  });
+  ipcMain.handle('omp:show-interactive', (event, owner, bounds) =>
+    withOwner(event, owner, writer => writer.surface === 'interactive' && terminalSurface?.show(bounds) ?
+      { status: 'ready' } : { status: 'unavailable', message: 'Interactive OMP is not available.' }));
+  ipcMain.handle('omp:hide-interactive', (event, owner) =>
+    withOwner(event, owner, writer => {
+      if (writer.surface !== 'interactive') return stale();
+      terminalSurface?.hide();
+      return { status: 'hidden' };
+    }));
+  ipcMain.handle('omp:start-plan', (event, owner, text) =>
+    withOwner(event, owner, writer => writer.surface === 'interactive' && typeof text === 'string' && text.length <= 10000 ?
+      writer.enterPlan(text) : stale()));
+  ipcMain.handle('omp:open-plan', (event, owner) =>
+    withOwner(event, owner, writer => writer.surface === 'interactive' ? writer.openPlanReview() : stale()));
+  ipcMain.handle('omp:answer-plan', (event, answer) =>
+    withOwner(event, answer?.owner, writer => {
+      if (writer.surface !== 'interactive' || !answer || Object.keys(answer).some(key =>
+        !['owner', 'reviewId', 'choice', 'role', 'feedback'].includes(key))) return stale();
+      return writer.answerPlan(answer.reviewId, answer.choice, { role: answer.role, feedback: answer.feedback });
+    }));
+  ipcMain.handle('omp:list-children', (event, owner) =>
+    withOwner(event, owner, writer => writer.listChildren?.() ?? { status: 'unavailable' }));
+  ipcMain.handle('omp:read-child', (event, owner, token) =>
+    withOwner(event, owner, writer => typeof token === 'string' && token.length < 128 ?
+      writer.readChild?.(token) ?? stale() : stale()));
+  ipcMain.handle('omp:steer-child', (event, owner, token, text) =>
+    withOwner(event, owner, writer => typeof token === 'string' && token.length < 128 &&
+      typeof text === 'string' && text.length <= 10000 ? writer.steerChild?.(token, text) ?? stale() : stale()));
+  ipcMain.handle('omp:stop-child', async (event, owner, token) =>
+    withOwner(event, owner, async writer => {
+      if (typeof token !== 'string' || token.length > 128 || typeof writer.stopChild !== 'function') return stale();
+      const child = writer.listChildren?.().find(row => row.token === token && row.canStop);
+      if (!child) return stale();
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning', title: 'Stop subagent',
+        message: 'Stop this subagent? Its parent chat will continue.',
+        detail: String(child.task).slice(0, 160),
+        buttons: ['Keep running', 'Stop this subagent'], defaultId: 0, cancelId: 0, noLink: true,
+      });
+      if (response !== 1 || connection !== writer || owner !== generation) return { status: 'canceled' };
+      return writer.stopChild(token);
+    }));
   ipcMain.handle('omp:accept-continuation', async (event, owner) => {
     trusted(event);
     if (!connection || owner !== generation) return stale();
@@ -451,7 +950,7 @@ app.whenReady().then(() => {
     const writer = connection;
     const emptyNew = !forSwitch && writer?.newSession && writer.validated && !writer.activeTurn &&
       !writer.firstWriteChecked && !writer.proposed && !writer.target?.identity;
-    await writer?.stop();
+    await stopOwner(writer);
     if (owner !== generation) return stale();
     if (emptyNew) {
       // Some OMP builds flush their new journal on EOF. Do not treat a filed
@@ -471,7 +970,10 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:set-chat-option', (event, owner, choice) =>
     withChatWriter(event, owner, writer => writer.setChatOption(choice)));
   ipcMain.handle('omp:prompt', (event, owner, message, images) =>
-    withChatWriter(event, owner, writer => writer.prompt(message, images)));
+    connection?.surface === 'interactive' ? withOwner(event, owner, writer =>
+      Array.isArray(images) && images.length === 0 && typeof message === 'string' && message.length <= 10000 ?
+        writer.send(message) : { status: 'unavailable', message: 'Open interactive OMP to send this input.' }) :
+      withChatWriter(event, owner, writer => writer.prompt(message, images)));
   ipcMain.handle('omp:steer', (event, owner, message, images) =>
     withChatWriter(event, owner, writer => writer.steer(message, images)));
   ipcMain.handle('omp:branch-for-edit', (event, request, ...extra) =>
@@ -585,6 +1087,8 @@ app.whenReady().then(() => {
     trusted(event);
     if (owner !== generation) return stale();
     if (!connection) return { status: 'idle' };
+    if (connection.surface === 'interactive') return { status: 'unavailable',
+      message: 'Use the interactive OMP surface to stop its current action.' };
     try { return await connection.abortTurn(); }
     catch (error) {
       if (owner !== generation) return stale();

@@ -1,0 +1,199 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import readline from 'node:readline';
+import { lookup, all as registryAll } from '@oh-my-pi/pi-coding-agent/config/registry';
+import { orderedSettings } from '@oh-my-pi/pi-coding-agent/config/all-settings';
+import { getKnownRoleIds, roleCandidatePool } from '@oh-my-pi/pi-coding-agent/config/model-roles';
+import { formatModelString } from '@oh-my-pi/pi-coding-agent/config/model-resolver';
+import { formatModelRoleAlias } from '@oh-my-pi/pi-coding-agent/config/model-roles';
+
+const MAX_FRAME = 1_048_576;
+const ok = fields => ({ status: 'ok', ...fields });
+const fail = status => ({ status });
+const clone = (value, depth = 0) => {
+  if (depth > 8 || value === undefined) return null;
+  if (value === null || ['string', 'number', 'boolean'].includes(typeof value)) return value;
+  if (Array.isArray(value)) return value.slice(0, 200).map(item => clone(item, depth + 1));
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [key, item] of Object.entries(value).slice(0, 200)) out[key] = clone(item, depth + 1);
+    return out;
+  }
+  return null;
+};
+const pathValue = (root, segments) => {
+  let value = root;
+  for (const key of segments) {
+    if (!value || typeof value !== 'object' || !Object.hasOwn(value, key)) return { present: false, value: undefined };
+    value = value[key];
+  }
+  return { present: true, value };
+};
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const globalLayer = settings => settings.getPersistedGlobalSettings?.() || {};
+const itemFrame = (setting, settings, scope, token) => {
+  const definition = setting.definition;
+  const leaf = pathValue(globalLayer(settings), setting.segments);
+  const secret = setting.isCredential === true;
+  let effective, provenance;
+  try { effective = setting.get(settings); provenance = setting.provenance(settings); } catch { return null; }
+  return {
+    id: setting.id, token, label: definition.ui?.label || setting.id,
+    sensitive: secret, present: leaf.present, persistedValue: secret ? null : clone(leaf.value),
+    persistedFingerprint: createHash('sha256').update(JSON.stringify(leaf.present ? leaf.value : { absent: true })).digest('base64url'),
+    value: secret ? null : clone(effective), configured: secret ? setting.isConfigured(settings) : undefined,
+    provenance, writeScope: 'Selected profile · global layer',
+    writable: scope.requested === 'global' && !definition.readOnly,
+    choices: setting.enumValues?.map(value => ({ value, label: value })),
+    minimum: definition.minimum ?? definition.min, maximum: definition.maximum ?? definition.max, step: definition.step,
+    metadata: { id: setting.id, segments: setting.segments, envName: setting.envName || null },
+  };
+};
+
+function assertScope(ctx, settings, scope) {
+  if (!ctx || ctx.agent?.kind !== 'main' || !settings || !scope || typeof scope.token !== 'string') return false;
+  if (ctx.cwd !== scope.cwd || settings.getCwd?.() !== scope.cwd || settings.getAgentDir?.() !== scope.agentDir) return false;
+  const files = settings.getConfigFiles?.() || [];
+  return Array.isArray(scope.configFiles) && same(files, scope.configFiles) &&
+    (!scope.sessionId || ctx.sessionManager?.getSessionId?.() === scope.sessionId);
+}
+
+async function readOperation(ctx, settings, modelRegistry, request) {
+  const { operation, scope, payload = {} } = request;
+  if (!assertScope(ctx, settings, scope)) return fail('stale');
+  if (operation === 'listSettings') {
+    const query = String(payload.query || '').toLocaleLowerCase();
+    const section = payload.section || 'all';
+    const rows = orderedSettings();
+    const handles = new Map(registryAll().map(item => [item.id, item]));
+    const items = [];
+    for (const row of rows) {
+      const setting = handles.get(row.id);
+      if (!setting) continue;
+      const item = itemFrame(setting, settings, scope, payload.tokenFor?.[row.id] || row.id);
+      if (!item) continue;
+      if (section === 'models' && !/model|advisor|subagent|agent|task|thinking|tier|prewalk|plan/i.test(`${row.id} ${item.group} ${item.description}`)) continue;
+      if (section !== 'all' && section !== 'models' && item.section.toLowerCase() !== String(section).toLowerCase()) continue;
+      if (query && !`${row.id} ${item.label} ${item.description} ${item.group}`.toLocaleLowerCase().includes(query)) continue;
+      items.push(item);
+    }
+    return ok({ items, total: items.length, version: '19.4.7' });
+  }
+  if (operation === 'roleChoices') {
+    const roles = getKnownRoleIds(settings);
+    const role = payload.role;
+    const storage = lookup('modelRoleStorage')?.get(settings) || 'global';
+    if (typeof role !== 'string') return ok({ roles, storage });
+    if (!roles.includes(role)) return fail('unsupported');
+    const candidates = roleCandidatePool(role, settings, modelRegistry);
+    const query = String(payload.query || '').toLocaleLowerCase();
+    const choices = candidates.filter(model => !query || `${model.provider}/${model.id} ${model.name || ''}`.toLocaleLowerCase().includes(query))
+      .slice(0, 200).map(model => ({ value: formatModelString(model), label: `${model.provider}/${model.id}` }));
+    for (const other of roles) if (other !== role) choices.push({ value: formatModelRoleAlias(other), label: `Use ${other} role` });
+    const targetValue = storage === 'project' ? settings.getProjectModelRole(role) : settings.getGlobalModelRole(role);
+    return ok({ role, roles, value: clone(targetValue), assignmentPresent: targetValue !== undefined, resolvedValue: clone(settings.getModelRole(role)), choices, writable: true, storage });
+  }
+  return fail('unsupported');
+}
+
+async function mutateOperation(ctx, settings, modelRegistry, request) {
+  const { operation, scope, payload = {} } = request;
+  request.stage = 'scope-check';
+  if (!assertScope(ctx, settings, scope)) return fail('stale');
+  request.stage = 'reload-settings';
+  await settings.reloadFromDisk?.();
+  request.stage = 'scope-recheck';
+  if (!assertScope(ctx, settings, scope)) return fail('stale');
+  if (operation === 'applySetting') {
+    if (scope.requested !== 'global') return fail('unavailable');
+    const settingId = payload.settingId;
+    const row = orderedSettings().find(item => item.id === settingId);
+    const setting = lookup(settingId);
+    if (!row || !setting || typeof payload.token !== 'string' || !payload.expectedLeaf ||
+        typeof payload.expectedLeaf.fingerprint !== 'string' || !payload.edit || typeof payload.edit !== 'object') return fail('unsupported');
+    const beforeLeaf = pathValue(globalLayer(settings), row.segments);
+    const beforeFingerprint = createHash('sha256').update(JSON.stringify(beforeLeaf.present ? beforeLeaf.value : { absent: true })).digest('base64url');
+    if (beforeLeaf.present !== payload.expectedLeaf.present || beforeFingerprint !== payload.expectedLeaf.fingerprint) return fail('conflict');
+    if (setting.isCredential && setting.type === 'record' && payload.edit.kind === 'set') return fail('unsupported');
+    const { kind, value } = payload.edit;
+    if (kind === 'set') setting.set(settings, value);
+    else if (kind === 'unset') setting.unset(settings);
+    else if (kind === 'setEntry' && setting.type === 'record' && typeof payload.edit.key === 'string') setting.setEntry(settings, payload.edit.key, value);
+    else if (kind === 'setMember' && setting.type === 'array' && typeof payload.edit.item === 'string' && typeof payload.edit.member === 'boolean') setting.setMember(settings, payload.edit.item, { member: payload.edit.member });
+    else return fail('unsupported');
+    await settings.flush();
+    if (!assertScope(ctx, settings, scope)) return fail('stale');
+    const afterLeaf = pathValue(globalLayer(settings), row.segments);
+    if (kind === 'unset' && afterLeaf.present) return fail('conflict');
+    if (kind === 'set' && (!afterLeaf.present || (!same(afterLeaf.value, value) && beforeFingerprint === createHash('sha256').update(JSON.stringify(afterLeaf.present ? afterLeaf.value : { absent: true })).digest('base64url')))) return fail('conflict');
+    if (kind === 'setEntry') {
+      const entry = pathValue(afterLeaf.value, [payload.edit.key]);
+      if (value === undefined ? entry.present : !entry.present || !same(entry.value, value)) return fail('conflict');
+    }
+    if (kind === 'setMember') {
+      const contains = Array.isArray(afterLeaf.value) && afterLeaf.value.includes(payload.edit.item);
+      if (contains !== payload.edit.member) return fail('conflict');
+    }
+    const effective = setting.get(settings);
+    return { status: 'saved', present: afterLeaf.present, persistedFingerprint: createHash('sha256').update(JSON.stringify(afterLeaf.present ? afterLeaf.value : { absent: true })).digest('base64url'), value: setting.isCredential ? null : clone(effective), provenance: setting.provenance(settings) };
+  }
+  if (operation === 'setRole') {
+    const role = payload.role, selection = payload.selection;
+    if (typeof role !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(role) || !selection || typeof selection !== 'object' || !payload.expected) return fail('unsupported');
+    const roleStorage = lookup('modelRoleStorage')?.get(settings) || 'global';
+    const target = roleStorage === 'project' ? settings.getProjectModelRole(role) : settings.getGlobalModelRole(role);
+    const expectedValue = payload.expected.value === null ? undefined : payload.expected.value;
+    if (payload.expected.storage !== roleStorage || !same(target, expectedValue)) return fail('conflict');
+    const selected = selection.value === '' || selection.value === null ? undefined : selection.value;
+    if (selected !== undefined) {
+      if (typeof selected !== 'string') return fail('unsupported');
+      if (selected.startsWith('@')) {
+        const referencedRole = selected.slice(1);
+        if (!getKnownRoleIds(settings).includes(referencedRole) || referencedRole === role) return fail('unsupported');
+      } else if (!roleCandidatePool(role, settings, modelRegistry).some(model => formatModelString(model) === selected)) return fail('unsupported');
+    }
+    if (roleStorage === 'project') {
+      if (selected === undefined) settings.clearProjectModelRole(role);
+      else settings.setProjectModelRole(role, selected);
+    } else settings.setModelRole(role, selected);
+    await settings.flush();
+    if (!assertScope(ctx, settings, scope)) return fail('stale');
+    const after = roleStorage === 'project' ? settings.getProjectModelRole(role) : settings.getGlobalModelRole(role);
+    if (!same(after, selected)) return fail('conflict');
+    return { status: 'saved', role, value: clone(settings.getModelRole(role)), storage: roleStorage };
+  }
+  return fail('unsupported');
+}
+
+/** Additive trusted OMP extension; no tools, commands, prompts, or renderer API. */
+export default function liveSettingsBridge(api) {
+  let activeContext;
+  api.on('session_start', (_event, ctx) => { activeContext = ctx?.agent?.kind === 'main' ? ctx : undefined; });
+  api.on('session_shutdown', () => { activeContext = undefined; });
+  const input = fs.createReadStream(null, { fd: 3, autoClose: false });
+  const lines = readline.createInterface({ input, crlfDelay: Infinity });
+  lines.on('line', line => {
+    if (Buffer.byteLength(line) > MAX_FRAME) return;
+    let request;
+    try { request = JSON.parse(line); } catch { return; }
+    if (typeof request?.id !== 'string' || request.id.length > 128) return;
+    const reply = async () => {
+      let result = fail('unavailable');
+      try {
+        request.stage = 'select-settings';
+        const settings = activeContext?.settings || api.pi.settings;
+        request.stage = 'dispatch-operation';
+        if (activeContext && activeContext.agent?.kind === 'main' && settings) {
+          result = ['applySetting', 'setRole'].includes(request.operation)
+            ? await mutateOperation(activeContext, settings, activeContext.modelRegistry, request)
+            : await readOperation(activeContext, settings, activeContext.modelRegistry, request);
+        }
+      } catch (cause) {
+        result = { ...fail(cause?.name === 'TypeError' ? 'invalid' : 'unavailable'), failure: { stage: request.stage || 'dispatch', name: String(cause?.name || 'Error') } };
+      }
+      const frame = JSON.stringify({ id: request.id, result });
+      if (Buffer.byteLength(frame) <= MAX_FRAME) fs.writeSync(4, frame + '\n');
+    };
+    void reply();
+  });
+}

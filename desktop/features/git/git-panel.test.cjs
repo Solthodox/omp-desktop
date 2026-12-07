@@ -39,6 +39,7 @@ test('read-only panel compares staged and unstaged changes in independent worktr
     assert.equal(first.cwd, nested, 'the selected chat cwd is not the worktree root');
     assert.equal(first.status, 'ready');
     assert.equal(first.root, primary);
+    assert.deepEqual(first.summary, { project: 'Primary project', branch: 'main', changedFiles: 4 });
     assert.deepEqual(new Set(first.files.map(file => file.path)),
       new Set(['split hunks.txt', 'new-name.txt', 'removed.txt', 'untracked.txt']));
     assert.equal(first.files.find(file => file.path === 'new-name.txt').previousPath, 'old-name.txt');

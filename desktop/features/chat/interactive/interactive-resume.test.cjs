@@ -1,0 +1,42 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const { createResumeFixture } = require('../../../test/helpers/resume-fixture.cjs');
+const { readChosenJournal } = require('../../sessions/catalog/omp-metadata.cjs');
+const { createInteractiveOwner } = require('./interactive-owner.cjs');
+
+const omp = process.env.OMP_DESKTOP_TEST_CLI;
+test('real OMP PTY resumes the exact saved CLI journal and continues it once',
+  { skip: !omp || process.platform !== 'linux', timeout: 60000 }, async t => {
+    const fixture = await createResumeFixture(omp);
+    let owner, terminal = '';
+    t.after(async () => { try { await owner?.close(); } finally { await fixture.close(); } });
+    if (fixture.version !== '19.4.7') return t.skip('Requires standalone OMP 19.4.7.');
+    const cwd = fixture.project('interactive-resume');
+    const saved = await fixture.seedChat(cwd, { text: 'seed north workspace', expectedReply: 'NORTH-SAVED-REPLY' });
+    fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\n');
+    const row = await readChosenJournal(saved.file, fixture.version);
+    assert.equal(row.status, 'ready');
+    const resume = { id: saved.id, path: saved.file, identity: row.identity, cwd, profile: fixture.profile, version: fixture.version };
+    owner = createInteractiveOwner({
+      executable: omp, selection: { cwd, profile: fixture.profile, mode: 'tools' }, resume,
+      version: fixture.version, env: fixture.env,
+      validateIdentity: async current => current.id === saved.id && current.path === saved.file &&
+        (await readChosenJournal(saved.file, fixture.version)).identity === resume.identity,
+      onTerminal: bytes => { terminal = (terminal + bytes.toString('utf8')).slice(-1600); return true; },
+    });
+    let result;
+    try { result = await owner.start(); }
+    catch (error) { throw new Error(`Saved PTY resume refused: ${error.message}; terminal=${terminal.slice(-800)}`); }
+    assert.equal(result.status, 'ready');
+    assert.equal(result.sessionId, saved.id);
+    assert.equal(result.sessionFile, saved.file);
+    assert.equal((await owner.send('desktop round trip')).status, 'admitted');
+    const start = Date.now();
+    while (!fs.readFileSync(saved.file, 'utf8').includes('DESKTOP-ROUND-TRIP-REPLY')) {
+      if (Date.now() - start > 12000) throw new Error('The saved journal did not record the OMP reply.');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(owner.currentSession.sessionId, saved.id);
+  });

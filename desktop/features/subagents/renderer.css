@@ -1,0 +1,21 @@
+#subagents-list, #activity-list { list-style: none; margin: .5rem 0; padding: 0; }
+.subagent-row, .activity-row { display: grid; width: 100%; gap: .2rem; padding: .65rem; text-align: start; border: 1px solid var(--line); border-radius: .5rem; background: var(--canvas); color: var(--ink); }
+.subagent-row span { color: var(--muted); font-size: .8rem; }
+#subagent-detail { min-width: 0; padding-block-start: .75rem; border-block-start: 1px solid var(--line); }
+#subagent-progress { color: var(--muted); }
+#subagent-transcript { max-height: 22rem; overflow: auto; overflow-wrap: anywhere; }
+.subagent-entry { white-space: pre-wrap; font-size: .86rem; }
+#subagent-steer-form textarea { box-sizing: border-box; width: 100%; min-height: 5rem; }
+#activity-float { position: absolute; z-index: 2; inset: .75rem .75rem auto auto; width: 220px; max-height: 60vh; }
+#activity-popover { position: absolute; inset: .75rem .75rem auto auto; box-sizing: border-box; width: 220px; max-height: 60vh; overflow: auto; padding: .65rem; border: 1px solid var(--line); border-radius: .6rem; background: var(--surface); color: var(--ink); box-shadow: 0 4px 18px #0003; }
+.activity-heading { display: flex; align-items: center; justify-content: space-between; }
+.activity-row { cursor: pointer; }
+.conversation:has(#activity-popover:not([hidden])) { padding-right: 240px; box-sizing: border-box; position: relative; }
+body:has(#toggle-workspace[aria-expanded="true"]) #activity-float { display: none; }
+#activity-trigger { display: none; }
+@media (max-width: 960px) {
+  #activity-float { position: static; width: auto; max-height: none; }
+  #activity-trigger { display: inline-flex; position: fixed; z-index: 3; inset: auto 1rem 1rem auto; }
+  #activity-popover { position: fixed; inset: auto 1rem 4rem auto; width: min(22rem, calc(100vw - 2rem)); max-height: min(70vh, 35rem); }
+  .conversation:has(#activity-popover:not([hidden])) { padding-right: 0; }
+}

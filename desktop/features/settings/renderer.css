@@ -1,0 +1,12 @@
+.omp-settings-page { display: grid; gap: .8rem; max-height: min(80vh, 56rem); min-width: min(28rem, 90vw); overflow: auto; color: var(--ink, #242321); }
+.omp-settings-page > header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.omp-settings-page > header h2 { margin: 0; }
+.omp-settings-page nav { display: flex; flex-wrap: wrap; gap: .4rem; }
+.omp-settings-page nav [aria-pressed="true"] { outline: 2px solid currentColor; }
+.omp-settings-page input[type="search"] { width: 100%; }
+.omp-settings-content { display: grid; gap: .65rem; }
+.omp-settings-content fieldset { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem .8rem; border: 1px solid var(--line, #aaa); border-radius: .45rem; padding: .75rem; }
+.omp-settings-content legend { font-weight: 650; padding: 0 .25rem; }
+.omp-settings-content p, .omp-settings-content small { grid-column: 1 / -1; margin: 0; }
+.omp-settings-content select, .omp-settings-content input[type="number"] { min-width: 0; }
+@media (max-width: 600px) { .omp-settings-content fieldset { grid-template-columns: 1fr; } }

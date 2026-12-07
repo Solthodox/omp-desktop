@@ -14,11 +14,17 @@
   <link rel="stylesheet" href="../../models/model-options.css">
   <link rel="stylesheet" href="../../tools/tool-view.css">
   <link rel="stylesheet" href="../../chat/conversation-activity.css">
+  <link rel="stylesheet" href="../../chat/interactive/plan-card.css">
+  <link rel="stylesheet" href="../../subagents/renderer.css">
+  <link rel="stylesheet" href="../../settings/renderer.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/message-text.js"></script>
   <script defer src="../../attachments/image-attachments.js"></script>
   <script defer src="../../attachments/restore-image.js"></script>
   <script defer src="../../models/model-options.js"></script>
+  <script defer src="../../chat/interactive/plan-card.js"></script>
+  <script defer src="../../settings/renderer.js"></script>
+  <script defer src="../../subagents/renderer.js"></script>
   <script defer src="../rails.js"></script>
   <script defer src="../../sessions/navigator.js"></script>
   <script defer src="../../sessions/session-search.js"></script>
@@ -107,13 +113,17 @@
           </dl>
           <div class="actions">
             <button id="rescan" type="button">Detect again</button>
+            <button id="open-omp-settings" type="button">OMP settings…</button>
+            <button id="run-setup-again" type="button">Run OMP setup…</button>
+            <button id="open-provider-signin" type="button">Provider sign-in in OMP…</button>
             <button id="locate" type="button">Locate existing omp…</button>
+            <a id="official-install-help" href="https://omp.sh/docs/install">Official OMP install help</a>
           </div>
         </section>
         <section aria-labelledby="rpc-heading">
           <h2 id="rpc-heading">OMP connection</h2>
           <p class="scope-note">OMP may initialize its normal journal and migrate legacy settings.</p>
-          <p class="scope-note">Chats use the tools configured in your OMP profile. OMP’s policy may allow some actions without asking; confirm before starting each writer.</p>
+          <p class="scope-note">Chats use OMP’s configured tools and approval policy. OMP asks for individual decisions when required.</p>
           <select id="chat-mode" hidden aria-hidden="true" tabindex="-1"><option value="tools" selected>Configured tools</option><option value="text">Without tools</option></select>
           <dl id="connection-details" hidden>
             <div><dt>Project</dt><dd id="connection-project"></dd></div>
@@ -125,6 +135,8 @@
         </section>
       </div>
     </details>
+    <span id="interactive-hint" class="scope-note" hidden></span>
+    <button id="close-interactive-view" type="button" hidden>Return to chat</button>
     <button id="toggle-workspace" class="panel-toggle" type="button" aria-controls="workspace-rail" aria-expanded="true" title="Show or hide workspace"><svg class="icon" aria-hidden="true"><use href="#i-workspace"/></svg><span>Workspace</span></button>
   </header>
   <main class="workspace-layout" aria-label="Chat workspace">
@@ -176,6 +188,7 @@
               <div><dt>Model</dt><dd id="chat-model"></dd></div>
             </dl>
             <button id="disconnect-omp" type="button" popovertarget="chat-info" popovertargetaction="hide" disabled>Disconnect</button>
+            <button id="open-interactive-omp" type="button" disabled>Open interactive OMP</button>
           </section>
         </div>
         <p id="connection-status" role="status"></p>
@@ -199,6 +212,12 @@
         <h3 id="turn-heading" class="visually-hidden">Messages and composer</h3>
         <div class="timeline">
           <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
+          <section id="plan-review-card" aria-label="OMP plan review" tabindex="-1" hidden>
+            <h3 id="plan-review-title"></h3>
+            <div id="plan-review-content"></div>
+            <div id="plan-review-options"></div>
+            <p id="plan-review-status" role="status"></p>
+          </section>
           <button id="jump-reply" class="icon-button" type="button" aria-label="Jump to latest" title="Jump to latest" hidden><svg class="icon" aria-hidden="true"><use href="#i-bottom"/></svg></button>
         </div>
         <p id="clipboard-status" class="scope-note" role="status"></p>
@@ -223,7 +242,9 @@
               <button id="prompt-history" type="button" title="Sent prompts in this chat (Ctrl+R)" disabled>Prompt history</button>
               <button id="restore-previous-draft" type="button" hidden>Restore previous draft</button>
               <span id="composer-policy" class="composer-policy">Configured tools</span>
+              <button id="plan-mode" type="button" disabled>Plan</button>
               <button id="model-options-trigger" type="button" popovertarget="model-options" aria-haspopup="dialog" title="Model and effort for this chat" disabled><span id="model-options-label">Model &amp; effort</span></button>
+              <button id="model-settings-gear" class="icon-button" type="button" aria-label="Configure model roles and subagents" title="Configure models and subagents"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
               <section id="model-options" popover="auto" role="dialog" aria-labelledby="model-options-heading">
                 <h4 id="model-options-heading" class="visually-hidden">Model and effort</h4>
                 <div id="model-options-summary" role="menu" aria-label="Chat options">
@@ -249,16 +270,25 @@
           <button id="retry-reply" type="button" hidden>Retry reply</button>
         </div>
       </section>
+      <aside id="activity-float" aria-label="Chat activity" hidden>
+        <button id="activity-trigger" type="button" aria-haspopup="dialog" aria-controls="activity-popover">Activity · 0</button>
+        <div id="activity-popover" role="dialog" aria-label="Chat activity" hidden>
+          <button class="activity-dismiss" type="button" aria-label="Close activity">Close</button>
+          <div id="activity-summary"></div>
+          <ul id="activity-list"></ul>
+        </div>
+      </aside>
     </section>
     <div id="resize-workspace" class="rail-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Workspace width" aria-controls="workspace-rail" title="Drag to resize Workspace, or use the arrow keys"></div>
     <aside id="workspace-rail" class="rail git-panel" aria-labelledby="workspace-panel-heading">
       <div class="rail-heading">
         <h2 id="workspace-panel-heading">Workspace</h2>
-        <span class="scope-badge">Read-only</span>
+        <span class="scope-badge">Git &amp; Files read-only</span>
       </div>
       <div class="panel-tabs" role="tablist" aria-label="Workspace views">
         <button id="tab-git" role="tab" type="button" aria-controls="git-panel" aria-selected="true"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Git</button>
         <button id="tab-files" role="tab" type="button" aria-controls="files-panel" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Files</button>
+        <button id="tab-subagents" role="tab" type="button" aria-controls="subagents-panel" aria-selected="false" tabindex="-1">Subagents</button>
       </div>
       <section id="git-panel" role="tabpanel" aria-labelledby="tab-git" tabindex="0">
         <div class="tool-heading">
@@ -289,8 +319,39 @@
           <p id="file-note" class="scope-note" hidden></p>
         </div>
       </section>
+      <section id="subagents-panel" role="tabpanel" aria-labelledby="tab-subagents" tabindex="0" hidden>
+        <h3>Subagents · selected chat</h3>
+        <p id="subagents-status" role="status"></p>
+        <ul id="subagents-list" aria-label="Subagents"></ul>
+        <div id="subagent-detail" hidden>
+          <h4 id="subagent-task"></h4>
+          <p id="subagent-progress"></p>
+          <p id="subagent-result" hidden></p>
+          <div id="subagent-transcript"></div>
+          <button id="subagent-more" type="button" hidden>Read more transcript</button>
+          <form id="subagent-steer-form">
+            <label for="subagent-steer-text">Steer this subagent</label>
+            <textarea id="subagent-steer-text" maxlength="10000"></textarea>
+            <button type="submit">Send steer</button>
+          </form>
+          <button id="subagent-stop" type="button">Stop subagent…</button>
+        </div>
+      </section>
     </aside>
   </main>
+  <dialog id="omp-settings-dialog" aria-label="OMP settings">
+    <button id="omp-settings-close" type="button">Close settings</button>
+    <div id="omp-settings-page"></div>
+  </dialog>
+  <section id="first-run" class="first-run" aria-labelledby="first-run-title" hidden>
+    <h2 id="first-run-title">Set up OMP for this workspace</h2>
+    <p id="first-run-scope"></p>
+    <p>Connect a provider or skip; choose your default model in OMP.</p>
+    <button id="first-run-setup" type="button">Set up OMP</button>
+    <button id="first-run-provider" type="button" hidden>Configure provider in OMP…</button>
+    <button id="first-run-existing" type="button">Use existing configuration</button>
+    <p id="first-run-status" role="status"></p>
+  </section>
   <dialog id="search-chats-dialog" aria-labelledby="session-search-heading">
     <h2 id="session-search-heading">Search saved chats</h2>
     <label for="session-search-query">Search titles and messages</label>
