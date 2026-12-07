@@ -248,11 +248,11 @@ function controls() {
   followUps.controls({
     steer: canSteer(),
     resume: !queueMutationBlocked() && !turnBusy &&
-      (connected ? dailyWire && queueReady : preview && version.textContent === '19.4.5'),
+      (connected ? dailyWire && queueReady : preview && ['19.4.5', '19.4.7'].includes(version.textContent)),
     edit: !queueMutationBlocked(),
   });
   const retryCandidate = connected ? dailyWire && (retryOffer || Boolean(savedRetryEntry)) :
-    preview && version.textContent === '19.4.5' && Boolean(savedRetryEntry);
+    preview && ['19.4.5', '19.4.7'].includes(version.textContent) && Boolean(savedRetryEntry);
   retryReply.hidden = !retryCandidate || identityBlocked || Boolean(selectionProblem) || turnBusy;
   retryReply.disabled = retryReply.hidden || queueMutationBlocked();
   tryDrain();

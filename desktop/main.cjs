@@ -392,7 +392,7 @@ app.whenReady().then(() => {
   ipcMain.handle('omp:complete-project-files', async (event, request, ...extra) => {
     trusted(event);
     const unavailable = { status: 'unavailable', message: FILE_ERROR };
-    if (process.platform !== 'linux' || selectedVersion !== '19.4.5' || extra.length ||
+    if (process.platform !== 'linux' || !['19.4.5', '19.4.7'].includes(selectedVersion) || extra.length ||
         typeof request?.query !== 'string' || request.query.length > 120 || Object.keys(request).length !== 2) return unavailable;
     if (isHandle(request.handle) && !connection) {
       const owner = generation;

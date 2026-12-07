@@ -303,6 +303,16 @@ test('same-writer usage hides private fields, keeps context without stats, and d
     'get_state', 'get_session_stats', 'get_state', 'get_session_stats']);
 });
 
+test('daily chat gates accept only verified Linux RPC v2 versions', () => {
+  const writer = new RpcConnection('/unused/omp', {}, { version: '19.4.7' });
+  writer.decoder.version = 2;
+  assert.equal(writer.dailyWire, process.platform === 'linux');
+  for (const version of ['19.4.6', '19.4.8']) {
+    writer.version = version;
+    assert.equal(writer.dailyWire, false);
+  }
+});
+
 test('edit branch refuses unsupported and busy writers before issuing RPC mutations', async () => {
   const writer = new RpcConnection('/unused/omp', {}, { version: '19.4.4' });
   const wire = [];
@@ -315,8 +325,8 @@ test('edit branch refuses unsupported and busy writers before issuing RPC mutati
   writer.model = { provider: 'fixture', id: 'local' };
   writer.verifiedRevision = writer.revision;
   writer.child = { stdin: { write(record) { wire.push(JSON.parse(record)); } } };
-  await assert.rejects(writer.branchForEdit({}, 'user-1', 'leaf-1', 'edited', []), /19\.4\.5/);
-  writer.version = '19.4.5';
+  await assert.rejects(writer.branchForEdit({}, 'user-1', 'leaf-1', 'edited', []), /RPC v2/);
+  writer.version = '19.4.7';
   writer.activeTurn = { tickets: new Map(), pendingAdmissions: 0 };
   await assert.rejects(writer.branchForEdit({}, 'user-1', 'leaf-1', 'edited', []), /idle/i);
   assert.deepEqual(wire, []);

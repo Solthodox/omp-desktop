@@ -2,6 +2,7 @@ const { spawn } = require('node:child_process');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { profileArgs } = require('../workspace/workspace.cjs');
+const { supportsAdapter } = require('./catalog/omp-metadata.cjs');
 
 const stale = 'The saved selection or its contents changed. Refresh sessions and retry.';
 const held = 'An affected chat has a writer or unknown ownership. Close the writer normally and retry.';
@@ -132,7 +133,7 @@ async function manageSessions(request, { catalog, executable, version, env = pro
   if (rename && (!title || title.length > 120 || !displayable(title))) {
     return unavailable('Enter a title between 1 and 120 characters.');
   }
-  if (!executable || !path.isAbsolute(executable) || !['19.4.4', '19.4.5'].includes(version)) return unavailable(reasons.unsupported);
+  if (!executable || !path.isAbsolute(executable) || !supportsAdapter(version)) return unavailable(reasons.unsupported);
   const plan = await catalog.managementPlan(handle, scope);
   if (plan.status !== 'ready') return unavailable(plan.message);
   if (signal?.aborted || !displayable(plan.cwd) || !plan.targets.every(row => displayable(row.id))) return unavailable(stale);

@@ -799,7 +799,7 @@ class RpcConnection {
   }
 
   get dailyWire() {
-    return process.platform === 'linux' && this.version === '19.4.5' && this.decoder.version === 2;
+    return process.platform === 'linux' && ['19.4.5', '19.4.7'].includes(this.version) && this.decoder.version === 2;
   }
 
   hasVerifiedProject() {
@@ -886,7 +886,7 @@ class RpcConnection {
     const epoch = this.optionEpoch, revision = this.revision;
     const gate = () => {
       this.#promptGate();
-      if (!this.hasVerifiedProject()) throw new Error('Retry reply requires a verified OMP 19.4.5 RPC v2 chat.');
+      if (!this.hasVerifiedProject()) throw new Error('Retry reply requires a verified OMP RPC v2 chat.');
       if ((!expected && !this.retryEligible) || this.optionEpoch !== epoch || this.revision !== revision) throw new Error(staleFailure);
     };
     const verify = async () => {
@@ -913,8 +913,8 @@ class RpcConnection {
 
   async branchForEdit(owner, entryId, expectedLeafId, message, images) {
     this.#assertOpen();
-    if (!this.hasVerifiedProject() || this.decoder.version !== 2 || this.version !== '19.4.5') {
-      throw new Error('Edit and resend requires a verified OMP 19.4.5 RPC v2 chat.');
+    if (!this.hasVerifiedProject() || this.decoder.version !== 2) {
+      throw new Error('Edit and resend requires a verified OMP RPC v2 chat.');
     }
     if (this.mode === 'startup' || this.activeTurn || this.dialogWaiting || this.checking ||
         this.proposed || this.verifiedRevision !== this.revision) {
@@ -1101,7 +1101,7 @@ class RpcConnection {
     }
     const mentions = fileMentions(message);
     if (mentions.length) {
-      if (!this.hasVerifiedProject()) throw new Error(`${FILE_ERROR} File mentions require a verified OMP 19.4.5 RPC v2 chat.`);
+      if (!this.hasVerifiedProject()) throw new Error(`${FILE_ERROR} File mentions require a verified OMP RPC v2 chat.`);
       const epoch = this.optionEpoch, revision = this.revision;
       await validateMentionFiles(this.cwd, mentions);
       this.#promptGate({ steering });
