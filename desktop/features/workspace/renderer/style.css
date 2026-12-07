@@ -262,6 +262,9 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .chat-link:hover { color: var(--ink); text-decoration-color: var(--ink); }
 .chat-link:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 .chat-link-label { min-width: 0; overflow-wrap: anywhere; }
+.project-html-link { color: var(--link); text-decoration: underline; text-underline-offset: .15em; cursor: pointer; }
+.project-html-link:hover { color: var(--ink); }
+.project-html-link:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 .site-favicon { display: inline-grid; place-items: center; flex: none; width: 1.25em; height: 1.25em; border: 1px solid var(--edge); border-radius: .3em; background: var(--surface); color: var(--link); overflow: hidden; }
 .site-favicon svg { display: block; width: 78%; height: 78%; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
 .site-favicon img { display: block; width: 100%; height: 100%; object-fit: contain; }
@@ -292,6 +295,11 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .image-context-menu button { display: block; width: 100%; justify-content: flex-start; border: 0; background: transparent; }
 .image-context-menu button:is(:hover, :focus-visible) { background: var(--hover); }
 #turns > li > strong { display: block; margin-bottom: .35rem; color: var(--muted); font-size: .8rem; font-weight: 580; }
+#turns .plan-receipt-details { padding: .75rem 1rem; border: 1px solid var(--edge); border-radius: .75rem; background: var(--surface); }
+#turns .plan-receipt-details summary { width: auto; color: var(--ink); }
+#turns .plan-receipt-details summary span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--secondary); font-size: .88rem; font-weight: 400; }
+#turns .plan-receipt-details[open] summary span { display: none; }
+#turns .plan-receipt-details[open] summary { margin-bottom: .75rem; }
 #turns li[data-role="user"] {
   position: relative;
   width: fit-content;

@@ -131,6 +131,19 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     try {
       await until(() => read('!document.querySelector("#plan-review-card").hidden && document.querySelector("#plan-review-content").textContent.includes("PLAN-UI-ORIGINAL")'), 20000);
     } catch { throw new Error(`Native plan review not projected: ${await read('JSON.stringify({turn:document.querySelector("#turn-status").textContent,card:document.querySelector("#plan-review-content").textContent})')}; requests=${provider.requests.length}`); }
+    await until(() => read(`[...document.querySelectorAll('#turns [data-plan-receipt]')].some(row =>
+      row.querySelector('summary span')?.textContent.includes('proposed implementation'))`), 15000);
+    assert.equal(await read(`document.querySelectorAll('#turns [data-plan-receipt]').length`), 1);
+    assert.equal(await read(`document.querySelector("#turns [data-plan-receipt] details[open]") === null`), true);
+    assert.deepEqual(await read(`(() => {
+      const row = document.querySelector('#turns [data-plan-receipt]');
+      return [...row.querySelectorAll('h1,h2')].map(node => node.textContent);
+    })()`), ['Fixture Plan', 'Objective', 'Steps']);
+    await read(`document.querySelector('#turns [data-plan-receipt] summary').click()`);
+    assert.equal(await read(`document.querySelector('#turns [data-plan-receipt] details').open`), true);
+    assert.equal(await read(`document.querySelector('#turns [data-plan-receipt] pre code')?.textContent`),
+      'const result = await executePlan();\n');
+    await read(`document.querySelector('#turns [data-plan-receipt] summary').click()`);
     assert.deepEqual(await read(`(() => {
       const content = document.querySelector('#plan-review-content');
       return {
@@ -202,6 +215,8 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     assert.equal(await read('document.querySelector("#active-mode").hidden'), false, 'revising keeps Plan active');
     responder.approve();
     await read('document.querySelector("#plan-review-options [data-choice=execute]").click()');
+    await until(() => read(`[...document.querySelectorAll('#turns [data-plan-receipt][data-role=user]')].some(row =>
+      row.querySelector('.message-body')?.textContent === 'Yes, implement it')`), 15000);
     await until(() => read('document.querySelector("#plan-review-card").hidden && document.querySelector("#turns").textContent.includes("PLAN-UI-EXECUTED")'), 20000);
     assert.equal(await read('document.querySelector("#active-mode").hidden'), true, 'approved execution left Plan mode');
     assert.equal(await read('document.querySelector("#prompt-text").placeholder'), 'Message…');

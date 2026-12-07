@@ -1,6 +1,8 @@
 #file-preview > :not(:first-child) { margin-block-start: .55rem; }
 #file-image { display: block; width: min(100%, 320px); max-height: 420px; object-fit: contain; background: var(--checks); }
 
+
+#file-text .project-html-link { color: var(--link, #4c9ffe); text-decoration: underline; cursor: pointer; }
 @container workspace (min-width: 30rem) {
   #files-panel:has(#file-preview:not([hidden])) {
     display: grid;

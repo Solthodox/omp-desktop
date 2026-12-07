@@ -1,4 +1,4 @@
-window.createFilesView = function createFilesView({ projectFiles, icon, text, onUnavailable }) {
+window.createFilesView = function createFilesView({ projectFiles, openGeneratedHtml, icon, text, onUnavailable }) {
   const heading = document.getElementById('files-heading');
   const refresh = document.getElementById('refresh-files');
   const status = document.getElementById('files-status');
@@ -88,6 +88,37 @@ window.createFilesView = function createFilesView({ projectFiles, icon, text, on
     }
   }
 
+  function showText(source, relative) {
+    fileText.replaceChildren();
+    const markdown = /\.(?:md|markdown)$/i.test(relative);
+    const links = markdown ? /\[([^\]\n]+)\]\((file:\/\/\/[^)\s]+\.html?(?:#[^)\s]*)?)\)/gi : /$^/g;
+    let offset = 0;
+    for (const match of source.matchAll(links)) {
+      fileText.append(document.createTextNode(source.slice(offset, match.index)));
+      const link = document.createElement('a');
+      link.href = '#';
+      link.className = 'project-html-link';
+      link.textContent = match[1];
+      link.addEventListener('click', async event => {
+        event.preventDefault();
+        if (!scope || !openGeneratedHtml) return;
+        try {
+          const result = await openGeneratedHtml({ ...scope, target: match[2] });
+          if (result?.status !== 'ready') {
+            status.className = 'error';
+            status.textContent = result?.message || 'This generated page is unavailable.';
+          }
+        } catch {
+          status.className = 'error';
+          status.textContent = 'This generated page is unavailable.';
+        }
+      });
+      fileText.append(link);
+      offset = match.index + match[0].length;
+    }
+    fileText.append(document.createTextNode(source.slice(offset)));
+  }
+
   async function previewFile(relative) {
     if (!scope) return;
     const current = ++revision;
@@ -109,7 +140,7 @@ window.createFilesView = function createFilesView({ projectFiles, icon, text, on
         status.textContent = 'Preview unavailable for this file.';
       } else if (result.kind === 'text') {
         fileText.hidden = false;
-        fileText.textContent = result.text;
+        showText(result.text, relative);
         status.textContent = 'Read-only text preview.';
       } else {
         fileImage.alt = `Preview of ${relative}`;

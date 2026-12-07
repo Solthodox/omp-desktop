@@ -21,15 +21,15 @@ function askModel() {
     respond(body) {
       const last = body.messages?.at(-1);
       if (last?.role === 'tool')
-        return { message: { role: 'assistant', content: JSON.stringify(last.content).includes('COFFEE-MARKER') ?
-          'ANSWER-CONFIRMED' : 'NO-ANSWER' } };
+        return { message: { role: 'assistant', content: ['COFFEE-MARKER', 'Señal del norte'].every(marker =>
+          JSON.stringify(last.content).includes(marker)) ? 'ANSWER-CONFIRMED' : 'NO-ANSWER' } };
       if (!String(JSON.stringify(last?.content)).includes('INTERACTIVE-ASK-'))
         return { message: { role: 'assistant', content: 'Fixture auxiliary reply.' } };
       const tools = (body.tools || []).map(item => item.function || item);
       const ask = tools.find(tool => tool.name === 'ask');
       if (!ask) return { message: { role: 'assistant', content: 'Ask tool unavailable.' } };
       asks++;
-      const args = { html: '<form><fieldset><legend>Choose a fixture drink</legend><label><input type="radio" name="drink" value="COFFEE-MARKER" checked>Coffee</label><label><input type="radio" name="drink" value="TEA-MARKER">Tea</label></fieldset></form>' };
+      const args = { html: '<form><label>Site title<input type="text" name="title" required></label><fieldset><legend>Choose a fixture drink</legend><label><input type="radio" name="drink" value="COFFEE-MARKER">Coffee</label><label><input type="radio" name="drink" value="TEA-MARKER" checked>Tea</label></fieldset></form>' };
       if (ask.parameters?.required?.includes('i')) args.i = 'Choosing a fixture drink';
       return { message: { role: 'assistant', content: null, tool_calls: [
         { type: 'function', function: { name: ask.name, arguments: JSON.stringify(args) } },
@@ -38,7 +38,7 @@ function askModel() {
   };
 }
 
-test('Plan ask auto-surfaces, takes keyboard input, and resumes only after an explicit answer or cancellation', options, async t => {
+test('Plan ask keeps the terminal hidden, preserves an unfinished form, and submits only explicit answers', options, async t => {
   const fixture = await createResumeFixture(omp);
   let provider, display, window;
   t.after(async () => {
@@ -71,50 +71,39 @@ test('Plan ask auto-surfaces, takes keyboard input, and resumes only after an ex
 
   const send = prompt => read(`document.querySelector('#prompt-text').value=${q(prompt)};
     document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#send-prompt').click()`);
-  const page = await until(async () => (await (await fetch(`http://127.0.0.1:${window.debugPort}/json/list`)).json()).find(item => item.url.endsWith('/interactive/terminal.html')));
-  const terminalErrors = [];
-  const terminal = await connect(page.webSocketDebuggerUrl, msg => {
-    if (msg.method === 'Runtime.exceptionThrown') terminalErrors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
-  });
-  await terminal.send('Runtime.enable');
-  t.after(() => terminal.close());
-  const screen = async () => (await terminal.send('Runtime.evaluate', {expression: 'document.querySelector(\".xterm-rows\")?.textContent || \"\"', returnByValue: true})).result.value;
-  const key = async (key, keyCode) => {
-    const info = { key, code: key, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
-    await terminal.send('Input.dispatchKeyEvent', {type: 'keyDown', ...info});
-    await terminal.send('Input.dispatchKeyEvent', {type: 'keyUp', ...info});
+  let question;
+  const formTargets = async () => (await (await fetch(`http://127.0.0.1:${window.debugPort}/json/list`)).json())
+    .filter(target => target.url.endsWith('/tools/form.html'));
+  const field = async expression => {
+    const { result, exceptionDetails } = await question.send('Runtime.evaluate', { expression, returnByValue: true });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
+    return result.value;
   };
   const ask = async prompt => {
     await send(prompt);
-    await until(() => read('!document.querySelector("#close-interactive-view").hidden'), 12000).catch(async error => {
-      throw new Error(`${error.message}; ask calls=${responder.asks}; turn=${await read('document.querySelector("#turn-status").textContent')}`);
-    });
-    await until(async () => (await screen()).includes('Coffee'), 5000).catch(async () => {
-      const {result} = await terminal.send('Runtime.evaluate', {expression: '({body:document.body.innerText.slice(-1600), screen:document.querySelector(".xterm-screen")?.innerHTML.slice(0,500), focus:document.activeElement.className})',returnByValue:true});
-      throw new Error(`Question not visible on fixture terminal: ${JSON.stringify(result.value)}; errors=${terminalErrors.slice(-2)}`);
-    });
-    const focused = (await terminal.send('Runtime.evaluate', {expression: 'document.activeElement.matches(".xterm-helper-textarea")'})).result.value;
-    assert.equal(focused, true);
+    const target = await until(async () => (await formTargets())[0], 15000);
+    question = await connect(target.webSocketDebuggerUrl);
+    await until(() => field('document.querySelector("#submit")?.disabled === false'));
+    assert.equal(await read('document.querySelector("#close-interactive-view").hidden'), true);
   };
   await ask('INTERACTIVE-ASK-ANSWER');
-  await read('document.querySelector("#close-interactive-view").click()');
-  await until(() => read('document.querySelector("#close-interactive-view").hidden && document.querySelector("#answer-pending-question").checkVisibility()'));
-  await read('document.querySelector("#answer-pending-question").click()');
-  await until(() => read('!document.querySelector("#close-interactive-view").hidden'));
-  await until(async () => (await terminal.send('Runtime.evaluate', {
-    expression: 'document.hasFocus() && document.activeElement.matches(".xterm-helper-textarea") && document.querySelector(".xterm-rows").textContent.includes("Coffee")',
-  })).result.value);
+  await field(`document.querySelector('input[type=text][required]').value='Señal del norte';
+    document.querySelector('input[value=COFFEE-MARKER]').click(); document.querySelector('#hide').click()`);
+  await until(() => read('document.querySelector("#answer-pending-question").checkVisibility()'));
   assert.equal(provider.requests.some(req => req.messages?.at(-1)?.role === 'tool'), false);
-  await key('Enter', 13);
-  await until(() => read('document.querySelector("#close-interactive-view").hidden && document.querySelector("#turns").textContent.includes("ANSWER-CONFIRMED") && !turnBusy'), 10000).catch(async () => {
-    throw new Error(`After answering: ${await read('JSON.stringify({terminalClosed:document.querySelector("#close-interactive-view").hidden,turnBusy,dialogWaiting,status:document.querySelector("#turn-status").textContent})')}; fixture screen=${(await screen()).slice(-900)}`);
-  });
+  await read('document.querySelector("#answer-pending-question").click()');
+  await until(() => field('document.hasFocus()'));
+  assert.equal(await field(`document.querySelector('input[type=text][required]').value`), 'Señal del norte');
+  assert.equal(await field('document.querySelector("input[value=COFFEE-MARKER]").checked'), true);
+  await field(`setTimeout(() => document.querySelector('#submit').click(), 0); true`);
+  await until(() => read('document.querySelector("#turns").textContent.includes("ANSWER-CONFIRMED") && !turnBusy'));
+  question.close();
   assert.equal(await read('document.querySelector("#question-notice").hidden'), true);
   await ask('INTERACTIVE-ASK-CANCEL');
-  await read('document.querySelector("#cancel-interactive-ask").click()');
-  await until(() => read('document.querySelector("#close-interactive-view").hidden && !turnBusy'), 6500).catch(async () => {
-    throw new Error(`Cancel state: ${await read('JSON.stringify({terminalClosed:document.querySelector("#close-interactive-view").hidden,turnBusy,admitting,identityBlocked,status:document.querySelector("#turn-status").textContent})')}; fixture screen=${(await screen()).slice(-900)}`);
-  });
+  await field(`setTimeout(() => document.querySelector('#cancel').click(), 0); true`);
+  await until(async () => !(await formTargets()).length);
+  await until(() => read('!turnBusy && document.querySelector("#close-interactive-view").hidden'));
+  question.close();
   assert.equal(responder.asks, 2);
   assert.equal(provider.requests.filter(req => req.messages?.at(-1)?.role === 'tool' && JSON.stringify(req.messages.at(-1).content).includes('COFFEE-MARKER')).length, 1);
 });

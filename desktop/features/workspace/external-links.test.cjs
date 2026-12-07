@@ -32,6 +32,7 @@ test('HTTP links render with site badges and open externally only on click; code
   fixture.env.BROWSER = browser;
   fixture.env.LINK_TRACE = trace;
   fixture.env.PATH = `${bin}:${fixture.env.PATH}`;
+  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\n');
   display = await privateDisplay(fixture.root, fixture.env);
   window = await fixtureWindow({ ...fixture.env, PATH: `${path.dirname(omp)}:${fixture.env.PATH}`, OMP_PROFILE: 'qa',
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd });

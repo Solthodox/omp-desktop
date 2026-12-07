@@ -1,5 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { StringDecoder } = require('node:string_decoder');
 const { createPtyTransport } = require('./pty-transport.cjs');
 const { profileArgs } = require('../../workspace/workspace.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../../sessions/catalog/omp-metadata.cjs');
@@ -53,7 +54,7 @@ function safeReview(review) {
 function createInteractiveOwner({
   executable, selection, resume, newSession = false, version, env = process.env, extensionEntry,
   transportFactory = createPtyTransport, isOwner = () => true, validateIdentity = async () => false,
-  onEvent = () => {}, onTurn = () => {}, onTerminal = () => {}, onClose = () => {},
+  onEvent = () => {}, onTurn = () => {}, onTerminal = () => {}, onClose = () => {}, showForm,
 }) {
   if (!path.isAbsolute(executable)) throw new TypeError('The installed OMP executable must be absolute.');
   if (resume && newSession) throw new Error('Choose either an existing journal or an explicitly new chat.');
@@ -66,6 +67,33 @@ function createInteractiveOwner({
   const requests = new Map();
   const emit = (type, fields = {}) => { if (!closed && isOwner()) onEvent({ type, ...fields }); };
   const outputStreams = [];
+  const utf8 = new StringDecoder('utf8');
+  let question;
+  function dismissQuestion() {
+    question?.controller.abort();
+    question = undefined;
+  }
+  async function presentQuestion(id, html) {
+    const expected = sessionId;
+    if (question || !showForm || !expected || !isOwner()) {
+      await request('answerAskForm', { id });
+      return;
+    }
+    const controller = new AbortController();
+    question = { id, controller };
+    let data;
+    try {
+      const result = await showForm({ html, signal: controller.signal });
+      if (result?.data && sessionId === expected && !controller.signal.aborted) {
+        await requireVerified();
+        data = result.data;
+      }
+    } finally {
+      if (question?.id === id) question = undefined;
+      if (!closed && isOwner() && !controller.signal.aborted)
+        await request('answerAskForm', { id, ...(sessionId === expected && data && { data }) });
+    }
+  }
   function projectUserMessage(text) {
     onTurn({ kind: 'user', messageId: `interactive-user-${++nextUserMessage}`, text });
   }
@@ -93,6 +121,16 @@ function createInteractiveOwner({
       }
       return;
     }
+    if (message.type === 'plan_review_receipt') {
+      const receipt = message.receipt;
+      if (record(receipt) && typeof receipt.recordId === 'string' && receipt.recordId.length <= 300 &&
+          typeof receipt.reviewId === 'string' && ['preview', 'decision'].includes(receipt.kind) &&
+          typeof receipt.content === 'string' && receipt.content.length <= 200000 &&
+          (!message.sessionId || !sessionId || message.sessionId === sessionId)) {
+        emit('plan_review_receipt', { receipt });
+      }
+      return;
+    }
     if (message.type === 'plan_review_resolved') {
       if (pendingReview && message.reviewId !== pendingReview.reviewId) return;
       const choice = typeof message.choice === 'string' ? message.choice : null;
@@ -100,11 +138,17 @@ function createInteractiveOwner({
       emit('plan_review_resolved', { reviewId: message.reviewId, choice, status: 'resolved' });
       return;
     }
-    if (message.type === 'ask_tool' && typeof message.active === 'boolean') {
-      emit('ask_tool', { active: message.active, id: typeof message.id === 'string' ? message.id.slice(0, 256) : null });
+    if (message.type === 'ask_form' && typeof message.id === 'string' && message.id.length <= 256 &&
+        typeof message.html === 'string' && Buffer.byteLength(message.html) <= 128 * 1024) {
+      void presentQuestion(message.id, message.html).catch(() => emit('bridge-error', { message: 'Could not confirm the question response.' }));
+      return;
+    }
+    if (message.type === 'ask_form_closed') {
+      if (question?.id === message.id) dismissQuestion();
       return;
     }
     if (message.type === 'session' && typeof message.sessionId === 'string' && typeof message.sessionFile === 'string') {
+      if (sessionId && sessionId !== message.sessionId) dismissQuestion();
       void (async () => {
         try {
           let header;
@@ -181,7 +225,7 @@ function createInteractiveOwner({
     }
   }
   function consumeSideband(chunk) {
-    decoder += Buffer.from(chunk).toString('utf8');
+    decoder += utf8.write(chunk);
     if (decoder.length > MAX_LINE * 2 && !decoder.includes('\n')) { decoder = ''; return; }
     let index;
     while ((index = decoder.indexOf('\n')) !== -1) {
@@ -251,6 +295,7 @@ function createInteractiveOwner({
     transport = await transportFactory({ executable, cwd, args, env, rows, cols });
     const failTransport = () => {
       if (closed) return;
+      dismissQuestion();
       emit('bridge-error', { message: 'Interactive OMP connection failed.' });
       rejectSession(new Error('Interactive OMP connection failed before session verification.'));
       for (const pending of requests.values()) pending.reject(new Error('Interactive OMP connection failed.'));
@@ -272,6 +317,7 @@ function createInteractiveOwner({
     started = true;
     transport.exited.then(result => {
       if (closed) return;
+      dismissQuestion();
       emit('closed', { code: result.code, signal: result.signal });
       closed = true;
       rejectSession(new Error('Interactive OMP closed before session verification.'));
@@ -280,6 +326,7 @@ function createInteractiveOwner({
       onClose({ code: result.code, signal: result.signal });
     }, () => {
       if (closed) return;
+      dismissQuestion();
       emit('closed', { code: null });
       closed = true;
       rejectSession(new Error('Interactive OMP closed before session verification.'));
@@ -374,6 +421,7 @@ function createInteractiveOwner({
   async function openPlanReview() { await requireVerified(); return request('openPlanReview'); }
   async function close() {
     closed = true;
+    dismissQuestion();
     freshApproval = undefined;
     pendingReview = null;
     for (const pending of requests.values()) pending.reject(new Error('Interactive OMP closed.'));
@@ -387,7 +435,6 @@ function createInteractiveOwner({
     stop: close,
     resize: (cols, rows) => started && !closed && isOwner() ? transport.resize(cols, rows) : false,
     get currentSession() { return sessionId && sessionFile ? { sessionId, sessionFile, cwd, identity } : null; },
-    async cancelAsk(id) { await requireVerified(); return request('cancelAsk', { id }); },
     get pendingReview() { return pendingReview; },
     get mode() { return 'interactive'; },
     resumeTerminal: () => { if (!closed && isOwner()) for (const stream of outputStreams) stream.resume(); },

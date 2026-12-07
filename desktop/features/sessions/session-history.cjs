@@ -51,7 +51,7 @@ function historyProjection({ textOnly = false } = {}) {
     } else rows[index] = row;
   }
   return {
-    notice(text) { rows.push({ role: 'notice', text: displayText(text) }); },
+    notice(text, extra = {}) { rows.push({ role: 'notice', text: displayText(text), ...extra }); },
     add(messages, entryId, timestamp) {
       if (!Array.isArray(messages)) throw new Error('Invalid saved messages page.');
       const at = !textOnly && typeof timestamp === 'string' && /^\d{4}-\d\d-\d\dT/u.test(timestamp) ?

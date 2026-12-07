@@ -1,4 +1,4 @@
-window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, onOpen }) {
+window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer }) {
   const title = root?.querySelector('#plan-review-title');
   const content = root?.querySelector('#plan-review-content');
   const options = root?.querySelector('#plan-review-options');
@@ -38,7 +38,7 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, on
       button.dataset.choice = option.id;
       button.dataset.enabled = String(option.enabled === true);
       button.disabled = option.enabled !== true || review.status === 'revising';
-      button.title = [option.reason, option.id === 'save' ? 'Uses OMP’s default plan destination. Open interactive OMP to choose a custom path.' : ''].filter(Boolean).join(' ');
+      button.title = [option.reason, option.id === 'save' ? 'Save to OMP’s default plan destination.' : ''].filter(Boolean).join(' ');
       let role;
       if (Array.isArray(option.roleTiers) && option.roleTiers.length) {
         const select = document.createElement('select');
@@ -65,10 +65,6 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, on
         options.append(reason);
       }
     }
-    const open = document.createElement('button');
-    open.type = 'button'; open.textContent = 'Open interactive OMP';
-    open.addEventListener('click', () => { collapse(); onOpen?.(); });
-    options.append(open);
     setStatus(review.status === 'revising' ? 'The previous plan remains visible while OMP revises it.' : '');
   }
   function askFeedback() {
@@ -109,12 +105,12 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, on
         busy = false;
         if (current?.reviewId === reviewId) render(original);
         setStatus(result?.message || 'OMP did not accept this choice. Review the current plan and try again.');
+      } else if (result.status === 'uncertain') {
+        setStatus(result.message || 'The choice could not be confirmed. Wait for the next review before choosing again.');
       } else if (choice === 'save') {
         busy = false;
         if (current?.reviewId === reviewId) render(original);
-        setStatus('OMP accepted the Save choice; the review remains open. Check interactive OMP for the save result.');
-      } else if (result.status === 'uncertain') {
-        setStatus(result.message || 'OMP may have received this choice. Check the interactive OMP surface before retrying.');
+        setStatus('OMP accepted your Save request. You can still revise or approve this plan.');
       } else if (choice !== 'refine') {
         busy = false;
         render(null);
@@ -124,7 +120,7 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, on
     } catch {
       busy = false;
       if (current?.reviewId === reviewId) { current.status = undefined; render(current); }
-      setStatus('Could not confirm the choice. Check the interactive OMP surface before retrying.');
+      setStatus('Could not confirm your choice. Check the current review before trying again.');
     }
   }
   function choose(option, role) {
@@ -141,7 +137,7 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, on
       if (update?.type === 'plan_review_requested' && update.review) { render(update.review); return; }
       if (update?.type === 'plan_review_resolved') {
         if (update.choice === 'save') {
-          setStatus('OMP accepted the Save choice; the review remains open. Check interactive OMP for the save result.');
+          setStatus('OMP accepted your Save request. You can still revise or approve this plan.');
         } else if (update.choice === 'refine' && current) {
           render({ ...current, status: 'revising', options: [] });
         } else if (current) {
@@ -152,12 +148,12 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer, on
       if (update?.type === 'plan_review_failed' && current) {
         busy = true;
         options.replaceChildren();
-        setStatus('OMP could not finish the plan request. The previous plan is unchanged; review it in interactive OMP before choosing again.');
+        setStatus('OMP could not finish the request. This is the previous plan; no new review is available yet.');
       }
       if ((update?.type === 'closed' || update?.type === 'bridge-error') && current) {
         busy = true;
         options.replaceChildren();
-        setStatus(update.type === 'closed' ? 'Interactive OMP closed before the plan result was confirmed.' : 'Plan review bridge unavailable; check interactive OMP.');
+        setStatus(update.type === 'closed' ? 'The chat disconnected before OMP confirmed the plan result.' : 'The connection to OMP’s plan review is unavailable.');
       }
     },
     destroy() { feedbackDialog?.close('cancel'); render(null); },

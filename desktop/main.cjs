@@ -2,7 +2,8 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { randomUUID, createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, protocol, shell } = require('electron');
+require('./features/files/generated-html-window.cjs').registerPreviewScheme(protocol);
 const { createInteractiveOwner } = require('./features/chat/interactive/interactive-owner.cjs');
 const { createTerminalSurface } = require('./features/chat/interactive/terminal-surface.cjs');
 const { createPtyTransport } = require('./features/chat/interactive/pty-transport.cjs');
@@ -16,6 +17,8 @@ const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
 const { MAX_LOGICAL } = require('./features/chat/rpc-frame.cjs');
 const { externalUrl, siteFavicon } = require('./features/chat/external-links.cjs');
 const { inspectProjectFiles } = require('./features/files/project-files.cjs');
+const { openGeneratedHtmlFromSelection } = require('./features/files/open-generated-html.cjs');
+const { openGeneratedHtmlWindow } = require('./features/files/generated-html-window.cjs');
 const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
 const { createChatImagePreview } = require('./features/files/chat-image-preview.cjs');
 const { validatePngImages } = require('./features/attachments/image-input.cjs');
@@ -116,6 +119,13 @@ function writerDraftKey(writer, result) {
   return catalog.draftKeyFor(writer.effectiveProfile, writer.target);
 }
 
+function showOwnedForm(owner, current, request) {
+  const id = randomUUID();
+  return require('./features/tools/form-window.cjs').showForm(mainWindow, request, current, id, active => {
+    if (current()) mainWindow.webContents.send('omp:form-state', { generation: owner, id, active });
+  });
+}
+
 async function startWriter(event, owner, selection, options) {
   if (owner !== generation || connection || switching || setupProcess) return stale();
   if (management) return { status: 'unavailable', message: 'Wait for the saved chat operation to finish.' };
@@ -124,12 +134,7 @@ async function startWriter(event, owner, selection, options) {
     ...options, isOwner: () => current() && !candidate.stopping,
     settingsExtension: selection.mode === 'tools' && selectedVersion === '19.4.7' ?
       unpacked('settings', 'live-settings-bridge.mjs') : undefined,
-    showForm: request => {
-      const id = randomUUID();
-      return require('./features/tools/form-window.cjs').showForm(mainWindow, request, current, id, active => {
-        if (current()) mainWindow.webContents.send('omp:form-state', { generation: owner, id, active });
-      });
-    },
+    showForm: request => showOwnedForm(owner, current, request),
     showDialog: options => {
       if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
       return dialog.showMessageBox(mainWindow, options);
@@ -372,6 +377,7 @@ async function startInteractive(event, owner, scope, mode = 'tools', newSession 
       version: selectedVersion, env: process.env,
       extensionEntry: unpacked('chat/interactive', 'bridge.mjs'),
       isOwner: current, validateIdentity,
+      showForm: request => showOwnedForm(owner, current, request),
       onTerminal: data => {
         if (!current()) return false;
         if (terminalPending.length || !terminalSurface?.write(data)) {
@@ -382,12 +388,11 @@ async function startInteractive(event, owner, scope, mode = 'tools', newSession 
       },
       onEvent: update => {
         if (!current()) return;
-        if (update.type === 'plan_review_requested' || update.type === 'plan_review_resolved') {
+        if (update.type === 'plan_review_requested' || update.type === 'plan_review_resolved' ||
+            update.type === 'plan_review_receipt') {
           mainWindow.webContents.send('omp:plan-review', { ...update, generation: owner });
         } else if (update.type === 'mode') {
           mainWindow.webContents.send('omp:interactive-mode', { ...update, generation: owner });
-        } else if (update.type === 'ask_tool') {
-          mainWindow.webContents.send('omp:interactive-ask', { active: update.active, id: update.id, generation: owner });
         } else if (update.type === 'bridge-error' || update.type === 'closed') {
           mainWindow.webContents.send('omp:plan-review', { type: update.type, generation: owner });
         } else if (update.type === 'session') {
@@ -431,7 +436,6 @@ async function startInteractive(event, owner, scope, mode = 'tools', newSession 
       onTurn: update => { if (current()) mainWindow.webContents.send('omp:turn-event', { ...update, generation: owner }); },
       onClose: () => {
         if (!current()) return;
-        mainWindow.webContents.send('omp:interactive-ask', { active: false, generation: owner });
         mainWindow.webContents.send('omp:plan-review', { type: 'closed', generation: owner });
         connection = undefined;
         terminalSurface?.dispose();
@@ -777,6 +781,27 @@ app.whenReady().then(() => {
     trusted(event);
     return panels.inspect(panelRequest(selection), { file: selection?.file }, inspectGit);
   });
+  ipcMain.handle('omp:open-generated-html', async (event, request, ...extra) => {
+    trusted(event);
+    if (extra.length || !request || typeof request !== 'object' ||
+        Object.keys(request).some(key => !['handle', 'target'].includes(key)) ||
+        typeof request.target !== 'string' || ('handle' in request && typeof request.handle !== 'string')) {
+      return { status: 'error', message: 'This generated page is unavailable.' };
+    }
+    const owner = generation;
+    const selection = panelRequest(request);
+    if (!selection) return { status: 'error', message: 'This generated page is unavailable.' };
+    return openGeneratedHtmlFromSelection({
+      selection, target: request.target,
+      inspect: current => panels.inspect(current, { relative: '', action: 'list' }, inspectProjectFiles),
+      isCurrent: () => owner === generation &&
+        (!('handle' in request) || panels.handle === request.handle),
+      open: root => openGeneratedHtmlWindow({
+        root, target: request.target, BrowserWindow, parent: mainWindow,
+        isCurrent: () => owner === generation && (!('handle' in request) || panels.handle === request.handle),
+      }),
+    });
+  });
   ipcMain.handle('omp:project-files', async (event, selection) => {
     trusted(event);
     return panels.inspect(panelRequest(selection), { relative: selection?.relative, action: selection?.action }, inspectProjectFiles);
@@ -921,9 +946,6 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('omp:reopen-question', (event, owner, id) => withOwner(event, owner, () =>
     typeof id === 'string' && require('./features/tools/form-window.cjs').reopenForm(mainWindow, id)));
-  ipcMain.handle('omp:cancel-interactive-ask', (event, owner, id) =>
-    withOwner(event, owner, writer => writer.surface === 'interactive' && typeof id === 'string' && id.length <= 256 ?
-      writer.cancelAsk(id) : stale()));
   ipcMain.handle('omp:show-interactive', (event, owner, bounds) =>
     withOwner(event, owner, writer => writer.surface === 'interactive' && terminalSurface?.show(bounds) ?
       { status: 'ready' } : { status: 'unavailable', message: 'Interactive OMP is not available.' }));

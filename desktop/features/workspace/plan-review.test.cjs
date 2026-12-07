@@ -25,6 +25,24 @@ function reviewEvent(events, afterId) {
     events.on('event', listener);
   });
 }
+function receiptEvent(events, recordId) {
+  return new Promise((resolve, reject) => {
+    const existing = events.history.findLast(event =>
+      event.type === 'plan_review_receipt' && event.receipt?.recordId === recordId);
+    if (existing) return resolve(existing.receipt);
+    const timer = setTimeout(() => { cleanup(); reject(new Error(`OMP did not persist plan receipt ${recordId}.`)); }, 15000);
+    const listener = event => {
+      if (event.type === 'plan_review_receipt' && event.receipt?.recordId === recordId) {
+        cleanup(); resolve(event.receipt);
+      }
+    };
+    function cleanup() { clearTimeout(timer); events.removeListener('event', listener); }
+    events.on('event', listener);
+  });
+}
+function journalEntries(file) {
+  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
 function planResponse(project) {
   let approved = false, approvedCalls = 0;
   const stages = new Map();
@@ -170,24 +188,36 @@ for (const choice of ['execute', 'compact', 'keep']) {
       assert.ok(review.content.includes('original plan'));
       assert.equal(fs.existsSync(path.join(project, 'must-not-change.txt')), false);
       const firstId = review.reviewId;
+      const priorSessionFile = ready.sessionFile;
+      const initialPreview = await receiptEvent(events, `omp-desktop-plan-review:${firstId}:preview`);
+      assert.match(initialPreview.content, /^# Plan review:/u);
+      assert.match(initialPreview.content, /original plan/u);
       assert.equal((await owner.answerPlan(firstId, 'refine', { feedback: '   ' })).status, 'refused');
+      assert.equal(events.history.some(event => event.type === 'plan_review_receipt' &&
+        event.receipt?.recordId === `omp-desktop-plan-review:${firstId}:decision:refine`), false,
+      'a refused refinement must not be recorded as a user decision');
       assert.equal((await owner.answerPlan(firstId, 'save')).status, 'resolved');
+      await receiptEvent(events, `omp-desktop-plan-review:${firstId}:decision:save`);
       assert.equal((await owner.pendingPlan()).reviewId, firstId);
       assert.equal((await owner.answerPlan(firstId, 'refine', { feedback: 'PLAN-FEEDBACK-ONE' })).status, 'resolved');
       review = await reviewEvent(events, firstId);
       assert.notEqual(review.reviewId, firstId);
       assert.ok(review.content.includes('PLAN-FEEDBACK-ONE'));
       const secondId = review.reviewId;
+      await receiptEvent(events, `omp-desktop-plan-review:${secondId}:preview`);
       assert.equal((await owner.answerPlan(secondId, 'refine', { feedback: 'PLAN-FEEDBACK-TWO' })).status, 'resolved');
       review = await reviewEvent(events, secondId);
       assert.notEqual(review.reviewId, secondId);
       assert.ok(review.content.includes('PLAN-FEEDBACK-TWO'));
+      const finalReviewId = review.reviewId;
+      await receiptEvent(events, `omp-desktop-plan-review:${finalReviewId}:preview`);
       assert.equal(events.history.findLast(event => event.type === 'mode')?.mode, 'plan');
       responder.setApproved();
       assert.ok(review.options.some(option => option.id === choice && option.enabled), `${choice} must be offered by OMP`);
       const decision = await owner.answerPlan(review.reviewId, choice);
       assert.equal(decision.status, 'resolved');
       assert.equal(decision.reviewPending, false, `OMP must close the native ${choice} review`);
+      await receiptEvent(events, `omp-desktop-plan-review:${finalReviewId}:decision:${choice}`);
       await new Promise((resolve, reject) => {
         const poll = setInterval(() => {
           if (!turns.some(turn => turn.kind === 'message' && turn.text.includes('PLAN-EXECUTED'))) return;
@@ -229,11 +259,30 @@ for (const choice of ['execute', 'compact', 'keep']) {
       } else assert.equal(current.sessionId, ready.sessionId, `${choice} must preserve the OMP session identity`);
       await owner.close();
       const journal = fs.readFileSync(current.sessionFile, 'utf8');
+      const priorReceipts = journalEntries(priorSessionFile).filter(entry =>
+        entry.type === 'custom' && entry.customType === 'omp-desktop.plan-review');
+      const receiptIds = priorReceipts.map(entry => entry.data?.recordId);
+      for (const id of [firstId, secondId, finalReviewId])
+        assert.equal(receiptIds.filter(recordId => recordId === `omp-desktop-plan-review:${id}:preview`).length, 1,
+          `review ${id} must have one persisted preview`);
+      for (const id of [
+        `omp-desktop-plan-review:${firstId}:decision:save`,
+        `omp-desktop-plan-review:${firstId}:decision:refine`,
+        `omp-desktop-plan-review:${secondId}:decision:refine`,
+        `omp-desktop-plan-review:${finalReviewId}:decision:${choice}`,
+      ]) assert.equal(receiptIds.filter(recordId => recordId === id).length, 1, `decision ${id} must persist once`);
+      assert.ok(priorReceipts.some(entry => entry.data?.content === 'Save this plan'));
+      assert.ok(priorReceipts.some(entry => entry.data?.content.startsWith('Request changes') &&
+        entry.data?.content.includes('PLAN-FEEDBACK-ONE')));
+      assert.ok(priorReceipts.some(entry => entry.data?.kind === 'preview' &&
+        entry.data?.content.startsWith('# Plan review:') && entry.data?.content.includes('original plan')));
       if (choice === 'execute') {
         assert.equal(journal.includes('SEED-PLAN-ANCHOR'), false, 'fresh context must not copy prior conversation');
         assert.equal(journal.includes('PLAN-FEEDBACK-ONE'), false, 'the stale plan revision must not be executed');
+        assert.equal(journalEntries(current.sessionFile).some(entry =>
+          entry.type === 'custom' && entry.customType === 'omp-desktop.plan-review'), false,
+        'review receipts belong to the reviewed session, not fresh execution context');
       }
-      assert.ok(journal.includes('PLAN-FEEDBACK-TWO'));
       const toolCalls = provider.requests.flatMap(request => request.messages || [])
         .flatMap(message => message.tool_calls || []).map(call => ({ name: call.function?.name, args: call.function?.arguments || '' }));
       assert.ok(toolCalls.some(call => call.name === 'bash' && call.args.includes('propose')),

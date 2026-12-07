@@ -1,57 +1,24 @@
 (() => {
-  let askOpenedTerminal = false, askSurfaceEpoch = 0, pending, formRequest;
-  const stopAsk = document.getElementById('cancel-interactive-ask');
+  let formRequest;
   const notice = document.getElementById('question-notice');
   const answerButton = document.getElementById('answer-pending-question');
   function syncNotice() {
-    notice.hidden = !(formRequest || pending);
-    stopAsk.hidden = !pending?.id;
-    stopAsk.disabled = false;
+    notice.hidden = !formRequest;
   }
   async function openPending() {
     if (formRequest && formRequest.generation === owner)
       return window.ompDesktop.reopenQuestion(owner, formRequest.id);
-    if (!pending || pending.generation !== owner) return;
-    const epoch = askSurfaceEpoch, close = document.getElementById('close-interactive-view');
-    if (close.hidden) askOpenedTerminal = true;
-    await showInteractiveView();
-    if (epoch !== askSurfaceEpoch && !pending && !close.hidden) close.click();
   }
   answerButton.addEventListener('click', openPending);
   window.ompDesktop.onFormState(update => {
+    if (update.generation !== owner) return;
     if (update.active) formRequest = update;
     else if (update.id === formRequest?.id) formRequest = undefined;
     syncNotice();
   });
   window.ompDesktop.onConnectionClosed(update => {
     if (formRequest?.generation === update.generation) formRequest = undefined;
-    if (pending?.generation === update.generation) {
-      pending = undefined;
-      ++askSurfaceEpoch;
-      askOpenedTerminal = false;
-    }
     syncNotice();
-  });
-  stopAsk.addEventListener('click', async () => {
-    if (!pending || owner !== pending.generation) return;
-    const request = pending;
-    stopAsk.disabled = true;
-    try { await window.ompDesktop.cancelInteractiveAsk(request.generation, request.id); }
-    finally { if (pending === request) stopAsk.disabled = false; }
-  });
-  window.ompDesktop.onInteractiveAsk(update => {
-    if (!update || update.generation !== owner || typeof update.active !== 'boolean') return;
-    const previous = pending;
-    pending = update.active ? update : null;
-    syncNotice();
-    ++askSurfaceEpoch;
-    const close = document.getElementById('close-interactive-view');
-    if (pending) {
-      if (!previous && close.hidden) void openPending();
-    } else if (askOpenedTerminal) {
-      askOpenedTerminal = false;
-      if (!close.hidden) close.click();
-    }
   });
   function render(request) {
     if (!request || typeof request.requestId !== 'string' || request.generation !== owner ||

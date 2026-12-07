@@ -103,7 +103,8 @@ const gitView = window.createGitView({
   inspectGit: window.ompDesktop.inspectGit, text: explorerText, onUnavailable: unbindUnavailableChat,
 });
 const filesView = window.createFilesView({
-  projectFiles: window.ompDesktop.projectFiles, icon: explorerIcon, text: explorerText, onUnavailable: unbindUnavailableChat,
+  projectFiles: window.ompDesktop.projectFiles, openGeneratedHtml: window.ompDesktop.openGeneratedHtml,
+  icon: explorerIcon, text: explorerText, onUnavailable: unbindUnavailableChat,
 });
 const subagentsView = window.createSubagentsView({
   listChildren: scope => window.ompDesktop.listChildren(scope?.owner),
@@ -195,7 +196,6 @@ const planCard = window.createPlanReviewCard({
         status: answer.choice === 'refine' ? 'Revising' : 'Resolved' } });
     return result;
   },
-  onOpen: () => showInteractiveView(),
 });
 async function openSettings(section, trigger) {
   if (!cliReady || !project || setupPurpose) return;
@@ -986,7 +986,45 @@ function addTurnMessage(label, text = '') {
   turns.append(item);
   return content;
 }
+function renderPlanReceipt(content, receipt) {
+  if (receipt.kind === 'preview') {
+    const details = document.createElement('details');
+    details.className = 'plan-receipt-details';
+    const summary = document.createElement('summary');
+    const [heading, ...body] = receipt.content.split('\n');
+    const title = document.createElement('strong');
+    title.textContent = heading.replace(/^# Plan review: /u, '');
+    const excerpt = document.createElement('span');
+    excerpt.textContent = body.find(line => line.trim() && !line.startsWith('#'))?.slice(0, 220) || 'Read reviewed plan';
+    summary.append(title, excerpt);
+    const markdown = document.createElement('div');
+    markdown.className = 'message-body';
+    window.renderMessageText(markdown, body.join('\n').trimStart());
+    details.append(summary, markdown);
+    content.replaceChildren(details);
+  } else content.textContent = receipt.content;
+}
 turnPreview.addEventListener('click', async event => {
+  const projectLink = event.target.closest?.('a.project-html-link[data-project-html-url]');
+  if (projectLink) {
+    event.preventDefault();
+    const target = projectLink.dataset.projectHtmlUrl;
+    const handle = connected ? writerPanelHandle : highlightedHandle || selected?.handle;
+    let result;
+    try {
+      result = await window.ompDesktop.openGeneratedHtml({ ...(handle && { handle }), target });
+    } catch { result = { status: 'error' }; }
+    if (!projectLink.isConnected || projectLink.dataset.projectHtmlUrl !== target || result.status === 'ready') return;
+    let status = projectLink.nextElementSibling;
+    if (!status?.classList.contains('chat-link-status')) {
+      status = document.createElement('span');
+      status.className = 'chat-link-status';
+      status.setAttribute('role', 'status');
+      projectLink.after(status);
+    }
+    status.textContent = result.message || 'Could not open this project page.';
+    return;
+  }
   const link = event.target.closest?.('a.chat-link[data-external-url]');
   if (!link) return;
   event.preventDefault();
@@ -1290,9 +1328,15 @@ function installHistory(history, match, leafId) {
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
       continue;
     }
-    const label = entry.role === 'user' ? 'You' : entry.role === 'notice' ? 'Session notice' : 'OMP';
+    const label = entry.planReceipt?.kind === 'preview' ? 'Plan review' :
+      entry.planReceipt?.kind === 'decision' ? 'You' :
+        entry.role === 'user' ? 'You' : entry.role === 'notice' ? 'Session notice' : 'OMP';
     const assistant = entry.role === 'assistant';
-    const content = addTurnMessage(label, assistant ? '' : entry.text);
+    const content = addTurnMessage(label, assistant || entry.planReceipt ? '' : entry.text);
+    if (entry.planReceipt) {
+      content.parentElement.dataset.planReceipt = entry.planReceipt.recordId;
+      renderPlanReceipt(content, { ...entry.planReceipt, content: entry.text });
+    }
     if (assistant) finishAssistantMessage(content, entry.text);
     renderAttachments(content.parentElement, entry, 'Saved image');
     if (entry.role === 'user') {
@@ -1710,6 +1754,12 @@ function applyTurn(update) {
 window.ompDesktop.onPlanReview(update => {
   if (update.generation !== owner) return;
   planCard.event(update);
+  if (update.type === 'plan_review_receipt' && update.receipt &&
+      ![...turns.children].some(item => item.dataset.planReceipt === update.receipt.recordId)) {
+    const content = addTurnMessage(update.receipt.kind === 'preview' ? 'Plan review' : 'You');
+    content.parentElement.dataset.planReceipt = update.receipt.recordId;
+    renderPlanReceipt(content, update.receipt);
+  }
   if (update.type === 'plan_review_requested' && update.review)
     publishActivitySummary({ plan: { title: update.review.title, status: 'Review' } });
   else if (update.type === 'plan_review_resolved')
@@ -1719,8 +1769,8 @@ window.ompDesktop.onPlanReview(update => {
     document.getElementById('close-interactive-view').hidden = true;
   }
 });
-window.ompDesktop.onInteractiveAsk(update => {
-  if (update.generation !== owner) return;
+window.ompDesktop.onFormState(update => {
+  if (!interactive || update.generation !== owner) return;
   dialogWaiting = update.active === true;
   controls();
 });

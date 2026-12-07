@@ -13,7 +13,7 @@ window.renderMessageText = function renderMessageText(body, text) {
     // Literal HTML is inert, including URLs in its attributes or body.
     if (/<\/?[A-Za-z][^>]*>/u.test(value)) { el.append(value); return; }
     let offset = 0;
-    for (const match of value.matchAll(/`([^`\n]+)`|\*\*([^*\n]+)\*\*|!?\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s<>"'`]+)/giu)) {
+    for (const match of value.matchAll(/`([^`\n]+)`|\*\*([^*\n]+)\*\*|!?\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s<>"'`]+)|!?\[([^\]\n]+)\]\((file:\/\/\/[^)\s]+\.html?(?:#[^)\s]*)?)\)/giu)) {
       el.append(value.slice(offset, match.index));
       if (match[1] !== undefined) {
         const code = document.createElement('code');
@@ -25,6 +25,8 @@ window.renderMessageText = function renderMessageText(body, text) {
         el.append(strong);
       } else if (match[3] !== undefined) {
         el.append(window.createSafeChatLink(match[4], match[3]) ?? match[0]);
+      } else if (match[6] !== undefined) {
+        el.append(window.createProjectHtmlLink(match[7], match[6]) ?? match[0]);
       } else {
         const raw = match[5];
         const url = raw.replace(/[.,;:!?]+$/u, '').replace(/\)+$/u, tail =>
@@ -132,6 +134,19 @@ function safeChatUrl(value) {
       url.href.length <= 2048 ? url : null;
   } catch { return null; }
 }
+window.createProjectHtmlLink = function createProjectHtmlLink(value, label) {
+  if (typeof value !== 'string' || value.length > 4096 || /[\u0000-\u0020\u007f]/u.test(value)) return null;
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  if (url.protocol !== 'file:' || url.host || url.username || url.password || url.search ||
+      !/\.html?$/iu.test(url.pathname)) return null;
+  const link = document.createElement('a');
+  link.className = 'project-html-link';
+  link.href = '#';
+  link.dataset.projectHtmlUrl = url.href;
+  link.textContent = label;
+  return link;
+};
 function setBadgeGlobe(badge) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');

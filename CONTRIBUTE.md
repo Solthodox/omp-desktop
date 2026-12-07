@@ -118,6 +118,16 @@ In the packaged Linux amd64 app with OMP 19.4.7 and a disposable project, open `
 
 During a real reply, compare idle waiting, visible text streaming, and a tool call. **Thinking** must not stand in for text or tool work. If no reasoning phase is reported, no thinking indicator is expected. Ask for a multiple-choice question in both ordinary chat and Plan. Return to chat before answering, use **Answer question** to reopen the same question, then submit once. Cancel a second question and check that its defaults were not submitted. Record build, CLI version, tester and outcomes; this is a recipe, not sign-off.
 
+### Test the 0.9.19 Plan conversation
+
+Use the packaged Linux amd64 app, OMP 19.4.7 and a disposable project/profile.
+
+1. In **Plan**, ask OMP to call `ask` for a site title and a choice of style. Type a distinctive title, return to chat and reopen the question. Submit once and check the proposed plan uses both answers. Repeat and cancel: no defaults should be submitted. No terminal should take over the conversation.
+2. Request a revision, then approve the revised plan. Check that the compact preview shows the **revised** text and your actual choice; expand it to read the full plan. Reopen the chat and compare. In separate plans try the compact-context and keep-context choices when available. A canceled feedback dialog must not add a decision.
+3. Ask OMP to create `my site.html` in the project and link to it using an absolute `file:///` Markdown link. Click the labeled link and check the page title and content. Remove the disposable file and retry: the app must refuse, not open another file. A link to a file outside that project must not open it. Compare **Copy reply** with the original Markdown.
+
+Record the package hash, CLI version and actual outcomes. This recipe is not human sign-off.
+
 ## Review, promotion and regression
 
 Use the [PR template](.github/pull_request_template.md). Keep the scripted and human evidence for the **same revision**. When reviewers can reproduce or inspect both, change only that row to `Working` and give it two labeled Evidence links: `[Script](test-or-run-url)` and `[Human](dated-report-url)` (PR anchors are fine). Keep the links useful to a new contributor. A docs-only PR runs the checks below and states **no app behavior was exercised**. No desktop verification is needed or implied for the documentation itself. On regression, restore `Not working`, link the failing issue/proof and re-run both gates before re-promotion.

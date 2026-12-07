@@ -145,6 +145,15 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false) {
     switch (entry.type) {
       case 'message': message = entry.message; break;
       case 'custom_message': message = entry; message.role = 'custom'; break;
+      case 'custom':
+        if (!textOnly && entry.customType === 'omp-desktop.plan-review' &&
+            typeof entry.data?.content === 'string' && ['preview', 'decision'].includes(entry.data.kind) &&
+            typeof entry.data.recordId === 'string') {
+          projection.notice(entry.data.content, {
+            planReceipt: { recordId: entry.data.recordId, kind: entry.data.kind },
+          });
+        }
+        continue;
       case 'reset_boundary': if (!textOnly) projection.notice('OMP cleared the conversation before this point.'); continue;
       case 'compaction': case 'branch_summary': {
         if (!textOnly) {

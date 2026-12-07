@@ -1,11 +1,11 @@
 import { createReadStream, writeSync } from 'node:fs';
 import { projectBridgeEvent } from './event-projection.cjs';
 import chatOptions from '../../models/chat-options.cjs';
+import { installAskFormBridge } from './ask-form-bridge.mjs';
 
 const MAX_LINE = 256 * 1024;
 const host = createReadStream(null, { fd: 3, autoClose: false });
-let input = '', ready = false, piRef, rootContext;
-const pendingAskTools = new Set();
+let input = '', ready = false, piRef, rootContext, answerAskForm = () => false;
 const queuedEvents = [];
 const safeString = (value, limit = 200000) => typeof value === 'string' ? value.slice(0, limit) : '';
 function safeModel(model) {
@@ -59,6 +59,57 @@ function safeReview(review) {
     })),
   };
 }
+const PLAN_RECEIPT_TYPE = 'omp-desktop.plan-review';
+const PLAN_PREVIEW_LIMIT = 24000;
+const planReviews = new Map();
+const receiptWrites = new Set();
+function sessionEntries(ctx) {
+  try { return ctx.sessionManager?.getEntries?.() || []; } catch { return []; }
+}
+function hasReceipt(ctx, recordId) {
+  return sessionEntries(ctx).some(entry => entry?.type === 'custom' &&
+    entry.customType === PLAN_RECEIPT_TYPE && entry.data?.recordId === recordId);
+}
+async function persistPlanReceipt(ctx, recordId, content, reviewId, kind, liveContent = content) {
+  if (receiptWrites.has(recordId) || hasReceipt(ctx, recordId) || typeof piRef?.appendEntry !== 'function') return false;
+  receiptWrites.add(recordId);
+  try {
+    const receipt = { recordId, reviewId, kind, content };
+    piRef.appendEntry(PLAN_RECEIPT_TYPE, receipt);
+    send({ type: 'plan_review_receipt', receipt: { ...receipt, content: liveContent },
+      sessionId: ctx.sessionManager?.getSessionId?.() });
+    return true;
+  } finally {
+    receiptWrites.delete(recordId);
+  }
+}
+async function recordReview(ctx, review) {
+  const sessionId = ctx.sessionManager?.getSessionId?.();
+  planReviews.set(review.reviewId, { review, sessionId });
+  const recordId = `omp-desktop-plan-review:${review.reviewId}:preview`;
+  if (hasReceipt(ctx, recordId)) return;
+  const content = `# Plan review: ${review.title}\n\n${review.content}`;
+  const preview = content.length > PLAN_PREVIEW_LIMIT ?
+    `${content.slice(0, PLAN_PREVIEW_LIMIT)}\n\n[Preview collapsed; expand the saved review to read the complete plan.]` : content;
+  const fullReceipt = { type: 'plan_review_receipt', receipt: { recordId, reviewId: review.reviewId, kind: 'preview', content }, sessionId };
+  const liveContent = Buffer.byteLength(JSON.stringify(fullReceipt) + '\n') <= MAX_LINE ? content : preview;
+  await persistPlanReceipt(ctx, recordId, content, review.reviewId, 'preview', liveContent);
+}
+async function recordDecision(ctx, event) {
+  const reviewId = event?.reviewId, choice = event?.choice;
+  if (typeof reviewId !== 'string' || !['execute', 'compact', 'keep', 'save', 'refine'].includes(choice)) return;
+  const prior = planReviews.get(reviewId);
+  if (!prior) return;
+  const recordId = `omp-desktop-plan-review:${reviewId}:decision:${choice}`;
+  if (hasReceipt(ctx, recordId)) return;
+  const labels = { execute: 'Yes, implement it', compact: 'Yes, implement and compact context',
+    keep: 'Yes, implement and keep context', save: 'Save this plan', refine: 'Request changes' };
+  const role = prior.role && ['execute', 'compact', 'keep'].includes(choice) ?
+    `\n\nExecution role: ${prior.role}` : '';
+  const feedback = prior.feedback && choice === 'refine' ? `\n\nRequested changes:\n\n${prior.feedback}` : '';
+  await persistPlanReceipt(ctx, recordId,
+    labels[choice] + role + feedback, reviewId, 'decision');
+}
 async function rootContextOf() {
   if (!rootContext || rootContext.agent?.kind !== 'main') throw new Error('Root session unavailable.');
   return rootContext;
@@ -93,11 +144,9 @@ async function handle(message) {
   const { id, method, args = {} } = message;
   try {
     let result;
-    if (method === 'cancelAsk') {
-      const ctx = await rootContextOf();
-      if (!pendingAskTools.size || pendingAskTools.values().next().value !== args.id || typeof ctx.abort !== 'function') throw new Error();
-      ctx.abort();
-      result = { status: 'aborting' };
+    if (method === 'answerAskForm') {
+      await rootContextOf();
+      result = { status: answerAskForm(args.id, args.data) ? 'answered' : 'refused' };
     } else if (method === 'getChatOptions') {
       const ctx = await rootContextOf();
       result = await currentChatOptions(ctx, args.query || '');
@@ -190,13 +239,22 @@ async function handle(message) {
       } else if (args.choice === 'refine' && (typeof args.feedback !== 'string' || !args.feedback.trim())) {
         result = { status: 'refused', message: 'Request changes needs non-empty feedback.' };
       } else {
+        const prior = planReviews.get(review.reviewId);
+        if (prior && args.choice === 'refine') prior.feedback = safeString(args.feedback, 20000);
+        if (prior && ['execute', 'compact', 'keep'].includes(args.choice))
+          prior.role = typeof args.role === 'string' ? safeString(args.role, 80) : '';
         const answer = args.choice === 'refine' ? { feedback: args.feedback } : args.role ? { role: args.role } : undefined;
         const outcome = await ctx.resolvePlanReview(review.reviewId, args.choice, answer);
         const current = typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null;
-        if (outcome === false) result = { status: 'refused' };
-        else if (args.choice === 'save' && current?.reviewId !== review.reviewId) {
+        if (outcome === false) {
+          if (prior) { delete prior.feedback; delete prior.role; }
+          result = { status: 'refused' };
+        } else if (args.choice === 'save' && current?.reviewId !== review.reviewId) {
           result = { status: 'uncertain', message: 'OMP accepted Save but the review changed before the outcome was confirmed.' };
-        } else result = { status: 'resolved', reviewPending: current?.reviewId === review.reviewId };
+        } else {
+          result = { status: 'resolved', reviewPending: current?.reviewId === review.reviewId };
+          await recordDecision(ctx, { reviewId: review.reviewId, choice: args.choice });
+        }
       }
     } else result = { status: 'refused', message: 'OMP bridge operation unavailable.' };
     send({ type: 'response', id, result: result ?? null });
@@ -225,12 +283,15 @@ function publishMode(state) {
 
 export default function registerInteractiveBridge(pi) {
   piRef = pi;
+  answerAskForm = installAskFormBridge(pi, send);
   pi.on('session_start', async (_event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
     rootContext = ctx;
     sendSession(ctx);
-    const review = typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null;
-    if (review) send({ type: 'plan_review_requested', review, sessionId: ctx.sessionManager?.getSessionId?.() });
+    if (review) {
+      void recordReview(ctx, review).catch(() => {});
+      send({ type: 'plan_review_requested', review, sessionId: ctx.sessionManager?.getSessionId?.() });
+    }
   });
   pi.on('session_switch', async (_event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
@@ -242,35 +303,25 @@ export default function registerInteractiveBridge(pi) {
     if (ctx?.agent?.kind !== 'main') return;
     rootContext = ctx;
     const review = safeReview(event?.review || event);
-    if (review) send({ type: 'plan_review_requested', review, sessionId: ctx.sessionManager?.getSessionId?.() });
+    if (review) {
+      void recordReview(ctx, review).catch(() => {});
+      send({ type: 'plan_review_requested', review, sessionId: ctx.sessionManager?.getSessionId?.() });
+    }
   });
   pi.on('plan_review_resolved', async (event, ctx) => {
-    if (ctx?.agent?.kind === 'main') send({ type: 'plan_review_resolved', reviewId: event?.reviewId, choice: event?.choice });
+    if (ctx?.agent?.kind !== 'main') return;
+    rootContext = ctx;
+    await recordDecision(ctx, event).catch(() => {});
+    send({ type: 'plan_review_resolved', reviewId: event?.reviewId, choice: event?.choice });
   });
   pi.on('mode_changed', async (event, ctx) => {
     if (ctx?.agent?.kind === 'main') publishMode(event.state);
   });
-  for (const name of ['agent_start', 'message_start', 'message_update', 'message_end', 'tool_execution_start', 'tool_execution_end', 'agent_end']) {
+  for (const name of ['agent_start', 'message_start', 'message_update', 'message_end', 'agent_end']) {
     pi.on(name, async (event, ctx) => {
       if (ctx?.agent?.kind !== 'main') return;
       rootContext = ctx;
       if (name === 'message_end') sendSession(ctx);
-      if (name === 'tool_execution_start' || name === 'tool_execution_end') {
-        const toolName = event.toolName || event.toolCall?.name;
-        if (toolName === 'ask') {
-          const callId = event.toolCallId || event.toolCall?.id;
-          const previous = pendingAskTools.values().next().value;
-          if (typeof callId === 'string') {
-            if (name === 'tool_execution_start') pendingAskTools.add(callId);
-            else pendingAskTools.delete(callId);
-            const id = pendingAskTools.values().next().value;
-            if (id !== previous) send({ type: 'ask_tool', active: Boolean(id), id });
-          }
-        }
-      } else if (name === 'agent_end' && pendingAskTools.size) {
-        pendingAskTools.clear();
-        send({ type: 'ask_tool', active: false });
-      }
       const update = projectBridgeEvent({ ...event, type: name, agent: ctx.agent });
       if (update) send({ type: 'turn', update });
     });

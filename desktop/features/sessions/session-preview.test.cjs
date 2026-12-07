@@ -53,13 +53,20 @@ test('whole chronological active branch, summaries, tool results and two origina
   message('answer', 'skill', 'assistant', [{ type: 'thinking', thinking: 'HIDDEN' }, { type: 'text', text: '\u001b[31m<literal>\u001b[0m' }],
     { providerPayload: { account: 'HIDDEN' } }),
   message('private-text', 'answer', 'user', 'Authorization: Bearer HIDDEN'),
-  { ...message('late', 'a0000002', 'assistant', 'Off-branch late answer'), activeLeafId: 'private-text' });
+  { ...message('late', 'a0000002', 'assistant', 'Off-branch late answer'), activeLeafId: 'private-text' },
+  { type: 'custom', id: 'plan-preview', parentId: 'private-text', customType: 'omp-desktop.plan-review',
+    data: { recordId: 'omp-desktop-plan-review:review-1:preview', kind: 'preview',
+      content: '# Plan review: Fixture\n\n## Steps\n\n1. Preserve the journal branch.' } });
   const before = inventory(f.root), catalog = new SessionCatalog();
   const handle = await select(catalog, f.options, chat.id), rows = await ready(catalog, handle);
   assert.deepEqual(rows.map(r => r.role === 'tool' ? r.name : r.text), [
     chat.messages.a0000001, chat.messages.a0000003, 'generate_image', chat.messages.a0000005,
-    'OMP compacted the model context.\nContext summary', 'Visible extension', '/skill:art help me choose', '<literal>', 'Sensitive preview withheld.',
+    'OMP compacted the model context.\nContext summary', 'Visible extension', '/skill:art help me choose', '<literal>',
+    'Sensitive preview withheld.', '# Plan review: Fixture\n\n## Steps\n\n1. Preserve the journal branch.',
   ]);
+  assert.deepEqual(rows.at(-1).planReceipt, {
+    recordId: 'omp-desktop-plan-review:review-1:preview', kind: 'preview',
+  });
   assert.equal(rows[2].resultText, chat.messages.a0000004);
   assert.equal(rows[2].state, 'completed');
   assert.deepEqual(rows.flatMap(row => row.images ?? []).map(({ data, width, height }) => [hash(Buffer.from(data, 'base64')), width, height]),

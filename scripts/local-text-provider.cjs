@@ -23,6 +23,14 @@ const workspaceReplies = new Map([
   ['fixture portrait alternatives', '![Portrait](output/portrait.png)\n`output/portrait.png`\n\n```md\n[Not a preview](./output/private.png)\n```\nhttps://example.test/remote.png'],
   ['edited first marker', 'EDITED-FIRST-REPLY'],
 ]);
+function generatedSiteReply(prompt) {
+  const prefix = 'fixture generated website link ';
+  if (typeof prompt !== 'string' || !prompt.startsWith(prefix)) return undefined;
+  let url;
+  try { url = new URL(prompt.slice(prefix.length)); } catch { return undefined; }
+  if (url.protocol !== 'file:' || url.host || url.search || !/\.html?$/iu.test(url.pathname)) return undefined;
+  return `[View generated site](${url.href})`;
+}
 
 // OMP prepends its date/cwd reminder to the first user turn. It is either a separate
 // text part or (for a string message) the exact reminder plus two newlines. Only a
@@ -31,7 +39,8 @@ const dateReminder = /^<system-reminder>\nToday: [^\n]+; current working directo
 function fixturePrompt(content) {
   const match = text => {
     const candidate = text.replace(dateReminder, '');
-    return toolPrompts.has(candidate) || workspaceReplies.has(candidate) ? candidate : undefined;
+    return toolPrompts.has(candidate) || workspaceReplies.has(candidate) || generatedSiteReply(candidate) !== undefined ?
+      candidate : undefined;
   };
   if (typeof content === 'string') return match(content);
   if (!Array.isArray(content)) return;
@@ -152,7 +161,7 @@ function createServer(models = ['test-local']) {
         response.end('data: [DONE]\n\n');
         return;
       }
-      const workspaceReply = workspaceReplies.get(prompt);
+      const workspaceReply = workspaceReplies.get(prompt) ?? generatedSiteReply(prompt);
       if (workspaceReply) {
         chunk({ role: 'assistant', content: workspaceReply }, 'stop');
         response.end('data: [DONE]\n\n');
