@@ -234,7 +234,39 @@ class SessionCatalog {
         const verified = await this.resolve(handle);
         if (verified.status !== 'ready') return verified;
         check();
-        return { status: 'ready', ...preview };
+        const { planOrigin, ...result } = preview;
+        const earlier = [];
+        const seen = new Set([row.id]);
+        let origin = planOrigin;
+        while (origin && earlier.length < 4 && !seen.has(origin.sourceId)) {
+          const source = snapshot.records.find(candidate =>
+            candidate.id === origin.sourceId && candidate.cwd === row.cwd && !candidate.unavailableReason);
+          if (!source) break;
+          seen.add(source.id);
+          const confirmed = await this.resolve(source.handle);
+          if (confirmed.status !== 'ready') break;
+          let saved;
+          try { saved = await readSessionPreview(snapshot.scope, snapshot.request, source, check, origin); }
+          catch (error) { check(); if (error instanceof CatalogError) break; throw error; }
+          check();
+          earlier.unshift(saved.history);
+          origin = saved.planOrigin;
+        }
+        const boundary = { role: 'notice', text: 'OMP started execution with fresh context.', historyBoundary: true };
+        if (earlier.length) {
+          const archived = [];
+          for (const [segment, rows] of earlier.entries()) {
+            for (const { entryId, originalPrompt, ...entry } of rows) {
+              if (segment > 0 && entry.planReceipt?.originFallback) continue;
+              archived.push({ ...entry, archived: true,
+                ...(entry.toolCallId && { toolCallId: `plan-history:${segment}:${entry.toolCallId}` }) });
+            }
+            archived.push(boundary);
+          }
+          result.history = archived.concat(result.history.filter(entry => !entry.planReceipt?.originFallback));
+        }
+        if (origin) result.history.unshift({ role: 'notice', text: 'An earlier planning chat is unavailable.' });
+        return { status: 'ready', ...result };
       } catch (error) {
         return unavailable(error instanceof CatalogError ? error.message : 'Could not read the saved conversation. Refresh sessions and retry.');
       }

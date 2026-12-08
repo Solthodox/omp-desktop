@@ -174,6 +174,12 @@ Use the candidate package with OMP 19.4.7 in a disposable project and profile.
 1. Enable Advisor and run a turn that produces a note and follow-up tool work. Expand **Processed for…** and compare the note with OMP: severity and prose should appear between the correct actions, without the literal `<advisory>` wrapper. Close and reopen the saved chat and compare again.
 2. Run two background subagents with different tasks and wait for them. Expand the processing activity to check each name, outcome and elapsed time when OMP reports it. Quit and relaunch Desktop. Before sending anything, reopen the chat and check that both Workspace and the floating menu show the saved agents. Open a different chat and confirm neither child appears there.
 
+### Test the 0.9.25 workspace fixes
+
+In a disposable project with OMP 19.4.7, send a normal message, enter Plan, revise a proposed plan and select **Approve and execute**. After execution starts, quit Desktop and reopen the execution chat. The original conversation, reviewed plan and approval should precede the fresh-context boundary and execution response; earlier prompts should not offer Edit and resend in the execution chat. Open the original planning chat separately and confirm its history is unchanged.
+
+Enable Advisor in the disposable profile and trigger a concern. Its card should be easy to distinguish from the surrounding tool activity, show the severity and preserve readable note text without displaying the advisory wrapper.
+
 ## Review, promotion and regression
 
 Use the [PR template](.github/pull_request_template.md). Keep the scripted and human evidence for the **same revision**. When reviewers can reproduce or inspect both, change only that row to `Working` and give it two labeled Evidence links: `[Script](test-or-run-url)` and `[Human](dated-report-url)` (PR anchors are fine). Keep the links useful to a new contributor. A docs-only PR runs the checks below and states **no app behavior was exercised**. No desktop verification is needed or implied for the documentation itself. On regression, restore `Not working`, link the failing issue/proof and re-run both gates before re-promotion.

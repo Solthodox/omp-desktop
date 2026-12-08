@@ -1046,20 +1046,33 @@ function renderPlanReceipt(content, receipt) {
   } else content.textContent = receipt.content;
 }
 function renderAdvisorNotes(content, notes) {
-  content.replaceChildren();
+  const row = content.parentElement;
+  row.dataset.role = 'advisor';
+  row.firstElementChild.remove();
+  const card = document.createElement('section');
+  card.className = 'tool-card advisor-card';
+  card.setAttribute('aria-label', 'Advisor feedback');
+  const header = document.createElement('header');
+  header.className = 'tool-card-summary';
+  const glyph = explorerText('advisor-glyph', '✦');
+  glyph.setAttribute('aria-hidden', 'true');
+  header.append(glyph, explorerText('tool-card-name', 'Advisor'),
+    explorerText('advisor-card-count', `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`));
+  card.append(header);
   for (const note of notes) {
     const item = document.createElement('div');
     item.className = 'advisor-note';
-    const heading = document.createElement('strong');
-    heading.className = 'advisor-note-severity';
-    heading.textContent = note.severity || 'note';
-    if (note.advisor) heading.append(document.createTextNode(` · ${note.advisor}`));
-    const body = document.createElement('div');
+    const severity = explorerText('tool-card-state advisor-note-severity', note.severity || 'note');
+    severity.dataset.severity = note.severity || 'note';
+    item.append(severity);
+    if (note.advisor) item.append(explorerText('advisor-card-count', ` ${note.advisor}`));
+    const body = document.createElement('p');
     body.className = 'advisor-note-body';
     body.textContent = note.note;
-    item.append(heading, body);
-    content.append(item);
+    item.append(body);
+    card.append(item);
   }
+  content.replaceChildren(card);
 }
 turnPreview.addEventListener('click', async event => {
   const projectLink = event.target.closest?.('a.project-html-link[data-project-html-url]');
@@ -1459,7 +1472,7 @@ function installHistory(history, match, leafId) {
   activeLeafId = leafId;
   displayedEntryIds = history.filter(entry => entry.entryId).map(entry => entry.entryId);
   clearChatImagePreviews();
-  promptRecall.setHistory(history);
+  promptRecall.setHistory(history.some(entry => entry.archived) ? history.filter(entry => !entry.archived) : history);
   activity.reset();
   turns.replaceChildren();
   turnMessages.clear();
@@ -1475,15 +1488,20 @@ function installHistory(history, match, leafId) {
   }
   for (let index = 0; index < history.length; index++) {
     const entry = history[index];
+    if (entry.historyBoundary) {
+      finishGroup();
+      activity.reset();
+      groupStart = groupEnd = undefined;
+    }
     if (entry.role === 'user') finishGroup();
     if (entry.role === 'subagents') {
       renderChildOutcomes(entry.children);
-      for (const child of entry.children || []) mergeSavedChild(child);
+      if (!entry.archived) for (const child of entry.children || []) mergeSavedChild(child);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
       continue;
     }
     if (entry.role === 'tool') {
-      for (const child of entry.children || []) mergeSavedChild(child);
+      if (!entry.archived) for (const child of entry.children || []) mergeSavedChild(child);
       putTool(entry);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
       continue;

@@ -8,6 +8,7 @@ const { createPlanProvider } = require('../chat/interactive/plan-provider.cjs');
 const { writeModelFixture } = require('../../test/helpers/model-fixture.cjs');
 const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
 const { createInteractiveOwner } = require('../chat/interactive/interactive-owner.cjs');
+const { SessionCatalog } = require('../sessions/session-catalog.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 function reviewEvent(events, afterId) {
@@ -285,6 +286,20 @@ for (const choice of ['execute', 'compact', 'keep']) {
       assert.ok(priorReceipts.some(entry => entry.data?.kind === 'preview' &&
         entry.data?.content.startsWith('# Plan review:') && entry.data?.content.includes('original plan')));
       if (choice === 'execute') {
+        const origin = journalEntries(current.sessionFile).filter(entry => entry.customType === 'omp-desktop.plan-origin');
+        const checkpoint = priorReceipts.find(entry =>
+          entry.data.recordId === `omp-desktop-plan-review:${finalReviewId}:decision:execute`);
+        assert.deepEqual(origin.map(entry => entry.data), [{
+          sourceId: ready.sessionId, decisionId: checkpoint.id, reviewId: finalReviewId,
+        }], 'fresh execution records the reviewed checkpoint without copying the original conversation');
+        const catalog = new SessionCatalog();
+        const page = await catalog.list({ cwd: project, profile: fixture.profile, version: fixture.version, env: fixture.env });
+        const row = page.sessions?.find(session => session.id === current.sessionId);
+        assert.ok(row, page.message || 'The execution chat must be independently discoverable');
+        const reopened = await catalog.preview(row.handle);
+        assert.equal(reopened.status, 'ready', reopened.message);
+        assert.ok(reopened.history.some(entry => entry.archived && entry.text === 'SEED-PLAN-ANCHOR'),
+          'the linked preview must recover the pre-Plan conversation from the original journal');
         assert.equal(journal.includes('SEED-PLAN-ANCHOR'), false, 'fresh context must not copy prior conversation');
         assert.equal(journal.includes('PLAN-FEEDBACK-ONE'), false, 'the stale plan revision must not be executed');
         assert.equal(journalEntries(current.sessionFile).some(entry =>

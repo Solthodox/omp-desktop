@@ -84,6 +84,20 @@ test('tool activity stays expandable while running and retains verified generate
   assert.equal(compact.answerRemainsVisible, true, 'a trailing Advisor note must not hide the final answer');
   assert.deepEqual(compact.ordered, ['Final answer', 'Advisor concern', 'read'],
     'the note stays between the final answer and later work when more actions follow');
+  const advisory = await evaluate(`(() => {
+    const body = addTurnMessage('Advisor');
+    const row = body.parentElement;
+    renderAdvisorNotes(body, [{ severity: 'concern', note: '<img src=x> Check the boundary.' }]);
+    const card = row.querySelector('section[aria-label="Advisor feedback"]');
+    const result = { title: card.querySelector('.tool-card-name').textContent,
+      badge: card.querySelector('[data-severity="concern"]').textContent,
+      bordered: parseFloat(getComputedStyle(card).borderInlineStartWidth) > 1,
+      note: card.querySelector('p').textContent, injected: Boolean(card.querySelector('img')) };
+    row.remove();
+    return result;
+  })()`);
+  assert.deepEqual(advisory, { title: 'Advisor', badge: 'concern', bordered: true,
+    note: '<img src=x> Check the boundary.', injected: false });
   await evaluate(`${node('#prompt-text')}.value = 'fixture image'; ${node('#prompt-text')}.dispatchEvent(new Event('input',{bubbles:true}))`);
   await click('#send-prompt');
   await held.entered;

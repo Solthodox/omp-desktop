@@ -50,7 +50,7 @@ function parse(bytes, start, end) {
 
 // Index byte ranges, not provider payloads or expanded images from abandoned branches.
 // The last record may be late usage on an unrelated branch, or carry an explicit null leaf.
-async function activeBranch(bytes, row, check) {
+async function activeBranch(bytes, row, check, checkpoint) {
   const index = new Map();
   let slot = false, header = false, leaf = null, self = null, nextYield = MiB;
   for (let pos = 0; pos < bytes.length;) {
@@ -75,6 +75,15 @@ async function activeBranch(bytes, row, check) {
     if (leaf === id) self = id;
   }
   if (!header) throw malformed();
+  if (checkpoint) {
+    const anchor = index.get(checkpoint.decisionId);
+    if (!anchor) throw changed();
+    const entry = parse(bytes, anchor.start, anchor.end);
+    if (entry.type !== 'custom' || entry.customType !== 'omp-desktop.plan-review' ||
+        entry.data?.kind !== 'decision' ||
+        entry.data.recordId !== `omp-desktop-plan-review:${checkpoint.reviewId}:decision:execute`) throw changed();
+    leaf = anchor.id;
+  }
   if (leaf !== null && !index.has(leaf)) leaf = self; // OMP's rollback/rewrite fallback.
   const branch = [];
   while (leaf !== null) {
@@ -134,7 +143,21 @@ function skillPrompt(details) {
   return text('__queueChipText') || text('prompt') || (name ? `/skill:${name}${args ? ` ${args}` : ''}` : args);
 }
 
-async function projectBranch(bytes, branch, blobs, check, textOnly = false) {
+const validPlanId = value => typeof value === 'string' && /^[a-z\d_-]{1,128}$/iu.test(value);
+
+// Older execution journals have no parent link. Recover only the exact plan
+// body from OMP's approved-plan envelope corroborated by its mode entry.
+function inlineApprovedPlan(message, planPath) {
+  if (!planPath || message?.role !== 'developer' || message.synthetic !== true) return;
+  const text = message.content?.length === 1 && message.content[0]?.type === 'text' && message.content[0].text;
+  if (typeof text !== 'string' || !text.startsWith('Plan approved.\n\n<instruction>\n')) return;
+  const opener = `\n</instruction>\n\n<plan path="${planPath}">\n`;
+  const start = text.indexOf(opener), end = text.lastIndexOf('\n</plan>\n\n<critical>');
+  if (start < 0 || end <= start + opener.length || !text.endsWith('</critical>')) return;
+  return text.slice(start + opener.length, Math.min(end, start + opener.length + 100000));
+}
+
+async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan) {
   const projection = historyProjection({ textOnly });
   let blocks = 0, nextYield = MiB, work = 0;
   for (const { start, end, id } of branch) {
@@ -144,14 +167,30 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false) {
     let message;
     switch (entry.type) {
       case 'message': message = entry.message; break;
+      case 'mode_change':
+        if (plan) {
+          const file = entry.data?.approvedPlanFilePath;
+          plan.path = entry.mode === 'none' && typeof file === 'string' && file.length < 4096 &&
+            !/["<>\p{C}]/u.test(file) ? file : undefined;
+          if (entry.mode === 'plan') plan.reviewed = false;
+        }
+        continue;
       case 'custom_message': message = entry; message.role = 'custom'; break;
       case 'custom':
+        if (plan && entry.customType === 'omp-desktop.plan-origin') {
+          const { sourceId, reviewId, decisionId } = entry.data ?? {};
+          if ([sourceId, reviewId, decisionId].every(validPlanId)) {
+            plan.origin = plan.origin === undefined ? { sourceId, reviewId, decisionId } : null;
+          }
+        }
         if (!textOnly && entry.customType === 'omp-desktop.plan-review' &&
             typeof entry.data?.content === 'string' && ['preview', 'decision'].includes(entry.data.kind) &&
             typeof entry.data.recordId === 'string') {
           projection.notice(entry.data.content, {
             planReceipt: { recordId: entry.data.recordId, kind: entry.data.kind },
           });
+          if (entry.data.kind === 'decision' && /:decision:(execute|compact|keep)$/u.test(entry.data.recordId))
+            plan.reviewed = true;
         }
         continue;
       case 'reset_boundary': if (!textOnly) projection.notice('OMP cleared the conversation before this point.'); continue;
@@ -165,6 +204,17 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false) {
       default:
         if (!textOnly && !metadata.has(entry.type)) projection.notice('A saved OMP event cannot be displayed in this desktop preview.');
         continue;
+    }
+    if (plan?.path && message?.role === 'developer' && message.synthetic === true) {
+      const content = !plan.reviewed && inlineApprovedPlan(message, plan.path);
+      plan.path = undefined;
+      const originFallback = Boolean(plan.origin && !plan.originApproved && content);
+      if (originFallback) plan.originApproved = true;
+      plan.reviewed = false;
+      if (content) projection.notice(`# Plan review: Approved plan\n\n${content}`, {
+        planReceipt: { kind: 'preview', recordId: `native-plan:${id}`, fallback: true,
+          ...(originFallback && { originFallback: true }) },
+      });
     }
     if (!message || typeof message.role !== 'string') throw malformed();
     if (message.synthetic === true || privateRoles.has(message.role) || message.role === 'user' && message.attribution === 'agent') continue;
@@ -215,7 +265,7 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false) {
   return projection.finish(false);
 }
 
-async function readBranch(scope, row, check, project) {
+async function readBranch(scope, row, check, project, checkpoint) {
   return withSelectedPath(scope, row, async selected => {
     const file = await fs.open(selected, READ);
     try {
@@ -225,7 +275,7 @@ async function readBranch(scope, row, check, project) {
       check();
       const bytes = await readBytes(file, Number(before.size), check);
       if (!bytes) throw changed();
-      const branch = await activeBranch(bytes, row, check);
+      const branch = await activeBranch(bytes, row, check, checkpoint);
       const result = await project(bytes, branch);
       const after = await file.stat({ bigint: true });
       if (after.size !== before.size || after.ctimeNs !== before.ctimeNs) throw changed();
@@ -234,17 +284,21 @@ async function readBranch(scope, row, check, project) {
   }).then(result => { if (!result) throw changed(); return result; });
 }
 
-async function readSessionPreview(scope, request, row, check) {
+async function readSessionPreview(scope, request, row, check, checkpoint) {
   const blobs = blobReader(scope, request, check);
   try {
     return await readBranch(scope, row, check, async (bytes, branch) => {
-      const history = await projectBranch(bytes, branch, blobs, check);
+      const plan = {};
+      const history = await projectBranch(bytes, branch, blobs, check, false, plan);
+      if (checkpoint && !history.some(entry =>
+        entry.planReceipt?.recordId === `omp-desktop-plan-review:${checkpoint.reviewId}:preview`)) throw changed();
       function* newestFirst() {
         for (let i = branch.length - 1; i >= 0; i--) yield parse(bytes, branch[i].start, branch[i].end);
       }
       const failedEntryId = latestFailedAssistant(newestFirst());
-      return { history, leafId: branch.at(-1)?.id ?? null, ...(failedEntryId && { failedEntryId }) };
-    });
+      return { history, leafId: branch.at(-1)?.id ?? null, ...(failedEntryId && { failedEntryId }),
+        ...(plan.origin && { planOrigin: plan.origin }) };
+    }, checkpoint);
   } finally { await blobs.close(); }
 }
 

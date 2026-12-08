@@ -64,6 +64,8 @@ function safeReview(review) {
   };
 }
 const PLAN_RECEIPT_TYPE = 'omp-desktop.plan-review';
+const PLAN_ORIGIN_TYPE = 'omp-desktop.plan-origin';
+let nextPlanOrigin;
 const PLAN_PREVIEW_LIMIT = 24000;
 const planReviews = new Map();
 const receiptWrites = new Set();
@@ -111,8 +113,17 @@ async function recordDecision(ctx, event) {
   const role = prior.role && ['execute', 'compact', 'keep'].includes(choice) ?
     `\n\nExecution role: ${prior.role}` : '';
   const feedback = prior.feedback && choice === 'refine' ? `\n\nRequested changes:\n\n${prior.feedback}` : '';
-  await persistPlanReceipt(ctx, recordId,
-    labels[choice] + role + feedback, reviewId, 'decision');
+  // Record the exact reviewed checkpoint before OMP starts a clean context.
+  const writing = persistPlanReceipt(ctx, recordId, labels[choice] + role + feedback, reviewId, 'decision');
+  if (choice === 'execute' && prior.sessionId === ctx.sessionManager?.getSessionId?.()) {
+    const decision = sessionEntries(ctx).findLast(entry => entry?.type === 'custom' &&
+      entry.customType === PLAN_RECEIPT_TYPE && entry.data?.recordId === recordId);
+    const sourceFile = ctx.sessionManager.getSessionFile?.();
+    if (decision?.id && sourceFile) nextPlanOrigin = {
+      sourceFile, cwd: ctx.cwd, sourceId: prior.sessionId, decisionId: decision.id, reviewId,
+    };
+  }
+  await writing;
 }
 async function rootContextOf() {
   if (!rootContext || rootContext.agent?.kind !== 'main') throw new Error('Root session unavailable.');
@@ -341,9 +352,17 @@ export default function registerInteractiveBridge(pi) {
       send({ type: 'plan_review_requested', review, sessionId: ctx.sessionManager?.getSessionId?.() });
     }
   });
-  pi.on('session_switch', async (_event, ctx) => {
+  pi.on('session_switch', async (event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
     rootContext = ctx;
+    const origin = nextPlanOrigin;
+    nextPlanOrigin = undefined;
+    if (origin && event?.reason === 'new' && event.previousSessionFile === origin.sourceFile &&
+        ctx.cwd === origin.cwd && ctx.sessionManager?.getSessionId?.() !== origin.sourceId) {
+      pi.appendEntry(PLAN_ORIGIN_TYPE, {
+        sourceId: origin.sourceId, decisionId: origin.decisionId, reviewId: origin.reviewId,
+      });
+    }
     sendSession(ctx);
     publishMode(ctx.sessionModes?.getState());
     void publishAsyncJobs(ctx);

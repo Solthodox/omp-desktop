@@ -246,9 +246,13 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 #turns > li { font-size: 1.06rem; line-height: 1.68; }
 #turns > li + li { margin-top: 1.5rem; }
 .message-body { white-space: pre-wrap; overflow-wrap: anywhere; }
-.advisor-note + .advisor-note { margin-top: .8rem; }
-.advisor-note-severity { display: block; margin-bottom: .2rem; color: var(--accent); text-transform: capitalize; font-size: .78rem; letter-spacing: .04em; }
-.advisor-note-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.advisor-card.tool-card { border-inline-start-color: var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--canvas)); }
+.advisor-glyph, .advisor-note-severity { color: var(--accent); }
+.advisor-card-count { color: var(--muted); font-size: .85em; }
+.advisor-note { margin-top: .5rem; padding-top: .45rem; border-top: 1px solid var(--line); }
+.advisor-note-severity { display: inline-block; background: color-mix(in srgb, currentColor 12%, transparent); text-transform: capitalize; }
+.advisor-note-severity[data-severity="blocker"] { color: var(--negative); }
+.advisor-note-body { margin-top: .35rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message-body :is(p, blockquote, .fenced-code, ul, ol) + :is(p, blockquote, .fenced-code, ul, ol) { margin-top: .85em; }
 .message-body :is(ul, ol) { padding-inline-start: 1.6em; }
 .message-body li + li { margin-top: .35em; }

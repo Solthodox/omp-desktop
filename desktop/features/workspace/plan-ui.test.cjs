@@ -242,4 +242,28 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     assert.match(await read('document.querySelector("#session-usage").textContent'), /%\/8\.2K · \$0\.00/);
     assert.equal(await read('document.querySelector("[data-usage=surface]").textContent'), 'Interactive OMP');
     assert.equal(provider.requests.some(request => JSON.stringify(request.messages).includes('PLAN-UI-REVISION')), true);
+    const execution = provider.requests.find(request => JSON.stringify(request.messages).includes('Plan approved.'));
+    assert.ok(execution && !JSON.stringify(execution.messages).includes('PLAN-UI-REQUEST'),
+      'fresh execution does not send planning prompts back to the model');
+    await window.close();
+    const beforeReopen = provider.requests.length;
+    window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
+      DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: project });
+    const group = `#sessions [data-session-group=${JSON.stringify(project)}]`;
+    const session = `#sessions [data-session-id=${JSON.stringify(executionId)}]`;
+    await until(() => read(`!!document.querySelector(${JSON.stringify(group)}) && !!canNavigate()`));
+    await read(`if (document.querySelector(${JSON.stringify(group)}).ariaExpanded === 'false')
+      document.querySelector(${JSON.stringify(group)}).click()`);
+    await read(`document.querySelector(${JSON.stringify(session)}).click()`);
+    await until(() => read(`!busy && !connected && selected?.id === ${JSON.stringify(executionId)} &&
+      document.querySelector('#turns').textContent.includes("PLAN-UI-EXECUTED")`));
+    const timeline = await read('document.querySelector("#turns").textContent');
+    const markers = ['PLAN-UI-REQUEST', 'Fixture Plan', 'Yes, implement it',
+      'OMP started execution with fresh context.', 'PLAN-UI-EXECUTED'];
+    assert.deepEqual(markers.map(marker => timeline.indexOf(marker)).filter(index => index >= 0).sort((a, b) => a - b),
+      markers.map(marker => timeline.indexOf(marker)), 'the reopened transcript contains the complete ordered Plan handoff');
+    assert.equal(await read(`document.querySelectorAll('#turns [data-plan-receipt$=":preview"]').length`), 2);
+    assert.equal(await read(`document.querySelectorAll('#turns .edit-resend-action').length`), 0,
+      'earlier-session prompts cannot branch the execution journal');
+    assert.equal(provider.requests.length, beforeReopen, 'reopening does not start a model turn');
   });
