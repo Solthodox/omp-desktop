@@ -22,6 +22,12 @@
 #turns li[data-tool-state="completed"] .tool-card { border-left-color: var(--positive); }
 #turns li:is([data-tool-state="denied"], [data-tool-state="failed"], [data-tool-state="interrupted"]) .tool-card { border-left-color: var(--negative); }
 .tool-card-progress { margin: .35rem 0; padding: .25rem .5rem; max-width: 80ch; border-left: 2px solid var(--accent); color: var(--secondary); background: color-mix(in srgb, var(--accent) 6%, transparent); overflow-wrap: anywhere; }
+.tool-child-outcomes { list-style: none; margin: .35rem 0; padding: 0; }
+.tool-child-outcome { display: flex; align-items: baseline; flex-wrap: wrap; gap: .4em; }
+.tool-child-name { color: var(--link); font-weight: 550; }
+.tool-child-state { color: var(--negative); }
+.tool-child-outcome[data-status="completed"] .tool-child-state { color: var(--positive); }
+.tool-child-time, .tool-child-running { color: var(--muted); }
 .tool-card-diff { max-height: 8.5em; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-card-diff-label { display: block; font-size: .85em; }
 .tool-card-diff-proposed { color: var(--accent); }

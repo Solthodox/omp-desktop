@@ -1,5 +1,6 @@
 const { savedImage } = require('../attachments/image-input.cjs');
-const { createToolFeed, displayText, validToolCall } = require('../tools/tool-feed.cjs');
+const { createToolFeed, displayText, validToolCall, projectChildren } = require('../tools/tool-feed.cjs');
+const { advisorNotes } = require('../chat/advisor-notes.cjs');
 
 function invalidModel() {
   throw new Error('Saved primary model is unverifiable; repair the session in the CLI.');
@@ -69,6 +70,17 @@ function historyProjection({ textOnly = false } = {}) {
         if (textOnly && message.role === 'user' && message.attribution === 'agent') continue;
         if (!textOnly && (!custom && message.role !== 'user' && message.role !== 'assistant' ||
             message.role === 'user' && message.attribution === 'agent')) continue;
+        if (custom && message.customType === 'advisor') {
+          const notes = advisorNotes(message);
+          if (notes) rows.push({ role: 'advisor', notes, ...(recordedAt !== undefined && { at: recordedAt }) });
+          continue;
+        }
+        if (custom && message.customType === 'async-result') {
+          const children = projectChildren(message.details);
+          if (children?.length) rows.push({ role: 'subagents', children,
+            ...(recordedAt !== undefined && { at: recordedAt }) });
+          continue;
+        }
         const role = custom ? 'notice' : message.role;
         let images = [], texts = [], unavailableAttachments = 0, textBlocks = 0;
         function flush() {

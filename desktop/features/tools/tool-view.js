@@ -1,6 +1,37 @@
 (function installToolView(global) {
   'use strict';
 
+  function childOutcomes(children, runningLabel = 'still running') {
+    const { document } = global;
+    const list = document.createElement('ul');
+    list.className = 'tool-child-outcomes';
+    list.setAttribute('aria-label', 'Subagents');
+    let running = 0;
+    const add = (parent, tag, className, text) => {
+      const node = document.createElement(tag);
+      node.className = className; node.textContent = text;
+      parent.append(node);
+    };
+    for (const child of children) {
+      if (child.status === 'running') { running++; continue; }
+      const row = document.createElement('li');
+      row.className = 'tool-child-outcome';
+      row.dataset.status = child.status;
+      add(row, 'span', 'tool-child-name', child.name || child.key);
+      add(row, 'span', 'tool-child-state', child.status === 'completed' ? 'done' : child.status);
+      if (Number.isFinite(child.durationMs)) {
+        const seconds = child.durationMs / 1000;
+        const elapsed = seconds < 60 ? `${seconds.toFixed(1)}s` :
+          `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`;
+        add(row, 'span', 'tool-child-time', `· ${elapsed}`);
+      }
+      list.append(row);
+    }
+    if (running) add(list, 'li', 'tool-child-running', `${running} ${runningLabel}`);
+    return list;
+  }
+  global.createChildOutcomes = childOutcomes;
+
   function createToolView({ turns = global.document?.getElementById('turns'), toolCards = new Map(), onImage } = {}) {
     if (!turns?.ownerDocument) throw new TypeError('The #turns list is required.');
     const document = turns.ownerDocument;
@@ -26,6 +57,7 @@
       if (!li) return;
       const old = states.get(card.toolCallId);
       const stable = { ...card, images: card.images ?? old?.images ?? [] };
+      stable.children = card.children ?? old?.children;
       states.set(card.toolCallId, stable);
       let root = li.querySelector(':scope > .tool-card-presenter');
       const expanded = root?.querySelector('details')?.open ?? false;
@@ -56,6 +88,8 @@
       }
       text(summary, 'span', `tool-card-state tool-card-state-${card.state}`, card.state);
       next.append(summary);
+      if (stable.children?.length)
+        next.append(childOutcomes(stable.children, card.state === 'running' || card.name === 'wait' ? 'still running' : 'started'));
       if (card.progress) text(next, 'p', 'tool-card-progress', card.progress);
       if (card.editChanges?.withheld) {
         text(next, 'p', 'tool-card-withheld', 'Sensitive change preview withheld.');

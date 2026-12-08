@@ -52,9 +52,26 @@ test('tool activity stays expandable while running and retains verified generate
     feed.generated([{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }], 'generated-1');
     feed.finish(3500);
     const generated = scratch.querySelector('.processing-activity .activity-vision > summary')?.textContent;
+    feed.reset();
+    scratch.replaceChildren();
+    feed.start();
+    const answer = document.createElement('li');
+    answer.textContent = 'Final answer';
+    scratch.append(answer);
+    feed.assistant(answer);
+    const note = document.createElement('li');
+    note.textContent = 'Advisor concern';
+    scratch.append(note);
+    feed.event(note);
+    const answerRemainsVisible = answer.parentElement === scratch && note.parentElement === scratch;
+    const followingTool = document.createElement('li');
+    followingTool.textContent = 'read';
+    feed.tool({ toolCallId: 'later', name: 'read', state: 'running' }, followingTool);
+    const ordered = [...scratch.querySelector('.processing-activity .activity-body').children]
+      .map(row => row.textContent);
     feed.discard();
     scratch.remove();
-    return { waiting, ...before, afterOtherTool, afterLastTool, generated };
+    return { waiting, ...before, afterOtherTool, afterLastTool, generated, answerRemainsVisible, ordered };
   })()`);
   assert.match(compact.waiting, /^Waiting/u, 'a newly admitted turn starts in a neutral phase');
   assert.equal(compact.rows, 1, 'overlapping tools share a single activity row');
@@ -64,6 +81,9 @@ test('tool activity stays expandable while running and retains verified generate
   assert.equal(compact.afterOtherTool, 'edit · two.txt', 'a previous tool completing cannot displace the active tool');
   assert.equal(compact.afterLastTool, 'Responding', 'the completed tool clears its stale title');
   assert.equal(compact.generated, 'Generated 1 image', 'generated tool output is not labeled as input');
+  assert.equal(compact.answerRemainsVisible, true, 'a trailing Advisor note must not hide the final answer');
+  assert.deepEqual(compact.ordered, ['Final answer', 'Advisor concern', 'read'],
+    'the note stays between the final answer and later work when more actions follow');
   await evaluate(`${node('#prompt-text')}.value = 'fixture image'; ${node('#prompt-text')}.dispatchEvent(new Event('input',{bubbles:true}))`);
   await click('#send-prompt');
   await held.entered;

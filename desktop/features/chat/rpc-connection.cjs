@@ -7,11 +7,12 @@ const path = require('node:path');
 const { profileArgs } = require('../workspace/workspace.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
 const { RpcDialogs } = require('../tools/rpc-dialogs.cjs');
-const { createToolFeed } = require('../tools/tool-feed.cjs');
+const { createToolFeed, projectChildren } = require('../tools/tool-feed.cjs');
 const { validatePngImages, savedPng, savedImage } = require('../attachments/image-input.cjs');
 const { fileMentions, validateMentionFiles, FILE_ERROR } = require('../files/file-mentions.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
+const { advisorNotes } = require('./advisor-notes.cjs');
 const { readSessionBranch } = require('../sessions/session-branch.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
 const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('../models/chat-options.cjs');
@@ -487,6 +488,16 @@ class RpcConnection {
       }
       this.onTurn({ kind: 'subagents', children: this.subagents.list() });
       return;
+    }
+    if (frame.type === 'message_end' && frame.message?.role === 'custom' &&
+        !PRIVATE_CHANNEL.test(frame.channel || frame.message.channel || '')) {
+      const message = frame.message;
+      const notes = advisorNotes(message);
+      if (notes) this.onTurn({ kind: 'advisor', notes });
+      if (message.customType === 'async-result' && message.display === true && message.attribution === 'agent') {
+        const children = projectChildren(message);
+        if (children?.length) this.onTurn({ kind: 'child-outcomes', children });
+      }
     }
     if (this.dailyWire && (frame.type === 'auto_compaction_end' || frame.type === 'manual_compaction_end' ||
         frame.type === 'message_end' && frame.message?.role === 'assistant')) this.onTurn({ kind: 'usage-refresh' });

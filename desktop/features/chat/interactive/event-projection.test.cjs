@@ -85,3 +85,28 @@ test('a final message containing public text and a tool request keeps both, with
   const next = project({ type: 'message_end', agent, message: { role: 'assistant', content: 'Done.' } });
   assert.notEqual(next.messageId, events[0].messageId);
 });
+
+test('projects only the Advisor custom-message details, not its raw steering wrapper', () => {
+  const project = createEventProjector(), agent = { kind: 'main' };
+  const event = project({ type: 'message_end', agent, message: {
+    role: 'custom', customType: 'advisor', display: true, attribution: 'agent',
+    content: '<advisory severity="concern">DO NOT DISPLAY RAW WRAPPER</advisory>',
+    details: { notes: [{ note: 'Keep the parser inert.', severity: 'concern', advisor: 'reviewer' }] },
+  } });
+  assert.deepEqual(event, { kind: 'advisor', notes: [
+    { note: 'Keep the parser inert.', severity: 'concern', advisor: 'reviewer' },
+  ] });
+  assert.doesNotMatch(JSON.stringify(event), /advisory severity|DO NOT DISPLAY RAW WRAPPER/);
+  assert.equal(project({ type: 'message_end', agent, message: {
+    role: 'custom', customType: 'advisor', display: true, attribution: 'agent',
+    content: '<advisory severity="blocker">PRIVATE FALLBACK</advisory>',
+  } }), null);
+  assert.equal(project({ type: 'message_end', agent: { kind: 'subagent' }, message: {
+    role: 'custom', customType: 'advisor', display: true, attribution: 'agent',
+    details: { notes: [{ note: 'child note' }] },
+  } }), null);
+  assert.equal(project({ type: 'message_end', agent, channel: 'analysis', message: {
+    role: 'custom', customType: 'advisor', display: true, attribution: 'agent',
+    details: { notes: [{ note: 'PRIVATE_REASONING_SENTINEL' }] },
+  } }), null);
+});

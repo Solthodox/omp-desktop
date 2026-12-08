@@ -17,7 +17,7 @@ for (const altered of [false, true]) test(`installed OMP task children: ${altere
     let provider, writer;
     t.after(async () => { try { await writer?.stop(); } finally { try { await provider?.close(); } finally { await fixture.close(); } } });
     if (fixture.version !== '19.4.7') return t.skip('Requires standalone OMP 19.4.7.');
-    let taskSchema, delegated = false;
+    let taskSchema, delegated = false, waited = false;
     provider = await createPlanProvider({ respond: async body => {
       const history = JSON.stringify(body.messages || []);
       const latest = JSON.stringify((body.messages || []).slice().reverse().find(message => message.role === 'user')?.content ?? '');
@@ -32,6 +32,15 @@ for (const altered of [false, true]) test(`installed OMP task children: ${altere
       }
       if (latest.includes('CONTINUE-PARENT-AFTER-CHILDREN'))
         return { message: { role: 'assistant', content: 'PARENT-CONTINUED-SAME-JOURNAL' } };
+      if (!altered && delegated && !waited && latest.includes('LAUNCH-CHILD')) {
+        const wait = body.tools?.map(item => item.function || item).find(tool => tool.name === 'wait');
+        if (wait) {
+          waited = true;
+          return { message: { role: 'assistant', content: null, tool_calls: [{ id: 'fixture-wait', type: 'function',
+            function: { name: 'wait', arguments: JSON.stringify({ i: 'Waiting for the fixture scouts' }) } }] },
+          finish_reason: 'tool_calls' };
+        }
+      }
       if (delegated && latest.includes('LAUNCH-CHILD'))
         return { message: { role: 'assistant', content: 'PARENT-DELEGATION-RESULT' } };
       if (!latest.includes('LAUNCH-CHILD')) return { message: { role: 'assistant', content: 'Fixture acknowledgement.' } };
@@ -117,6 +126,10 @@ for (const altered of [false, true]) test(`installed OMP task children: ${altere
       if (Date.now() - parentSettled > 20000) throw new Error('The parent agent did not settle after its child task.');
       await sleep(50);
     }
+    const waitOutcome = events.findLast(event => event.kind === 'tool' && event.name === 'wait' && event.state === 'completed');
+    assert.ok(waitOutcome?.children?.some(child => child.status === 'completed' &&
+      child.key.startsWith('Fixture') && child.durationMs > 0),
+    `Expected a real wait snapshot for completed scouts; wait offered: ${waited}, tools: ${events.filter(event => event.kind === 'tool').map(event => `${event.name}:${event.state}`).join(', ')}`);
     const verified = Date.now();
     while (!writer.target?.identity || !writer.hasVerifiedProject()) {
       if (Date.now() - verified > 10000) throw new Error(`The saved parent journal did not finish identity verification: ${JSON.stringify({

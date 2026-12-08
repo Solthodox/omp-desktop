@@ -16,6 +16,7 @@ module.exports = {
     'desktop/features/chat/interactive/ask-form-bridge.mjs',
     'desktop/features/chat/interactive/async-jobs.cjs',
     'desktop/features/chat/interactive/event-projection.cjs',
+    'desktop/features/chat/advisor-notes.cjs',
     'desktop/features/tools/tool-feed.cjs',
     'desktop/features/attachments/image-input.cjs',
     'desktop/features/models/chat-options.cjs',

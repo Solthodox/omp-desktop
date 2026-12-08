@@ -85,7 +85,8 @@
       if (userNode) userNode.after(root);
       else turns.append(root);
       current = { root, line, body, title, clock, started: performance.now(), startedAt,
-        duration: undefined, finished: false, tool: null, tools: new Map(), phase: 'Waiting', lastAssistant: null, images: new Set() };
+        duration: undefined, finished: false, tool: null, tools: new Map(), phase: 'Waiting',
+        lastAssistant: null, trailingEvents: [], images: new Set() };
       label(current);
       timer = setInterval(() => label(current), 1000);
       return current;
@@ -96,25 +97,44 @@
       current.phase = labels[value] || 'Working';
       label(current);
     }
+    function archiveTail(group) {
+      if (group.lastAssistant?.isConnected) group.body.append(group.lastAssistant);
+      group.body.append(...group.trailingEvents);
+      group.lastAssistant = null;
+      group.trailingEvents.length = 0;
+      if (group.body.childElementCount) disclosure(group);
+    }
     function tool(card, node) {
       const group = !current || current.finished ? start() : current;
-      if (node.parentElement !== group.body) group.body.append(node);
+      if (node.parentElement !== group.body) {
+        archiveTail(group);
+        group.body.append(node);
+      }
       if (['requested', 'running'].includes(card.state)) group.tools.set(card.toolCallId, card);
       else group.tools.delete(card.toolCallId);
       group.tool = null;
       for (const active of group.tools.values()) group.tool = active;
       if (!group.tool && group.phase !== 'Responding') group.phase = 'Working';
-      if (group.lastAssistant?.isConnected) {
-        group.body.insertBefore(group.lastAssistant, node);
-        group.lastAssistant = null;
-      }
       disclosure(group);
       label(group);
+    }
+    function event(node) {
+      const group = current;
+      if (!group || group.finished) { turns.append(node); return; }
+      // An advisory after a final answer must not hide that answer. If more
+      // work follows, archive the answer and trailing events together in order.
+      if (group.lastAssistant?.isConnected) {
+        group.trailingEvents.push(node);
+        turns.append(node);
+        return;
+      }
+      group.body.append(node);
+      disclosure(group);
     }
     function assistant(node) {
       const group = current;
       if (!group || group.finished) return;
-      if (group.lastAssistant?.isConnected && group.lastAssistant !== node) group.body.append(group.lastAssistant);
+      if (group.lastAssistant !== node) archiveTail(group);
       group.lastAssistant = node;
       group.phase = 'Responding';
       label(group);
@@ -134,7 +154,7 @@
     }
     function reset() { stopClock(); current = undefined; }
     function discard() { current?.root.remove(); reset(); }
-    return { start, phase, tool, assistant, vision, generated, finish, reset, discard, get current() { return current; } };
+    return { start, phase, tool, event, assistant, vision, generated, finish, reset, discard, get current() { return current; } };
   }
 
   global.createConversationActivity = createConversationActivity;

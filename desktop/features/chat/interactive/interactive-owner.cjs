@@ -7,15 +7,35 @@ const { readChosenJournal, newSessionDirectory } = require('../../sessions/catal
 const { completeProjectFiles, fileMentions, validateMentionFiles } = require('../../files/file-mentions.cjs');
 const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('../session-info.cjs');
 const { displayText } = require('../../tools/tool-feed.cjs');
+const { sanitizeAdvisorNotes } = require('../advisor-notes.cjs');
 
 const MAX_LINE = 256 * 1024;
 const MAX_PENDING = 128;
 const BRIDGE = path.join(__dirname, 'bridge.mjs');
 
+function safeChildOutcomes(children) {
+  return Array.isArray(children) ? children.slice(0, 64).filter(child =>
+    typeof child?.key === 'string' && child.key && child.key.length <= 256 && !/\p{C}/u.test(child.key) &&
+    ['running', 'completed', 'failed', 'cancelled'].includes(child.status)).map(child => ({
+      key: child.key,
+      name: displayText(typeof child.name === 'string' ? child.name.slice(0, 120) : child.key),
+      status: child.status,
+      ...(Number.isFinite(child.durationMs) && child.durationMs >= 0 && { durationMs: child.durationMs }),
+    })) : [];
+}
+
 function safeTurn(update) {
   if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
   if (update.kind === 'phase' && (update.phase === null || ['waiting', 'working', 'reasoning', 'responding'].includes(update.phase)))
     return { kind: 'phase', phase: update.phase };
+  if (update.kind === 'advisor') {
+    const notes = sanitizeAdvisorNotes(update.notes);
+    return notes ? { kind: 'advisor', notes } : null;
+  }
+  if (update.kind === 'child-outcomes') {
+    const children = safeChildOutcomes(update.children);
+    return children.length ? { kind: 'child-outcomes', children } : null;
+  }
   if (update.kind === 'user' || update.kind === 'message' || update.kind === 'delta') {
     if (typeof update.messageId !== 'string' || update.messageId.length > 256 ||
         typeof update.text !== 'string') return null;
@@ -36,6 +56,8 @@ function safeTurn(update) {
     }
     if (typeof update.primaryTarget === 'string') safe.primaryTarget = update.primaryTarget.slice(0, 160);
     if (typeof update.progress === 'string') safe.progress = update.progress.slice(0, 160);
+    if (['task', 'wait'].includes(safe.name) && Array.isArray(update.children))
+      safe.children = safeChildOutcomes(update.children);
     const changes = update.editChanges;
     if (record(changes) && ['proposed', 'applied'].includes(changes.kind)) {
       safe.editChanges = {
@@ -266,7 +288,8 @@ function createInteractiveOwner({
     if (message.type === 'turn' && record(message.update)) {
       const update = safeTurn(message.update);
       if (update) {
-        activeTurn = update.kind !== 'result' || !update.settled;
+        if (update.kind !== 'child-outcomes' && update.kind !== 'advisor')
+          activeTurn = update.kind !== 'result' || !update.settled;
         onTurn(update);
         if (update.kind === 'result' && update.status !== 'completed' && pendingReview) {
           emit('plan_review_failed', { reviewId: pendingReview.reviewId, status: update.status });

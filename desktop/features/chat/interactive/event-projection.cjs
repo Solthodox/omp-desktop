@@ -1,4 +1,5 @@
-const { createToolFeed } = require('../../tools/tool-feed.cjs');
+const { createToolFeed, projectChildren } = require('../../tools/tool-feed.cjs');
+const { advisorNotes } = require('../advisor-notes.cjs');
 
 const LIMIT = 200000;
 const PRIVATE = /^(?:thinking|reasoning|analysis|environment|system|developer)$/i;
@@ -64,6 +65,15 @@ function createEventProjector() {
     if (event.type === 'message_end') {
       const message = event.message;
       const cards = privateChannel ? [] : tools.accept(event).map(card => ({ kind: 'tool', ...card }));
+      if (message?.role === 'custom') {
+        const notes = privateChannel ? null : advisorNotes(message);
+        if (notes) return { kind: 'advisor', notes };
+        if (!privateChannel && message.customType === 'async-result' &&
+            message.display === true && message.attribution === 'agent') {
+          const children = projectChildren(message);
+          if (children?.length) return { kind: 'child-outcomes', children };
+        }
+      }
       if (message?.role !== 'assistant') return cards.length ? cards : null;
       const messageId = message.id || activeMessageId || `interactive-message-${++nextMessage}`;
       activeMessageId = undefined;

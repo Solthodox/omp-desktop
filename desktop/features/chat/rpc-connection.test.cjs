@@ -175,6 +175,25 @@ test('projects only public reasoning phases, clears them for tools, and hides pr
   assert.equal(JSON.stringify(events).includes('PRIVATE_CHANNEL_SENTINEL'), false);
 });
 
+test('projects the RPC Advisor custom message from safe structured details only', () => {
+  const connection = new RpcConnection('/unused/omp', {});
+  const events = [];
+  connection.onTurn = event => events.push(event);
+  connection.frame({ type: 'message_end', message: {
+    role: 'custom', customType: 'advisor', display: true, attribution: 'agent',
+    content: '<advisory severity="concern">RAW_WRAPPER_SENTINEL</advisory>',
+    details: { notes: [{ note: 'Check the boundary.', severity: 'concern' }] },
+  } });
+  assert.deepEqual(events, [{ kind: 'advisor', notes: [{ note: 'Check the boundary.', severity: 'concern' }] }]);
+  assert.doesNotMatch(JSON.stringify(events), /advisory severity|RAW_WRAPPER_SENTINEL/);
+  connection.frame({ type: 'message_end', channel: 'analysis', message: {
+    role: 'custom', customType: 'advisor', display: true, attribution: 'agent',
+    details: { notes: [{ note: 'PRIVATE_REASONING_SENTINEL' }] },
+  } });
+  assert.equal(events.length, 1);
+  assert.doesNotMatch(JSON.stringify(events), /PRIVATE_REASONING_SENTINEL/);
+});
+
 test('projects verified generated image bytes from live messages and saved tool results', () => {
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
   const image = { type: 'image', mimeType: 'image/png', data: png };

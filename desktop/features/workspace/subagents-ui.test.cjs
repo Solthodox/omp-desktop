@@ -14,7 +14,7 @@ const omp = process.env.OMP_DESKTOP_TEST_CLI;
 test('real child appears in collapsed workspace activity and opens its scoped detail panel',
   { skip: !omp || process.env.OMP_DESKTOP_UI_TEST !== '1' || process.platform !== 'linux', timeout: 90000 }, async t => {
     const fixture = await createResumeFixture(omp);
-    let provider, display, window, delegated = false;
+    let provider, display, window, delegated = false, waited = false;
     t.after(async () => { try { await window?.close(); } finally { try { await display?.close(); } finally {
       try { await provider?.close(); } finally { await fixture.close(); }
     } } });
@@ -27,9 +27,15 @@ test('real child appears in collapsed workspace activity and opens its scoped de
       }
       if (messages.includes('FOLLOW-UP-AFTER-CHILDREN'))
         return { message: { role: 'assistant', content: 'PARENT-FOLLOW-UP-RESULT' } };
+      const tools = (body.tools || []).map(item => item.function || item);
+      if (delegated && !waited && messages.includes('LAUNCH-UI-CHILD') &&
+          body.tools?.some(item => (item.function || item).name === 'wait')) {
+        waited = true;
+        return { message: { role: 'assistant', content: null, tool_calls: [{ id: 'fixture-ui-wait', type: 'function',
+          function: { name: 'wait', arguments: JSON.stringify({ i: 'Waiting for fixture scouts' }) } }] }, finish_reason: 'tool_calls' };
+      }
       if (!messages.includes('LAUNCH-UI-CHILD') || delegated)
         return { message: { role: 'assistant', content: 'PARENT-UI-RESULT [Source](https://example.com/ui-fixture)' } };
-      const tools = (body.tools || []).map(item => item.function || item);
       const tool = tools.find(item => item.name === 'task');
       if (!tool) return { message: { role: 'assistant', content: 'Task tool unavailable.' } };
       delegated = true;
@@ -144,5 +150,42 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     await read('document.querySelector("#activity-trigger").click()');
     await read('document.querySelector("#activity-list .activity-row").click()');
     await until(() => read('!document.querySelector("#subagent-result").hidden && document.querySelector("#subagent-result").textContent.includes("SCOUT-UI-RESULT")'), 10000);
+    assert.equal(waited, true, 'the installed OMP wait tool ran');
+    assert.equal(await read(`[...document.querySelectorAll('#turns [data-tool-name=wait] .tool-child-outcome')]
+      .some(row => row.querySelector('.tool-child-name').textContent.startsWith('Fixture') &&
+        row.querySelector('.tool-child-state').textContent === 'done' &&
+        row.querySelector('.tool-child-time').textContent.endsWith('s'))`), true);
+    const session = await read('document.querySelector("#connection-session").textContent');
+    await window.close();
+    const other = await fixture.seedChat(fixture.project('unrelated'), { profileName: 'default', text: 'Independent chat.' });
+    const requestCount = provider.requests.length;
+    window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
+      DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: project });
+    async function openSaved(cwd, id) {
+      const group = `#sessions [data-session-group=${JSON.stringify(cwd)}]`;
+      const chat = `#sessions [data-session-id=${JSON.stringify(id)}]`;
+      await until(() => read(`!!document.querySelector(${JSON.stringify(group)}) && !!canNavigate()`));
+      await read(`if (document.querySelector(${JSON.stringify(group)}).ariaExpanded === 'false')
+        document.querySelector(${JSON.stringify(group)}).click()`);
+      await read(`document.querySelector(${JSON.stringify(chat)}).click()`);
+      await until(() => read(`!busy && !connected && selected?.id === ${JSON.stringify(id)} &&
+        document.querySelector('#connection-status').textContent.includes('Viewing saved conversation')`));
+    }
+    await openSaved(project, session);
+    await until(() => read(`document.querySelectorAll('#subagents-list button').length === 2 &&
+      document.querySelectorAll('#activity-list button').length === 2`));
+    assert.equal(await read(`[...document.querySelectorAll('#activity-list .agent-status')]
+      .every(row => row.textContent.startsWith('completed'))`), true);
+    assert.equal(await read(`!!document.querySelector('#turns [data-tool-name=wait] .tool-child-outcome')`), true);
+    if (await read('document.querySelector("#toggle-workspace").ariaExpanded === "true"')) {
+      await read('document.querySelector("#toggle-workspace").click()');
+    }
+    if (await read('document.querySelector("#activity-popover").hidden')) await read('document.querySelector("#activity-trigger").click()');
+    await read('document.querySelector("#activity-list button").click()');
+    await until(() => read(`!document.querySelector('#subagent-detail').hidden &&
+      document.querySelector('#subagent-stop').hidden && document.querySelector('#subagent-steer-form').hidden`));
+    await openSaved(other.cwd, other.id);
+    assert.equal(await read('document.querySelectorAll("#subagents-list button, #activity-list button").length'), 0);
+    assert.equal(provider.requests.length, requestCount, 'saved previews do not prompt the model or relaunch subagents');
     assert.equal(delegated, true);
   });

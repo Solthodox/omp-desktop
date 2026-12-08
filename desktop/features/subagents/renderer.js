@@ -27,12 +27,17 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
     return hash % 360;
   };
   const rowKey = row => row.key || row.token;
+  let historyRows = [];
   const mergeRows = (current, incoming) => {
-    const merged = new Map((Array.isArray(incoming) ? incoming : []).map(row => [rowKey(row), row]));
+    const merged = new Map(historyRows.map(row => [rowKey(row), row]));
+    for (const row of Array.isArray(incoming) ? incoming : []) {
+      const key = rowKey(row), saved = merged.get(key);
+      merged.set(key, saved ? { ...saved, ...row, result: row.result || saved.result, saved: false } : row);
+    }
     for (const prior of current) {
-      if (!terminal.has(prior.status)) continue;
+      if (prior.saved || !terminal.has(prior.status)) continue;
       const key = rowKey(prior), next = merged.get(key);
-      if (!next || !terminal.has(next.status)) merged.set(key, prior);
+      if (!next || next.saved || !terminal.has(next.status)) merged.set(key, prior);
       else if (!next.result && prior.result) merged.set(key, { ...next, result: prior.result });
     }
     return [...merged.values()];
@@ -121,7 +126,7 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
     text.disabled = !canSteer;
   }
   function selectRow(row) {
-    selected = row.token;
+    selected = row.token || row.key;
     selectedKey = row.key || row.token;
     selectedStatus = row.status;
     selectedTranscriptAvailable = row.transcriptAvailable;
@@ -129,7 +134,7 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
     transcript.replaceChildren();
     more.hidden = true;
     onOpen(row.token);
-    if (row.transcriptAvailable) void loadTranscript(revision, row.token);
+    if (row.token && row.transcriptAvailable) void loadTranscript(revision, row.token);
   }
   function paint() {
     list.replaceChildren(); floatList?.replaceChildren();
@@ -255,6 +260,7 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
       scope = nextScope;
       available = nextAvailable === true;
       unavailableReason = typeof reason === 'string' ? reason : '';
+      if (!sameSession) historyRows = [];
       if (!sameSession) {
         rows = []; selected = undefined; selectedKey = undefined; selectedStatus = undefined;
         selectedTranscriptAvailable = false; detail.hidden = true;
@@ -271,6 +277,17 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
       paint();
       transcriptBusy = undefined;
       if (available) void refresh();
+    },
+    setHistory(sessionId, children) {
+      if (scope?.sessionId !== sessionId) return;
+      historyRows = (Array.isArray(children) ? children : []).filter(row =>
+        typeof row?.key === 'string' && terminal.has(row.status)).map(row => ({
+          key: row.key, name: row.name || row.key, task: row.task || row.name || row.key,
+          status: row.status, result: row.result || '', durationMs: row.durationMs, saved: true,
+          transcriptAvailable: false, canStop: false, canSteer: false,
+        }));
+      rows = mergeRows([], rows.filter(row => !row.saved));
+      paint();
     },
     setWorkspaceOpen(open) {
       workspaceOpen = open === true;

@@ -17,6 +17,24 @@ test('interactive IPC preserves only bounded, non-sensitive tool intent', () => 
     assert.doesNotMatch(JSON.stringify(safe), /PRIVATE/);
   }
 });
+
+test('interactive IPC bounds and sanitizes structured Advisor notes', () => {
+  const update = safeTurn({ kind: 'advisor', notes: [
+    { note: '<svg onload=alert(1)>'.repeat(500), severity: 'blocker', advisor: 'reviewer' },
+    { note: 'token=PRIVATE_SENTINEL', severity: 'invalid' },
+    ...Array.from({ length: 20 }, (_, index) => ({ note: `note ${index}` })),
+  ] });
+  assert.equal(update.kind, 'advisor');
+  assert.equal(update.notes.length, 16);
+  assert.equal(update.notes[0].note.length, 4096);
+  assert.equal(update.notes[0].severity, 'blocker');
+  assert.equal(update.notes[1].note, 'Sensitive preview withheld.');
+  assert.equal(update.notes[1].severity, undefined);
+  assert.ok(Buffer.byteLength(JSON.stringify(update)) < 256 * 1024);
+  assert.equal(safeTurn({ kind: 'advisor', notes: [{ note: 'token=PRIVATE_SENTINEL' }] }).notes[0].note,
+    'Sensitive preview withheld.');
+  assert.equal(safeTurn({ kind: 'advisor', notes: [] }), null);
+});
 test('real OMP PTY resumes the exact saved CLI journal and continues it once',
   { skip: !omp || process.platform !== 'linux', timeout: 60000 }, async t => {
     const fixture = await createResumeFixture(omp);

@@ -58,4 +58,22 @@ test('selected child detail survives a token refresh for the same session child'
   assert.equal(elements.get('subagent-detail').hidden, false);
   assert.equal(elements.get('subagent-task').textContent, 'Refreshed task');
   assert.equal(elements.get('subagent-result').textContent, 'Finished result');
+  view.setHistory('session-1', [{
+    key: 'saved-child', name: 'Saved scout', task: 'Historical active-branch task',
+    status: 'completed', durationMs: 2400, result: 'Saved result is read-only.',
+  }]);
+  const historical = elements.get('subagents-list').children.find(row =>
+    row.textContent.includes('Historical active-branch task'));
+  historical.children[0].click();
+  assert.equal(elements.get('subagent-result').textContent, 'Saved result is read-only.');
+  assert.equal(elements.get('subagent-stop').hidden, true);
+  assert.equal(elements.get('subagent-steer-form').hidden, true);
+  view.setHistory('other-session', [{ key: 'wrong-session', status: 'completed' }]);
+  assert.equal(elements.get('subagents-list').children.length, 2);
+  view.setHistory('session-1', []);
+  assert.equal(elements.get('subagents-list').children.length, 1);
+  assert.match(elements.get('subagents-list').textContent, /Refreshed task/);
+  assert.equal(elements.get('subagent-detail').hidden, true);
+  view.setScope({ sessionId: 'session-2', handle: 2, owner: 2 }, false);
+  assert.equal(elements.get('subagents-list').children.length, 0);
 });

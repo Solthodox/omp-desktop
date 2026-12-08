@@ -128,9 +128,35 @@ function outcome(name, result, isError) {
       text === 'RPC client disconnected before extension UI response completed') return 'interrupted';
   return 'failed';
 }
+const CHILD_STATUSES = new Set(['running', 'completed', 'failed', 'cancelled']);
+function projectChildren(result) {
+  const details = result?.details || result;
+  const jobs = Array.isArray(result) ? result :
+    Array.isArray(details?.jobs) ? details.jobs.map(job => ({ ...job, id: job?.jobId ?? job?.id })) :
+    Array.isArray(details?.results) ? details.results.map(job => ({ ...job, type: 'task' })) : undefined;
+  if (!Array.isArray(jobs)) return undefined;
+  const children = [];
+  for (const job of jobs) {
+    if (children.length >= 64) break;
+    if (job?.type !== 'task' || !validKey(job.id, 256)) continue;
+    const status = CHILD_STATUSES.has(job.status) ? job.status :
+      Number.isFinite(job.exitCode) ? job.exitCode === 0 ? 'completed' : 'failed' : undefined;
+    if (!status) continue;
+    const child = { key: job.id, status };
+    const name = boundedText(job.agentId || job.agent || job.agentUrlId || job.id, MAX_TARGET);
+    const task = boundedText(job.intent || job.task || job.label || '', MAX_PROGRESS);
+    const childResult = boundedText(job.resultText || job.errorText || job.output || job.result || '', MAX_PROGRESS);
+    if (name && name !== WITHHELD) child.name = name;
+    if (task && task !== WITHHELD) child.task = task;
+    if (childResult && childResult !== WITHHELD) child.result = childResult;
+    if (Number.isFinite(job.durationMs) && job.durationMs >= 0) child.durationMs = job.durationMs;
+    children.push(child);
+  }
+  return children;
+}
 
-// One reducer per child or staged history snapshot. A terminal ID is retained
-// without its payload: a toolResult echo cannot duplicate or revive the card.
+
+
 function createToolFeed() {
   const pending = new Map(), finished = new Set();
 
@@ -145,6 +171,8 @@ function createToolFeed() {
       (args && (INPUTS.get(name)?.some(key => sensitiveField(key, args[key])) || sensitiveField('i', args.i))) ||
       (name === 'edit' && Array.isArray(stream?.files) && stream.files.some(file => sensitiveField('path', file?.path) || sensitiveField('content', file?.diff))) ||
       partialText === WITHHELD || partialParts.some(part => part?.type === 'text' && sensitiveField('content', part.text));
+    const children = !sensitive && ['wait', 'task'].includes(name) ?
+      projectChildren(partialResult) ?? projectChildren(result) : undefined;
     const knownPath = old?.knownPath || typeof args?.path === 'string' && !!args.path;
     const withholdResult = sensitive || (name === 'read' || name === 'write') && !knownPath;
     const argumentsText = args && (name !== 'write' || knownPath) && !sensitive ? preview(argumentLines(name, args)) : '';
@@ -154,6 +182,8 @@ function createToolFeed() {
       state: final ? outcome(name, result, isError) : old?.card.state === 'running' ? 'running' : state,
       argumentsText: sensitive ? WITHHELD : argumentsText || old?.card.argumentsText || '',
       resultText: sensitive ? WITHHELD : old?.card.resultText || '',
+      ...(children ? { children } : !sensitive && ['wait', 'task'].includes(name) && old?.card.children ?
+        { children: old.card.children } : {}),
       primaryTarget: sensitive ? '' : primaryTarget(name, args) || old?.card.primaryTarget || '',
       progress: sensitive ? '' : old?.card.progress || '',
     };
@@ -269,4 +299,4 @@ function createToolFeed() {
   };
 }
 
-module.exports = { createToolFeed, displayText, validToolCall, WITHHELD, MAX_EDIT_FILES, primaryTarget };
+module.exports = { createToolFeed, displayText, validToolCall, projectChildren, WITHHELD, MAX_EDIT_FILES, primaryTarget };

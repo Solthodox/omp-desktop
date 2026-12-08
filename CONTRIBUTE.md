@@ -167,6 +167,13 @@ Use the candidate Debian package, OMP 19.4.7 and a disposable profile and projec
 4. Run two subagents. Inspect each from Workspace and the floating menu before and after completion; switch chats and check that details never cross sessions.
 5. Ask for links to a nested project folder and an HTML page inside it. The folder should open in Files and the HTML page in the browser. Try an outside-project path and a symlink: neither should expose the target.
 
+### Test the 0.9.24 workspace fixes
+
+Use the candidate package with OMP 19.4.7 in a disposable project and profile.
+
+1. Enable Advisor and run a turn that produces a note and follow-up tool work. Expand **Processed for…** and compare the note with OMP: severity and prose should appear between the correct actions, without the literal `<advisory>` wrapper. Close and reopen the saved chat and compare again.
+2. Run two background subagents with different tasks and wait for them. Expand the processing activity to check each name, outcome and elapsed time when OMP reports it. Quit and relaunch Desktop. Before sending anything, reopen the chat and check that both Workspace and the floating menu show the saved agents. Open a different chat and confirm neither child appears there.
+
 ## Review, promotion and regression
 
 Use the [PR template](.github/pull_request_template.md). Keep the scripted and human evidence for the **same revision**. When reviewers can reproduce or inspect both, change only that row to `Working` and give it two labeled Evidence links: `[Script](test-or-run-url)` and `[Human](dated-report-url)` (PR anchors are fine). Keep the links useful to a new contributor. A docs-only PR runs the checks below and states **no app behavior was exercised**. No desktop verification is needed or implied for the documentation itself. On regression, restore `Not working`, link the failing issue/proof and re-run both gates before re-promotion.

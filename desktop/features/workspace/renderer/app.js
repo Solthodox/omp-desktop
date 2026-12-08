@@ -1045,6 +1045,22 @@ function renderPlanReceipt(content, receipt) {
     content.replaceChildren(details);
   } else content.textContent = receipt.content;
 }
+function renderAdvisorNotes(content, notes) {
+  content.replaceChildren();
+  for (const note of notes) {
+    const item = document.createElement('div');
+    item.className = 'advisor-note';
+    const heading = document.createElement('strong');
+    heading.className = 'advisor-note-severity';
+    heading.textContent = note.severity || 'note';
+    if (note.advisor) heading.append(document.createTextNode(` · ${note.advisor}`));
+    const body = document.createElement('div');
+    body.className = 'advisor-note-body';
+    body.textContent = note.note;
+    item.append(heading, body);
+    content.append(item);
+  }
+}
 turnPreview.addEventListener('click', async event => {
   const projectLink = event.target.closest?.('a.project-html-link[data-project-html-url]');
   if (projectLink) {
@@ -1417,10 +1433,29 @@ function putTool(update) {
   if (refs.sources || refs.results) publishActivitySummary(refs);
 }
 
+function renderChildOutcomes(children) {
+  if (!children?.length) return;
+  const row = document.createElement('li');
+  row.className = 'subagent-feed-event';
+  row.dataset.role = 'subagents';
+  row.append(window.createChildOutcomes(children));
+  activity.event(row);
+}
+
 function installHistory(history, match, leafId) {
   const matched = match?.entryId && history.findLast(entry =>
     entry.entryId === match.entryId && searchView.matches(entry.text, match.query));
   let target, groupStart, groupEnd;
+  const savedChildren = new Map();
+  const mergeSavedChild = child => {
+    const prior = savedChildren.get(child.key);
+    if (!prior) { savedChildren.set(child.key, child); return; }
+    const keepTerminal = !['running', 'pending', 'started'].includes(prior.status) &&
+      ['running', 'pending', 'started'].includes(child.status);
+    savedChildren.set(child.key, { ...prior, ...child,
+      ...(keepTerminal && { status: prior.status }),
+      result: child.result || prior.result, durationMs: child.durationMs ?? prior.durationMs });
+  };
   activeLeafId = leafId;
   displayedEntryIds = history.filter(entry => entry.entryId).map(entry => entry.entryId);
   clearChatImagePreviews();
@@ -1441,26 +1476,38 @@ function installHistory(history, match, leafId) {
   for (let index = 0; index < history.length; index++) {
     const entry = history[index];
     if (entry.role === 'user') finishGroup();
+    if (entry.role === 'subagents') {
+      renderChildOutcomes(entry.children);
+      for (const child of entry.children || []) mergeSavedChild(child);
+      if (Number.isFinite(entry.at)) groupEnd = entry.at;
+      continue;
+    }
     if (entry.role === 'tool') {
+      for (const child of entry.children || []) mergeSavedChild(child);
       putTool(entry);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
       continue;
     }
+    const advisor = entry.role === 'advisor';
     const label = entry.planReceipt?.kind === 'preview' ? 'Plan review' :
       entry.planReceipt?.kind === 'decision' ? 'You' :
-        entry.role === 'user' ? 'You' : entry.role === 'notice' ? 'Session notice' : 'OMP';
+        entry.role === 'user' ? 'You' : entry.role === 'notice' ? 'Session notice' : advisor ? 'Advisor' : 'OMP';
     const assistant = entry.role === 'assistant';
-    const content = addTurnMessage(label, assistant || entry.planReceipt ? '' : entry.text);
+    const content = addTurnMessage(label, assistant || entry.planReceipt || advisor ? '' : entry.text);
     if (entry.planReceipt) {
       content.parentElement.dataset.planReceipt = entry.planReceipt.recordId;
       renderPlanReceipt(content, { ...entry.planReceipt, content: entry.text });
     }
+    if (advisor) renderAdvisorNotes(content, entry.notes);
     if (assistant) finishAssistantMessage(content, entry.text);
     renderAttachments(content.parentElement, entry, 'Saved image');
     if (entry.role === 'user') {
       groupStart = groupEnd = entry.at;
       activity.start(content.parentElement, { startedAt: entry.at });
       activity.vision(entry.images, `user:${entry.entryId || index}`);
+    } else if (advisor) {
+      activity.event(content.parentElement);
+      if (Number.isFinite(entry.at)) groupEnd = entry.at;
     } else if (assistant) {
       activity.assistant(content.parentElement);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
@@ -1485,6 +1532,8 @@ function installHistory(history, match, leafId) {
     if (entry === matched) target = content.parentElement;
   }
   finishGroup();
+  subagentsView.setHistory(selected?.id || document.getElementById('connection-session').textContent,
+    [...savedChildren.values()]);
   followTail = !target;
   return target;
 }
@@ -1816,6 +1865,12 @@ function applyTurn(update) {
   } else if (update.kind === 'phase') {
     if (interactive) turnBusy = true;
     activity.phase(update.phase);
+  } else if (update.kind === 'advisor') {
+    const content = addTurnMessage('Advisor', '');
+    renderAdvisorNotes(content, update.notes);
+    activity.event(content.parentElement);
+  } else if (update.kind === 'child-outcomes') {
+    renderChildOutcomes(update.children);
   } else if (update.kind === 'tool') {
     putTool(update);
   } else if (update.kind === 'delta' || update.kind === 'message') {
