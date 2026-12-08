@@ -22,7 +22,7 @@
     return rows * (widest + 1) <= 65536;
   }
 
-  window.renderMessageText = function renderMessageText(body, text, projectImage) {
+  window.renderMessageText = function renderMessageText(body, text, projectImage, projectDirectory) {
     if (!text || text.length > 200000) { body.textContent = text; return; }
     const fragment = document.createDocumentFragment();
     function render(parent, tokens, depth = 0, links = true, alone = false) {
@@ -64,7 +64,8 @@
             const href = t.autolink ? t.href : entities(t.href);
             const label = t.autolink ? t.text : entities(t.text);
             const link = links && (projectImage?.(href, label, alone) ||
-              window.createSafeChatLink(href, label) || window.createProjectHtmlLink(href, label));
+              window.createSafeChatLink(href, label) || window.createProjectHtmlLink(href, label) ||
+              (t.type === 'link' && projectDirectory?.(href, label, t.raw)));
             if (link) {
               const caption = link.querySelector?.('.chat-link-label');
               if (caption && !t.autolink && t.tokens.some(token => token.type !== 'text')) {
@@ -85,6 +86,27 @@
           case 'text': case 'codespan': {
             if (t.tokens) { children(parent); break; }
             if (alone && links && (t.type === 'codespan' || !/\s/u.test(t.text)) && projectImage?.(t.text, t.text, true)) break;
+            if (links && projectDirectory) {
+              const match = t.type === 'codespan' ? null :
+                /(?<!\S)((?:[^\s`"'<>()[\]{}]*[\\/])[^\s`"'<>()[\]{}]*)(?=$|[\s)])/gu;
+              if (t.type === 'codespan') {
+                const mention = window.createProjectHtmlLink(t.text, t.text) || projectDirectory(t.text, t.text, t.text, true);
+                if (mention) { parent.append(mention); break; }
+              } else if (match) {
+                let offset = 0, found = false;
+                for (const item of t.text.matchAll(match)) {
+                  const start = item.index + item[0].indexOf(item[1]);
+                  const path = item[1].replace(/[.,;:!?]+$/u, '');
+                  if (!path) continue;
+                  const mention = window.createProjectHtmlLink(path, path) || projectDirectory(path, path);
+                  if (!mention) continue;
+                  parent.append(entities(t.text.slice(offset, start)), mention);
+                  offset = start + path.length;
+                  found = true;
+                }
+                if (found) { parent.append(entities(t.text.slice(offset))); break; }
+              }
+            }
             if (t.type === 'codespan') element(parent, 'code').textContent = t.text;
             else parent.append(entities(t.text));
             break;

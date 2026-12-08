@@ -15,7 +15,7 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
   const floatSummary = document.getElementById('activity-summary');
   const floatList = document.getElementById('activity-list');
   const dismiss = float?.querySelector('.activity-dismiss');
-  let scope, available = false, revision = 0, rows = [], selected, selectedStatus,
+  let scope, available = false, revision = 0, rows = [], selected, selectedKey, selectedStatus,
     selectedTranscriptAvailable = false, busy = false, transcriptBusy, unavailableReason,
     summary = {}, workspaceOpen = false, dismissed = false, narrowOpen = false;
   const activityHeading = document.getElementById('activity-subagents-heading');
@@ -122,6 +122,7 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
   }
   function selectRow(row) {
     selected = row.token;
+    selectedKey = row.key || row.token;
     selectedStatus = row.status;
     selectedTranscriptAvailable = row.transcriptAvailable;
     updateDetail(row);
@@ -148,9 +149,12 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
         const compactRow = element('button', 'activity-row');
         compactRow.type = 'button';
         compactRow.title = row.task;
+        compactRow.setAttribute('aria-label',
+          `${name}: ${row.task}. ${row.status}${row.progress?.text ? `; ${row.progress.text}` : ''}`);
         compactRow.style.setProperty('--agent-color', color);
         compactRow.append(element('span', 'agent-glyph', '✦'), element('strong', '', name),
-          element('span', 'agent-status', `${row.status}${row.progress?.text ? ` · ${row.progress.text}` : ''}`));
+          element('span', 'agent-status', `${row.status}${row.progress?.text ? ` · ${row.progress.text}` : ''}`),
+          element('span', 'activity-task', row.task));
         compactRow.addEventListener('click', () => {
           selectRow(row); narrowOpen = false; syncFloat();
         });
@@ -164,15 +168,27 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
       unavailableReason || 'Background tasks are unavailable.');
     else announce(`${active} running background ${active === 1 ? 'task' : 'tasks'}.`);
     if (selected) {
-      const row = rows.find(item => item.token === selected);
-      if (!row) { selected = undefined; selectedStatus = undefined; selectedTranscriptAvailable = false; detail.hidden = true; }
-      else {
-        const refresh = row.transcriptAvailable &&
+      let row = rows.find(item => item.token === selected);
+      if (!row && selectedKey)
+        row = rows.find(item => (item.key || item.token) === selectedKey);
+      if (!row) {
+        selected = undefined; selectedKey = undefined; selectedStatus = undefined;
+        selectedTranscriptAvailable = false; detail.hidden = true; transcript.replaceChildren();
+      } else {
+        const tokenChanged = selected !== row.token;
+        const refresh = tokenChanged || row.transcriptAvailable &&
           (!selectedTranscriptAvailable || !terminal.has(selectedStatus) && terminal.has(row.status));
+        if (tokenChanged) {
+          selected = row.token;
+          transcriptBusy = undefined;
+          transcript.replaceChildren();
+          more.hidden = true;
+        }
+        selectedKey = row.key || row.token;
         selectedStatus = row.status;
         selectedTranscriptAvailable = row.transcriptAvailable;
         updateDetail(row);
-        if (refresh) void loadTranscript(revision, row.token);
+        if (refresh && row.transcriptAvailable) void loadTranscript(revision, row.token);
       }
     }
   }
@@ -240,13 +256,15 @@ window.createSubagentsView = function createSubagentsView({ listChildren, readCh
       available = nextAvailable === true;
       unavailableReason = typeof reason === 'string' ? reason : '';
       if (!sameSession) {
-        rows = []; selected = undefined; selectedStatus = undefined;
+        rows = []; selected = undefined; selectedKey = undefined; selectedStatus = undefined;
         selectedTranscriptAvailable = false; detail.hidden = true;
         transcript.replaceChildren();
       } else if (!sameScope) {
         rows = rows.filter(row => terminal.has(row.status));
-        if (!available && selected && !rows.some(row => row.token === selected)) {
-          selected = undefined; selectedStatus = undefined; selectedTranscriptAvailable = false;
+        if (!available && selected && !rows.some(row =>
+          row.token === selected || selectedKey && (row.key || row.token) === selectedKey)) {
+          selected = undefined; selectedKey = undefined; selectedStatus = undefined;
+          selectedTranscriptAvailable = false;
           detail.hidden = true; transcript.replaceChildren();
         }
       }

@@ -29,7 +29,7 @@ function generatedSiteReply(prompt) {
   let url;
   try { url = new URL(prompt.slice(prefix.length)); } catch { return undefined; }
   if (url.protocol !== 'file:' || url.host || url.search || !/\.html?$/iu.test(url.pathname)) return undefined;
-  return `[View generated site](${url.href})\n[personal-site/index.html](personal-site/index.html)`;
+  return `[View generated site](${url.href})\n[personal-site/index.html](personal-site/index.html)\n[Outside page](file:///outside.html)\nFolder path personal-site/assets and \`personal-site\`\n[Assets](personal-site/assets/)`;
 }
 
 // OMP prepends its date/cwd reminder to the first user turn. It is either a separate

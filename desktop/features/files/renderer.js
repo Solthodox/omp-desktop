@@ -186,6 +186,9 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
         available ? 'Refresh to browse files.' : 'Project unavailable.';
     },
     show() { if (needsRefresh) void load(''); },
+    openDirectory(relative) {
+      if (scope) void load(relative);
+    },
     preview: previewFile,
   };
 };

@@ -366,6 +366,8 @@ test('Steer interrupts a held reply immediately, sends the selected PNG, and pre
   await send('queue-parent-one');
   await running.entered;
   await until(() => ui.evaluate(`${node('#send-prompt')}.hidden && !${node('#stop-prompt')}.hidden`));
+  await ui.evaluate(`${node('#prompt-text')}.value = 'unsent follow-up'; ${node('#prompt-text')}.dispatchEvent(new Event('input'))`);
+  assert.equal(await ui.evaluate(`${node('#stop-prompt')}.checkVisibility() && ${node('#send-prompt')}.checkVisibility()`), true);
   await add('queue-alpha');
   await add('queue-beta');
   await add('queue-gamma');

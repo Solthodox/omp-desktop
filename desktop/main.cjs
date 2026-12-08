@@ -3,7 +3,8 @@ const fs = require('node:fs/promises');
 const { randomUUID, createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, WebContentsView, clipboard, ClipboardItem, dialog, nativeImage, protocol, shell } = require('electron');
-require('./features/files/generated-html-window.cjs').registerPreviewScheme(protocol);
+const { openGeneratedHtmlInBrowser, closeGeneratedHtmlBrowsers } =
+  require('./features/files/open-generated-html-browser.cjs');
 const { createInteractiveOwner } = require('./features/chat/interactive/interactive-owner.cjs');
 const { createTerminalSurface } = require('./features/chat/interactive/terminal-surface.cjs');
 const { createPtyTransport } = require('./features/chat/interactive/pty-transport.cjs');
@@ -18,7 +19,6 @@ const { MAX_LOGICAL } = require('./features/chat/rpc-frame.cjs');
 const { externalUrl, siteFavicon } = require('./features/chat/external-links.cjs');
 const { inspectProjectFiles } = require('./features/files/project-files.cjs');
 const { openGeneratedHtmlFromSelection } = require('./features/files/open-generated-html.cjs');
-const { openGeneratedHtmlWindow } = require('./features/files/generated-html-window.cjs');
 const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
 const { createChatImagePreview } = require('./features/files/chat-image-preview.cjs');
 const { validatePngImages } = require('./features/attachments/image-input.cjs');
@@ -30,6 +30,9 @@ const { PanelScope } = require('./features/workspace/panel-scope.cjs');
 const { manageSessions } = require('./features/sessions/session-management.cjs');
 const { restoreSessionArchive } = require('./features/sessions/session-restore.cjs');
 const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
+const settingsManifest = require('./features/settings/settings-coverage.cjs').manifest
+  .filter(row => row.surface !== 'terminal-only')
+  .map(({ id, control, sensitive, surface }) => ({ id, control, sensitive, surface }));
 
 const page = path.join(__dirname, 'features', 'workspace', 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
@@ -712,6 +715,7 @@ function createWorkspace(initialTarget) {
         return { status: 'unknown', setupVersion: null, requiredSteps: [], skip: false, modelAvailable: null };
       }
     });
+    ipcMain.handle('omp:settings-manifest', event => { trusted(event); return settingsManifest; });
     ipcMain.handle('omp:list-settings', (event, request) => settingsAction(event, request, 'read'));
     ipcMain.handle('omp:apply-setting', (event, request) => settingsAction(event, request, 'apply', true));
     ipcMain.handle('omp:role-choices', (event, request) => settingsAction(event, request, 'roles'));
@@ -909,8 +913,8 @@ function createWorkspace(initialTarget) {
         inspect: current => panels.inspect(current, { relative: '', action: 'list' }, inspectProjectFiles),
         isCurrent: () => owner === generation &&
           (!('handle' in request) || panels.handle === request.handle),
-        open: root => openGeneratedHtmlWindow({
-          root, target: request.target, BrowserWindow, parent: mainWindow,
+        open: (root, target) => openGeneratedHtmlInBrowser({
+          root, target, shell,
           isCurrent: () => owner === generation && (!('handle' in request) || panels.handle === request.handle),
         }),
       });
@@ -1273,8 +1277,6 @@ function createWorkspace(initialTarget) {
       trusted(event);
       if (owner !== generation) return stale();
       if (!connection) return { status: 'idle' };
-      if (connection.surface === 'interactive') return { status: 'unavailable',
-        message: 'Use the interactive OMP surface to stop its current action.' };
       try { return await connection.abortTurn(); }
       catch (error) {
         if (owner !== generation) return stale();
@@ -1289,6 +1291,7 @@ app.whenReady().then(() => createWorkspace());
 
 let quitting, drained = false;
 app.on('before-quit', event => {
+  closeGeneratedHtmlBrowsers();
   if (drained) return;
   event.preventDefault();
   if (!quitting) {

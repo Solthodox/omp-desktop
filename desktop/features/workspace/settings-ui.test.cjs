@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const { test } = require('node:test');
 const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
 const { privateDisplay } = require('../../test/helpers/private-display.cjs');
@@ -27,7 +28,21 @@ test('model gear shows real OMP role choices and pages the registered settings i
       DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: fixture.project('settings-ui') });
     const read = source => window.evaluate(source);
     await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000);
+    await read(`window.__originalCreateSettingsPage = window.createSettingsPage;
+      window.createSettingsPage = options => {
+        const knownRoles = options.api.knownRoles, listSettings = options.api.listSettings, applySetting = options.api.applySetting;
+        return window.__originalCreateSettingsPage({...options, api: {...options.api,
+          knownRoles: async request => { await new Promise(resolve => setTimeout(resolve, 1500)); return knownRoles(request); },
+          listSettings: async request => { const result = await listSettings(request); const item = result.items?.find(candidate => candidate.id === 'advisor.enabled'); if (item) window.__latestAdvisorToken = item.token; return result; },
+          applySetting: async request => { window.__appliedAdvisorToken = request.token; const result = await applySetting(request); window.__lastSettingApply = result; return result; }}});
+      };`);
     await read('document.querySelector("#model-settings-gear").click()');
+    await until(() => read('document.querySelector("#omp-settings-dialog").open && document.querySelectorAll(".omp-settings-content fieldset[aria-busy=true]").length > 0'), 15000);
+    assert.equal(await read(`(() => {
+      const rows = [...document.querySelectorAll('.omp-settings-content fieldset[aria-busy=true]')];
+      return document.querySelector('.omp-settings-page [role=status]').textContent === 'Loading settings…' &&
+        rows.every(row => [...row.querySelectorAll('input, select, textarea, button')].every(control => control.disabled));
+    })()`), true);
     try { await until(() => read('document.querySelector("#omp-settings-dialog").open && !!document.querySelector(".omp-settings-roles select[aria-label^=plan]") && !!document.querySelector(".omp-settings-roles select[aria-label^=vision]")'), 15000); }
     catch {
       const view = await read(`JSON.stringify({
@@ -53,6 +68,7 @@ test('model gear shows real OMP role choices and pages the registered settings i
     await read(`document.querySelector('.omp-settings-roles select[aria-label="plan model"]').value='@vision';
       [...document.querySelectorAll('.omp-settings-roles fieldset')].find(node => node.querySelector('select[aria-label="plan model"]')).querySelector('button').click();`);
     await until(() => /modelRoles:[\s\S]*plan:.*vision/.test(fs.readFileSync(config, 'utf8')), 15000);
+    await until(() => read('document.querySelector(".omp-settings-roles [role=status]").textContent.includes("Eligible choices and effective values come from OMP")'), 15000);
     await read(`document.querySelector('.omp-settings-page input[type=search]').value='advisor.enabled';
       document.querySelector('.omp-settings-page input[type=search]').dispatchEvent(new Event('input', {bubbles:true}));`);
     await until(() => read('document.querySelector(".omp-settings-page [role=status]").textContent.startsWith("1 of ")'), 15000);
@@ -77,9 +93,42 @@ test('model gear shows real OMP role choices and pages the registered settings i
       document.querySelector('.omp-settings-page input[type=search]').dispatchEvent(new Event('input', {bubbles:true}));`);
     await until(() => read('document.querySelector(".omp-settings-content legend")?.textContent.toLowerCase().includes("advisor")'), 15000);
     assert.equal(await read('document.querySelector(".omp-settings-page [role=status]").textContent.startsWith("1 of ")'), true);
+    await read(`window.__advisorCheckbox = document.querySelector('.omp-settings-content input[type=checkbox]');
+      document.querySelector('.omp-settings-page input[type=search]').dispatchEvent(new Event('input', {bubbles:true}));
+      window.__advisorControlsRetained = document.querySelector('.omp-settings-content input[type=checkbox]') === window.__advisorCheckbox;`);
+    assert.equal(await read('window.__advisorControlsRetained'), true);
+    await until(() => read('document.querySelector(".omp-settings-page [role=status]").textContent.startsWith("1 of ")'), 15000);
+    assert.equal(await read('window.__advisorCheckbox === document.querySelector(".omp-settings-content input[type=checkbox]")'), true);
+    assert.equal(await read('document.querySelector(".omp-settings-content fieldset").dataset.token === window.__latestAdvisorToken'), true);
+    assert.notEqual(await read('document.querySelector(".omp-settings-content fieldset input[type=checkbox]")'), null);
+    assert.equal(await read('document.querySelector(".omp-settings-content fieldset button").disabled'), false);
     const rendered = await read('document.querySelector(".omp-settings-content fieldset").textContent');
     assert.match(rendered, /advisor/i);
     assert.doesNotMatch(rendered, /api[_ -]?key|secret value/i);
+    const initialAdvisorValue = await read('document.querySelector(".omp-settings-content fieldset input[type=checkbox]").checked');
+    for (const enabled of [!initialAdvisorValue, initialAdvisorValue]) {
+      await read(`window.__advisorField = document.querySelector('.omp-settings-content fieldset');
+        window.__tokenAtClick = window.__advisorField.dataset.token;
+        window.__advisorField.querySelector('input[type=checkbox]').checked = ${enabled};
+        window.__advisorField.querySelector('button').click();`);
+      await display.button(window.pid, 'Change OMP settings', 'Apply setting');
+      await until(() => read('document.querySelector(".omp-settings-page [role=status]").textContent.startsWith("1 of ")'), 15000);
+      assert.equal(await read('window.__lastSettingApply?.status'), 'saved',
+        await read('JSON.stringify({applied:window.__appliedAdvisorToken,latest:window.__latestAdvisorToken,node:document.querySelector(".omp-settings-content fieldset")?.dataset.token})'));
+      assert.equal(await read('window.__appliedAdvisorToken === window.__tokenAtClick'), true);
+      const cliValue = execFileSync(omp, ['--profile', 'default', 'config', 'get', 'advisor.enabled'], {
+        cwd: fixture.project('settings-ui'), env: pinnedCliEnvironment(fixture.root, omp, fixture.env), encoding: 'utf8', timeout: 15000,
+      }).trim();
+      assert.equal(cliValue, String(enabled));
+    }
+    await read(`document.querySelector('.omp-settings-page select[aria-label="Settings scope"]').value='project';
+      document.querySelector('.omp-settings-page select[aria-label="Settings scope"]').dispatchEvent(new Event('change', {bubbles:true}));`);
+    await until(() => read('document.querySelector(".omp-settings-page [role=status]").textContent.startsWith("1 of ")'), 15000);
+    assert.equal(await read('document.querySelector(".omp-settings-content fieldset button").disabled'), true);
+    await read(`document.querySelector('.omp-settings-page select[aria-label="Settings scope"]').value='global';
+      document.querySelector('.omp-settings-page select[aria-label="Settings scope"]').dispatchEvent(new Event('change', {bubbles:true}));`);
+    await until(() => read('document.querySelector(".omp-settings-page [role=status]").textContent.startsWith("1 of ")'), 15000);
+    assert.equal(await read('document.querySelector(".omp-settings-content fieldset button").disabled'), false);
     await read(`document.querySelector('.omp-settings-page input[type=search]').value='live.apiKey';
       document.querySelector('.omp-settings-page input[type=search]').dispatchEvent(new Event('input', {bubbles:true}));`);
     await until(() => read('document.querySelector(".omp-settings-content button")?.textContent === "Open isolated editor"'), 10000);

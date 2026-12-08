@@ -46,6 +46,10 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       if (!available) return;
       descriptors.find(({ panel }) => panel.checkVisibility())?.view.show();
     },
+    selectFiles() {
+      const item = descriptors.find(({ tab }) => tab.id === 'tab-files');
+      if (item) { select(item.tab); item.tab.focus(); }
+    },
     selectSubagents() {
       const item = descriptors.find(({ tab }) => tab.id === 'tab-subagents');
       if (item) { select(item.tab); item.tab.focus(); }

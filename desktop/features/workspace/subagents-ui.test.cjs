@@ -67,6 +67,8 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     try { await until(() => read('document.querySelectorAll("#activity-list li").length === 2'), 15000); }
     catch { throw new Error(`Live children did not reach the floating card: ${await read('JSON.stringify({status:document.querySelector("#subagents-status").textContent,float:document.querySelector("#activity-popover").textContent})')}; requests=${provider.requests.length}`); }
     await until(() => read('document.querySelectorAll("#activity-summary .activity-reference").length >= 2'), 15000);
+    assert.equal(await read('[...document.querySelectorAll("#activity-list .activity-row")].every(row => row.textContent.includes("SCOUT-UI-ASSIGNMENT") && row.getAttribute("aria-label").includes("SCOUT-UI-ASSIGNMENT"))'), true,
+      'floating child rows expose their task to sighted and assistive-technology users');
     await window.cdp.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 640, deviceScaleFactor: 1, mobile: false });
     await until(() => read('document.querySelector("#activity-trigger").checkVisibility()'));
     if (await read('document.querySelector("#activity-popover").hidden')) await read('document.querySelector("#activity-trigger").click()');
@@ -91,6 +93,8 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     await read('document.querySelector("#activity-list button").click()');
     await until(() => read('!document.querySelector("#subagent-detail").hidden'), 10000);
     await until(() => read('document.querySelectorAll("#subagents-list button").length === 2'), 10000);
+    assert.equal(await read('[...document.querySelectorAll("#subagents-list button")].every(row => row.textContent.includes("SCOUT-UI-ASSIGNMENT"))'), true,
+      'the right-side child menu retains its task details');
     await read(`[...document.querySelectorAll("#subagents-list button")].find(row => row.textContent.includes("Independently verify")).click()`);
     await until(() => read('document.querySelector("#subagent-task").textContent.includes("Independently verify")'), 10000);
     await until(() => read('!document.querySelector("#subagent-result").hidden && document.querySelector("#subagent-result").textContent.includes("SCOUT-UI-RESULT")'), 15000);
@@ -133,7 +137,12 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     await until(() => read('document.querySelector("#toggle-workspace").ariaExpanded === "false" && document.querySelector("#activity-trigger").checkVisibility()'));
     await read('document.querySelector("#activity-trigger").click()');
     assert.equal(await insideTimeline(), true);
+    assert.equal(await read('[...document.querySelectorAll("#activity-list .activity-row")].every(row => row.textContent.includes("SCOUT-UI-ASSIGNMENT") && row.getAttribute("aria-label").includes("completed"))'), true,
+      'finished child tasks remain available with accessible detail in the floating menu');
     await read('document.querySelector(".activity-dismiss").click()');
     assert.equal(await read('document.activeElement.id'), 'activity-trigger');
+    await read('document.querySelector("#activity-trigger").click()');
+    await read('document.querySelector("#activity-list .activity-row").click()');
+    await until(() => read('!document.querySelector("#subagent-result").hidden && document.querySelector("#subagent-result").textContent.includes("SCOUT-UI-RESULT")'), 10000);
     assert.equal(delegated, true);
   });

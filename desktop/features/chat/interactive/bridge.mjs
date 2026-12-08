@@ -3,6 +3,9 @@ import { projectBridgeEvent } from './event-projection.cjs';
 import chatOptions from '../../models/chat-options.cjs';
 import { installAskFormBridge } from './ask-form-bridge.mjs';
 import { handleLiveSettingsRequest } from '../../settings/live-settings-bridge.mjs';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const { asyncJobRows } = require('./async-jobs.cjs');
 
 const MAX_LINE = 256 * 1024;
 const host = createReadStream(null, { fd: 3, autoClose: false });
@@ -115,35 +118,6 @@ async function rootContextOf() {
   if (!rootContext || rootContext.agent?.kind !== 'main') throw new Error('Root session unavailable.');
   return rootContext;
 }
-function asyncJobRows(ctx, snapshot) {
-  const sessionId = ctx.sessionManager?.getSessionId?.();
-  const ownerId = ctx.agent?.id;
-  if (ctx.agent?.kind !== 'main' || typeof ownerId !== 'string' || !ownerId ||
-      typeof sessionId !== 'string' || !sessionId) return null;
-  const items = Array.isArray(snapshot) ? snapshot :
-    [...(Array.isArray(snapshot?.running) ? snapshot.running : []),
-      ...(Array.isArray(snapshot?.recent) ? snapshot.recent : [])];
-  const seen = new Set(), children = [];
-  for (const job of items) {
-    if (job?.type !== 'task' || typeof job.id !== 'string' || !job.id || job.id.length > 256 ||
-        job.ownerId !== ownerId || seen.has(job.id)) continue;
-    seen.add(job.id);
-    const agentId = typeof job.agentId === 'string' && job.agentId.length <= 256 ? job.agentId : job.id;
-    const name = safeString(job.label || agentId || 'Subagent', 120);
-    children.push({
-      token: `plan:${agentId}`,
-      name,
-      task: safeString(job.intent || job.label, 1000) || 'Background task',
-      status: safeString(job.status, 64).toLowerCase() || 'unknown',
-      progress: null,
-      result: '',
-      transcriptAvailable: false,
-      canSteer: false,
-      canStop: false,
-    });
-  }
-  return { sessionId, children: children.slice(0, 64) };
-}
 async function readAsyncJobRows(ctx) {
   ctx ??= await rootContextOf();
   if (ctx.agent?.kind !== 'main' || typeof ctx.getAsyncJobSnapshot !== 'function') return null;
@@ -191,6 +165,13 @@ async function handle(message) {
     if (method === 'answerAskForm') {
       await rootContextOf();
       result = { status: answerAskForm(args.id, args.data) ? 'answered' : 'refused' };
+    } else if (method === 'abortTurn') {
+      const ctx = await rootContextOf();
+      if (ctx.isIdle()) result = { status: 'idle' };
+      else {
+        await ctx.abort();
+        result = { status: 'aborting' };
+      }
     } else if (method === 'settings') {
       const ctx = await rootContextOf();
       result = await handleLiveSettingsRequest(ctx, ctx.settings || piRef.pi?.settings, args);

@@ -57,8 +57,9 @@ async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = 
   if (!path.isAbsolute(cwd)) throw new Error('Choose an absolute fixture launch directory.');
   const number = await port();
   const executable = binary ?? process.env.OMP_DESKTOP_TEST_BINARY;
+  const appPath = entrypoint ? path.resolve(root, entrypoint) : executable ? null : path.resolve(root, '.');
   const child = spawn(executable ?? require('electron'), [`--remote-debugging-port=${number}`,
-    `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', ...(executable ? [] : [path.resolve(root, entrypoint ?? '.')])], {
+    `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', ...(appPath ? [appPath] : [])], {
     cwd, env: { ...env, DISPLAY, XAUTHORITY }, stdio: observeLog ? ['ignore', 'pipe', 'pipe'] : 'ignore',
   });
   if (observeLog) {

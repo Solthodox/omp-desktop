@@ -1,9 +1,12 @@
 'use strict';
 
-window.createSettingsPage = function createSettingsPage({ api, container, onClose = () => {}, initialSection = 'all', initialScopeKey = '' }) {
+window.createSettingsPage = function createSettingsPage({ api, container, onClose = () => {}, initialSection = 'all', initialScopeKey = '', settingsManifest = [] }) {
   if (!api || !container) throw new TypeError('Settings page requires an API and container.');
   let scope = 'global', query = '', busy = false, pendingReload = false, cursor, shown = 0, epoch = 0;
   let roleScope, roleLoading = false, roleReloadPending = false, settingsScopeKey = String(initialScopeKey);
+  let renderedScopeKey = '';
+  const renderedSettings = new Map();
+  const renderedItems = new Map();
   const roleControls = new Map();
   const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value ?? ''; if (cls) el.className = cls; return el; };
   const root = document.createElement('section'); root.className = 'omp-settings-page'; root.setAttribute('aria-label', 'OMP settings');
@@ -36,34 +39,80 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
   roles.append(rolesHeading, rolesStatus, roleRows);
   const more = text('button', 'Load more settings'); more.type = 'button'; more.hidden = true;
   root.append(top, nav, scopeSelect, filter, status, roles, body, more); container.replaceChildren(root);
-  function invalidate() {
+  status.textContent = 'Loading settings…';
+  renderPreview();
+  function renderPreview() {
+    const matches = (settingsManifest || []).filter(row => row && row.surface !== 'terminal-only' &&
+      (selectedSection === 'all' || row.surface === selectedSection) &&
+      (!query || row.id.toLocaleLowerCase().includes(query.toLocaleLowerCase()))).slice(0, 100);
+    body.replaceChildren(...matches.map(row => {
+      const fieldset = document.createElement('fieldset'); fieldset.dataset.id = row.id; fieldset.setAttribute('aria-busy', 'true');
+      fieldset.append(text('legend', row.id));
+      let control;
+      if (row.sensitive) fieldset.append(text('p', 'Configured state will be shown by OMP; secret values are never displayed.'));
+      else if (row.control === 'boolean') {
+        const label = document.createElement('label'); control = document.createElement('input'); control.type = 'checkbox';
+        label.append(control, document.createTextNode(' Enabled')); fieldset.append(label);
+      } else if (row.control === 'number') {
+        control = document.createElement('input'); control.type = 'number'; control.setAttribute('aria-label', row.id); fieldset.append(control);
+      } else if (row.control === 'string') {
+        control = document.createElement('textarea'); control.setAttribute('aria-label', row.id); fieldset.append(control);
+      } else {
+        control = document.createElement('select'); control.setAttribute('aria-label', row.id);
+        const option = document.createElement('option'); option.textContent = 'Available after OMP confirms'; control.append(option); fieldset.append(control);
+      }
+      if (control) control.disabled = true;
+      const save = text('button', 'Apply'); save.type = 'button'; save.disabled = true; fieldset.append(save);
+      renderedSettings.set(row.id, fieldset);
+      return fieldset;
+    }));
+  }
+  function disableSettingsControls() {
+    body.inert = true;
+  }
+  function invalidate(disableControls = false) {
     ++epoch;
     cursor = undefined;
     more.hidden = true;
-    body.replaceChildren();
     status.textContent = 'Loading settings…';
+    if (disableControls) disableSettingsControls();
   }
   scopeSelect.addEventListener('change', () => {
     scope = scopeSelect.value; roleScope = undefined;
     for (const control of roleControls.values()) {
       clearTimeout(control.searchTimer); control.dirty = false; control.search.value = '';
     }
-    invalidate(); void load(true);
+    invalidate(true); void load(true);
   });
   let searchTimer;
   filter.addEventListener('input', () => { query = filter.value; invalidate(); clearTimeout(searchTimer); searchTimer = setTimeout(load, 120); });
   async function load(forceRoles = false) {
     if (busy) { pendingReload = true; return; }
     const current = ++epoch;
+    const dataKey = `${settingsScopeKey}\u0000${scope}\u0000${query}\u0000${selectedSection}`;
+    const changedView = dataKey !== renderedScopeKey;
     busy = true; cursor = undefined; shown = 0; more.hidden = true;
-    status.textContent = 'Loading settings…'; body.replaceChildren();
+    body.inert = true;
+    status.textContent = 'Loading settings…';
     try {
       if (selectedSection === 'models') await renderRoles(current, forceRoles);
       if (current !== epoch) return;
       const result = await api.listSettings({ scope, query, section: selectedSection });
       if (current !== epoch) return;
       if (result?.status !== 'ok' || !Array.isArray(result.items)) { status.textContent = 'Settings are unavailable for this scope.'; return; }
-      for (const item of result.items) renderItem(item);
+      const seen = new Set();
+      for (const item of result.items) {
+        renderItem(item);
+        if (typeof item?.id === 'string') seen.add(item.id);
+      }
+      body.inert = false;
+      if (changedView) {
+        for (const [id, node] of renderedSettings) if (!seen.has(id)) {
+          node.remove(); renderedSettings.delete(id);
+          renderedItems.delete(id);
+        }
+        renderedScopeKey = dataKey;
+      }
       shown = result.items.length;
       cursor = result.nextCursor;
       more.hidden = !cursor;
@@ -233,8 +282,6 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
         : listed.oversized ? 'This model catalog is large. Search within a role to find eligible models.'
           : failed ? 'Some model roles could not be loaded; search a role or change the scope to retry.'
             : 'Eligible choices and effective values come from OMP’s current model catalog.';
-    } catch {
-      if (generation === epoch) rolesStatus.textContent = 'Could not load model roles. Change the scope to retry.';
     } finally {
       roleLoading = false;
       roleRows.removeAttribute('aria-busy');
@@ -245,8 +292,18 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
     }
   }
   function renderItem(item) {
-    if (!item || typeof item.label !== 'string' || typeof item.token !== 'string') return;
-    const fieldset = document.createElement('fieldset'); fieldset.dataset.token = item.token;
+    if (!item || typeof item.id !== 'string' || typeof item.label !== 'string' || typeof item.token !== 'string') return;
+    const signature = JSON.stringify([settingsScopeKey, scope, item.present, item.persistedValue, item.value, item.writable, item.configured, item.provenance, item.writeScope, item.applies, item.choices, item.label, item.description, item.unavailableReason]);
+    const existing = renderedSettings.get(item.id);
+    if (existing && existing.dataset.signature === signature) {
+      const currentItem = renderedItems.get(item.id);
+      if (currentItem) Object.assign(currentItem, item);
+      else renderedItems.set(item.id, item);
+      existing.dataset.token = item.token;
+      return;
+    }
+    const fieldset = document.createElement('fieldset'); fieldset.dataset.token = item.token; fieldset.dataset.id = item.id;
+    fieldset.dataset.signature = signature;
     fieldset.append(text('legend', item.label)); if (item.description) fieldset.append(text('p', item.description));
     const provenance = typeof item.provenance === 'string' ? item.provenance : item.provenance?.label || item.provenance?.kind || 'Configured';
     if (item.provenance) fieldset.append(text('small', `${provenance} · ${item.writeScope || 'read-only'}`));
@@ -263,7 +320,10 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
       });
       fieldset.append(open);
       if (open.disabled) fieldset.append(text('small', 'Credentials are available only through OMP’s isolated one-setting editor.'));
-      body.append(fieldset); return;
+      if (existing) existing.replaceWith(fieldset); else body.append(fieldset);
+      renderedSettings.set(item.id, fieldset);
+      renderedItems.set(item.id, item);
+      return;
     }
     const target = item.present ? item.persistedValue : item.value;
     const confirmation = /(?:approval|trust|credential|secret|recipient|sharing|network|mcp|bash\\.patterns|toolInterceptor|provider|auth\\.)/i.test(item.id);
@@ -277,18 +337,22 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
       consent?.addEventListener('change', () => { save.disabled = item.writable !== true || !consent.checked; });
       save.addEventListener('click', onClick); fieldset.append(save);
     };
-    if (Array.isArray(item.choices) && item.type !== 'array') {
+    if (item.type === 'boolean') {
+      const label = document.createElement('label'), input = document.createElement('input'); input.type = 'checkbox'; input.checked = target === true; input.disabled = item.writable !== true;
+      label.append(input, document.createTextNode(' Enabled')); fieldset.append(label);
+      button('Apply', () => apply(item, { kind: 'set', value: input.checked }));
+    } else if (Array.isArray(item.choices) && item.type !== 'array') {
       const select = document.createElement('select'); select.setAttribute('aria-label', item.label);
       const inherit = document.createElement('option'); inherit.value = ''; inherit.textContent = 'Unset / inherit'; select.append(inherit);
       for (const choice of item.choices) { const option = document.createElement('option'); option.value = String(choice.value); option.textContent = choice.label; option.disabled = choice.disabled === true; select.append(option); }
       const current = target == null ? '' : String(target);
       if (current && !item.choices.some(choice => String(choice.value) === current)) { const missing = document.createElement('option'); missing.value = current; missing.textContent = `Current · unavailable: ${current}`; missing.disabled = true; select.append(missing); }
       select.value = current; select.disabled = item.writable !== true; fieldset.append(select);
-      button('Apply', () => apply(item, select.value === '' ? { kind: 'unset' } : { kind: 'set', value: select.value }));
-    } else if (item.type === 'boolean') {
-      const label = document.createElement('label'), input = document.createElement('input'); input.type = 'checkbox'; input.checked = target === true; input.disabled = item.writable !== true;
-      label.append(input, document.createTextNode(' Enabled')); fieldset.append(label);
-      button('Apply', () => apply(item, { kind: 'set', value: input.checked }));
+      button('Apply', () => {
+        if (select.value === '') return apply(item, { kind: 'unset' });
+        const choice = item.choices.find(option => String(option.value) === select.value);
+        if (choice) void apply(item, { kind: 'set', value: choice.value });
+      });
     } else if (item.type === 'number') {
       const input = document.createElement('input'); input.type = 'number'; input.value = target == null ? '' : String(target); input.min = item.minimum ?? ''; input.max = item.maximum ?? ''; input.step = item.step ?? '1'; input.disabled = item.writable !== true; input.setAttribute('aria-label', item.label); fieldset.append(input);
       button('Apply', () => { if (input.value.trim() === '' || !Number.isFinite(Number(input.value))) { status.textContent = 'Enter a finite number.'; return; } void apply(item, { kind: 'set', value: Number(input.value) }); });
@@ -313,7 +377,10 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
       const add = text('button', 'Add entry'); add.type = 'button'; add.disabled = item.writable !== true;
       add.addEventListener('click', () => recordEntry(fieldset, item, '', undefined, true)); fieldset.append(add);
     } else fieldset.append(text('p', item.value == null ? 'Not set' : String(item.value)));
-    body.append(fieldset);
+    if (existing) existing.replaceWith(fieldset);
+    else body.append(fieldset);
+    renderedSettings.set(item.id, fieldset);
+    renderedItems.set(item.id, item);
   }
   function recordEntry(fieldset, item, key, value, adding) {
     const row = document.createElement('div'); row.className = 'omp-settings-record-entry';
@@ -325,18 +392,23 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
     fieldset.append(row);
   }
   async function apply(item, edit) {
+    if (body.inert) return;
+    body.inert = true;
     status.textContent = 'Saving…';
     try {
       const result = await api.applySetting({ scope, token: item.token, edit });
-      status.textContent = result?.status === 'saved' ? result.message || 'Saved' : result?.status === 'conflict' ? 'This setting changed elsewhere. Refresh before applying.' : 'This setting could not be changed.';
+      const issue = result?.status === 'saved' || result?.status === 'canceled' ? '' :
+        result?.status === 'conflict' ? 'This setting changed elsewhere. Review the refreshed value.' : 'This setting could not be changed.';
       await load();
-    } catch { status.textContent = 'This setting could not be changed.'; }
+      if (issue) status.textContent = issue;
+    } catch { body.inert = false; status.textContent = 'This setting could not be changed.'; }
   }
   void load();
   function openSection(section, nextScopeKey = settingsScopeKey) {
     const nextKey = String(nextScopeKey ?? '');
     if (nextKey !== settingsScopeKey) {
       settingsScopeKey = nextKey; roleScope = undefined; scope = 'global'; scopeSelect.value = scope;
+      disableSettingsControls();
       query = ''; filter.value = ''; clearTimeout(searchTimer);
       for (const control of roleControls.values()) {
         clearTimeout(control.searchTimer); control.dirty = false; control.search.value = '';

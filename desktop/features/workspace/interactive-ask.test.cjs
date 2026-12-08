@@ -68,7 +68,7 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   assert.match(dialog.message, /separate new Plan chat/i);
   await window.cdp.send('Page.handleJavaScriptDialog', { accept: true });
   await clickPlan;
-  await until(() => read('document.querySelector("#active-mode").hidden === false'), 15000).catch(async error => {
+  await until(() => read('!document.querySelector("#active-mode").hidden && document.querySelector("#active-mode-label").textContent === "Plan mode"'), 15000).catch(async error => {
     throw new Error(`${error.message}; active=${await read('JSON.stringify({hidden:document.querySelector("#active-mode").hidden, connected, cannotSwitch:cannotSwitch(), activeMode, attachDisabled:document.querySelector("#attach-png").disabled, text:document.querySelector("#connection-status").textContent})')}`);
   });
   assert.equal(await read('document.querySelector("#active-mode-label").textContent'), 'Plan mode');
@@ -132,6 +132,12 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   await until(async () => !(await formTargets()).length);
   await until(() => read('!turnBusy && document.querySelector("#close-interactive-view").hidden'));
   question.close();
-  assert.equal(responder.asks, 2);
+  await ask('INTERACTIVE-ASK-STOP');
+  await field(`document.querySelector('#hide').click()`);
+  await until(() => read('document.querySelector("#stop-prompt").checkVisibility() && !document.querySelector("#stop-prompt").disabled'));
+  await read('document.querySelector("#stop-prompt").click()');
+  await until(() => read('!turnBusy && document.querySelector("#stop-prompt").hidden && document.querySelector("#question-notice").hidden'));
+  question.close();
+  assert.equal(responder.asks, 3);
   assert.equal(provider.requests.filter(req => req.messages?.at(-1)?.role === 'tool' && JSON.stringify(req.messages.at(-1).content).includes('COFFEE-MARKER')).length, 1);
 });

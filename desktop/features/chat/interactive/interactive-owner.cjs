@@ -6,6 +6,7 @@ const { profileArgs } = require('../../workspace/workspace.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../../sessions/catalog/omp-metadata.cjs');
 const { completeProjectFiles, fileMentions, validateMentionFiles } = require('../../files/file-mentions.cjs');
 const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('../session-info.cjs');
+const { displayText } = require('../../tools/tool-feed.cjs');
 
 const MAX_LINE = 256 * 1024;
 const MAX_PENDING = 128;
@@ -141,8 +142,23 @@ function createInteractiveOwner({
         typeof child.task === 'string' && child.task.length <= 1000 &&
         typeof child.status === 'string' && child.status.length <= 64 &&
         typeof child.name === 'string' && child.name.length <= 120)
-        .map(child => ({ token: child.token, task: child.task, status: child.status, name: child.name,
-          progress: null, result: '', transcriptAvailable: false, canSteer: false, canStop: false }));
+        .map(child => {
+          const value = child.progress;
+          const progress = record(value) ? {
+            ...(typeof value.text === 'string' && { text: displayText(value.text.slice(0, 1000)) }),
+            ...(typeof value.message === 'string' && !value.text &&
+              { text: displayText(value.message.slice(0, 1000)) }),
+            ...(Number.isFinite(value.completed) && { completed: value.completed }),
+            ...(Number.isFinite(value.total) && { total: value.total }),
+          } : typeof value === 'string' ? { text: displayText(value.slice(0, 1000)) } : null;
+          return {
+            token: child.token, ...(typeof child.key === 'string' && child.key.length <= 256 && { key: child.key }),
+            task: displayText(child.task), status: child.status, name: displayText(child.name),
+            progress: progress && Object.keys(progress).length ? progress : null,
+            result: displayText(typeof child.result === 'string' ? child.result.slice(0, 4000) : ''),
+            transcriptAvailable: false, canSteer: false, canStop: false,
+          };
+        });
       emit('subagents', { sessionId, children });
       return;
     }
@@ -499,6 +515,10 @@ function createInteractiveOwner({
     if (transport) await transport.close();
   }
   return {
+    async abortTurn() {
+      await requireVerified();
+      return activeTurn ? request('abortTurn') : { status: 'idle' };
+    },
     start, send, enterPlan, setMode, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
     settingsRequest, listChildren,
     get settingsEnabled() {

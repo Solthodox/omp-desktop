@@ -14,7 +14,7 @@
 .timeline:has(#turns:empty) #activity-float { display: none; }
 .timeline.activity-gutter { padding-inline-end: calc(17rem + var(--gutter)); }
 .timeline:has(#activity-float:not([hidden]) #activity-trigger:not([hidden])) #turns:not(:empty) { margin-block-start: 2.6rem; }
-#activity-popover { width: 17rem; max-width: 100%; max-height: min(48vh, 30rem); overflow: auto; overscroll-behavior: contain; padding: .8rem .95rem; border: 1px solid var(--edge); border-radius: .9rem; background: var(--surface); color: var(--ink); box-shadow: 0 .4rem 1.5rem #0003; }
+#activity-popover { width: 17rem; max-width: 100%; max-height: min(52vh, 30rem); overflow: auto; overscroll-behavior: contain; padding: .8rem .95rem; border: 1px solid var(--edge); border-radius: .9rem; background: var(--surface); color: var(--ink); box-shadow: 0 .4rem 1.5rem #0003; }
 .activity-heading { display: flex; align-items: center; justify-content: space-between; gap: .55rem; color: var(--secondary); }
 .activity-heading strong { font-size: .92rem; }
 .activity-heading button { min-height: 1.6rem; padding: .05rem .4rem; background: transparent; border: 0; font-size: 1.2rem; }

@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   startupEligibility: scope => ipcRenderer.invoke('omp:startup-eligibility', scope),
   startSetup: scope => ipcRenderer.invoke('omp:start-setup', scope),
   stopSetup: () => ipcRenderer.invoke('omp:stop-setup'),
+  settingsManifest: () => ipcRenderer.invoke('omp:settings-manifest'),
   listSettings: request => ipcRenderer.invoke('omp:list-settings', request),
   applySetting: request => ipcRenderer.invoke('omp:apply-setting', request),
   roleChoices: request => ipcRenderer.invoke('omp:role-choices', request),

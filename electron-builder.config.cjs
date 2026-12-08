@@ -14,6 +14,7 @@ module.exports = {
     'desktop/features/chat/interactive/pty-broker.py',
     'desktop/features/chat/interactive/bridge.mjs',
     'desktop/features/chat/interactive/ask-form-bridge.mjs',
+    'desktop/features/chat/interactive/async-jobs.cjs',
     'desktop/features/chat/interactive/event-projection.cjs',
     'desktop/features/tools/tool-feed.cjs',
     'desktop/features/attachments/image-input.cjs',

@@ -10,9 +10,10 @@ function safeChatUrl(value) {
 window.createProjectHtmlLink = function createProjectHtmlLink(value, label) {
   if (typeof value !== 'string' || value.length > 4096 || /[\u0000-\u001f\u007f\\]/u.test(value)) return null;
   let target = value;
-  if (/^file:/iu.test(value)) {
+  if (value.startsWith('/') && !value.startsWith('//')) target = `file://${value}`;
+  if (/^file:/iu.test(target)) {
     let url;
-    try { url = new URL(value); } catch { return null; }
+    try { url = new URL(target); } catch { return null; }
     if (url.protocol !== 'file:' || url.host || url.username || url.password || url.search ||
         !/\.html?$/iu.test(url.pathname)) return null;
     target = url.href;
@@ -22,10 +23,16 @@ window.createProjectHtmlLink = function createProjectHtmlLink(value, label) {
         value.startsWith('/') || !/\.html?$/iu.test(path)) return null;
   }
   const link = document.createElement('a');
-  link.className = 'project-html-link';
+  link.className = 'project-html-link chat-link';
   link.href = '#';
   link.dataset.projectHtmlUrl = target;
-  link.textContent = label;
+  const badge = document.createElement('span');
+  badge.className = 'site-favicon';
+  setBadgeGlobe(badge);
+  const caption = document.createElement('span');
+  caption.className = 'chat-link-label';
+  caption.textContent = label;
+  link.append(badge, caption);
   return link;
 };
 function setBadgeGlobe(badge) {

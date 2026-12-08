@@ -5,7 +5,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { test } = require('node:test');
 const { relativeHtmlPath, openGeneratedHtmlFromSelection } = require('./open-generated-html.cjs');
-const { assetRelative, readPreviewAsset, openGeneratedHtmlWindow } = require('./generated-html-window.cjs');
+const { readPreviewAsset } = require('./generated-html-assets.cjs');
 
 async function fixture(run) {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'omp generated page '));
@@ -107,60 +107,3 @@ test('rejects escapes, symlinks, missing pages, and bad URL schemes or extension
   });
 });
 
-test('uses a non-file origin, serves descriptor-verified safe assets only, and disables scripts/network', async () => {
-  await fixture(async root => {
-    let options, requested;
-    const handlers = {};
-    const child = {
-      webContents: {
-        session: {
-          setPermissionRequestHandler: handler => { handlers.permission = handler; },
-          on: (event, handler) => { handlers[event] = handler; },
-          webRequest: { onBeforeRequest: (_filter, handler) => { handlers.request = handler; } },
-          protocol: { handle: async (name, handler) => { handlers.scheme = name; handlers.serve = handler; } },
-        },
-        setWindowOpenHandler: handler => { handlers.popup = handler; },
-        on: (event, handler) => { handlers[event] = handler; },
-      },
-      loadURL: async url => { requested = url; },
-    };
-    const result = await openGeneratedHtmlWindow({
-      root, target: './output%20website/index.html',
-      BrowserWindow: class { constructor(value) { options = value; return child; } },
-    });
-    assert.equal(result.status, 'ready');
-    assert.equal(options.webPreferences.nodeIntegration, false);
-    assert.equal(options.webPreferences.contextIsolation, true);
-    assert.equal(options.webPreferences.sandbox, true);
-    assert.equal(options.webPreferences.webSecurity, true);
-    assert.match(requested, /^omp-preview:\/\/[a-f0-9-]+\/output%20website\/index\.html$/);
-    const originUrl = new URL(requested);
-    const origin = `${originUrl.protocol}//${originUrl.host}`;
-    assert.equal(handlers.scheme, 'omp-preview');
-    assert.equal(await new Promise(resolve => handlers.request({ url: requested }, resolve)).then(value => value.cancel), false);
-    assert.equal(await new Promise(resolve => handlers.request({ url: 'https://example.test/' }, resolve)).then(value => value.cancel), true);
-    assert.deepEqual(handlers.popup(), { action: 'deny' });
-    assert.equal(handlers.permission(child.webContents, 'media', answer => assert.equal(answer, false)), undefined);
-    let downloadCanceled = false;
-    handlers['will-download']({}, { cancel: () => { downloadCanceled = true; } });
-    assert.equal(downloadCanceled, true);
-
-    const page = await handlers.serve({ url: requested });
-    assert.equal(page.status, 200);
-    assert.match(page.headers.get('Content-Security-Policy'), /script-src 'none'/);
-    assert.match(await page.text(), /Spaced site/);
-    const script = await handlers.serve({ url: `${origin}/script.js` });
-    assert.equal(script.status, 404);
-    await fs.writeFile(path.join(root, 'oversized.css'), Buffer.alloc(1024 * 1024 + 1));
-    assert.equal(await readPreviewAsset(root, 'oversized.css'), null);
-    const css = await handlers.serve({ url: `${origin}/theme.css` });
-    assert.equal(css.headers.get('Content-Type'), 'text/css; charset=utf-8');
-    const secret = await handlers.serve({ url: `${origin}/secrets.json` });
-    assert.equal(secret.status, 404);
-    assert.doesNotMatch(await secret.text(), /password/);
-    const traversal = assetRelative(root, `${origin}/../../outside.html`, originUrl.hostname);
-    assert.equal(traversal, 'outside.html', 'normalized traversal remains rooted under the selected project');
-    assert.equal((await handlers.serve({ url: `${origin}/outside.html` })).status, 404);
-    assert.equal(assetRelative(root, `file://${path.join(root, 'index.html')}`, originUrl.hostname), null);
-  });
-});

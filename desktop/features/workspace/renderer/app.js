@@ -42,6 +42,7 @@ let dialogWaiting = false;
 let queueReady = false;
 let writerPanelHandle;
 let busy = false;
+let pendingPlanLabel = '';
 let cliReady = false;
 let catalogRevision = 0;
 let catalogBusy = false;
@@ -95,6 +96,7 @@ function showFirstRun(visible) {
   if (visible) document.getElementById('first-run-setup').focus();
 }
 const settingsDialog = document.getElementById('omp-settings-dialog');
+const settingsManifest = window.ompDesktop.settingsManifest();
 let activityScopeKey = '', activitySummary = {};
 function publishActivitySummary(patch) {
   activitySummary = { ...activitySummary, ...patch };
@@ -227,8 +229,7 @@ async function openSettings(section, trigger) {
     closeView.hidden = true;
   }
   settingsDialog.showModal();
-  const settingsScopeKey = JSON.stringify([project, currentProfile(), connected,
-    owner?.currentSession?.sessionId || null]);
+  const settingsScopeKey = JSON.stringify([project, currentProfile(), connected, owner, selected?.id]);
   if (!settingsPage) settingsPage = window.createSettingsPage({
     api: {
       listSettings: request => window.ompDesktop.listSettings({ ...request, profile: currentProfile() }),
@@ -243,6 +244,7 @@ async function openSettings(section, trigger) {
     container: document.getElementById('omp-settings-page'),
     initialSection: section,
     initialScopeKey: settingsScopeKey,
+    settingsManifest: await settingsManifest,
     onClose: () => settingsDialog.close(),
   });
   else void settingsPage.openSection(section, settingsScopeKey);
@@ -362,10 +364,10 @@ function controls() {
     item.disabled = modeBlocked || reviewPending && item.dataset.mode !== activeMode;
   document.getElementById('clear-active-mode').disabled = modeBlocked || activeMode === 'tools';
   const activeChip = document.getElementById('active-mode');
-  activeChip.hidden = activeMode === 'tools';
+  activeChip.hidden = activeMode === 'tools' && !pendingPlanLabel;
   const goalLabel = activeMode === 'goal' && activeGoalObjective ?
     `Goal mode: ${activeGoalObjective}` : activeMode === 'goal' ? 'Goal mode' : 'Plan mode';
-  document.getElementById('active-mode-label').textContent = goalLabel;
+  document.getElementById('active-mode-label').textContent = pendingPlanLabel || goalLabel;
   document.getElementById('active-mode-icon').setAttribute('href', activeMode === 'goal' ? '#i-goal' : '#i-plan');
   promptText.placeholder = activeMode === 'plan' ? 'Message in Plan mode…' :
     activeMode === 'goal' ? `Message for goal: ${activeGoalObjective || '…'}` : 'Message…';
@@ -382,15 +384,15 @@ function controls() {
   const canOpenControls = !busy && !accepting && !admitting && !turnBusy && !identityBlocked && !selectionProblem;
   modelOptions.enable((connected || savedPreview) && canOpenControls);
   const inFlightQueue = dailyWire && connected && turnBusy;
-  chatDrafts.setEditorDisabled((!connected && !preview) || queueMutationBlocked() ||
+  chatDrafts.setEditorDisabled((!connected && !preview) || (!pendingPlanLabel && queueMutationBlocked()) ||
     turnBusy && !inFlightQueue, searchDialog.open || document.getElementById('prompt-history-dialog').open);
   document.getElementById('prompt-history').disabled = promptText.disabled || !draftKey;
   fileMentions.setScope(promptText.disabled ? undefined :
     connected && !identityBlocked ? { owner } : highlightedHandle ? { handle: highlightedHandle } : undefined);
   const hasInput = Boolean(promptText.value.trim() || imageComposer.count() || imageComposer.busy());
-  const showStop = connected && turnBusy && !hasInput && !interactive;
-  sendPrompt.hidden = showStop;
-  sendPrompt.disabled = showStop || promptText.disabled || imageComposer.busy() || !hasInput;
+  const showStop = connected && turnBusy;
+  sendPrompt.hidden = showStop && (!inFlightQueue || !hasInput);
+  sendPrompt.disabled = Boolean(pendingPlanLabel) || sendPrompt.hidden || promptText.disabled || imageComposer.busy() || !hasInput;
   stopPrompt.hidden = !showStop;
   stopPrompt.disabled = !showStop || aborting || admitting;
   followUps.controls({
@@ -1279,6 +1281,69 @@ function projectImagesForReply(content) {
   };
 }
 
+function projectDirectoriesForReply(content) {
+  const chatId = selected?.id, key = draftKey;
+  const root = selected?.cwd || writerProject || project;
+  const handle = connected ? writerPanelHandle : highlightedHandle || selected?.handle;
+  if (!handle || typeof root !== 'string' || !root) return null;
+  const rootPath = root.replaceAll('\\', '/').replace(/\/+$/u, '') || '/';
+  const mentions = new Map();
+  const current = () => content.isConnected && selected?.id === chatId && draftKey === key &&
+    (connected ? writerPanelHandle : highlightedHandle || selected?.handle) === handle;
+  async function resolveMentions() {
+    if (!current()) return;
+    const result = await window.ompDesktop.projectFiles({ handle, action: 'directories', relative: [...mentions.keys()] });
+    if (!current() || result?.status !== 'ready') return;
+    for (const relative of result.directories) for (const { node, label } of mentions.get(relative)) {
+      if (!node.isConnected) continue;
+      const link = document.createElement('a');
+      link.href = '#';
+      link.className = 'project-directory-link';
+      link.title = `Open ${relative} in Files`;
+      link.append(explorerIcon('folder'), label);
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        if (!current()) return;
+        if (workspaceToggle.getAttribute('aria-expanded') !== 'true') workspaceToggle.click();
+        workspacePanels.selectFiles();
+        filesView.openDirectory(relative);
+      });
+      node.replaceWith(link);
+    }
+  }
+  return (destination, label, fallback = label, code = false) => {
+    if (typeof destination !== 'string' || !destination || destination.length > 4096 ||
+        /[\u0000-\u001f\u007f?#]|%2f|%5c/iu.test(destination)) return null;
+    let candidate;
+    try { candidate = decodeURIComponent(destination).replaceAll('\\', '/').replace(/\/+$/u, ''); }
+    catch { return null; }
+    if (/[\u0000-\u001f\u007f]/u.test(candidate) || /^[a-z][a-z\d+.-]*:/iu.test(candidate) && !/^[A-Za-z]:\//u.test(candidate)) return null;
+    let relative;
+    const absolute = candidate.startsWith('/') || /^[A-Za-z]:\//u.test(candidate);
+    if (absolute) {
+      if (rootPath === '/') {
+        if (!candidate.startsWith('/') || candidate.startsWith('//')) return null;
+        relative = candidate.slice(1);
+      } else {
+        const windows = /^win/iu.test(navigator.platform);
+        const compareCandidate = windows ? candidate.toLowerCase() : candidate;
+        const compareRoot = windows ? rootPath.toLowerCase() : rootPath;
+        if (compareCandidate === compareRoot || !compareCandidate.startsWith(`${compareRoot}/`)) return null;
+        relative = candidate.slice(rootPath.length + 1);
+      }
+    } else relative = candidate.replace(/^(?:\.\/)+/u, '');
+    if (!relative || relative.split('/').some(part => !part || part === '.' || part === '..') ||
+        /\.(?:html?)$/iu.test(relative)) return null;
+    if (!mentions.has(relative) && mentions.size >= 64) return null;
+    if (!mentions.size) queueMicrotask(() => { void resolveMentions().catch(() => {}); });
+    const node = code ? document.createElement('code') : document.createTextNode(fallback);
+    if (code) node.textContent = fallback;
+    if (!mentions.has(relative)) mentions.set(relative, []);
+    mentions.get(relative).push({ node, label });
+    return node;
+  };
+}
+
 function recentActivity(key, fresh) {
   return [...fresh, ...(activitySummary[key] || []).filter(old =>
     !fresh.some(item => item.target === old.target || item.label === old.label))].slice(0, 3);
@@ -1292,7 +1357,7 @@ function finishAssistantMessage(content, text) {
   imageReleasesByContent.delete(content);
   content.parentElement.querySelector('.chat-copy-reply')?.remove();
   for (const offer of content.parentElement.querySelectorAll('.project-image-offer')) offer.remove();
-  window.renderMessageText(content, text, projectImagesForReply(content));
+  window.renderMessageText(content, text, projectImagesForReply(content), projectDirectoriesForReply(content));
   const citations = Array.from(content.querySelectorAll('a.chat-link[data-external-url]')).slice(0, 3)
     .map(link => ({ label: link.textContent.trim() || link.dataset.siteHost, target: link }));
   const excerpt = text.trim().split('\n', 1)[0];
@@ -1749,6 +1814,7 @@ function applyTurn(update) {
     activity.phase('waiting');
     activity.vision(update.images, `user:${update.messageId}`);
   } else if (update.kind === 'phase') {
+    if (interactive) turnBusy = true;
     activity.phase(update.phase);
   } else if (update.kind === 'tool') {
     putTool(update);
@@ -1790,7 +1856,7 @@ function applyTurn(update) {
   } else if (update.kind === 'settled') {
     sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
-    turnBusy = update.status !== 'completed';
+    turnBusy = false;
     turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
     activity.finish();
     if (update.status === 'completed') requestSettledHistory(owner);
@@ -2067,6 +2133,7 @@ async function ensureInteractive() {
 }
 async function changeInteractiveMode(mode, objective) {
   if (!connected || turnBusy || chatMode.value !== 'tools' || busy || !['plan', 'goal'].includes(mode)) return;
+  if (mode === 'plan') pendingPlanLabel = activeMode === mode ? 'Leaving Plan…' : 'Entering Plan…';
   busy = true;
   controls();
   let needsObjective = false, changed = false;
@@ -2090,6 +2157,7 @@ async function changeInteractiveMode(mode, objective) {
       changed = true;
     }
   } finally {
+    pendingPlanLabel = '';
     busy = false;
     controls();
   }

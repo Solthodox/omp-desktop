@@ -40,6 +40,7 @@ const itemFrame = (setting, settings, scope, token) => {
   try { effective = setting.get(settings); provenance = setting.provenance(settings); } catch { return null; }
   return {
     id: setting.id, token, label: definition.ui?.label || setting.id,
+    type: definition.type || setting.type || typeof effective,
     sensitive: secret, present: leaf.present, persistedValue: secret ? null : clone(leaf.value),
     persistedFingerprint: createHash('sha256').update(JSON.stringify(leaf.present ? leaf.value : { absent: true })).digest('base64url'),
     value: secret ? null : clone(effective), configured: secret ? setting.isConfigured(settings) : undefined,

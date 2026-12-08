@@ -157,6 +157,16 @@ In a disposable project on Linux amd64 with OMP 19.4.7:
 
 Record the exact package and observed outcomes; this recipe is not human sign-off.
 
+## Test the 0.9.23 workspace fixes
+
+Use the candidate Debian package, OMP 19.4.7 and a disposable profile and project.
+
+1. Start a tool-using reply and type a follow-up without sending it. Stop should remain visible through tools and streamed text. Stop the turn; after settlement, check that the draft remains.
+2. Enter Plan from the composer. Type while the mode changes; the draft should stay editable, but not send before Plan is confirmed. Ask for a plan that requires clarification; hide the question, stop the turn, and check that the chat accepts input again.
+3. Open Settings twice. Toggle Advisor on and off in a writable scope, reopen, and compare the value with the same CLI profile. Also inspect an overridden setting without changing its effective scope.
+4. Run two subagents. Inspect each from Workspace and the floating menu before and after completion; switch chats and check that details never cross sessions.
+5. Ask for links to a nested project folder and an HTML page inside it. The folder should open in Files and the HTML page in the browser. Try an outside-project path and a symlink: neither should expose the target.
+
 ## Review, promotion and regression
 
 Use the [PR template](.github/pull_request_template.md). Keep the scripted and human evidence for the **same revision**. When reviewers can reproduce or inspect both, change only that row to `Working` and give it two labeled Evidence links: `[Script](test-or-run-url)` and `[Human](dated-report-url)` (PR anchors are fine). Keep the links useful to a new contributor. A docs-only PR runs the checks below and states **no app behavior was exercised**. No desktop verification is needed or implied for the documentation itself. On regression, restore `Not working`, link the failing issue/proof and re-run both gates before re-promotion.

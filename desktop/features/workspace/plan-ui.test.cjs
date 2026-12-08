@@ -137,8 +137,9 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     await until(() => read('document.querySelector("#active-mode").hidden === false'), 10000);
     const original = await read('document.querySelector("#connection-session").textContent');
     await read(`document.querySelector('#prompt-text').value='PLAN-UI-REQUEST';
-      document.querySelector('#prompt-text').dispatchEvent(new Event('input', {bubbles:true}));
-      document.querySelector('#send-prompt').click();`);
+      document.querySelector('#prompt-text').dispatchEvent(new Event('input', {bubbles:true}));`);
+    await until(() => read('!document.querySelector("#send-prompt").disabled'), 10000);
+    await read(`document.querySelector('#send-prompt').click()`);
     await until(() => read('!document.querySelector("#plan-review-card").hidden'), 20000);
     assert.equal(await read('document.querySelector("#active-mode").hidden'), false);
     try {

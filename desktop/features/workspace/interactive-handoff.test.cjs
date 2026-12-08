@@ -82,7 +82,9 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
   await until(() => read('document.querySelector("#turns > li[data-role=assistant]:last-child .message-body")?.textContent === "DESKTOP-ROUND-TRIP-REPLY" && !turnBusy'), 30000);
   assert.equal(await read('document.querySelector("#connection-session").textContent'), saved.id);
   await until(() => read('!document.querySelector("#add-menu [data-mode=plan]").disabled'));
-  await read('document.querySelector("#attach-png").click(); document.querySelector("#add-menu [data-mode=plan]").click()');
+  assert.deepEqual(await read(`document.querySelector("#attach-png").click(); document.querySelector("#add-menu [data-mode=plan]").click();
+    [document.querySelector("#active-mode-label").textContent, document.querySelector("#prompt-text").disabled,
+     document.querySelector("#send-prompt").disabled]`), ['Entering Plan…', false, true]);
   const entered = await Promise.race([
     until(() => read('document.querySelector("#active-mode-label").textContent === "Plan mode"'), 8000)
       .then(() => true, () => false),
