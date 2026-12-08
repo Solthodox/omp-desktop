@@ -96,7 +96,7 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   t.after(async () => { try { await window?.close(); } finally { try { await display?.close(); } finally { await f.close(); } } });
   const cwd = f.project('electron'), bin = path.join(f.env.HOME, '.local/bin');
   const saved = await f.seedChat(cwd, { text: 'seed north workspace', expectedReply: 'NORTH-SAVED-REPLY' });
-  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'autoResume: true\n');
+  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'setupVersion: 3\nautoResume: true\n');
   const originalBytes = fs.readFileSync(saved.file);
   fs.mkdirSync(bin, { recursive: true });
   fs.symlinkSync(omp, path.join(bin, 'omp'));
@@ -163,6 +163,15 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   assert.equal(await text('connection-session'), original);
   assert.ok((await text('turns')).includes('NORTH-SAVED-REPLY'));
   await set('prompt-text', 'unsent while searching', 'input');
+  for (const [view, focus] of [['model', 'model-search'], ['effort', 'model-options-back']]) {
+    assert.equal(await evaluate(`modelOptions.openView(${q(view)})`), true);
+    await until(() => focused(focus));
+    assert.equal(await text('model-options-title'), view === 'model' ? 'Model' : 'Effort');
+    assert.equal(await prop('model-options-summary', 'hidden'), true);
+    await pointer('turns');
+    await until(async () => !await popupOpen());
+    assert.equal(await prop('prompt-text', 'value'), 'unsent while searching');
+  }
   await pointer('model-options-trigger');
   await until(() => focused('browse-models'));
   assert.equal(await text('model-summary-value'), plain.id);

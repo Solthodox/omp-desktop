@@ -8,7 +8,7 @@ const { openGeneratedHtmlInBrowser, closeGeneratedHtmlBrowsers } =
 const { createInteractiveOwner } = require('./features/chat/interactive/interactive-owner.cjs');
 const { createTerminalSurface } = require('./features/chat/interactive/terminal-surface.cjs');
 const { createPtyTransport } = require('./features/chat/interactive/pty-transport.cjs');
-const { createSettingsHostAdapter } = require('./features/settings/settings-host.cjs');
+const { createSettingsHostAdapter, scopedSettingsRead } = require('./features/settings/settings-host.cjs');
 const { profileArgs } = require('./features/workspace/workspace.cjs');
 const { openSecretEditor } = require('./features/settings/secret-editor.cjs');
 const { detect, probe } = require('./features/installation/discovery.cjs');
@@ -20,6 +20,7 @@ const { externalUrl, siteFavicon } = require('./features/chat/external-links.cjs
 const { inspectProjectFiles } = require('./features/files/project-files.cjs');
 const { openGeneratedHtmlFromSelection } = require('./features/files/open-generated-html.cjs');
 const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
+const { SKILLS_UNAVAILABLE } = require('./features/chat/composer-commands.cjs');
 const { createChatImagePreview } = require('./features/files/chat-image-preview.cjs');
 const { validatePngImages } = require('./features/attachments/image-input.cjs');
 const { SessionCatalog } = require('./features/sessions/session-catalog.cjs');
@@ -842,7 +843,24 @@ function createWorkspace(initialTarget) {
       const owner = generation;
       const result = await catalog.preview(handle);
       trusted(event);
-      return owner === generation ? result : stale();
+      if (owner !== generation) return stale();
+      const { contextAnchor, ...preview } = result;
+      if (!contextAnchor || connection || handle !== highlightedHandle || selectedVersion !== '19.4.7') return preview;
+      const { model, tokens } = contextAnchor;
+      let capacity;
+      try {
+        const row = await catalog.resolve(handle);
+        if (owner !== generation || row.status !== 'ready') return stale();
+        const { cwd, profile } = row;
+        const scope = await resolveMetadataScope({ cwd, profile, env: process.env, version: selectedVersion });
+        const info = await scopedSettingsRead({ executable: selectedExecutable, version: selectedVersion, cwd, profile,
+          env: { HOME: process.env.HOME }, agentDir: scope.agentConfig.root, model, purpose: 'saved-model-capacity',
+          helper: unpacked('settings', 'settings-bridge.mjs') });
+        if (info.status === 'ok') capacity = info.capacity;
+      } catch { /* A missing model must not hide the saved conversation. */ }
+      trusted(event);
+      return owner === generation ? { ...preview, context: { tokens,
+        ...(capacity > 0 && { capacity, percent: tokens / capacity * 100 }) } } : stale();
     });
     ipcMain.handle('omp:verified-chat-history', (event, owner, ...extra) =>
       withOwner(event, owner, async writer => {
@@ -867,7 +885,7 @@ function createWorkspace(initialTarget) {
         const resolved = await catalog.resolve(row.handle);
         if (resolved.status !== 'ready' || resolved.path !== writer.target.path ||
             resolved.identity !== writer.target.identity) return stale();
-        const preview = await catalog.preview(row.handle);
+        const { contextAnchor, ...preview } = await catalog.preview(row.handle);
         return preview.status === 'ready' ? { ...preview, row, sessionId: writer.target.id } : preview;
       }));
     ipcMain.handle('omp:manage-sessions', (event, request) => inMaintenance(event, signal =>
@@ -977,6 +995,40 @@ function createWorkspace(initialTarget) {
       const result = await completeProjectFiles({ cwd: writer.cwd, query: request.query });
       return writer === connection && request.owner === generation && writer.hasVerifiedProject() &&
         revision === writer.verifiedRevision ? result : unavailable;
+    });
+    ipcMain.handle('omp:list-composer-skills', async (event, request, ...extra) => {
+      trusted(event);
+      const unavailable = { status: 'unavailable', message: SKILLS_UNAVAILABLE };
+      if (process.platform !== 'linux' || selectedVersion !== '19.4.7' || !selectedExecutable ||
+          extra.length || !request || typeof request !== 'object' || Array.isArray(request) || switching || setupProcess)
+        return unavailable;
+      const keys = Object.keys(request);
+      if (keys.length === 1 && Number.isSafeInteger(request.owner)) {
+        const result = await withChatWriter(event, request.owner, writer => writer.listComposerSkills());
+        return result?.status === 'ready' ? result : unavailable;
+      }
+      if (connection) return unavailable;
+      const owner = generation, snapshot = catalog.currentScope(), handle = highlightedHandle;
+      const current = () => generation === owner && !connection && !switching && !setupProcess &&
+        highlightedHandle === handle && (handle || catalog.currentScope() === snapshot);
+      try {
+        let cwd, profile;
+        if (handle && keys.length === 1 && isHandle(request.handle) && request.handle === handle) {
+          const row = await catalog.resolve(handle);
+          if (row.status !== 'ready' || !current()) return unavailable;
+          ({ cwd, profile } = row);
+        } else if (!handle && keys.length === 0 && snapshot?.request.cwd === project) {
+          cwd = project;
+          profile = snapshot.scope.profile;
+        } else return unavailable;
+        const scope = await resolveMetadataScope({ cwd, profile, env: process.env, version: selectedVersion });
+        if (!current()) return unavailable;
+        const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+          /^(?:HOME$|OMP_|PI_|XDG_|TMPDIR$|TMP$|TEMP$)/.test(key)));
+        const result = await scopedSettingsRead({ executable: selectedExecutable, version: selectedVersion, cwd, profile,
+          env, agentDir: scope.agentConfig.root, purpose: 'composer-skills', helper: unpacked('settings', 'settings-bridge.mjs') });
+        return current() && result.status === 'ok' ? { status: 'ready', skills: result.skills } : unavailable;
+      } catch { return unavailable; }
     });
     ipcMain.handle('omp:connect', async (event, selection) => {
       trusted(event);
@@ -1159,6 +1211,14 @@ function createWorkspace(initialTarget) {
       withChatWriter(event, owner, writer => writer.getChatOptions(query)));
     ipcMain.handle('omp:set-chat-option', (event, owner, choice) =>
       withChatWriter(event, owner, writer => writer.setChatOption(choice)));
+    ipcMain.handle('omp:invoke-composer-skill', (event, owner, name, args, images, ...extra) =>
+      withChatWriter(event, owner, writer => extra.length ? stale() : writer.invokeComposerSkill(name, args, images)));
+    ipcMain.handle('omp:set-composer-advisor', (event, owner, enabled, ...extra) =>
+      withChatWriter(event, owner, writer => extra.length ? stale() : writer.setComposerAdvisor(enabled)));
+    ipcMain.handle('omp:compact-composer-context', (event, owner, ...extra) =>
+      withChatWriter(event, owner, writer => extra.length ? stale() : writer.compactComposerContext()));
+    ipcMain.handle('omp:list-composer-mcp', (event, owner, ...extra) =>
+      withChatWriter(event, owner, writer => extra.length ? stale() : writer.listComposerMcp()));
     ipcMain.handle('omp:prompt', (event, owner, message, images) =>
       connection?.surface === 'interactive' ? withOwner(event, owner, writer =>
         Array.isArray(images) && images.length === 0 && typeof message === 'string' && message.length <= 10000 ?

@@ -12,7 +12,8 @@ window.createFileMentions = function createFileMentions({ editor, complete }) {
     box.hidden = true;
     list.replaceChildren();
     status.textContent = '';
-    editor.removeAttribute('aria-activedescendant');
+    if (editor.getAttribute('aria-activedescendant')?.startsWith('file-mention-'))
+      editor.removeAttribute('aria-activedescendant');
   }
 
   function caretToken() {

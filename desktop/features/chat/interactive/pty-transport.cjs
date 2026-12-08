@@ -10,12 +10,12 @@ const MAX_ENV_LENGTH = 128 * 1024;
 const PACKAGED_BROKER = process.resourcesPath && path.join(process.resourcesPath, 'app.asar.unpacked', 'desktop', 'features', 'chat', 'interactive', 'pty-broker.py');
 const BROKER = PACKAGED_BROKER && fs.existsSync(PACKAGED_BROKER) ? PACKAGED_BROKER : path.join(__dirname, 'pty-broker.py');
 
-function checkedWrite(stream, value, onError) {
+function checkedWrite(stream, value, onError, limit = MAX_WRITE, acknowledge = false) {
   const buffer = Buffer.isBuffer(value) ? value : Buffer.from(String(value));
-  if (buffer.length > MAX_WRITE) throw new RangeError('PTY write exceeds the bounded input size');
+  if (buffer.length > limit) throw new RangeError('PTY write exceeds the bounded input size');
   if (stream.destroyed || stream.writableEnded) return false;
   try {
-    return stream.write(buffer);
+    return stream.write(buffer) || acknowledge;
   } catch (error) {
     onError(error);
     return false;
@@ -83,8 +83,8 @@ async function createPtyTransport({ executable, cwd, args = [], env = process.en
   }
   const write = value => checkedWrite(broker.stdio[channels.terminalInput], value,
     error => recordWriteFailure('terminalInput', error));
-  const writeSideband = value => checkedWrite(broker.stdio[channels.sidebandInput], value,
-    error => recordWriteFailure('sidebandInput', error));
+  const writeSideband = (value, limit) => checkedWrite(broker.stdio[channels.sidebandInput], value,
+    error => recordWriteFailure('sidebandInput', error), limit, true);
   const writeControl = value => checkedWrite(broker.stdio[channels.resizeControl], value,
     error => recordWriteFailure('resizeControl', error));
   let closed;

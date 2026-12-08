@@ -1,5 +1,6 @@
 const { createToolFeed, projectChildren } = require('../../tools/tool-feed.cjs');
 const { advisorNotes } = require('../advisor-notes.cjs');
+const { authoredSkill } = require('../../sessions/authored-skill.cjs');
 
 const LIMIT = 200000;
 const PRIVATE = /^(?:thinking|reasoning|analysis|environment|system|developer)$/i;
@@ -66,6 +67,10 @@ function createEventProjector() {
       const message = event.message;
       const cards = privateChannel ? [] : tools.accept(event).map(card => ({ kind: 'tool', ...card }));
       if (message?.role === 'custom') {
+        const skill = !privateChannel && authoredSkill(message);
+        if (skill?.text) return { kind: 'user', skill: true,
+          messageId: message.id || `interactive-skill-${++nextMessage}`, text: skill.text,
+          images: skill.blocks.map(({ data, mimeType }) => ({ data, mimeType })), unavailableAttachments: skill.omitted };
         const notes = privateChannel ? null : advisorNotes(message);
         if (notes) return { kind: 'advisor', notes };
         if (!privateChannel && message.customType === 'async-result' &&

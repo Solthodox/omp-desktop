@@ -6,6 +6,7 @@ const { setImmediate: yieldToWindow } = require('node:timers/promises');
 const { CatalogError, READ, fdPath, openDirectory, withSelectedPath, resolveScope } = require('./catalog/omp-metadata.cjs');
 const { MAX_IMAGE_BYTES, MAX_IMAGES } = require('../attachments/image-input.cjs');
 const { historyProjection } = require('./session-history.cjs');
+const { authoredSkill } = require('./authored-skill.cjs');
 const { latestFailedAssistant } = require('./session-failure.cjs');
 const { messageSnippet } = require('./session-search.cjs');
 const { WITHHELD } = require('../tools/tool-feed.cjs');
@@ -137,12 +138,6 @@ function blobReader(scope, request, check) {
   };
 }
 
-function skillPrompt(details) {
-  const text = key => typeof details?.[key] === 'string' ? details[key].trim() : '';
-  const name = text('name'), args = text('args');
-  return text('__queueChipText') || text('prompt') || (name ? `/skill:${name}${args ? ` ${args}` : ''}` : args);
-}
-
 const validPlanId = value => typeof value === 'string' && /^[a-z\d_-]{1,128}$/iu.test(value);
 
 // Older execution journals may lack Desktop receipts. Recover only the plan
@@ -157,7 +152,25 @@ function inlineApprovedPlan(message, planPath) {
   return text.slice(start + opener.length, Math.min(end, start + opener.length + 100000));
 }
 
-async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan) {
+// A preview can show the last saved occupancy, not the live tokenizer's
+// current estimate (which also includes unsaved messages and tool schemas).
+function recordContextUsage(saved, message) {
+  if (message?.role !== 'assistant' || message.synthetic === true || message.model === '<synthetic>' ||
+      !['stop', 'length', 'toolUse'].includes(message.stopReason)) return;
+  const { provider, model, usage, contextSnapshot } = message;
+  if (typeof provider !== 'string' || typeof model !== 'string' ||
+      !/^[\w.-]{1,100}$/u.test(provider) || !/^[^\s\p{C}]{1,512}$/u.test(model)) return;
+  const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  const providerTokens = count(usage?.contextTokens) ||
+    (count(usage?.input) + count(usage?.cacheRead) + count(usage?.cacheWrite));
+  const tokens = count(contextSnapshot?.promptTokens) || providerTokens;
+  if (tokens > 0 && Number.isSafeInteger(tokens)) {
+    saved.model = { provider, id: model };
+    saved.tokens = Math.max(0, tokens - count(contextSnapshot?.historyRewriteTokensRemoved));
+  }
+}
+
+async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan, savedContext) {
   const projection = historyProjection({ textOnly });
   let blocks = 0, nextYield = MiB, work = 0;
   for (const { start, end, id } of branch) {
@@ -166,7 +179,10 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan
     const entry = parse(bytes, start, end);
     let message;
     switch (entry.type) {
-      case 'message': message = entry.message; break;
+      case 'message':
+        message = entry.message;
+        if (savedContext) recordContextUsage(savedContext, message);
+        break;
       case 'mode_change':
         if (plan) {
           const file = entry.data?.approvedPlanFilePath;
@@ -194,13 +210,14 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan
         }
         continue;
       case 'reset_boundary': if (!textOnly) projection.notice('OMP cleared the conversation before this point.'); continue;
-      case 'compaction': case 'branch_summary': {
-        if (!textOnly) {
-          const label = entry.type === 'compaction' ? 'OMP compacted the model context.' : 'Branch summary';
-          projection.notice(typeof entry.summary === 'string' && entry.summary ? `${label}\n${entry.summary}` : label);
-        }
+      case 'compaction':
+        if (!textOnly) projection.compaction(entry);
+        if (savedContext) savedContext.tokens = Number.isSafeInteger(entry.tokensAfter) && entry.tokensAfter >= 0 ? entry.tokensAfter : undefined;
         continue;
-      }
+      case 'branch_summary':
+        if (!textOnly) projection.notice(typeof entry.summary === 'string' && entry.summary ?
+          `Branch summary\n${entry.summary}` : 'Branch summary');
+        continue;
       default:
         if (!textOnly && !metadata.has(entry.type)) projection.notice('A saved OMP event cannot be displayed in this desktop preview.');
         continue;
@@ -227,10 +244,13 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan
     const syntheticFailure = message.role === 'assistant' && message.stopReason === 'error' && message.model === '<synthetic>';
     if (textOnly && syntheticFailure) continue;
     if (message.role === 'custom' && message.customType === 'skill-prompt') {
-      if (message.attribution !== 'user') continue;
-      const prompt = skillPrompt(message.details);
-      if (prompt) projection.add([{ role: 'user', content: prompt }], id, entry.timestamp);
-      else if (!textOnly) projection.notice('The saved skill invocation has no displayable prompt.');
+      const skill = authoredSkill(message);
+      if (!skill?.text) {
+        if (skill && !textOnly) projection.notice('The saved skill invocation has no displayable prompt.');
+        continue;
+      }
+      if (!textOnly) for (const block of skill.blocks) await blobs.hydrate(block);
+      projection.add([message], id, entry.timestamp);
       continue;
     }
     if (textOnly) {
@@ -294,8 +314,8 @@ async function readSessionPreview(scope, request, row, check, checkpoint) {
   const blobs = blobReader(scope, request, check);
   try {
     return await readBranch(scope, row, check, async (bytes, branch) => {
-      const plan = {};
-      const history = await projectBranch(bytes, branch, blobs, check, false, plan);
+      const plan = {}, savedContext = {};
+      const history = await projectBranch(bytes, branch, blobs, check, false, plan, savedContext);
       if (checkpoint && !history.some(entry =>
         entry.planReceipt?.recordId === `omp-desktop-plan-review:${checkpoint.reviewId}:preview`)) throw changed();
       function* newestFirst() {
@@ -303,6 +323,7 @@ async function readSessionPreview(scope, request, row, check, checkpoint) {
       }
       const failedEntryId = latestFailedAssistant(newestFirst());
       return { history, leafId: branch.at(-1)?.id ?? null, ...(failedEntryId && { failedEntryId }),
+        ...(savedContext.model && savedContext.tokens !== undefined && { contextAnchor: savedContext }),
         ...(plan.origin && { planOrigin: plan.origin }) };
     }, checkpoint);
   } finally { await blobs.close(); }

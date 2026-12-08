@@ -82,7 +82,7 @@ function inspect(file) {
     assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'interactive', 'pty-broker.py')).isFile(),
       'the fixed Python PTY broker must ship outside ASAR');
     const unpackedInteractive = fs.readdirSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'interactive')).sort();
-    assert.deepEqual(unpackedInteractive, ['ask-form-bridge.mjs', 'async-jobs.cjs', 'bridge.mjs', 'event-projection.cjs', 'pty-broker.py'],
+    assert.deepEqual(unpackedInteractive, ['ask-form-bridge.mjs', 'async-jobs.cjs', 'bridge.mjs', 'event-projection.cjs', 'pty-broker.py', 'sideband-frames.cjs'],
       'only fixed interactive OMP entrypoints may be unpacked');
     for (const helper of ['settings-bridge.mjs', 'live-settings-bridge.mjs']) {
       assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'settings', helper)).isFile(),

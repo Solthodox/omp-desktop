@@ -7,6 +7,7 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
   const back = byId('model-options-back'), title = byId('model-options-title'), search = byId('model-search');
   const list = byId('model-options-list'), status = byId('model-options-status');
   let owner, enabled = false, revision = 0, timer, choices, unfiltered, pending = false, view = 'summary';
+  let openingView, onApplied;
   const open = () => popup.matches(':popover-open');
   const usable = () => enabled && owner !== undefined && open();
   const levelName = value => value === 'xhigh' ? 'Extra high' : value[0].toUpperCase() + value.slice(1);
@@ -130,6 +131,7 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
   async function apply(choice) {
     if (!usable() || pending || !choices) return;
     const currentOwner = owner;
+    const complete = onApplied;
     pending = true;
     invalidate();
     choices = unfiltered = undefined;
@@ -146,6 +148,8 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
         return;
       }
       accept(result, true); // A verified receipt still updates the pill after a light-dismiss.
+      complete?.();
+      onApplied = undefined;
       search.value = '';
       if (usable()) {
         const restore = detail.contains(document.activeElement);
@@ -212,21 +216,33 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
     rows[next].focus();
   });
   popup.addEventListener('beforetoggle', event => {
+    if (event.newState === 'closed') onApplied = undefined;
     invalidate();
     choices = unfiltered = undefined;
     list.replaceChildren();
     if (event.newState === 'closed') return;
     if (!enabled || owner === undefined) { event.preventDefault(); return; }
-    stage('summary');
+    stage(openingView ?? 'summary');
     search.value = '';
     status.textContent = pending ? 'Applying to this chat…' : 'Loading choices from OMP…';
   });
   popup.addEventListener('toggle', () => {
     if (!usable()) return;
-    modelButton.focus();
+    (view === 'summary' ? modelButton : view === 'model' ? search : back).focus();
     if (!pending) request();
   });
   return {
+    openView(next, complete) {
+      if (!['model', 'effort'].includes(next) || !enabled || owner === undefined || pending) return false;
+      onApplied = complete;
+      if (open()) enter(next);
+      else {
+        openingView = next;
+        try { popup.showPopover(); }
+        finally { openingView = undefined; }
+      }
+      return open();
+    },
     session(generation, model, effort) {
       if (owner !== generation) {
         owner = generation;

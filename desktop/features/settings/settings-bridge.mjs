@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { lookup } from '@oh-my-pi/pi-coding-agent/config/registry';
 import { CURRENT_SETUP_VERSION } from '@oh-my-pi/pi-coding-agent/config/setup-version';
 import fs from 'node:fs';
+import path from 'node:path';
+import { projectSkillCommands } from '../chat/composer-commands.cjs';
 import { Settings } from '@oh-my-pi/pi-coding-agent/config/settings';
 import { orderedSettings } from '@oh-my-pi/pi-coding-agent/config/all-settings';
 import { all as registryAll } from '@oh-my-pi/pi-coding-agent/config/registry';
@@ -126,30 +128,109 @@ export async function createSettingsOperations({ settings, scope, modelRegistry,
   };
   return Object.freeze({ request, readSettings, readRoles, settings });
 }
+async function listComposerSkills(settings, scope) {
+  const { cfgSkills, cfgDisabledExtensions, cfgExtensions } = await import('@oh-my-pi/pi-coding-agent/extensibility/settings');
+  const options = cfgSkills.get(settings);
+  if (!options.enableSkillCommands || !options.enabled) return { status: 'ok', skills: [] };
+  const [{ initializeWithSettings }, { loadSkills, getSkillSlashCommandName }, { expandTilde }, dirs] = await Promise.all([
+    import('@oh-my-pi/pi-coding-agent/discovery'),
+    import('@oh-my-pi/pi-coding-agent/extensibility/skills'),
+    import('@oh-my-pi/pi-coding-agent/tools/path-utils'),
+    import('@oh-my-pi/pi-utils/dirs'),
+  ]);
+  const scratch = dirs.getAgentDir(), cwd = process.cwd();
+  const release = initializeWithSettings(settings);
+  try {
+    dirs.setProjectDir(scope.cwd);
+    if (scope.profile?.mode === 'named') dirs.setProfile(scope.profile.name);
+    else dirs.setAgentDir(scope.agentDir);
+    if (dirs.getAgentDir() !== scope.agentDir) throw new Error('Skill scope changed.');
+    const { skills } = await loadSkills({
+      ...options,
+      cwd: scope.cwd,
+      customDirectories: options.customDirectories.map(dir => path.resolve(scope.cwd, expandTilde(dir))),
+      disabledExtensions: cfgDisabledExtensions.get(settings),
+      extensionRoots: { explicit: [], mode: 'merge', configured: cfgExtensions.get(settings),
+        configuredLevel: settings.extensionsSourceLevel() },
+    });
+    return { status: 'ok', skills: projectSkillCommands(skills.map(skill => ({
+      name: getSkillSlashCommandName(skill), description: skill.description, source: 'skill',
+    }))) };
+  } finally {
+    release();
+    dirs.setProjectDir(cwd);
+    dirs.setAgentDir(scratch);
+  }
+}
+
+// The live registry migrates legacy models.json. Read only capacity metadata
+// here, using OMP's config formats without initializing the target registry.
+function savedModelCapacity(agentDir, registry, { provider, id }) {
+  for (const file of ['models.yml', 'models.yaml', 'models.json']) {
+    let fd;
+    try {
+      fd = fs.openSync(path.join(agentDir, file), fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > MAX_INPUT) return error('unavailable');
+      const bytes = Buffer.allocUnsafe(stat.size + 1);
+      if (fs.readSync(fd, bytes) !== stat.size) return error('unavailable');
+      const text = bytes.toString('utf8', 0, stat.size);
+      const config = file.endsWith('.json') ? Bun.JSONC.parse(text) : Bun.YAML.parse(text);
+      const definition = Object.hasOwn(config?.providers || {}, provider) ? config.providers[provider] : undefined;
+      const override = Object.hasOwn(definition?.modelOverrides || {}, id) ? definition.modelOverrides[id] : undefined;
+      const model = Array.isArray(definition?.models) && definition.models.find(row => row?.id === id);
+      const capacity = override?.contextWindow ?? model?.contextWindow;
+      if (capacity !== undefined) return Number.isSafeInteger(capacity) && capacity > 0 ? { status: 'ok', capacity } : error('unavailable');
+      break;
+    } catch (cause) { if (cause.code !== 'ENOENT') return error('unavailable'); }
+    finally { if (fd !== undefined) fs.closeSync(fd); }
+  }
+  const capacity = registry?.find(provider, id)?.contextWindow;
+  return Number.isSafeInteger(capacity) && capacity > 0 ? { status: 'ok', capacity } : error('unavailable');
+}
+
 export default async function settingsBridge(api) {
 
   let input = '';
   try { input = fs.readFileSync(3, 'utf8'); } catch {}
   let answer = error('invalid'), stage = 'parse-request';
+  let exitAfterResponse = false;
   try {
     const request = JSON.parse(input.trim());
-    if (request.operation && request.scope?.cwd && request.scope?.agentDir) {
+    if (request.operation === 'savedModelCapacity' && request.scope?.agentDir) {
+      stage = 'saved-model-capacity';
+      answer = savedModelCapacity(request.scope.agentDir, api.pi?.modelRegistry, request.payload);
+    } else if (request.operation && request.scope?.cwd && request.scope?.agentDir) {
       const processEnvBefore = { ...process.env };
       const bunEnvBefore = {};
       const allowed = { ...process.env, HOME: request.scope.home || process.env.HOME };
+      const discoverSkills = request.operation === 'listComposerSkills';
+      exitAfterResponse = discoverSkills;
+      if (discoverSkills) {
+        for (const key of ['PI_CONFIG_DIR', 'PI_CONFIG_FILES', 'PI_CODING_AGENT_DIR', 'OMP_PROFILE', 'PI_PROFILE',
+          'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME']) {
+          bunEnvBefore[key] = Bun.env[key];
+          delete Bun.env[key];
+          delete allowed[key];
+        }
+      }
       for (const [key, value] of Object.entries(request.scope.env || {})) {
         if (!/^[A-Z][A-Z0-9_]{0,127}$/.test(key) || typeof value !== 'string') continue;
-        bunEnvBefore[key] = Bun.env[key];
+        if (!Object.hasOwn(bunEnvBefore, key)) bunEnvBefore[key] = Bun.env[key];
         Bun.env[key] = value;
+        if (discoverSkills && /^(?:PI_|OMP_|XDG_)/.test(key)) allowed[key] = value;
       }
+      if (discoverSkills) Bun.env.OMP_OFFLINE = allowed.OMP_OFFLINE = '1';
       process.env = allowed;
       try {
         stage = 'load-readonly-settings';
         const settings = await Settings.loadReadOnly({ cwd: request.scope.cwd, agentDir: request.scope.agentDir, configFiles: request.scope.configFiles });
-        stage = 'create-settings-operations';
-        const ops = await createSettingsOperations({ settings, scope: request.scope, modelRegistry: api.pi?.modelRegistry });
         stage = `operation-${request.operation}`;
-        answer = await ops.request({ operation: request.operation, payload: request.payload });
+        if (request.operation === 'listComposerSkills') answer = await listComposerSkills(settings, request.scope);
+        else {
+          const ops = await createSettingsOperations({ settings, scope: request.scope, modelRegistry: api.pi?.modelRegistry });
+          answer = await ops.request({ operation: request.operation, payload: request.payload });
+        }
         stage = 'finish-settings-read';
         await settings.cancelPendingSaves?.();
       } finally {
@@ -160,4 +241,5 @@ export default async function settingsBridge(api) {
   } catch (cause) { answer = { status: 'unavailable', failure: { stage, name: String(cause?.name || 'Error'), code: String(cause?.code || '') } }; }
   const frame = JSON.stringify({ status: answer?.status === 'ok' ? 'ok' : answer?.status || 'unavailable', result: answer });
   if (Buffer.byteLength(frame) <= MAX_INPUT) fs.writeSync(4, frame + '\n');
+  if (exitAfterResponse) process.exit(0);
 }

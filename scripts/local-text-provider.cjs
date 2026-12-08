@@ -67,12 +67,12 @@ function createServer(models = ['test-local']) {
   const issued = new Map(), receipts = [], requestObservations = [];
   let armedBarrier;
   const retryCounts = new Map();
-  function holdNextReply() {
+  function holdNextReply(matches) {
     if (armedBarrier) throw new Error('A provider barrier is already armed');
     let enteredResolve, releaseResolve;
     const entered = new Promise(resolve => { enteredResolve = resolve; });
     const released = new Promise(resolve => { releaseResolve = resolve; });
-    armedBarrier = { enteredResolve, released, releaseResolve };
+    armedBarrier = { enteredResolve, released, matches };
     return { entered, release() { releaseResolve(); } };
   }
   const server = http.createServer((request, response) => {
@@ -109,7 +109,7 @@ function createServer(models = ['test-local']) {
       const userContent = userText(user);
       const markers = ['retry-once', 'usage', 'image check', 'slow reply', 'fixture marker',
         'queue-parent-one', 'queue-parent-stop', 'queue-alpha', 'queue-beta', 'queue-gamma',
-        'queue-duplicate', 'queue-after-stop']
+        'queue-duplicate', 'queue-after-stop', 'composer-held-reply']
         .filter(marker => userContent.includes(marker));
       const imageHashes = messages.flatMap(message => Array.isArray(message.content) ?
         message.content.filter(part => part.type === 'image_url')
@@ -122,7 +122,7 @@ function createServer(models = ['test-local']) {
       requestObservations.push(observation);
       lastImageHashes = imageHashes;
       const barrier = armedBarrier;
-      if (barrier) {
+      if (barrier && (!barrier.matches || barrier.matches(observation))) {
         armedBarrier = undefined;
         barrier.enteredResolve(observation);
         await barrier.released;
@@ -149,7 +149,8 @@ function createServer(models = ['test-local']) {
       const prompt = fixturePrompt(user?.content);
       if (markers.includes('usage')) {
         chunk({ role: 'assistant', content: 'Usage fixture reply.' });
-        chunk({}, 'stop', { prompt_tokens: 512, completion_tokens: 128, total_tokens: 640 });
+        const promptTokens = userContent.includes('usage compact fixture') ? 24_000 : 512;
+        chunk({}, 'stop', { prompt_tokens: promptTokens, completion_tokens: 128, total_tokens: promptTokens + 128 });
         response.end('data: [DONE]\n\n');
         return;
       }

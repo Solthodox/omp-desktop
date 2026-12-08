@@ -42,6 +42,7 @@
   <script defer src="../../files/renderer.js"></script>
   <script defer src="../panels.js"></script>
   <script defer src="../../tools/rpc-ask.js"></script>
+  <script defer src="./composer-commands.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -54,6 +55,11 @@
     </symbol>
     <symbol id="i-plan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></symbol>
     <symbol id="i-goal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="i-model" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-effort" viewBox="0 0 24 24"><path d="M4 19h16M6 15v-3m4 3V9m4 6V6m4 9V3"/></symbol>
+    <symbol id="i-advisor" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm3 5 2 2 5-5"/></symbol>
+    <symbol id="i-mcp" viewBox="0 0 24 24"><path d="m8 3 4 4m3-1 4 4M6 8l8-3 6 6-3 8-5 1-7-7 1-5Zm4 8-5 5M14 9l-4 4m7-1-4 4"/></symbol>
+    <symbol id="i-skill" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></symbol>
     <symbol id="i-sessions" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M9 5v14"/></symbol>
     <symbol id="i-workspace" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M15 5v14"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h10m6 0h2"/><circle cx="10" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></symbol>
@@ -69,6 +75,7 @@
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
     <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 7 3v5c0 4-3 8-7 10-4-2-7-6-7-10V6z"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m9 14 7-7a2.5 2.5 0 0 1 3.5 3.5l-9 9a4.25 4.25 0 0 1-6-6l9-9"/></symbol>
     <symbol id="i-bottom" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
@@ -260,24 +267,20 @@
             <label class="visually-hidden" for="prompt-text">Message</label>
             <div class="composer-input-wrap">
               <textarea id="prompt-text" rows="2" maxlength="10000" placeholder="Message…" aria-controls="file-mention-results mode-suggestions" disabled></textarea>
-              <div id="mode-suggestions" class="mode-suggestions" popover="manual" role="listbox" aria-label="Mode suggestions" hidden>
-                <button type="button" role="option" data-mode="plan">Plan <span>Start a plan</span></button>
-                <button type="button" role="option" data-mode="goal">Goal <span>Set a goal</span></button>
+              <div class="prompt-skill-clip">
+                <button id="prompt-skill" type="button" hidden><svg class="icon" aria-hidden="true"><use href="#i-skill"/></svg><span></span></button>
               </div>
+              <div id="mode-suggestions" class="mode-suggestions" popover="manual" role="listbox" aria-label="Composer commands" hidden></div>
             </div>
             <input id="png-picker" type="file" accept="image/png" multiple hidden>
             <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
             <div class="composer-actions">
-              <button id="attach-png" class="icon-button" type="button" aria-label="Add to message" title="Add a PNG image or project file mention" aria-haspopup="menu" aria-expanded="false" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+              <button id="composer-plus" class="icon-button" type="button" aria-label="Modes" title="Modes" aria-haspopup="menu" aria-controls="add-menu" aria-expanded="false" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
               <div id="add-menu" class="add-menu" popover="manual" role="menu" hidden>
                 <button type="button" role="menuitem" data-mode="plan">Plan</button>
                 <button type="button" role="menuitem" data-mode="goal">Goal</button>
-                <button type="button" role="menuitem" data-action="files" aria-haspopup="menu" aria-expanded="false">Attach files</button>
               </div>
-              <div id="attach-menu" class="add-menu" popover="manual" role="menu" hidden>
-                <button type="button" role="menuitem" data-action="png">PNG image</button>
-                <button type="button" role="menuitem" data-action="file">Project file mention (@file)</button>
-              </div>
+              <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG image" title="Attach PNG image" disabled><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
               <button id="prompt-history" type="button" title="Sent prompts in this chat (Ctrl+R)" disabled>Prompt history</button>
               <button id="restore-previous-draft" type="button" hidden>Restore previous draft</button>
               <span id="active-mode" class="active-mode" hidden><svg class="icon" aria-hidden="true"><use id="active-mode-icon" href="#i-plan"/></svg><span id="active-mode-label"></span><button id="clear-active-mode" type="button" aria-label="Exit active mode">×</button></span>
@@ -492,9 +495,18 @@
       <label for="goal-objective">Goal objective</label>
       <textarea id="goal-objective" rows="4" maxlength="10000" required></textarea>
       <div class="actions">
-        <button type="submit" value="cancel">Cancel</button>
+        <button type="submit" value="cancel" formnovalidate>Cancel</button>
         <button type="submit" value="enter" class="primary">Set goal</button>
       </div>
+    </form>
+  </dialog>
+  <dialog id="mcp-status-dialog" aria-labelledby="mcp-status-heading">
+    <h2 id="mcp-status-heading">MCP servers</h2>
+    <p id="mcp-status-message" role="status"></p>
+    <dl id="mcp-status-servers"></dl>
+    <form method="dialog" class="actions">
+      <button id="mcp-status-refresh" type="button">Refresh</button>
+      <button type="submit" autofocus>Close</button>
     </form>
   </dialog>
 </body>

@@ -85,6 +85,9 @@ async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = 
       if (msg.method === 'Page.javascriptDialogOpening') {
         events.push({ method: msg.method, type: msg.params?.type, message: String(msg.params?.message || '').slice(0, 256) });
         if (events.length > 32) events.shift();
+      } else if (msg.method === 'Page.fileChooserOpened') {
+        events.push({ method: msg.method, backendNodeId: msg.params?.backendNodeId });
+        if (events.length > 32) events.shift();
       }
       if (observeLog && (msg.method === 'Log.entryAdded' || msg.method === 'Runtime.consoleAPICalled' ||
           msg.method === 'Runtime.exceptionThrown')) observeLog(JSON.stringify(msg.params));

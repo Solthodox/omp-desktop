@@ -92,15 +92,15 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     await window.cdp.send('Page.enable');
     await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000)
       .catch(async () => { throw new Error(`Fixture writer unavailable: ${await read('document.body.innerText.slice(0, 1400)')}`); });
-    await until(() => read('document.querySelector("#attach-png").disabled === false'), 10000);
-    await read('document.querySelector("#attach-png").click()');
+    await until(() => read('document.querySelector("#composer-plus").disabled === false'), 10000);
+    await read('document.querySelector("#composer-plus").click()');
     assert.equal(await read('document.querySelector("#add-menu").hidden'), false);
     await read('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true}))');
     assert.equal(await read('document.querySelector("#add-menu").hidden'), true);
-    await read('document.querySelector("#attach-png").click()');
+    await read('document.querySelector("#composer-plus").click()');
     await read('document.body.dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}))');
     assert.equal(await read('document.querySelector("#add-menu").hidden'), true);
-    await read(`document.querySelector("#attach-png").click();
+    await read(`document.querySelector("#composer-plus").click();
       document.querySelector('#add-menu [data-mode="plan"]').click();`);
     const dialog = await until(() => window.events.find(event => event.method === 'Page.javascriptDialogOpening'), 5000);
     assert.ok((await foregroundWindows()).includes(foregroundId), 'Plan handoff confirmation does not replace the native window');
@@ -114,13 +114,13 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     await read(`document.querySelector('#prompt-text').value='/goal';
       document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));
       document.querySelector('#prompt-text').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));`);
-    assert.equal(await read('document.querySelector("#prompt-text").value'), '');
-    assert.equal(await read('document.querySelector("#send-prompt").disabled'), true);
     await until(() => read('document.querySelector("#goal-objective-dialog").open'), 5000);
+    assert.equal(await read('document.querySelector("#prompt-text").value'), '/goal');
     const objective = 'Keep this project chat focused on reviewing the existing workspace and its attached project files.';
     await read(`document.querySelector("#goal-objective").value=${JSON.stringify(objective)};
       document.querySelector("#goal-objective-dialog button[value=enter]").click();`);
     await until(() => read(`document.querySelector("#active-mode-label").textContent === ${JSON.stringify(`Goal mode: ${objective}`)}`), 10000);
+    assert.equal(await read('document.querySelector("#prompt-text").value'), '');
     assert.equal(await read('document.querySelector("#prompt-text").placeholder'), `Message for goal: ${objective}`);
     await read('document.querySelector("#clear-active-mode").click()');
     await until(() => read('document.querySelector("#active-mode").hidden'), 10000);
@@ -131,10 +131,8 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     await until(() => read('turns.textContent.includes("Fixture reply.") && !turnBusy && !admitting && !identityBlocked'),
       10000).catch(async error => { throw new Error(`${error.message}; ${await read(`JSON.stringify({
         turnBusy, admitting, identityBlocked, status: turnStatus.textContent, identity: identityStatus.textContent })`)}`); });
-    await read(`document.querySelector("#attach-png").click();
-      document.querySelector('#add-menu [data-action="files"]').click();
-      document.querySelector('#attach-menu [data-action="file"]').click();`);
-    await until(() => read('document.querySelector("#prompt-text").value === "@"'), 5000);
+    await read(`const editor = document.querySelector('#prompt-text'); editor.focus(); editor.value = '@';
+      editor.dispatchEvent(new Event('input', { bubbles: true }));`);
     await until(() => read(`!document.querySelector("#file-mentions").hidden &&
       document.querySelector("#file-mention-results").textContent.includes("composer-attachment.txt")`), 10000);
     await read('document.querySelector("#prompt-text").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true}))');

@@ -62,14 +62,14 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   const read = source => window.evaluate(source);
   await window.cdp.send('Page.enable');
   await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000);
-  await until(() => read('document.querySelector("#attach-png").disabled === false'), 10000);
-  const clickPlan = read('document.querySelector("#attach-png").click(); document.querySelector("#add-menu [data-mode=plan]").click()');
+  await until(() => read('document.querySelector("#composer-plus").disabled === false'), 10000);
+  const clickPlan = read('document.querySelector("#composer-plus").click(); document.querySelector("#add-menu [data-mode=plan]").click()');
   const dialog = await until(() => window.events.find(event => event.method === 'Page.javascriptDialogOpening'), 5000);
   assert.match(dialog.message, /separate new Plan chat/i);
   await window.cdp.send('Page.handleJavaScriptDialog', { accept: true });
   await clickPlan;
   await until(() => read('!document.querySelector("#active-mode").hidden && document.querySelector("#active-mode-label").textContent === "Plan mode"'), 15000).catch(async error => {
-    throw new Error(`${error.message}; active=${await read('JSON.stringify({hidden:document.querySelector("#active-mode").hidden, connected, cannotSwitch:cannotSwitch(), activeMode, attachDisabled:document.querySelector("#attach-png").disabled, text:document.querySelector("#connection-status").textContent})')}`);
+    throw new Error(`${error.message}; active=${await read('JSON.stringify({hidden:document.querySelector("#active-mode").hidden, connected, cannotSwitch:cannotSwitch(), activeMode, modesDisabled:document.querySelector("#composer-plus").disabled, text:document.querySelector("#connection-status").textContent})')}`);
   });
   assert.equal(await read('document.querySelector("#active-mode-label").textContent'), 'Plan mode');
 
@@ -115,6 +115,14 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
     document.querySelector('input[value=COFFEE-MARKER]').click(); document.querySelector('#hide').click()`);
   await until(() => read('document.querySelector("#answer-pending-question").checkVisibility()'));
   assert.equal(provider.requests.some(req => req.messages?.at(-1)?.role === 'tool'), false);
+  const pendingCalls = provider.requests.length;
+  const pending = await read(`Promise.all([
+    window.ompDesktop.invokeComposerSkill(owner, 'fixture-review', 'do not submit', []),
+    window.ompDesktop.setComposerAdvisor(owner, true),
+  ])`);
+  assert.ok(pending.every(result => result.status === 'error' && /settle/.test(result.message)));
+  assert.equal(await read('promptText.disabled && sendPrompt.disabled && addTrigger.disabled'), true);
+  assert.equal(provider.requests.length, pendingCalls);
   await read('document.querySelector("#answer-pending-question").click()');
   await until(() => field('document.hasFocus()'));
   assert.equal(await field(`document.querySelector('input[type=text][required]').value`), 'Señal del norte');

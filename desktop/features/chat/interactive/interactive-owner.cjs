@@ -1,15 +1,16 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { StringDecoder } = require('node:string_decoder');
 const { createPtyTransport } = require('./pty-transport.cjs');
 const { profileArgs } = require('../../workspace/workspace.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../../sessions/catalog/omp-metadata.cjs');
-const { completeProjectFiles, fileMentions, validateMentionFiles } = require('../../files/file-mentions.cjs');
+const { completeProjectFiles, fileMentions, validateMentionFiles, validateSkillMentions } = require('../../files/file-mentions.cjs');
 const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('../session-info.cjs');
 const { displayText } = require('../../tools/tool-feed.cjs');
 const { sanitizeAdvisorNotes } = require('../advisor-notes.cjs');
+const { validatePngImages, savedImage, MAX_IMAGES } = require('../../attachments/image-input.cjs');
+const { skillInvocation } = require('../composer-commands.cjs');
+const { MAX_LINE, MAX_SKILL_LINE, sidebandReader } = require('./sideband-frames.cjs');
 
-const MAX_LINE = 256 * 1024;
 const MAX_PENDING = 128;
 const BRIDGE = path.join(__dirname, 'bridge.mjs');
 
@@ -26,6 +27,7 @@ function safeChildOutcomes(children) {
 
 function safeTurn(update) {
   if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
+  if (update.kind === 'queue-ready') return { kind: 'queue-ready' };
   if (update.kind === 'phase' && (update.phase === null || ['waiting', 'working', 'reasoning', 'responding'].includes(update.phase)))
     return { kind: 'phase', phase: update.phase };
   if (update.kind === 'advisor') {
@@ -39,6 +41,13 @@ function safeTurn(update) {
   if (update.kind === 'user' || update.kind === 'message' || update.kind === 'delta') {
     if (typeof update.messageId !== 'string' || update.messageId.length > 256 ||
         typeof update.text !== 'string') return null;
+    if (update.kind === 'user' && update.skill === true) {
+      const blocks = Array.isArray(update.images) ? update.images.slice(0, MAX_IMAGES) : [];
+      const images = blocks.filter(record).map(savedImage).filter(Boolean);
+      const omitted = Number.isSafeInteger(update.unavailableAttachments) ? Math.max(0, Math.min(100, update.unavailableAttachments)) : 0;
+      return { kind: 'user', messageId: update.messageId, text: displayText(update.text.slice(0, 10000)), images,
+        unavailableAttachments: omitted + blocks.length - images.length };
+    }
     return { kind: update.kind, messageId: update.messageId,
       text: update.text.slice(0, update.kind === 'user' ? 10000 : 200000),
       ...(update.phase === 'responding' && { phase: 'responding' }) };
@@ -105,15 +114,14 @@ function createInteractiveOwner({
   if (!resume && !newSession) throw new Error('Interactive OMP requires an explicitly selected new chat or verified resume.');
   if (typeof isOwner !== 'function' || typeof validateIdentity !== 'function') throw new TypeError('Host ownership validators are required.');
   let transport, started = false, closed = false, identity, sessionId, sessionFile, cwd, effectiveProfile;
-  let decoder = '', pendingReview = null, reviewBusy = false, nextId = 0, nextUserMessage = 0, freshApproval;
-  let activeTurn = false;
+  let pendingReview = null, reviewBusy = false, nextId = 0, nextUserMessage = 0, freshApproval;
+  let activeTurn = false, composerBusy = false;
   let journalCheck = Promise.resolve(), awaitingJournal = false;
   let resolveSession, rejectSession;
   const sessionReady = new Promise((resolve, reject) => { resolveSession = resolve; rejectSession = reject; });
   const requests = new Map();
   const emit = (type, fields = {}) => { if (!closed && isOwner()) onEvent({ type, ...fields }); };
   const outputStreams = [];
-  const utf8 = new StringDecoder('utf8');
   let question;
   function dismissQuestion() {
     question?.controller.abort();
@@ -147,16 +155,18 @@ function createInteractiveOwner({
   function writeMessage(message) {
     if (!transport || closed || !isOwner()) return false;
     const line = JSON.stringify(message) + '\n';
-    return Buffer.byteLength(line) <= MAX_LINE && transport.writeSideband(line);
+    const limit = message.method === 'invokeComposerSkill' ? MAX_SKILL_LINE : MAX_LINE;
+    return Buffer.byteLength(line) <= limit && transport.writeSideband(line, limit);
   }
-  function parseLine(line) {
-    if (Buffer.byteLength(line) > MAX_LINE) return;
-    let message;
-    try { message = JSON.parse(line); } catch { return; }
+  function receiveMessage(message) {
     if (!record(message) || typeof message.type !== 'string') return;
     if (message.type === 'response' && Number.isSafeInteger(message.id)) {
       const pending = requests.get(message.id);
-      if (pending) { requests.delete(message.id); pending.resolve(message.result); }
+      if (pending) {
+        if (pending.method === 'invokeComposerSkill' && message.result?.status === 'admitted') activeTurn = true;
+        requests.delete(message.id);
+        pending.resolve(message.result);
+      }
       return;
     }
     if (message.type === 'subagents' && message.sessionId === sessionId && Array.isArray(message.children)) {
@@ -307,7 +317,7 @@ function createInteractiveOwner({
     if (message.type === 'turn' && record(message.update)) {
       const update = safeTurn(message.update);
       if (update) {
-        if (update.kind !== 'child-outcomes' && update.kind !== 'advisor')
+        if (!['child-outcomes', 'advisor', 'queue-ready'].includes(update.kind))
           activeTurn = update.kind !== 'result' || !update.settled;
         onTurn(update);
         if (update.kind === 'result' && update.status !== 'completed' && pendingReview) {
@@ -316,16 +326,8 @@ function createInteractiveOwner({
       }
     }
   }
-  function consumeSideband(chunk) {
-    decoder += utf8.write(chunk);
-    if (decoder.length > MAX_LINE * 2 && !decoder.includes('\n')) { decoder = ''; return; }
-    let index;
-    while ((index = decoder.indexOf('\n')) !== -1) {
-      const line = decoder.slice(0, index);
-      decoder = decoder.slice(index + 1);
-      parseLine(line);
-    }
-  }
+  const consumeSideband = sidebandReader(frame => frame.type === 'turn' && frame.update?.kind === 'user' &&
+    frame.update.skill === true, receiveMessage);
   function request(method, args = {}, timeout = 12000) {
     if (closed || !started || !isOwner()) return Promise.reject(new Error('The interactive OMP owner is no longer current.'));
     if (requests.size >= MAX_PENDING) return Promise.reject(new Error('Too many pending OMP bridge requests.'));
@@ -333,7 +335,7 @@ function createInteractiveOwner({
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { requests.delete(id); reject(new Error('OMP did not respond to the bridge request.')); }, timeout);
       timer.unref?.();
-      requests.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject });
+      requests.set(id, { method, resolve: value => { clearTimeout(timer); resolve(value); }, reject });
       if (!writeMessage({ type: 'request', id, method, args })) {
         clearTimeout(timer); requests.delete(id); reject(new Error('OMP bridge is unavailable.'));
       }
@@ -445,7 +447,8 @@ function createInteractiveOwner({
   }
   async function send(text) {
     await requireVerified();
-    if (typeof text !== 'string' || !text.trim()) return { status: 'refused', message: 'Enter a message before sending.' };
+    if (composerBusy || typeof text !== 'string' || !text.trim() || text.length > 10000 || /^[\/!$^]/u.test(text.trimStart()))
+      return { status: 'refused', message: 'Enter a plain message or choose an available composer command.' };
     const mentions = fileMentions(text);
     if (mentions.length) {
       const expected = sessionId;
@@ -479,6 +482,70 @@ function createInteractiveOwner({
   async function getChatOptions(query = '') {
     await requireVerified();
     return request('getChatOptions', { query });
+  }
+  async function listComposerSkills() {
+    if (version !== '19.4.7') return { status: 'unavailable' };
+    await requireVerified();
+    const expected = { sessionId, sessionFile, cwd };
+    const result = await request('listComposerSkills', expected);
+    await requireVerified();
+    return sessionId === expected.sessionId && sessionFile === expected.sessionFile ? result : { status: 'unavailable' };
+  }
+  async function withComposerAction(action) {
+    if (version !== '19.4.7') throw new Error('This chat cannot verify composer commands.');
+    const check = () => {
+      if (activeTurn || question || pendingReview || reviewBusy)
+        throw new Error('Wait for this chat’s reply or question to settle.');
+    };
+    check();
+    if (composerBusy) throw new Error('Wait for this chat’s current command to finish.');
+    composerBusy = true;
+    const verify = async () => {
+      await requireVerified();
+      check();
+    };
+    try {
+      await verify();
+      return await action({ sessionId, sessionFile, cwd }, verify);
+    } finally { composerBusy = false; }
+  }
+  async function invokeComposerSkill(name, args, images) {
+    skillInvocation(name, args);
+    const validated = validatePngImages(images);
+    return withComposerAction(async (expected, verify) => {
+      await validateSkillMentions(cwd, args);
+      await verify();
+      if (expected.sessionId !== sessionId || expected.sessionFile !== sessionFile)
+        throw new Error('This chat changed. Reopen it before retrying.');
+      try {
+        return await request('invokeComposerSkill', { ...expected, name, args, images: validated }, 30000);
+      } catch {
+        return { status: 'uncertain', message: 'OMP did not confirm the skill. Check the chat before retrying.' };
+      }
+    });
+  }
+  async function setComposerAdvisor(enabled) {
+    if (typeof enabled !== 'boolean') throw new Error('Choose Advisor on or Advisor off.');
+    return withComposerAction(async expected => {
+      try { return await request('setComposerAdvisor', { ...expected, enabled }); }
+      catch { return { status: 'uncertain', message: 'OMP did not confirm the Advisor change. Check this chat before retrying.' }; }
+    });
+  }
+  function compactComposerContext() {
+    return withComposerAction(async expected => {
+      let result;
+      try { result = await request('compactComposerContext', expected, 120000); }
+      catch { return { status: 'uncertain', message: 'OMP did not confirm compaction. Check the chat before retrying.' }; }
+      await requireVerified();
+      return expected.sessionId === sessionId && expected.sessionFile === sessionFile ? result : { status: 'unavailable' };
+    });
+  }
+  function listComposerMcp() {
+    return withComposerAction(async expected => {
+      const result = await request('listComposerMcp', expected);
+      await requireVerified();
+      return expected.sessionId === sessionId && expected.sessionFile === sessionFile ? result : { status: 'unavailable' };
+    });
   }
   async function listChildren() {
     await requireVerified();
@@ -564,7 +631,8 @@ function createInteractiveOwner({
       return activeTurn ? request('abortTurn') : { status: 'idle' };
     },
     start, send, enterPlan, setMode, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
-    settingsRequest, listChildren,
+    settingsRequest, listChildren, listComposerSkills, invokeComposerSkill, setComposerAdvisor,
+    compactComposerContext, listComposerMcp,
     get settingsEnabled() {
       return started && !closed && isOwner() && Boolean(identity) &&
         identity.sessionId === sessionId && identity.sessionFile === sessionFile && identity.cwd === cwd;

@@ -106,4 +106,10 @@ async function validateMentionFiles(cwd, mentions) {
   } catch { throw new Error(FILE_ERROR); }
 }
 
-module.exports = { completeProjectFiles, fileMentions, validateMentionFiles, FILE_ERROR, allowedPath };
+async function validateSkillMentions(cwd, args) {
+  const mentions = fileMentions(args);
+  if (mentions.length) await validateMentionFiles(cwd, mentions);
+  else if (/^@\S/u.test(args.trimStart())) throw new Error(FILE_ERROR);
+}
+
+module.exports = { completeProjectFiles, fileMentions, validateMentionFiles, validateSkillMentions, FILE_ERROR, allowedPath };
