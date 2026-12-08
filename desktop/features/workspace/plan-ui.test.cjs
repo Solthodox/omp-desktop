@@ -270,6 +270,8 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     assert.deepEqual(markers.map(marker => timeline.indexOf(marker)).filter(index => index >= 0).sort((a, b) => a - b),
       markers.map(marker => timeline.indexOf(marker)), 'the reopened transcript contains the complete ordered Plan handoff');
     assert.equal(await read(`document.querySelectorAll('#turns [data-plan-receipt$=":preview"]').length`), 2);
+    assert.deepEqual(await read(`Array.from(document.querySelectorAll('#turns > [data-role=user][data-plan-receipt$=":decision:execute"]'),
+      row => [row.checkVisibility(), row.querySelector('.message-body').textContent])`), [[true, 'Yes, implement it']]);
     assert.equal(await read(`document.querySelectorAll('#turns .edit-resend-action').length`), 0,
       'earlier-session prompts cannot branch the execution journal');
     assert.equal(provider.requests.length, beforeReopen, 'reopening does not start a model turn');

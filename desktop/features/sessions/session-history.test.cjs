@@ -126,7 +126,7 @@ test('projects only persisted task jobs from async-result notices as compact chi
   ]);
   assert.deepEqual(rows.map(row => row.role), ['assistant', 'subagents']);
   assert.deepEqual(rows[1].children, [{
-    key: 'child-1', name: 'scout', task: 'Inspect saved history', status: 'completed', durationMs: 2100,
+    key: 'child-1', name: 'child-1', task: 'Inspect saved history', status: 'completed', durationMs: 2100,
   }]);
   assert.doesNotMatch(JSON.stringify(rows), /RAW_RESULT_SENTINEL|Do not show/);
 });

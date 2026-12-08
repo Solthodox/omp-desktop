@@ -26,6 +26,7 @@ test('interactive child snapshots preserve safe progress and finished results wi
     }],
   });
   assert.equal(rows.sessionId, 'session-1');
+  assert.deepEqual(rows.children.map(row => row.name), ['agent-1', 'agent-2']);
   assert.deepEqual(rows.children.map(({ key, task, status, progress, result, transcriptAvailable }) =>
     ({ key, task, status, progress, result, transcriptAvailable })), [
     { key: 'agent-1', task: 'Inspect the selected module', status: 'running',

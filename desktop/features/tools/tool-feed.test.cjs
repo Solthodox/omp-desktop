@@ -250,7 +250,7 @@ test('task tool jobs are safely projected through partial and completed evidence
   const [partial] = feed.accept({ type: 'tool_execution_update', toolCallId: 'wait-1', toolName: 'wait',
     partialResult: { content: [text('Waiting')], details: { jobs } } });
   assert.deepEqual(partial.children, [
-    { key: 'job-1', status: 'completed', name: 'scout-a', task: 'Inspect renderer',
+    { key: 'job-1', status: 'completed', name: 'job-1', task: 'Inspect renderer',
       result: 'Found the saved panel.', durationMs: 1234 },
     { key: 'job-2', status: 'running', name: 'job-2', task: 'Review wiring' },
   ]);
@@ -265,14 +265,14 @@ test('task tool jobs are safely projected through partial and completed evidence
   assert.equal(privateJob.children, undefined);
   const [task] = createToolFeed().accept({ type: 'tool_execution_end', toolCallId: 'task-1', toolName: 'task',
     result: { content: [text('Task complete')], details: { results: [
-      { id: 'child-3', agent: 'reviewer', task: 'Review changes', output: 'Looks good.', durationMs: 2000, exitCode: 0 },
+      { id: 'Outer.Child', agent: 'reviewer', task: 'Review changes', output: 'Looks good.', durationMs: 2000, exitCode: 0 },
       { id: 'child-4', agent: 'reviewer', task: 'Test failure', output: 'Failed.', exitCode: 1 },
       { id: 'unknown', agent: 'agent', task: 'Unknown status' },
     ] } } });
   assert.deepEqual(task.children, [
-    { key: 'child-3', name: 'reviewer', task: 'Review changes', status: 'completed',
+    { key: 'Outer.Child', name: 'Outer>Child', task: 'Review changes', status: 'completed',
       result: 'Looks good.', durationMs: 2000 },
-    { key: 'child-4', name: 'reviewer', task: 'Test failure', status: 'failed', result: 'Failed.' },
+    { key: 'child-4', name: 'child-4', task: 'Test failure', status: 'failed', result: 'Failed.' },
   ]);
 });
 

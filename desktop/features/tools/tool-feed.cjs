@@ -128,25 +128,29 @@ function outcome(name, result, isError) {
       text === 'RPC client disconnected before extension UI response completed') return 'interrupted';
   return 'failed';
 }
+function subagentHandle(id, nested = true) {
+  if (!validKey(id, 256)) return 'Subagent';
+  const handle = boundedText(id, MAX_TARGET);
+  return nested ? handle.replaceAll('.', '>') : handle;
+}
+
 const CHILD_STATUSES = new Set(['running', 'completed', 'failed', 'cancelled']);
 function projectChildren(result) {
   const details = result?.details || result;
-  const jobs = Array.isArray(result) ? result :
-    Array.isArray(details?.jobs) ? details.jobs.map(job => ({ ...job, id: job?.jobId ?? job?.id })) :
-    Array.isArray(details?.results) ? details.results.map(job => ({ ...job, type: 'task' })) : undefined;
+  const taskResults = !Array.isArray(result) && !Array.isArray(details?.jobs) && Array.isArray(details?.results);
+  const jobs = Array.isArray(result) ? result : taskResults ? details.results : details?.jobs;
   if (!Array.isArray(jobs)) return undefined;
   const children = [];
   for (const job of jobs) {
     if (children.length >= 64) break;
-    if (job?.type !== 'task' || !validKey(job.id, 256)) continue;
+    const id = job?.jobId ?? job?.id;
+    if ((!taskResults && job?.type !== 'task') || !validKey(id, 256)) continue;
     const status = CHILD_STATUSES.has(job.status) ? job.status :
       Number.isFinite(job.exitCode) ? job.exitCode === 0 ? 'completed' : 'failed' : undefined;
     if (!status) continue;
-    const child = { key: job.id, status };
-    const name = boundedText(job.agentId || job.agent || job.agentUrlId || job.id, MAX_TARGET);
+    const child = { key: id, name: subagentHandle(id, taskResults), status };
     const task = boundedText(job.intent || job.task || job.label || '', MAX_PROGRESS);
     const childResult = boundedText(job.resultText || job.errorText || job.output || job.result || '', MAX_PROGRESS);
-    if (name && name !== WITHHELD) child.name = name;
     if (task && task !== WITHHELD) child.task = task;
     if (childResult && childResult !== WITHHELD) child.result = childResult;
     if (Number.isFinite(job.durationMs) && job.durationMs >= 0) child.durationMs = job.durationMs;
@@ -299,4 +303,4 @@ function createToolFeed() {
   };
 }
 
-module.exports = { createToolFeed, displayText, validToolCall, projectChildren, WITHHELD, MAX_EDIT_FILES, primaryTarget };
+module.exports = { createToolFeed, displayText, validToolCall, projectChildren, subagentHandle, WITHHELD, MAX_EDIT_FILES, primaryTarget };

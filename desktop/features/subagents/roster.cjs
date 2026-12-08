@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { displayText } = require('../tools/tool-feed.cjs');
+const { displayText, subagentHandle } = require('../tools/tool-feed.cjs');
 const terminal = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped']);
 const bounded = (value, size = 2048) => typeof value === 'string' ? value.slice(0, size) : '';
 
@@ -19,7 +19,7 @@ function childProjection(child, token) {
   return {
     token,
     key: child.id,
-    name: bounded(child.name ?? child.agent, 120),
+    name: subagentHandle(child.id),
     task: bounded(child.task ?? child.description, 1000) || 'Background task',
     status,
     progress,

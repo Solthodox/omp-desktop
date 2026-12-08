@@ -145,12 +145,12 @@ function skillPrompt(details) {
 
 const validPlanId = value => typeof value === 'string' && /^[a-z\d_-]{1,128}$/iu.test(value);
 
-// Older execution journals have no parent link. Recover only the exact plan
-// body from OMP's approved-plan envelope corroborated by its mode entry.
+// Older execution journals may lack Desktop receipts. Recover only the plan
+// and approval from OMP's native envelope corroborated by its mode entry.
 function inlineApprovedPlan(message, planPath) {
   if (!planPath || message?.role !== 'developer' || message.synthetic !== true) return;
   const text = message.content?.length === 1 && message.content[0]?.type === 'text' && message.content[0].text;
-  if (typeof text !== 'string' || !text.startsWith('Plan approved.\n\n<instruction>\n')) return;
+  if (typeof text !== 'string' || !/^Plan approved\.\n(?:- History usable; the plan below authoritative if it conflicts with earlier exploration\.\n)?\n<instruction>\n/u.test(text)) return;
   const opener = `\n</instruction>\n\n<plan path="${planPath}">\n`;
   const start = text.indexOf(opener), end = text.lastIndexOf('\n</plan>\n\n<critical>');
   if (start < 0 || end <= start + opener.length || !text.endsWith('</critical>')) return;
@@ -211,10 +211,17 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan
       const originFallback = Boolean(plan.origin && !plan.originApproved && content);
       if (originFallback) plan.originApproved = true;
       plan.reviewed = false;
-      if (content) projection.notice(`# Plan review: Approved plan\n\n${content}`, {
-        planReceipt: { kind: 'preview', recordId: `native-plan:${id}`, fallback: true,
-          ...(originFallback && { originFallback: true }) },
-      });
+      if (content) {
+        const receipt = { fallback: true, ...(originFallback && { originFallback: true }) };
+        projection.notice(`# Plan review: Approved plan\n\n${content}`, {
+          planReceipt: { ...receipt, kind: 'preview', recordId: `native-plan:${id}:preview` },
+        });
+        // The native directive proves approval, but not whether the user
+        // selected keep or compact. Exact choices use the saved receipt.
+        projection.notice('Yes, implement it', {
+          planReceipt: { ...receipt, kind: 'decision', recordId: `native-plan:${id}:decision` },
+        });
+      }
     }
     if (!message || typeof message.role !== 'string') throw malformed();
     if (message.synthetic === true || privateRoles.has(message.role) || message.role === 'user' && message.attribution === 'agent') continue;

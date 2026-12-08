@@ -85,7 +85,9 @@ test('real child appears in collapsed workspace activity and opens its scoped de
         card.top >= timeline.top && card.bottom <= document.querySelector('.composer').getBoundingClientRect().top;
     })()`);
     assert.equal(await insideTimeline(), true);
-    assert.match(await read('document.querySelector("#activity-popover").textContent'), /scout.*completed/);
+    const names = selector => read(`Array.from(document.querySelectorAll(${JSON.stringify(selector)}), title => title.textContent).sort()`);
+    const handles = ['FixtureAuditor', 'FixtureScout'];
+    assert.deepEqual(await names('#activity-list button strong'), handles);
     assert.equal(await read('new Set([...document.querySelectorAll("#activity-list .activity-row")].map(row => row.style.getPropertyValue("--agent-color"))).size'), 2);
     assert.equal(await read('document.querySelectorAll("#activity-summary .activity-reference").length >= 2'), true);
     assert.equal(await read(`(() => {
@@ -99,6 +101,7 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     await read('document.querySelector("#activity-list button").click()');
     await until(() => read('!document.querySelector("#subagent-detail").hidden'), 10000);
     await until(() => read('document.querySelectorAll("#subagents-list button").length === 2'), 10000);
+    assert.deepEqual(await names('#subagents-list button strong'), handles);
     assert.equal(await read('[...document.querySelectorAll("#subagents-list button")].every(row => row.textContent.includes("SCOUT-UI-ASSIGNMENT"))'), true,
       'the right-side child menu retains its task details');
     await read(`[...document.querySelectorAll("#subagents-list button")].find(row => row.textContent.includes("Independently verify")).click()`);
@@ -174,6 +177,8 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     await openSaved(project, session);
     await until(() => read(`document.querySelectorAll('#subagents-list button').length === 2 &&
       document.querySelectorAll('#activity-list button').length === 2`));
+    assert.deepEqual(await names('#subagents-list button strong'), handles);
+    assert.deepEqual(await names('#activity-list button strong'), handles);
     assert.equal(await read(`[...document.querySelectorAll('#activity-list .agent-status')]
       .every(row => row.textContent.startsWith('completed'))`), true);
     assert.equal(await read(`!!document.querySelector('#turns [data-tool-name=wait] .tool-child-outcome')`), true);

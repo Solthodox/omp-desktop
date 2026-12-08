@@ -1,6 +1,6 @@
 'use strict';
 
-const { displayText } = require('../../tools/tool-feed.cjs');
+const { displayText, subagentHandle } = require('../../tools/tool-feed.cjs');
 const terminal = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped']);
 const bounded = (value, limit) => typeof value === 'string' ? displayText(value.slice(0, limit)) : '';
 
@@ -29,7 +29,7 @@ function asyncJobRows(ctx, snapshot) {
     seen.add(job.id);
     const agentId = typeof job.agentId === 'string' && job.agentId.length <= 256 ? job.agentId : job.id;
     const status = bounded(job.status, 64).toLowerCase() || 'unknown';
-    const name = bounded(job.label || agentId || 'Subagent', 120);
+    const name = subagentHandle(agentId);
     const task = bounded(job.intent || job.label, 1000) || 'Background task';
     const progress = progressOf(job);
     const output = typeof job.result === 'string' ? job.result : typeof job.output === 'string' ? job.output :

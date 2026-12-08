@@ -84,6 +84,8 @@ If OMP rewrites the parent journal as a task completes, Desktop verifies the hel
 
 **0.9.26 review candidate** keeps Plan available after an ordinary message in a newly filed chat. If the active journal cannot be verified, Desktop disconnects that writer and tells you to refresh Sessions and reopen the chat.
 
+**0.9.27 review candidate** shows the approval message after a recovered plan and uses OMP’s assigned subagent handles in the panels and activity feed. Exact approval choices are shown when saved.
+
 This is not full CLI parity. For an account-free fixture run `node scripts/local-text-provider.cjs 8765` and set a disposable local model’s `baseUrl` to that port. Prior sign-offs apply only to their stated builds: [detection 0.1.0](docs/qa/host-detect-linux-2026-12-05.md), [workspace 0.2.0](docs/qa/host-workspace-linux-2026-12-05.md), [connection 0.4.0](docs/qa/host-rpc-connection-linux-2026-12-05.md), [text turns 0.5.0](docs/qa/host-rpc-text-turn-linux-2026-12-05.md), [Files 0.6.0](docs/qa/desktop-project-files-linux-2026-12-05.md) and [v2 transport 0.7.0](docs/qa/host-rpc-v2-linux-2026-12-05.md). Linux automation uses `--no-sandbox` only in isolated development windows, never in the production launcher.
 
 If a text turn fails, the window shows a safe HTTP status when OMP supplies one, or a generic model/provider-endpoint hint. It never forwards the provider’s raw error body to the renderer; confirm the displayed profile/model and the local fixture port before retrying.
