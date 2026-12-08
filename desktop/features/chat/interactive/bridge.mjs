@@ -3,13 +3,16 @@ import { projectBridgeEvent } from './event-projection.cjs';
 import chatOptions from '../../models/chat-options.cjs';
 import { installAskFormBridge } from './ask-form-bridge.mjs';
 import { handleLiveSettingsRequest } from '../../settings/live-settings-bridge.mjs';
+import { projectSkillCommands, SKILL_PREFIX, skillInvocation, advisorOutput, compactError } from '../composer-commands.cjs';
+import { composerMcpStatus } from '../composer-mcp.mjs';
+import { MAX_LINE, MAX_SKILL_LINE, sidebandReader } from './sideband-frames.cjs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { asyncJobRows } = require('./async-jobs.cjs');
 
-const MAX_LINE = 256 * 1024;
+const SKILL_REFUSED = { status: 'refused', message: 'OMP could not load or start this skill. The draft was kept.' };
 const host = createReadStream(null, { fd: 3, autoClose: false });
-let input = '', ready = false, piRef, rootContext, answerAskForm = () => false;
+let ready = false, piRef, rootContext, answerAskForm = () => false, composerBusy = false, agentEnds = 0;
 const queuedEvents = [];
 const safeString = (value, limit = 200000) => typeof value === 'string' ? value.slice(0, limit) : '';
 function safeModel(model) {
@@ -38,14 +41,24 @@ async function currentChatOptions(ctx, query = '') {
   return { status: 'ready', current, effort, levels, models: rows, total: matches.length };
 }
 
+const skillUpdate = frame => frame.type === 'turn' && frame.update?.kind === 'user' && frame.update.skill === true;
 function send(message) {
   if (!ready && message.type !== 'ready' && message.type !== 'response') {
     if (queuedEvents.length < 128) queuedEvents.push(message);
     return true;
   }
   const line = JSON.stringify(message) + '\n';
-  if (Buffer.byteLength(line) > MAX_LINE) return false;
-  try { writeSync(4, line); return true; } catch { return false; }
+  const bytes = Buffer.byteLength(line);
+  if (bytes > MAX_LINE && (!skillUpdate(message) || bytes > MAX_SKILL_LINE)) return false;
+  try {
+    const buffer = Buffer.from(line);
+    for (let offset = 0; offset < buffer.length;) {
+      const written = writeSync(4, buffer, offset, buffer.length - offset);
+      if (written <= 0) return false;
+      offset += written;
+    }
+    return true;
+  } catch { return false; }
 }
 function safeReview(review) {
   if (!review || typeof review !== 'object' || typeof review.reviewId !== 'string' ||
@@ -129,6 +142,79 @@ async function rootContextOf() {
   if (!rootContext || rootContext.agent?.kind !== 'main') throw new Error('Root session unavailable.');
   return rootContext;
 }
+async function verifiedRootSession({ sessionId, sessionFile, cwd }) {
+  const ctx = await rootContextOf();
+  const { AgentRegistry, MAIN_AGENT_ID, AgentSession } = piRef.pi;
+  const session = AgentRegistry.global().get(MAIN_AGENT_ID)?.session;
+  if (!(session instanceof AgentSession) || ctx !== rootContext || ctx.cwd !== cwd ||
+      session.sessionManager.getCwd() !== cwd || session.sessionId !== sessionId ||
+      session.sessionFile !== sessionFile || ctx.sessionManager.getSessionId() !== sessionId ||
+      ctx.sessionManager.getSessionFile() !== sessionFile) throw new Error('Root session changed.');
+  return { ctx, session };
+}
+function idleRoot({ ctx, session }) {
+  return ctx.isIdle?.() === true && !ctx.getPendingPlanReview?.() && !session.isStreaming &&
+    !session.isCompacting && !session.isBackgroundCompacting && !session.isSessionTransitioning &&
+    session.queuedMessageCount === 0;
+}
+function offeredSkill(session, name) {
+  return session.skillsSettings?.enableSkillCommands &&
+    piRef.getCommands().some(command => command.source === 'skill' && command.name === SKILL_PREFIX + name) &&
+    session.skills.find(skill => skill.name === name);
+}
+async function invokeComposerSkill(id, args) {
+  const text = skillInvocation(args.name, args.args);
+  const [{ parseSkillInvocation }, { createSkillPromptMessage }] = await Promise.all([
+    import('@oh-my-pi/pi-coding-agent/extensibility/skills'),
+    import('@oh-my-pi/pi-coding-agent/modes/skill-command'),
+  ]);
+  let root = await verifiedRootSession(args);
+  const skill = offeredSkill(root.session, args.name);
+  if (!skill) return { status: 'refused', message: 'This skill is no longer offered in this chat. Reopen the command picker and choose again.' };
+  if (!idleRoot(root)) return { status: 'refused', message: 'Wait for this chat’s reply or question to settle.' };
+  const parsed = parseSkillInvocation(text, [text]);
+  if (parsed?.name !== args.name) return SKILL_REFUSED;
+  const session = root.session;
+  const built = await session.buildUserSkillPrompt(skill, parsed);
+  root = await verifiedRootSession(args);
+  if (!idleRoot(root) || root.session !== session || offeredSkill(session, args.name) !== skill) return SKILL_REFUSED;
+  let admitted = false;
+  const ends = agentEnds;
+  const failure = async status => {
+    if (ends !== agentEnds) return;
+    try {
+      if ((await verifiedRootSession(args)).session !== session || ends !== agentEnds) return;
+      send({ type: 'turn', update: { kind: 'result', status, settled: true } });
+    } catch { /* The old writer no longer owns the feed. */ }
+  };
+  try {
+    const delivered = await session.promptCustomMessage(createSkillPromptMessage(built, args.images), {
+      queueChipText: built.details.prompt,
+      onPromptAdmitted() {
+        admitted = true;
+        send({ type: 'response', id, result: { status: 'admitted' } });
+      },
+    });
+    if (admitted && !delivered) await failure('interrupted');
+  } catch (error) {
+    if (!admitted) throw error;
+    await failure('error');
+  }
+  return admitted ? undefined : SKILL_REFUSED;
+}
+async function setComposerAdvisor(args) {
+  const output = advisorOutput(args.enabled);
+  const { BUILTIN_COLLABORATION_SLASH_COMMANDS } =
+    await import('@oh-my-pi/pi-coding-agent/slash-commands/builtin-collaboration');
+  const advisor = BUILTIN_COLLABORATION_SLASH_COMMANDS.find(command => command.name === 'advisor');
+  const root = await verifiedRootSession(args);
+  if (!idleRoot(root)) return { status: 'refused', message: 'Wait for this chat’s reply or question to settle.' };
+  if (!advisor?.handle) return { status: 'refused', message: 'OMP does not offer Advisor in this chat.' };
+  await advisor.handle({ name: 'advisor', args: args.enabled ? 'on' : 'off' },
+    { session: root.session, output: output.accept });
+  if ((await verifiedRootSession(args)).session !== root.session) throw new Error('Root session changed.');
+  return output.confirm();
+}
 async function readAsyncJobRows(ctx) {
   ctx ??= await rootContextOf();
   if (ctx.agent?.kind !== 'main' || typeof ctx.getAsyncJobSnapshot !== 'function') return null;
@@ -160,6 +246,17 @@ function sendSession(ctx, settled = false) {
   const sessionId = manager?.getSessionId?.();
   const sessionFile = manager?.getSessionFile?.();
   if (sessionId && sessionFile) send({ type: 'session', sessionId, sessionFile, ...(settled && { settled }) });
+}
+
+async function publishQueueReady(ctx, end) {
+  const expected = { cwd: ctx.cwd, sessionId: ctx.sessionManager?.getSessionId(),
+    sessionFile: ctx.sessionManager?.getSessionFile() };
+  const { session } = await verifiedRootSession(expected);
+  // Start this wait outside the extension event handler. OMP can still be
+  // unwinding its prompt and persisting the journal when agent_end is emitted.
+  await session.waitForIdle();
+  if (end === agentEnds && (await verifiedRootSession(expected)).session === session && ctx.isIdle())
+    send({ type: 'turn', update: { kind: 'queue-ready' } });
 }
 async function handle(message) {
   if (!message || typeof message !== 'object') return;
@@ -226,13 +323,49 @@ async function handle(message) {
       if (Object.hasOwn(choice, 'id') ? !chatOptions.sameModel(after.current, choice) :
           after.effort !== choice.effort) throw new Error('OMP did not confirm the model or effort change.');
       result = after;
+    } else if (method === 'listComposerSkills') {
+      await verifiedRootSession(args);
+      result = { status: 'ready', skills: projectSkillCommands(piRef.getCommands()) };
+    } else if (method === 'invokeComposerSkill') {
+      if (composerBusy) result = SKILL_REFUSED;
+      else {
+        composerBusy = true;
+        try { result = await invokeComposerSkill(id, args); }
+        catch { result = SKILL_REFUSED; }
+        finally { composerBusy = false; }
+        if (!result) return; // Native admission already acknowledged this request.
+      }
+    } else if (method === 'setComposerAdvisor') {
+      const refused = { status: 'refused', message: 'OMP did not confirm the Advisor change. Check this chat before retrying.' };
+      if (composerBusy) result = refused;
+      else {
+        composerBusy = true;
+        try { result = await setComposerAdvisor(args); }
+        catch { result = refused; }
+        finally { composerBusy = false; }
+      }
+    } else if (method === 'compactComposerContext') {
+      const root = await verifiedRootSession(args);
+      if (composerBusy || !idleRoot(root)) {
+        result = { status: 'refused', message: 'Wait for this chat’s reply or question to settle.' };
+      } else {
+        composerBusy = true;
+        try {
+          await root.session.compact(undefined, { suppressContinuation: true });
+          result = (await verifiedRootSession(args)).session === root.session ? { status: 'completed' } : { status: 'unavailable' };
+        } catch (error) { result = { status: 'refused', message: compactError(error?.message) }; }
+        finally { composerBusy = false; }
+      }
+    } else if (method === 'listComposerMcp') {
+      const { ctx } = await verifiedRootSession(args);
+      result = composerMcpStatus(ctx, args);
     } else if (method === 'getSubagents') {
       let rows;
       try { rows = await readAsyncJobRows(); } catch {}
       result = rows ?? { status: 'unavailable', message: 'OMP does not expose a verified subagent snapshot for this chat.' };
     } else if (method === 'send') {
       const ctx = await rootContextOf();
-      if (typeof args.text !== 'string' || !args.text.trim() || typeof piRef.sendUserMessage !== 'function' ||
+      if (composerBusy || typeof args.text !== 'string' || !args.text.trim() || typeof piRef.sendUserMessage !== 'function' ||
           !ctx.isIdle?.() || ctx.getPendingPlanReview?.()) throw new Error();
       acceptPrompt(id, args.text);
       return;
@@ -322,16 +455,8 @@ async function handle(message) {
   }
 }
 
-host.on('data', chunk => {
-  input += chunk;
-  let newline;
-  while ((newline = input.indexOf('\n')) !== -1) {
-    const line = input.slice(0, newline); input = input.slice(newline + 1);
-    if (Buffer.byteLength(line) <= MAX_LINE) {
-      try { void handle(JSON.parse(line)); } catch { /* malformed host frame is discarded */ }
-    }
-  }
-});
+host.on('data', sidebandReader(frame => frame.type === 'request' && frame.method === 'invokeComposerSkill',
+  frame => { void handle(frame); }));
 
 function publishMode(state) {
   if (!state?.plan || !state?.goal) return;
@@ -347,6 +472,7 @@ export default function registerInteractiveBridge(pi) {
     rootContext = ctx;
     sendSession(ctx);
     void publishAsyncJobs(ctx);
+    const review = safeReview(ctx.getPendingPlanReview?.());
     if (review) {
       void recordReview(ctx, review).catch(() => {});
       send({ type: 'plan_review_requested', review, sessionId: ctx.sessionManager?.getSessionId?.() });
@@ -392,10 +518,15 @@ export default function registerInteractiveBridge(pi) {
     pi.on(name, async (event, ctx) => {
       if (ctx?.agent?.kind !== 'main') return;
       rootContext = ctx;
+      if (name === 'agent_end') agentEnds++;
       if (name === 'message_end' || name === 'agent_end') sendSession(ctx, name === 'agent_end');
       const projected = projectBridgeEvent({ ...event, type: name, agent: ctx.agent });
       for (const update of Array.isArray(projected) ? projected : projected ? [projected] : [])
         send({ type: 'turn', update });
+      if (name === 'agent_end') {
+        const end = agentEnds;
+        setImmediate(() => { void publishQueueReady(ctx, end).catch(() => {}); });
+      }
       if (['agent_start', 'tool_execution_start', 'tool_execution_end', 'agent_end'].includes(name))
         void publishAsyncJobs(ctx);
     });

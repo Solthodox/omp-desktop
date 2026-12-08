@@ -1,4 +1,4 @@
-window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpen, hasPendingQueue, onDiscard }) {
+window.createChatDrafts = function createChatDrafts({ editor, skill, attachments, onOpen, hasPendingQueue, onDiscard }) {
   const parked = new Map();
   const maxDrafts = 24;
   const maxBytes = 64 * 1024 * 1024;
@@ -12,7 +12,9 @@ window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpe
   editor.addEventListener('input', () => { revision++; });
 
   function capture() {
-    return { text: editor.value, ...(pendingSelection ?? selection()), images: attachments.snapshot() };
+    const skillName = skill.name();
+    return { text: skill.text(), ...(skillName && { skillName }),
+      ...(pendingSelection ?? selection()), images: attachments.snapshot() };
   }
 
   function selection() {
@@ -22,7 +24,7 @@ window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpe
 
   function replace(snapshot) {
     revision++;
-    editor.value = snapshot?.text ?? '';
+    skill.restore(snapshot?.text ?? '', snapshot?.skillName);
     pendingSelection = snapshot ? { selectionStart: snapshot.selectionStart, selectionEnd: snapshot.selectionEnd,
       selectionDirection: snapshot.selectionDirection } : { selectionStart: 0, selectionEnd: 0 };
     attachments.replace(snapshot?.images ?? []);
@@ -112,7 +114,7 @@ window.createChatDrafts = function createChatDrafts({ editor, attachments, onOpe
     takeAndCommit(key, current) {
       const snapshot = capture(), at = revision;
       return { snapshot, commit() {
-        if (!current(key) || at !== revision || editor.value !== snapshot.text) return;
+        if (!current(key) || at !== revision || skill.text() !== snapshot.text) return;
         replace();
       } };
     },

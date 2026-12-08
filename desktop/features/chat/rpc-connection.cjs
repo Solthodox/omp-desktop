@@ -9,10 +9,12 @@ const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs'
 const { RpcDialogs } = require('../tools/rpc-dialogs.cjs');
 const { createToolFeed, projectChildren } = require('../tools/tool-feed.cjs');
 const { validatePngImages, savedPng, savedImage } = require('../attachments/image-input.cjs');
-const { fileMentions, validateMentionFiles, FILE_ERROR } = require('../files/file-mentions.cjs');
+const { fileMentions, validateMentionFiles, validateSkillMentions, FILE_ERROR } = require('../files/file-mentions.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
 const { advisorNotes } = require('./advisor-notes.cjs');
+const { projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, compactError } = require('./composer-commands.cjs');
+const { authoredSkill, skillTurn } = require('../sessions/authored-skill.cjs');
 const { readSessionBranch } = require('../sessions/session-branch.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
 const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('../models/chat-options.cjs');
@@ -182,7 +184,7 @@ class RpcConnection {
   // errors; a paging cursor that went stale is the one recoverable read failure.
   async #command(type, params, message, id = `desktop-${type}-${++this.nextRequest}`, timeout) {
     this.#assertOpen();
-    const mutating = ['prompt', 'abort', 'abort_and_restore_queue', 'abort_and_prompt', 'branch'].includes(type);
+    const mutating = ['prompt', 'abort', 'abort_and_restore_queue', 'abort_and_prompt', 'branch', 'compact'].includes(type);
     const response = this.waitFor(frame => frame.type === 'response' && frame.id === id && frame.command === type, timeout);
     try { this.child.stdin.write(JSON.stringify({ id, type, ...params }) + '\n'); }
     catch { response.cancel(); throw new CommandRejected(message); }
@@ -197,6 +199,7 @@ class RpcConnection {
       if (frame.success === false) {
         if ((type === 'get_messages_page' && ['stale_cursor', 'session_busy'].includes(frame.code)) ||
             (type === 'get_entries' && params.since !== undefined && frame.code === 'unknown_since')) throw new SnapshotChanged();
+        if (type === 'compact') throw new CommandRejected(compactError(frame.error));
         throw new CommandRejected(frame.error === `Unknown command: ${type}` ?
           `This OMP CLI does not support ${type}.` : message);
       }
@@ -473,6 +476,10 @@ class RpcConnection {
       void this.stop();
       return;
     }
+    if (frame.type === 'command_output' && this.composerAdvisorOutput) {
+      this.composerAdvisorOutput(frame.text);
+      return;
+    }
     if (this.stopping || this.failure) return;
     if (frame.type.startsWith('subagent_')) {
       const payload = frame.payload && typeof frame.payload === 'object' ? frame.payload : frame;
@@ -590,6 +597,15 @@ class RpcConnection {
         this.#setTurnPhase(turn, 'responding', false);
         (turn.streamedMessages ??= new Set()).add(frame.messageId);
         this.onTurn({ kind: 'delta', messageId: frame.messageId, text: update.delta });
+      }
+    }
+    if (this.dailyWire && frame.type === 'message_end' && typeof frame.messageId === 'string' &&
+        frame.messageId.length <= 256 && !this.echoIds.has(frame.messageId) &&
+        !PRIVATE_CHANNEL.test(frame.channel || frame.message?.channel || '')) {
+      const skill = authoredSkill(frame.message);
+      if (skill?.text) {
+        this.echoIds.add(frame.messageId);
+        this.onTurn(skillTurn(skill, frame.messageId));
       }
     }
     if (this.dailyWire && frame.type === 'message_end' && typeof frame.messageId === 'string' &&
@@ -761,14 +777,17 @@ class RpcConnection {
 
   async settingsRequest(operation, payload) {
     if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation) ||
-        !this.settingsEnabled || this.settingsChannelFailed || !this.child?.stdio?.[3] ||
-        !this.validated || !this.hasVerifiedProject() || this.activeTurn || this.dialogWaiting ||
-        this.checking || this.proposed) return { status: 'unavailable' };
-    if (!payload || typeof payload !== 'object' || payload.operation !== operation ||
-        typeof payload.scope !== 'object' || typeof payload.payload !== 'object' ||
-        this.settingsRequests.size >= 16) return { status: 'unavailable' };
+        !this.hasVerifiedProject() || this.activeTurn || this.dialogWaiting ||
+        !payload || payload.operation !== operation || typeof payload.scope !== 'object' || typeof payload.payload !== 'object')
+      return { status: 'unavailable' };
+    return this.#requestBridge(operation, payload.scope, payload.payload);
+  }
+
+  #requestBridge(operation, scope, payload = {}) {
+    if (!this.settingsEnabled || this.settingsChannelFailed || !this.child?.stdio?.[3] || this.settingsRequests.size >= 16)
+      return Promise.resolve({ status: 'unavailable' });
     const id = `desktop-setting-${++this.settingsNextId}`;
-    const frame = JSON.stringify({ id, operation, scope: payload.scope, payload: payload.payload }) + '\n';
+    const frame = JSON.stringify({ id, operation, scope, payload }) + '\n';
     if (Buffer.byteLength(frame) > 65536) return { status: 'unavailable' };
     const result = new Promise(resolve => {
       const timer = setTimeout(() => {
@@ -1179,11 +1198,11 @@ class RpcConnection {
         verified.identity === target.identity && this.sessionFile === verified.path) return verified.path;
   }
 
-  #promptGate({ steering = false } = {}) {
+  #promptGate({ steering = false, locked = false } = {}) {
     if (this.mode === 'startup') throw new Error('Choose a chat mode before connecting to send a prompt.');
     if (!this.validated || this.closed || this.failure || this.stopping || !this.isOwner()) throw new Error('Connect to OMP before sending a prompt.');
     if (this.proposed) throw new Error('Accept the verified continuation before sending another prompt.');
-    if (this.checking || this.verifiedRevision !== this.revision) throw new Error('Wait for the OMP writer identity to be verified.');
+    if ((this.checking && !locked) || this.verifiedRevision !== this.revision) throw new Error('Wait for the OMP writer identity to be verified.');
     if (this.dialogWaiting || (steering ? !this.activeTurn || this.activeTurn.quiescent || this.activeTurn.aborting ||
         this.activeTurn.pendingAdmissions > 0 : !!this.activeTurn)) {
       throw new Error('Wait for this reply or OMP dialog to settle before sending another prompt.');
@@ -1194,6 +1213,102 @@ class RpcConnection {
     if (eligible === this.retryEligible) return;
     this.retryEligible = eligible;
     if (!eligible && this.dailyWire) this.onTurn({ kind: 'retry-available', available: false });
+  }
+
+  async #withComposerAction(action) {
+    this.#promptGate();
+    if (this.version !== '19.4.7' || !this.hasVerifiedProject()) throw new Error('This chat cannot verify composer commands.');
+    const target = this.target, revision = this.revision;
+    this.checking = true;
+    ++this.optionEpoch;
+    const gate = () => {
+      this.#promptGate({ locked: true });
+      if (target !== this.target || revision !== this.revision) throw new Error('This chat changed. Reopen it before retrying.');
+    };
+    const verify = async () => {
+      gate();
+      const state = await this.#state();
+      if (state.sessionId !== target.id || state.sessionFile !== target.path)
+        throw new Error('This chat changed. Reopen it before retrying.');
+      if (state.isSettled !== true || state.queuesEmpty !== true || state.hasPendingAsyncWork !== false)
+        throw new Error('Wait for this chat’s reply and queued work to settle.');
+      const identity = target.identity ? (await this.#journal(state)).identity :
+        await this.#verifyFresh(state, path.dirname(target.path));
+      gate();
+      if (identity !== target.identity) throw new Error('This chat changed. Reopen it before retrying.');
+    };
+    try { return await action(verify, gate); }
+    finally {
+      this.checking = false;
+      this.#checkWhenIdle();
+    }
+  }
+
+  async invokeComposerSkill(name, args, images) {
+    const message = skillInvocation(name, args);
+    const validatedImages = validatePngImages(images);
+    return this.#withComposerAction(async (verify, gate) => {
+      await validateSkillMentions(this.cwd, args);
+      await verify();
+      const result = await this.#command('get_available_commands', {}, SKILLS_UNAVAILABLE);
+      gate();
+      if (!Array.isArray(result?.commands) ||
+          !result.commands.some(command => command?.source === 'skill' && command.name === SKILL_PREFIX + name))
+        throw new Error('This skill is no longer offered in this chat. Reopen the command picker and choose again.');
+      return this.#submitPrompt('skill', { message, images: validatedImages, skill: name });
+    });
+  }
+
+  async setComposerAdvisor(enabled) {
+    const output = advisorOutput(enabled);
+    return this.#withComposerAction(async (verify, gate) => {
+      await verify();
+      const result = await this.#command('get_available_commands', {}, 'OMP could not verify Advisor for this chat.');
+      gate();
+      if (!Array.isArray(result?.commands) ||
+          !result.commands.some(command => command?.source === 'builtin' && command.name === 'advisor'))
+        throw new Error('OMP does not offer Advisor in this chat.');
+      this.composerAdvisorOutput = output.accept;
+      try {
+        const data = await this.#command('prompt', { message: enabled ? '/advisor on' : '/advisor off' },
+          'OMP refused the Advisor change.', undefined, 30000);
+        if (data?.agentInvoked !== false) throw this.#uncertainInput();
+        gate();
+        return output.confirm();
+      } finally { this.composerAdvisorOutput = undefined; }
+    });
+  }
+
+  compactComposerContext() {
+    return this.#withComposerAction(async (verify, gate) => {
+      await verify();
+      const result = await this.#command('compact', {}, 'OMP could not compact this chat.', undefined, 120000);
+      if (typeof result?.firstKeptEntryId !== 'string' || !result.firstKeptEntryId) throw this.#uncertainInput();
+      gate();
+      await verify();
+      this.#setRetryEligible(false);
+      return { status: 'completed' };
+    });
+  }
+
+  listComposerMcp() {
+    return this.#withComposerAction(async (verify, gate) => {
+      await verify();
+      if (this.mode === 'text') return { status: 'ready', servers: [], toolsDisabled: true };
+      const result = await this.#requestBridge('listComposerMcp', {
+        cwd: this.cwd, sessionId: this.target.id, sessionFile: this.target.path,
+      });
+      gate();
+      return result;
+    });
+  }
+
+  async listComposerSkills() {
+    if (this.version !== '19.4.7' || !this.hasVerifiedProject()) throw new Error(SKILLS_UNAVAILABLE);
+    const target = this.target, revision = this.revision;
+    const result = await this.#command('get_available_commands', {}, SKILLS_UNAVAILABLE);
+    if (target !== this.target || revision !== this.revision || !this.hasVerifiedProject()) throw new Error(SKILLS_UNAVAILABLE);
+    return { status: 'ready', skills: projectSkillCommands(result?.commands) };
   }
 
   async #hasRetryBuiltin() {
@@ -1395,10 +1510,17 @@ class RpcConnection {
       this.#interruptTools();
       this.dialogs.cancelAll();
     }
+    // The command response is not proof of admission: OMP sends it even
+    // when preflight finishes without admitting a custom prompt.
+    const confirmSkill = payload.skill ? this.waitFor(frame =>
+      frame.type === 'prompt_result' && frame.id === id ||
+      frame.type === 'message_end' && frame.message?.details?.name === payload.skill &&
+        Boolean(authoredSkill(frame.message)?.text), 30000) : null;
+    if (confirmSkill) void confirmSkill.catch(() => {});
     try {
       const data = await this.#command(kind === 'steer' ? 'abort_and_prompt' : 'prompt', { message: payload.message,
         ...(payload.images?.length && { images: payload.images }),
-      }, 'OMP did not accept that prompt.', id, 30000);
+      }, confirmSkill ? 'OMP could not load or start this skill. The draft was kept.' : 'OMP did not accept that prompt.', id, 30000);
       if (data !== undefined && (!data || typeof data !== 'object' || Array.isArray(data) ||
           typeof data.agentInvoked !== 'boolean')) throw this.#uncertainInput();
       if (data?.agentInvoked === false) {
@@ -1406,6 +1528,16 @@ class RpcConnection {
         throw new CommandRejected(kind === 'retry' ? 'OMP did not start a retry.' : 'OMP handled the input locally; no model turn started.');
       }
       if (kind === 'retry' && data?.agentInvoked !== true) throw this.#uncertainInput();
+      if (confirmSkill) {
+        let proof;
+        try { proof = await confirmSkill; } catch { throw this.#uncertainInput(); }
+        if (proof.type === 'prompt_result') {
+          if (this.activeTurn === turn) this.activeTurn = null;
+          if (proof.agentInvoked !== true || proof.status === 'aborted')
+            throw new CommandRejected('OMP did not start this skill. The draft was kept.');
+          throw this.#uncertainInput();
+        }
+      }
     } catch (error) {
       if (this.activeTurn === turn) {
         if (kind === 'steer') {
@@ -1419,7 +1551,7 @@ class RpcConnection {
         else this.#settleTickets();
       }
       throw error;
-    }
+    } finally { confirmSkill?.cancel(); }
     turn.pendingAdmissions--;
     if (!ticket.result) this.onTurn({ kind: 'admitted', promptKind: kind });
     this.#settleTickets();

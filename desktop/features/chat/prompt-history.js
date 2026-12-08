@@ -6,12 +6,13 @@ window.createPromptHistory = function createPromptHistory({ editor, drafts, ment
   const empty = document.getElementById('prompt-history-empty');
   const restore = document.getElementById('restore-previous-draft');
   const states = new Map();
+  const maxLength = editor.maxLength;
   let key, entries = [], index = -1, serial = 0;
 
   function usable(row) {
     const prompt = row.originalPrompt;
     if (row.role !== 'user' || !row.entryId || !prompt || prompt.unavailableAttachments ||
-        typeof prompt.text !== 'string' || prompt.text.length > editor.maxLength ||
+        typeof prompt.text !== 'string' || prompt.text.length > maxLength ||
         !Array.isArray(prompt.images) || prompt.images.length > 4 ||
         (!prompt.text.trim() && !prompt.images.length)) return false;
     return prompt.images.every(image => ['image/png', 'image/jpeg', 'image/webp'].includes(image?.mimeType) &&
@@ -108,7 +109,11 @@ window.createPromptHistory = function createPromptHistory({ editor, drafts, ment
     if (event.ctrlKey || !['ArrowUp', 'ArrowDown'].includes(event.key) || !entries.length ||
         editor.selectionStart !== editor.selectionEnd) return;
     const up = event.key === 'ArrowUp';
-    if (index === -1 && (!up || editor.value.length || drafts.capture().images.length)) return;
+    if (index === -1) {
+      if (!up) return;
+      const { text, images } = drafts.capture();
+      if (text || images.length) return;
+    }
     if (index !== -1 && (up ? editor.selectionStart !== 0 : editor.selectionEnd !== editor.value.length)) return;
     const next = index + (up ? 1 : -1);
     if (next < 0) { event.preventDefault(); restoreOriginal(); return; }

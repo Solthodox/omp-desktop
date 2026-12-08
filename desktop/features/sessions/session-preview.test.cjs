@@ -46,6 +46,7 @@ test('whole chronological active branch, summaries, tool results and two origina
   const f = corpus(t), { chat, manifest, file } = f;
   fs.writeFileSync(file + '.bak', 'backup must remain untouched');
   append(file, { type: 'compaction', id: 'compact', parentId: chat.leaf, firstKeptEntryId: chat.leaf,
+    method: 'remote', tokensBefore: 644_000, tokensAfter: 13_000,
     summary: 'Context summary', preserveData: { privateProviderData: 'HIDDEN' } },
   { type: 'custom_message', id: 'extension', parentId: 'compact', display: true, content: 'Visible extension', details: { private: 'HIDDEN' } },
   { type: 'custom_message', id: 'skill', parentId: 'extension', customType: 'skill-prompt', attribution: 'user',
@@ -61,9 +62,11 @@ test('whole chronological active branch, summaries, tool results and two origina
   const handle = await select(catalog, f.options, chat.id), rows = await ready(catalog, handle);
   assert.deepEqual(rows.map(r => r.role === 'tool' ? r.name : r.text), [
     chat.messages.a0000001, chat.messages.a0000003, 'generate_image', chat.messages.a0000005,
-    'OMP compacted the model context.\nContext summary', 'Visible extension', '/skill:art help me choose', '<literal>',
+    'Context summary', 'Visible extension', '/skill:art help me choose', '<literal>',
     'Sensitive preview withheld.', '# Plan review: Fixture\n\n## Steps\n\n1. Preserve the journal branch.',
   ]);
+  assert.deepEqual(rows[4], { role: 'compaction', text: 'Context summary', method: 'remote',
+    tokensBefore: 644_000, tokensAfter: 13_000 });
   assert.deepEqual(rows.at(-1).planReceipt, {
     recordId: 'omp-desktop-plan-review:review-1:preview', kind: 'preview',
   });

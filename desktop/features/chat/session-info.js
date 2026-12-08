@@ -12,14 +12,16 @@ const sessionUsageNumber = new Intl.NumberFormat('en-US', { maximumFractionDigit
 const usagePercent = value => `${value.toFixed(1)}%`;
 const usageValue = value => value == null ? '—' : sessionUsageNumber.format(value);
 
-window.formatCompactSessionUsage = function ({ context, stats } = {}) {
-  const { tokens, percent, capacity } = context ?? {};
-  const occupancy = capacity != null ? `${percent == null ? '?' : usagePercent(percent)}/${compactUsageNumber(capacity)}` :
+window.formatSessionContextUsage = function ({ tokens, percent, capacity } = {}) {
+  return capacity != null ? `${percent == null ? '?' : usagePercent(percent)}/${compactUsageNumber(capacity)}` :
     tokens == null ? '—' : `${compactUsageNumber(tokens)}/?`;
-  return `${occupancy} · ${stats?.cost == null ? '—' : sessionUsageUsd.format(stats.cost)}`;
 };
 
-window.createSessionInfo = function createSessionInfo({ read, copyJournal }) {
+window.formatCompactSessionUsage = function ({ context, stats } = {}) {
+  return `${window.formatSessionContextUsage(context)} · ${stats?.cost == null ? '—' : sessionUsageUsd.format(stats.cost)}`;
+};
+
+window.createSessionInfo = function createSessionInfo({ read, copyJournal, onContextUsage }) {
   const button = document.getElementById('session-usage');
   const dialog = document.getElementById('session-info-dialog');
   const content = document.getElementById('session-info-body');
@@ -56,6 +58,7 @@ window.createSessionInfo = function createSessionInfo({ read, copyJournal }) {
     button.hidden = owner === undefined;
     button.textContent = window.formatCompactSessionUsage(data);
     const context = data?.context;
+    onContextUsage?.(context?.capacity > 0 ? context.percent : undefined);
     button.title = !supported ? 'Session usage requires a verified OMP chat.' :
       `${context?.tokens == null ? 'Unknown' : usageValue(context.tokens)} of ${context?.capacity == null ? 'unknown' : usageValue(context.capacity)} tokens · ${data?.stats?.cost == null ? 'Session cost unavailable' : 'OMP cost estimate'}`;
     button.setAttribute('aria-label', `Session info: ${button.textContent}`);

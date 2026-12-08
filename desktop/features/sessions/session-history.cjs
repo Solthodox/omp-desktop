@@ -1,6 +1,7 @@
 const { savedImage } = require('../attachments/image-input.cjs');
 const { createToolFeed, displayText, validToolCall, projectChildren } = require('../tools/tool-feed.cjs');
 const { advisorNotes } = require('../chat/advisor-notes.cjs');
+const { authoredSkill } = require('./authored-skill.cjs');
 
 function invalidModel() {
   throw new Error('Saved primary model is unverifiable; repair the session in the CLI.');
@@ -53,13 +54,23 @@ function historyProjection({ textOnly = false } = {}) {
   }
   return {
     notice(text, extra = {}) { rows.push({ role: 'notice', text: displayText(text), ...extra }); },
+    compaction({ method, tokensBefore, tokensAfter, summary }) {
+      const tokenCount = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+      rows.push({ role: 'compaction',
+        method: ['remote', 'soft', 'handoff', 'snapcompact', 'shake'].includes(method) ? method : undefined,
+        tokensBefore: tokenCount(tokensBefore), tokensAfter: tokenCount(tokensAfter),
+        text: typeof summary === 'string' ? displayText(summary.slice(0, 100000)) : '' });
+    },
     add(messages, entryId, timestamp) {
       if (!Array.isArray(messages)) throw new Error('Invalid saved messages page.');
       const at = !textOnly && typeof timestamp === 'string' && /^\d{4}-\d\d-\d\dT/u.test(timestamp) ?
         Date.parse(timestamp) : NaN;
       const recordedAt = Number.isFinite(at) ? at : undefined;
-      for (const message of messages) {
-        if (!message || message.synthetic === true) continue;
+      for (const raw of messages) {
+        if (!raw || raw.synthetic === true) continue;
+        const skill = authoredSkill(raw);
+        const message = skill ? { role: 'user', command: true,
+          content: textOnly ? skill.text : [{ type: 'text', text: skill.text }, ...skill.blocks] } : raw;
         if (textOnly && message.role !== 'user' && message.role !== 'assistant') continue;
         if (!textOnly && message.role === 'toolResult') {
           const card = tools.result(message);
@@ -82,7 +93,7 @@ function historyProjection({ textOnly = false } = {}) {
           continue;
         }
         const role = custom ? 'notice' : message.role;
-        let images = [], texts = [], unavailableAttachments = 0, textBlocks = 0;
+        let images = [], texts = [], unavailableAttachments = skill?.omitted ?? 0, textBlocks = 0;
         function flush() {
           const originalText = texts.join('\n');
           const text = displayText(originalText);

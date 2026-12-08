@@ -6,12 +6,28 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
+const { parseEnv } = require('node:util');
 const { checkStartupEligibility } = require('./startup-eligibility.cjs');
 
 const MAX_FRAME = 1024 * 1024;
 const VERSION = /^19\.4\.7$/;
 const safeStatus = status => ({ status });
 const { visibleSettingIds } = require('./settings-coverage.cjs');
+
+// The native bootstrap reads HOME/.env before it loads a trusted extension.
+// Fail closed rather than opening a real broker from a passive picker.
+async function homeAllowsSkillBootstrap(home) {
+  let file;
+  try {
+    file = await fs.promises.open(path.join(home, '.env'), fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    const stat = await file.stat();
+    if (!stat.isFile() || stat.size > MAX_FRAME) return false;
+    const buffer = Buffer.allocUnsafe(stat.size + 1);
+    const { bytesRead } = await file.read(buffer);
+    return bytesRead === stat.size && !parseEnv(buffer.toString('utf8', 0, bytesRead)).OMP_AUTH_BROKER_URL;
+  } catch (error) { return error.code === 'ENOENT'; }
+  finally { await file?.close(); }
+}
 
 /**
  * Host adapter contract:
@@ -78,6 +94,9 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
   };
   const cold = async (scope, op, payload = {}) => {
     if (!VERSION.test(String(scope.version))) return safeStatus('unavailable');
+    const discoverSkills = op === 'listComposerSkills';
+    const skillHome = discoverSkills ? scope.home || os.userInfo().homedir : undefined;
+    if (skillHome && !await homeAllowsSkillBootstrap(skillHome)) return safeStatus('unavailable');
     const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'omp-settings-bootstrap-'));
     const scratch = path.join(root, 'home');
     const env = {
@@ -88,6 +107,17 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
     };
     for (const directory of [scratch, env.XDG_CONFIG_HOME, env.XDG_DATA_HOME, env.XDG_CACHE_HOME, env.XDG_STATE_HOME, env.TMPDIR]) {
       await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
+    }
+    if (discoverSkills) {
+      // Bun fixes os.homedir() before the extension runs. Keep that lookup
+      // correct for foreign skill providers, but bootstrap against scratch
+      // OMP config, auth and XDG roots, never against the target profile.
+      const bootstrapConfig = path.join(scratch, '.omp');
+      const overlay = path.join(root, 'bootstrap.yml');
+      await fs.promises.writeFile(overlay, '{}\n', { mode: 0o600 });
+      Object.assign(env, { HOME: skillHome, PI_CONFIG_DIR: path.relative(skillHome, bootstrapConfig),
+        PI_CODING_AGENT_DIR: path.join(bootstrapConfig, 'agent'), PI_CONFIG_FILES: overlay,
+        PI_NATIVES_DIR: path.join(root, 'natives'), OMP_PROFILE: 'default', PI_PROFILE: 'default', OMP_AUTH_ENCRYPT: '0' });
     }
     const child = spawnImpl(scope.executable, ['--no-session', '--mode', 'rpc', '--no-ui', '--offline', '--no-prewalk', '--no-skills', '--no-rules', '--no-context-files', '--no-lsp', '--trusted-extension', helper], {
       cwd: scratch, env, shell: false, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'],
@@ -111,7 +141,8 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
         resolveFrame(null); resolveFrame = null;
       }
     });
-    const request = { operation: op, scope: { cwd: scope.cwd, agentDir: scope.agentDir, configFiles: scope.configFiles, home: scope.home, env: scope.readEnv || {}, requested: scope.requested }, payload };
+    const request = { operation: op, scope: { cwd: scope.cwd, agentDir: scope.agentDir, configFiles: scope.configFiles, home: scope.home, env: scope.readEnv || {}, requested: scope.requested,
+      ...(op === 'listComposerSkills' && { profile: scope.profile }) }, payload };
     const inputFrame = JSON.stringify(request) + '\n';
     let timeout;
     try {
@@ -227,13 +258,16 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
 
   const coverage = async ({ scope = 'global' } = {}) => scoped(scope, s => runRead(s, 'coverage', {}));
   const knownRoles = async ({ scope = 'global' } = {}) => roleChoices({ scope });
+  const listComposerSkills = () => scoped('global', scope => cold(scope, 'listComposerSkills'));
+  const savedModelCapacity = model => scoped('global', scope => cold(scope, 'savedModelCapacity', model));
   const eligibility = async () => {
     const scope = await resolveScope('global');
     return checkStartupEligibility({ ...scope, env: scope.env || scope.readEnv || {}, helper: req => cold(scope, 'eligibility', req) });
   };
   return Object.freeze({
     read: listSettings, apply: applySetting, roles: roleChoices,
-    listSettings, applySetting, roleChoices, knownRoles, setRole, eligibility, coverage, secretEditorInfo,
+    listSettings, applySetting, roleChoices, knownRoles, setRole, eligibility, coverage, secretEditorInfo, listComposerSkills,
+    savedModelCapacity,
   });
 }
 function createSettingsRequestChannel(writer) {
@@ -246,7 +280,7 @@ function createSettingsRequestChannel(writer) {
   });
 }
 
-async function scopedSettingsRead({ executable, version, cwd, profile, env = {}, purpose = 'settings', agentDir, configFiles = [], profileArgs = [], helper } = {}) {
+async function scopedSettingsRead({ executable, version, cwd, profile, env = {}, purpose = 'settings', agentDir, configFiles = [], profileArgs = [], helper, model } = {}) {
   if (!profile || typeof profile !== 'object' || typeof agentDir !== 'string' || !path.isAbsolute(agentDir)) return safeStatus('unavailable');
   const scope = {
     token: createHash('sha256').update(JSON.stringify({ executable, version, cwd, profile, agentDir, configFiles })).digest('base64url'),
@@ -254,7 +288,9 @@ async function scopedSettingsRead({ executable, version, cwd, profile, env = {},
     readEnv: env, home: env.HOME,
   };
   const adapter = createSettingsHostAdapter({ resolveScope: async () => scope, helper });
+  if (purpose === 'saved-model-capacity') return adapter.savedModelCapacity(model);
   if (purpose === 'startup-eligibility') return adapter.eligibility();
+  if (purpose === 'composer-skills') return adapter.listComposerSkills();
   if (purpose !== 'settings') return safeStatus('unsupported');
   return adapter.listSettings({ scope: 'global' });
 }

@@ -1,0 +1,63 @@
+const SKILL_PREFIX = 'skill:';
+const COMPOSER_LIMIT = 10000;
+const SKILLS_UNAVAILABLE = 'OMP could not list skills for this chat. Close and reopen the command picker to retry.';
+
+function validSkillName(name) {
+  return typeof name === 'string' && name.length <= COMPOSER_LIMIT - SKILL_PREFIX.length - 2 &&
+    /^[^\s\p{C}/\\]+(?:\/[^\s\p{C}/\\]+)?$/u.test(name) && !name.split('/').some(part => part === '.' || part === '..');
+}
+
+function projectSkillCommands(commands) {
+  if (!Array.isArray(commands)) throw new Error(SKILLS_UNAVAILABLE);
+  const skills = [];
+  const seen = new Set();
+  let bytes = 0;
+  for (const command of commands) {
+    if (command?.source !== 'skill' || typeof command.name !== 'string' || !command.name.startsWith(SKILL_PREFIX)) continue;
+    const name = command.name.slice(SKILL_PREFIX.length);
+    if (!validSkillName(name) || seen.has(name)) continue;
+    const description = typeof command.description === 'string' ?
+      command.description.slice(0, 320).replace(/[\s\p{C}]+/gu, ' ').trim() : '';
+    const row = { name, description };
+    bytes += Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (bytes > 240 * 1024) throw new Error(SKILLS_UNAVAILABLE);
+    seen.add(name);
+    skills.push(row);
+  }
+  return skills;
+}
+function skillInvocation(name, args) {
+  const token = `/${SKILL_PREFIX}`;
+  if (!validSkillName(name) || typeof args !== 'string' || token.length + name.length + 1 + args.length > COMPOSER_LIMIT)
+    throw new Error('Enter a valid skill command of at most 10,000 characters.');
+  return `${token}${name}${args ? ` ${args}` : ''}`;
+}
+
+function advisorOutput(enabled) {
+  if (typeof enabled !== 'boolean') throw new Error('Choose Advisor on or Advisor off.');
+  let outcome, ambiguous = false;
+  return {
+    accept(value) {
+      if (typeof value !== 'string' || value.length > 512) return;
+      const text = value.trim();
+      const result = enabled ?
+        text === 'Advisor enabled.' ? 'enabled' :
+          text === "Advisor setting enabled, but no model is assigned to the 'advisor' role." ? 'no-model' : null :
+        text === 'Advisor disabled.' ? 'disabled' : null;
+      if (!result) return;
+      if (outcome) ambiguous = true;
+      outcome = result;
+    },
+    confirm() {
+      if (ambiguous || !outcome) throw new Error('OMP did not confirm the Advisor change. Check this chat before retrying.');
+      return { status: 'changed', advisor: outcome };
+    },
+  };
+}
+
+function compactError(message) {
+  return typeof message === 'string' && /^(?:Already compacted|Nothing to compact(?: \([^)]+\))?)$/u.test(message) ?
+    'There’s nothing to compact in this chat yet.' : 'OMP could not compact this chat. Your draft was kept.';
+}
+
+module.exports = { SKILL_PREFIX, SKILLS_UNAVAILABLE, validSkillName, projectSkillCommands, skillInvocation, advisorOutput, compactError };

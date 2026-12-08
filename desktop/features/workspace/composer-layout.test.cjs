@@ -23,9 +23,12 @@ test('composer stays anchored when Workspace closes and picker rows accept point
   const node = selector => `document.querySelector(${JSON.stringify(selector)})`;
   const rect = selector => read(`${node(selector)}.getBoundingClientRect().toJSON()`);
   const hit = async selector => {
-    const r = await rect(selector);
-    const x = r.x + r.width / 2, y = r.y + r.height / 2;
-    assert.ok(await read(`${node(selector)}.contains(document.elementFromPoint(${x},${y}))`), `obscured: ${selector}`);
+    const { x, y, visible } = await read(`(() => {
+      const option = ${node(selector)}, r = option.getBoundingClientRect();
+      const x = r.x + r.width / 2, y = r.y + r.height / 2;
+      return { x, y, visible: option.contains(document.elementFromPoint(x, y)) };
+    })()`);
+    assert.ok(visible, `obscured: ${selector} at ${x}, ${y}`);
     return { x, y };
   };
   const click = async selector => {
@@ -39,11 +42,11 @@ test('composer stays anchored when Workspace closes and picker rows accept point
     await hit('#mode-suggestions [data-mode=plan]'); await hit('#mode-suggestions [data-mode=goal]');
     await input('/pl'); await frame(); await hit('#mode-suggestions [data-mode=plan]');
     await input('');
-    await click('#attach-png');
-    await hit('#add-menu [data-mode=plan]'); await click('#add-menu [data-action=files]');
-    await hit('#attach-menu [data-action=png]'); await click('#attach-menu [data-action=file]');
-    assert.equal(await read('document.querySelector("#prompt-text").value'), '@');
-    await input('');
+    await click('#composer-plus');
+    await hit('#add-menu [data-mode=plan]'); await hit('#add-menu [data-mode=goal]');
+    assert.deepEqual(await read('Array.from(document.querySelectorAll("#add-menu button"), b => b.textContent)'), ['Plan', 'Goal']);
+    await click('#composer-plus');
+    assert.equal(await read('document.querySelector("#add-menu").hidden'), true);
   };
   await until(() => read('connected && !cannotSwitch()'));
   for (const [width,height] of [[1280,800],[1550,800],[961,650],[480,350]]) {

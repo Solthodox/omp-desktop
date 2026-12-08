@@ -7,6 +7,7 @@ import { orderedSettings } from '@oh-my-pi/pi-coding-agent/config/all-settings';
 import { getKnownRoleIds, roleCandidatePool } from '@oh-my-pi/pi-coding-agent/config/model-roles';
 import { formatModelString } from '@oh-my-pi/pi-coding-agent/config/model-resolver';
 import { formatModelRoleAlias } from '@oh-my-pi/pi-coding-agent/config/model-roles';
+import { composerMcpStatus } from '../chat/composer-mcp.mjs';
 
 const MAX_FRAME = 1_048_576;
 const ok = fields => ({ status: 'ok', ...fields });
@@ -234,7 +235,9 @@ export default function liveSettingsBridge(api) {
         request.stage = 'select-settings';
         const settings = activeContext?.settings || api.pi.settings;
         request.stage = 'dispatch-operation';
-        if (activeContext && activeContext.agent?.kind === 'main' && settings) {
+        if (request.operation === 'listComposerMcp') {
+          result = composerMcpStatus(activeContext, request.scope || {});
+        } else if (activeContext?.agent?.kind === 'main' && settings) {
           result = await handleLiveSettingsRequest(activeContext, settings, request);
         }
       } catch (cause) {
