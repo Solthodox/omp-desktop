@@ -216,10 +216,9 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan
         projection.notice(`# Plan review: Approved plan\n\n${content}`, {
           planReceipt: { ...receipt, kind: 'preview', recordId: `native-plan:${id}:preview` },
         });
-        // The native directive proves approval, but not whether the user
-        // selected keep or compact. Exact choices use the saved receipt.
-        projection.notice('Yes, implement it', {
-          planReceipt: { ...receipt, kind: 'decision', recordId: `native-plan:${id}:decision` },
+        // The native directive establishes approval, not a user quote.
+        projection.notice('Plan approved', {
+          planReceipt: { ...receipt, kind: 'approval', recordId: `native-plan:${id}:approval` },
         });
       }
     }

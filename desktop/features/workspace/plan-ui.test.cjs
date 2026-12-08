@@ -11,6 +11,7 @@ const { privateDisplay } = require('../../test/helpers/private-display.cjs');
 const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
 const { pinnedCliEnvironment } = require('../../test/helpers/pinned-cli.cjs');
 const { createPlanProvider } = require('../chat/interactive/plan-provider.cjs');
+const { newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 function planModel() {
@@ -254,16 +255,19 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
       'fresh execution does not send earlier messages back to the model');
     await window.close();
     const beforeReopen = provider.requests.length;
-    window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
-      DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: project });
     const group = `#sessions [data-session-group=${JSON.stringify(project)}]`;
     const session = `#sessions [data-session-id=${JSON.stringify(executionId)}]`;
-    await until(() => read(`!!document.querySelector(${JSON.stringify(group)}) && !!canNavigate()`));
-    await read(`if (document.querySelector(${JSON.stringify(group)}).ariaExpanded === 'false')
-      document.querySelector(${JSON.stringify(group)}).click()`);
-    await read(`document.querySelector(${JSON.stringify(session)}).click()`);
-    await until(() => read(`!busy && !connected && selected?.id === ${JSON.stringify(executionId)} &&
-      document.querySelector('#turns').textContent.includes("PLAN-UI-EXECUTED")`));
+    async function reopenExecution() {
+      window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
+        DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: project });
+      await until(() => read(`!!document.querySelector(${JSON.stringify(group)}) && !!canNavigate()`));
+      await read(`if (document.querySelector(${JSON.stringify(group)}).ariaExpanded === 'false')
+        document.querySelector(${JSON.stringify(group)}).click()`);
+      await read(`document.querySelector(${JSON.stringify(session)}).click()`);
+      await until(() => read(`!busy && !connected && selected?.id === ${JSON.stringify(executionId)} &&
+        document.querySelector('#turns').textContent.includes("PLAN-UI-EXECUTED")`));
+    }
+    await reopenExecution();
     const timeline = await read('document.querySelector("#turns").textContent');
     const markers = ['PRE-PLAN-CONVERSATION', 'PLAN-UI-REQUEST', 'Fixture Plan', 'Yes, implement it',
       'OMP started execution with fresh context.', 'PLAN-UI-EXECUTED'];
@@ -274,5 +278,18 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
       row => [row.checkVisibility(), row.querySelector('.message-body').textContent])`), [[true, 'Yes, implement it']]);
     assert.equal(await read(`document.querySelectorAll('#turns .edit-resend-action').length`), 0,
       'earlier-session prompts cannot branch the execution journal');
+    await window.close();
+    const { directory } = await newSessionDirectory({
+      cwd: project, profile: { mode: 'default' }, version: fixture.version, env: fixture.env,
+    });
+    const source = fs.readdirSync(directory).find(name => name.endsWith(`_${original}.jsonl`));
+    assert.ok(source, 'the fixture recorded its planning source');
+    fs.renameSync(path.join(directory, source), path.join(directory, `${source}.hidden`));
+    await reopenExecution();
+    assert.deepEqual(await read(`Array.from(document.querySelectorAll('#turns > [data-plan-receipt^="native-plan:"]'),
+      row => [row.dataset.role, row.dataset.planReceipt.split(':').at(-1), row.checkVisibility()])`),
+    [['notice', 'preview', true], ['notice', 'approval', true]]);
+    assert.equal(await read(`document.querySelector('#turns [data-plan-receipt$=":approval"] .message-body').textContent`), 'Plan approved');
+    assert.equal(await read(`document.querySelector('#turns').textContent.includes('Yes, implement it')`), false);
     assert.equal(provider.requests.length, beforeReopen, 'reopening does not start a model turn');
   });

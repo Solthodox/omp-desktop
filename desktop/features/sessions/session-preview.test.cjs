@@ -119,7 +119,7 @@ test('fresh execution previews the exact reviewed branch, or the native approved
     const fallback = await ready(catalog, await select(catalog, f.options, childId));
     assert.deepEqual(fallback.filter(row => row.planReceipt?.fallback).map(row => [row.planReceipt.kind, row.text]), [
       ['preview', '# Plan review: Approved plan\n\nPlan body.'],
-      ['decision', 'Yes, implement it'],
+      ['approval', 'Plan approved'],
     ]);
     assert.equal(fallback.some(row => row.archived), false);
     assert.doesNotMatch(JSON.stringify(fallback), /Hidden instructions|Hidden reminder/);
