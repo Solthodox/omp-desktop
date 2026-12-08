@@ -107,6 +107,7 @@ function createInteractiveOwner({
   let transport, started = false, closed = false, identity, sessionId, sessionFile, cwd, effectiveProfile;
   let decoder = '', pendingReview = null, reviewBusy = false, nextId = 0, nextUserMessage = 0, freshApproval;
   let activeTurn = false;
+  let journalCheck = Promise.resolve(), awaitingJournal = false;
   let resolveSession, rejectSession;
   const sessionReady = new Promise((resolve, reject) => { resolveSession = resolve; rejectSession = reject; });
   const requests = new Map();
@@ -220,7 +221,8 @@ function createInteractiveOwner({
     }
     if (message.type === 'session' && typeof message.sessionId === 'string' && typeof message.sessionFile === 'string') {
       if (sessionId && sessionId !== message.sessionId) dismissQuestion();
-      void (async () => {
+      journalCheck = journalCheck.then(async () => {
+        if (closed || !isOwner() || !identity) return;
         try {
           let header;
           try {
@@ -230,7 +232,16 @@ function createInteractiveOwner({
             if (error.code !== 'ENOENT') throw error;
           }
           const previous = sessionId && sessionFile ? { sessionId, sessionFile } : null;
-          if (!header && identity?.newSession && path.isAbsolute(message.sessionFile) &&
+          const changed = previous && (previous.sessionId !== message.sessionId || previous.sessionFile !== message.sessionFile);
+          const approvedFresh = changed && freshApproval?.sessionId === previous.sessionId &&
+            freshApproval.sessionFile === previous.sessionFile;
+          if (!header && approvedFresh && !message.settled &&
+              path.dirname(message.sessionFile) === path.dirname(previous.sessionFile) &&
+              path.basename(message.sessionFile).endsWith(`_${message.sessionId}.jsonl`)) {
+            awaitingJournal = true;
+            return;
+          }
+          if (!header && !changed && identity.newSession && path.isAbsolute(message.sessionFile) &&
               path.dirname(message.sessionFile) === identity.sessionDir && message.sessionId) {
             const provisional = {
               newSession: true, id: message.sessionId, path: message.sessionFile,
@@ -248,11 +259,14 @@ function createInteractiveOwner({
           if (!header || header.status !== 'ready' || header.id !== message.sessionId || header.cwd !== cwd) {
             throw new Error('The interactive OMP journal could not be verified.');
           }
-          const changed = previous && (previous.sessionId !== message.sessionId || previous.sessionFile !== message.sessionFile);
+          if (!changed && identity.identity && header.identity !== identity.identity)
+            throw new Error('The interactive OMP journal was replaced.');
+          if (!changed && identity.sessionId === message.sessionId && header.identity === identity.identity) {
+            resolveSession({ sessionId, sessionFile, identity });
+            return;
+          }
           const continuationOf = header.continuationOf;
           const parentSession = header.parentSession;
-          const approvedFresh = changed && freshApproval?.sessionId === previous.sessionId &&
-            freshApproval.sessionFile === previous.sessionFile;
           if (changed && continuationOf !== previous.sessionId && parentSession !== previous.sessionId && !approvedFresh) {
             identity = null; sessionId = undefined; sessionFile = undefined;
             emit('session', { status: 'identity-changed', previous, sessionId: message.sessionId, sessionFile: message.sessionFile });
@@ -266,6 +280,8 @@ function createInteractiveOwner({
             ...(parentSession ? { parentSession } : {}),
           };
           if (!await validateIdentity(actual)) throw new Error('The interactive OMP session identity changed.');
+          if (closed || !isOwner()) return;
+          awaitingJournal = false;
           sessionId = message.sessionId;
           sessionFile = message.sessionFile;
           identity = actual;
@@ -277,9 +293,12 @@ function createInteractiveOwner({
           else if (wasProvisional) emit('session', { status: 'materialized', sessionId, sessionFile, cwd, identity });
           else resolveSession({ sessionId, sessionFile, cwd, identity });
         } catch {
+          identity = null;
+          awaitingJournal = false;
+          emit('session', { status: 'identity-changed' });
           rejectSession(new Error('The interactive OMP session identity could not be verified.'));
         }
-      })();
+      });
       return;
     }
     if (message.type === 'mode' && ['tools', 'plan', 'goal'].includes(message.mode))
@@ -321,7 +340,9 @@ function createInteractiveOwner({
     });
   }
   async function requireVerified() {
-    if (!started || closed || !isOwner() || !identity) throw new Error('Interactive OMP is not the current verified writer.');
+    await journalCheck;
+    if (!started || closed || !isOwner() || !identity || awaitingJournal)
+      throw new Error('Interactive OMP is not the current verified writer.');
     const expected = identity;
     if (!await validateIdentity(expected) || identity !== expected || !isOwner() || closed)
       throw new Error('The interactive OMP session identity changed; return to preview and retry.');

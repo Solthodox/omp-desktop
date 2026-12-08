@@ -154,12 +154,12 @@ function acceptPrompt(id, text) {
     void pending.catch(() => send({ type: 'turn', update: { type: 'agent_end', agent: { kind: 'main' }, error: true } }));
   }
 }
-function sendSession(ctx) {
+function sendSession(ctx, settled = false) {
   if (ctx?.agent?.kind !== 'main') return;
   const manager = ctx.sessionManager;
   const sessionId = manager?.getSessionId?.();
   const sessionFile = manager?.getSessionFile?.();
-  if (sessionId && sessionFile) send({ type: 'session', sessionId, sessionFile });
+  if (sessionId && sessionFile) send({ type: 'session', sessionId, sessionFile, ...(settled && { settled }) });
 }
 async function handle(message) {
   if (!message || typeof message !== 'object') return;
@@ -392,7 +392,7 @@ export default function registerInteractiveBridge(pi) {
     pi.on(name, async (event, ctx) => {
       if (ctx?.agent?.kind !== 'main') return;
       rootContext = ctx;
-      if (name === 'message_end') sendSession(ctx);
+      if (name === 'message_end' || name === 'agent_end') sendSession(ctx, name === 'agent_end');
       const projected = projectBridgeEvent({ ...event, type: name, agent: ctx.agent });
       for (const update of Array.isArray(projected) ? projected : projected ? [projected] : [])
         send({ type: 'turn', update });

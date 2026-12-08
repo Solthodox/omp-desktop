@@ -123,6 +123,13 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     assert.equal(await read('document.querySelector("#prompt-text").placeholder'), `Message for goal: ${objective}`);
     await read('document.querySelector("#clear-active-mode").click()');
     await until(() => read('document.querySelector("#active-mode").hidden'), 10000);
+    await read(`document.querySelector('#prompt-text').value='PRE-PLAN-CONVERSATION';
+      document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));`);
+    await until(() => read('!document.querySelector("#send-prompt").disabled'));
+    await read('document.querySelector("#send-prompt").click()');
+    await until(() => read('turns.textContent.includes("Fixture reply.") && !turnBusy && !admitting && !identityBlocked'),
+      10000).catch(async error => { throw new Error(`${error.message}; ${await read(`JSON.stringify({
+        turnBusy, admitting, identityBlocked, status: turnStatus.textContent, identity: identityStatus.textContent })`)}`); });
     await read(`document.querySelector("#attach-png").click();
       document.querySelector('#add-menu [data-action="files"]').click();
       document.querySelector('#attach-menu [data-action="file"]').click();`);
@@ -243,8 +250,8 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     assert.equal(await read('document.querySelector("[data-usage=surface]").textContent'), 'Interactive OMP');
     assert.equal(provider.requests.some(request => JSON.stringify(request.messages).includes('PLAN-UI-REVISION')), true);
     const execution = provider.requests.find(request => JSON.stringify(request.messages).includes('Plan approved.'));
-    assert.ok(execution && !JSON.stringify(execution.messages).includes('PLAN-UI-REQUEST'),
-      'fresh execution does not send planning prompts back to the model');
+    assert.ok(execution && !/PLAN-UI-REQUEST|PRE-PLAN-CONVERSATION/.test(JSON.stringify(execution.messages)),
+      'fresh execution does not send earlier messages back to the model');
     await window.close();
     const beforeReopen = provider.requests.length;
     window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
@@ -258,7 +265,7 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     await until(() => read(`!busy && !connected && selected?.id === ${JSON.stringify(executionId)} &&
       document.querySelector('#turns').textContent.includes("PLAN-UI-EXECUTED")`));
     const timeline = await read('document.querySelector("#turns").textContent');
-    const markers = ['PLAN-UI-REQUEST', 'Fixture Plan', 'Yes, implement it',
+    const markers = ['PRE-PLAN-CONVERSATION', 'PLAN-UI-REQUEST', 'Fixture Plan', 'Yes, implement it',
       'OMP started execution with fresh context.', 'PLAN-UI-EXECUTED'];
     assert.deepEqual(markers.map(marker => timeline.indexOf(marker)).filter(index => index >= 0).sort((a, b) => a - b),
       markers.map(marker => timeline.indexOf(marker)), 'the reopened transcript contains the complete ordered Plan handoff');

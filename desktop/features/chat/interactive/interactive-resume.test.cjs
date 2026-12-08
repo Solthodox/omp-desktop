@@ -39,6 +39,8 @@ test('real OMP PTY resumes the exact saved CLI journal and continues it once',
   { skip: !omp || process.platform !== 'linux', timeout: 60000 }, async t => {
     const fixture = await createResumeFixture(omp);
     let owner, terminal = '';
+    let rejectIdentity;
+    const rejected = new Promise(resolve => { rejectIdentity = resolve; });
     t.after(async () => { try { await owner?.close(); } finally { await fixture.close(); } });
     if (fixture.version !== '19.4.7') return t.skip('Requires standalone OMP 19.4.7.');
     const cwd = fixture.project('interactive-resume');
@@ -53,6 +55,7 @@ test('real OMP PTY resumes the exact saved CLI journal and continues it once',
       validateIdentity: async current => current.id === saved.id && current.path === saved.file &&
         (await readChosenJournal(saved.file, fixture.version)).identity === resume.identity,
       onTerminal: bytes => { terminal = (terminal + bytes.toString('utf8')).slice(-1600); return true; },
+      onEvent: event => { if (event.type === 'session' && event.status === 'identity-changed') rejectIdentity(); },
     });
     let result;
     try { result = await owner.start(); }
@@ -75,4 +78,19 @@ test('real OMP PTY resumes the exact saved CLI journal and continues it once',
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert.equal(owner.currentSession.sessionId, saved.id);
+    const held = fixture.server.holdNextReply();
+    try {
+      assert.equal((await owner.send('Check the fixture after journal replacement.')).status, 'admitted');
+      await held.entered;
+      const replacement = `${saved.file}.replacement`;
+      fs.copyFileSync(saved.file, replacement);
+      fs.renameSync(replacement, saved.file);
+    } finally { held.release(); }
+    let deadline;
+    try {
+      await Promise.race([rejected, new Promise((_, reject) => {
+        deadline = setTimeout(() => reject(new Error('OMP did not report the changed journal identity.')), 5000);
+      })]);
+    } finally { clearTimeout(deadline); }
+    await assert.rejects(owner.send('Do not send into the replacement.'), /current verified writer/);
   });

@@ -419,30 +419,30 @@ function createWorkspace(initialTarget) {
           } else if (update.type === 'bridge-error' || update.type === 'closed') {
             contents.send('omp:plan-review', { type: update.type, generation: owner });
           } else if (update.type === 'session') {
+            // An unfiled writer is not an identity transition. It cannot
+            // authorize panels until OMP materializes its reported journal.
+            if (update.status === 'provisional' || !candidate.target) return;
+            const previous = candidate.target;
+            const materialized = update.status === 'materialized';
+            const same = update.sessionId === previous.id && update.sessionFile === previous.path;
+            if (materialized && same && !previous.newSession && previous.identity === update.identity?.identity) return;
             panels.block();
             contents.send('omp:turn-event', { kind: 'identity-check', generation: owner,
-              message: 'OMP changed this session. Verifying the continuation identity…' });
-            if (update.status === 'materialized' && candidate.target?.newSession &&
-                update.sessionId === candidate.target.id && update.sessionFile === candidate.target.path) {
-              void (async () => {
-                if (!current() || !await verifiedInteractive(update.identity) || !current()) return;
-                candidate.target = update.identity;
-                candidate.sessionFile = update.sessionFile;
-                const panelHandle = panels.writer(candidate, { sessionId: update.sessionId }, selectedVersion);
-                contents.send('omp:turn-event', { kind: 'identity', generation: owner,
-                  sessionId: update.sessionId, panelHandle,
-                  draftKey: writerDraftKey(candidate, { sessionId: update.sessionId }) });
-              })();
-              return;
-            }
-            if (!['continued', 'plan-fresh'].includes(update.status)) return;
+              message: 'Verifying the OMP journal…' });
             void (async () => {
-              if (!current() || !await verifiedInteractive(update.identity) || !current() ||
-                  update.previous?.sessionId !== candidate.target?.id ||
-                  update.status === 'continued' &&
-                    ![update.continuationOf, update.parentSession].includes(candidate.target.id)) {
-                if (current()) contents.send('omp:turn-event', { kind: 'identity-error', generation: owner,
-                  message: 'OMP changed the session without a verified continuation. Open the saved chat again.' });
+              const expected = materialized ? same && previous.newSession :
+                update.previous?.sessionId === previous.id && (update.status === 'plan-fresh' ||
+                  update.status === 'continued' && [update.continuationOf, update.parentSession].includes(previous.id));
+              const verified = expected && await verifiedInteractive(update.identity);
+              if (!current() || candidate.target !== previous) return;
+              if (!verified) {
+                const message = 'OMP’s journal could not be verified. Refresh Sessions and reopen the saved chat.';
+                contents.send('omp:turn-event', { kind: 'identity-error', generation: owner, message });
+                try { await stopOwner(candidate); }
+                finally {
+                  if (owner === generation && !connection && !contents.isDestroyed())
+                    contents.send('omp:connection-closed', { generation: owner, message });
+                }
                 return;
               }
               candidate.target = update.identity;
@@ -451,7 +451,7 @@ function createWorkspace(initialTarget) {
               contents.send('omp:turn-event', { kind: 'identity', generation: owner,
                 sessionId: update.sessionId, panelHandle,
                 draftKey: writerDraftKey(candidate, { sessionId: update.sessionId }) });
-              contents.send('omp:turn-event', { kind: 'limitation', generation: owner,
+              if (!materialized) contents.send('omp:turn-event', { kind: 'limitation', generation: owner,
                 message: 'OMP continued the approved plan in a new verified session.' });
             })();
           }
