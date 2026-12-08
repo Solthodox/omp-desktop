@@ -1,10 +1,13 @@
 const { stripVTControlCharacters } = require('node:util');
+const { isAbsolute } = require('node:path');
 const { savedPng, MAX_IMAGES } = require('../attachments/image-input.cjs');
 
 const LIMIT = 4096;
 const TRUNCATED = '\n[Preview truncated]';
 const WITHHELD = 'Sensitive preview withheld.';
 const NONE = Object.freeze([]);
+const MAX_FILES = 8;
+const EMPTY_RESULT = 'No displayable result.';
 // Unknown tools can still show their name, lifecycle and text result. Never
 // serialize arbitrary arguments, details, a stream delta or provider metadata.
 const INPUTS = new Map(Object.entries({
@@ -50,7 +53,7 @@ function sensitiveField(key, value) {
   // Don't inspect unbounded commands or patches to guess what they touch.
   // A long write body only contributes its bounded prefix to the preview.
   if (value.length > LIMIT && key !== 'content') return true;
-  const displayed = value.slice(0, LIMIT + 1);
+  const displayed = stripVTControlCharacters(value.slice(0, LIMIT + 1)).replace(NON_DISPLAY, '');
   return CREDENTIAL_FILE.test(displayed) || CREDENTIAL_TEXT.test(displayed);
 }
 
@@ -60,18 +63,114 @@ function* argumentLines(name, args) {
   }
 }
 
-function* streamLines(name, update) {
-  // edit's streamed batch describes a proposed change, not tool execution.
-  if (name === 'edit' && Array.isArray(update?.files)) {
-    for (const file of update.files) {
-      yield file?.path;
-      yield file?.diff;
+function sameChanges(a, b) {
+  return a === b || Boolean(a && b && a.length === b.length && a.every((change, i) => {
+    const other = b[i];
+    return change.path === other.path && change.sourcePath === other.sourcePath &&
+      change.operation === other.operation && change.diff === other.diff && change.omitted === other.omitted;
+  }));
+}
+
+function primaryTarget(name, args) {
+  const key = name === 'bash' ? 'command' : INPUTS.has(name) ? 'path' : undefined;
+  const value = key && args?.[key];
+  if (typeof value !== 'string') return;
+  const clean = displayText(value).replace(/[\r\n\t]+/g, ' ').trim();
+  if (clean && clean !== WITHHELD) return clean.length > 160 ? clean.slice(0, 159) + '…' : clean;
+}
+
+// Do not trim or resolve paths: they convey OMP's exact display target, never
+// an address the desktop should open. Oversized paths are not excerpts.
+function checkedPath(value, max) {
+  if (typeof value !== 'string') return;
+  if (value.length > max) return;
+  const clean = displayText(value);
+  if (clean === WITHHELD || sensitiveField('path', clean)) return WITHHELD;
+  if (clean === value && /\S/u.test(clean) && !/[\p{C}\r\n]/u.test(clean) && !/^[\w+.-]+:/.test(clean)) return clean;
+}
+
+function editChanges(files) {
+  let remaining = LIMIT, changesOmitted = files.length > MAX_FILES;
+  const changes = [];
+  for (let i = 0; i < Math.min(files.length, MAX_FILES); i++) {
+    const file = files[i];
+    if (!file || typeof file !== 'object' || Array.isArray(file) || file.isError === true) continue;
+    const change = {};
+    for (const key of ['path', 'sourcePath']) {
+      const value = file[key];
+      const safe = checkedPath(value, LIMIT);
+      if (safe === WITHHELD) return WITHHELD;
+      if (safe && safe.length <= remaining) {
+        change[key] = safe;
+        remaining -= safe.length;
+      } else if (typeof value === 'string' && value.length > remaining) changesOmitted = true;
     }
+    if (file.op === 'create' || file.op === 'update' || file.op === 'delete') change.operation = file.op;
+    if (file.diffOmitted === true) change.omitted = true;
+    if (typeof file.diff === 'string' && file.diff) {
+      const prefix = displayText(file.diff.slice(0, remaining));
+      if (prefix === WITHHELD || sensitiveField('content', prefix) ||
+          CREDENTIAL_FILE.test(prefix.replace(/^[+-](?:\d+[|│])?/gm, ''))) return WITHHELD;
+      if (!change.omitted) {
+        if (file.diff.length > remaining) {
+          change.diff = prefix.slice(0, prefix.lastIndexOf('\n') + 1);
+          change.omitted = changesOmitted = true;
+        } else if (prefix) change.diff = prefix;
+        remaining -= change.diff?.length ?? 0;
+      }
+    }
+    if (change.path || change.sourcePath || change.diff !== undefined || change.omitted) changes.push(change);
+  }
+  return { ...(changes.length && { changes }), ...(changesOmitted && { changesOmitted }) };
+}
+
+function fileSource(value, max) {
+  const safe = checkedPath(value, max);
+  if (safe === WITHHELD) return WITHHELD;
+  if (safe && isAbsolute(safe) && !safe.startsWith('//') && !safe.endsWith('/')) return safe;
+}
+
+function webSource(value) {
+  if (typeof value !== 'string' || value.length > 512 || !/^https?:\/\/[^\s\\?#]+$/iu.test(value) ||
+      /[\p{C}]/u.test(value)) return;
+  try {
+    const url = new URL(value);
+    const decoded = decodeURIComponent(value);
+    if (url.username || url.password || displayText(decoded) !== decoded || sensitiveField('path', decoded)) return;
+    return value;
+  } catch { return; }
+}
+
+function readSources(details) {
+  if (!details || details.isDirectory === true) return;
+  if (Array.isArray(details.displayReadTargetLinks)) {
+    const sources = [];
+    for (const value of details.displayReadTargetLinks) {
+      const target = fileSource(value, 512);
+      if (target === WITHHELD) return WITHHELD;
+      if (target && !sources.some(source => source.target === target)) sources.push({ kind: 'file', target });
+      if (sources.length === MAX_FILES) break;
+    }
+    return sources.length ? sources : undefined;
+  }
+  const source = details.meta?.source;
+  const url = details.finalUrl ?? details.url ?? (source?.type === 'url' ? source.value : undefined);
+  if (details.kind === 'url' || url !== undefined) {
+    const target = webSource(url);
+    if (target) return [{ kind: 'web', target }];
+  } else {
+    const target = fileSource(details.resolvedPath ?? (source?.type === 'path' ? source.value : undefined), 512);
+    if (target === WITHHELD) return WITHHELD;
+    if (target) return [{ kind: 'file', target }];
   }
 }
 
 function* resultLines(content) {
   for (const part of content) if (part?.type === 'text') yield part.text;
+}
+
+function resultHasText(card) {
+  return card.resultText !== EMPTY_RESULT && card.resultText !== WITHHELD && /\S/u.test(card.resultText);
 }
 
 function outcome(name, result, isError) {
@@ -102,8 +201,7 @@ function createToolFeed() {
     if (old && old.card.name !== name) return;
     const final = state === 'end';
     const sensitive = old?.sensitive || CREDENTIAL_TOOL.test(name) ||
-      (args && INPUTS.get(name)?.some(key => sensitiveField(key, args[key]))) ||
-      (name === 'edit' && Array.isArray(stream?.files) && stream.files.some(file => sensitiveField('path', file?.path)));
+      (args && INPUTS.get(name)?.some(key => sensitiveField(key, args[key])));
     const knownPath = old?.knownPath || typeof args?.path === 'string' && !!args.path;
     const withholdResult = sensitive || (name === 'read' || name === 'write') && !knownPath;
     const argumentsText = args && (name !== 'write' || knownPath) && !sensitive ? preview(argumentLines(name, args)) : '';
@@ -111,9 +209,13 @@ function createToolFeed() {
       toolCallId: id, name,
       state: final ? outcome(name, result, isError) : old?.card.state === 'running' ? 'running' : state,
       argumentsText: sensitive ? WITHHELD : argumentsText || old?.card.argumentsText || '',
-      resultText: sensitive ? WITHHELD : old?.card.resultText || '',
+      resultText: sensitive ? WITHHELD : old?.card.resultText === WITHHELD ? '' : old?.card.resultText || '',
     };
-    if (stream && !sensitive) card.argumentsText = preview(streamLines(name, stream)) || card.argumentsText;
+    let withheld = sensitive || card.argumentsText === WITHHELD;
+    if (!withheld) {
+      const target = primaryTarget(name, args) ?? old?.card.target;
+      if (target) card.target = target;
+    }
     if (result || final) {
       const content = Array.isArray(result?.content) ? result.content : NONE;
       if (withholdResult) card.resultText = WITHHELD;
@@ -130,9 +232,41 @@ function createToolFeed() {
             if (image) (card.images ??= []).push(image);
             else card.unavailableAttachments = (card.unavailableAttachments ?? 0) + 1;
           }
-          if (!card.resultText && !seen) card.resultText = 'No displayable result.';
+          if (!card.resultText && !seen) card.resultText = EMPTY_RESULT;
         }
       }
+    }
+    withheld ||= !withholdResult && card.resultText === WITHHELD;
+    if (!withheld && !withholdResult) {
+      const details = result?.details;
+      if (name === 'edit') {
+        let payload;
+        if (final && card.state === 'completed' && details) {
+          payload = editChanges(Array.isArray(details.perFileResults) ? details.perFileResults : [details]);
+        } else if (!final && Array.isArray(stream?.files)) payload = editChanges(stream.files);
+        else if (!final && old) payload = {
+          ...(old.card.changes && { changes: old.card.changes }),
+          ...(old.card.changesOmitted && { changesOmitted: true }),
+        };
+        if (payload === WITHHELD) withheld = true;
+        else if (payload) Object.assign(card, payload);
+      } else if (card.state === 'completed' && name === 'write') {
+        const path = fileSource(details?.resolvedPath, LIMIT);
+        if (path === WITHHELD) withheld = true;
+        else if (path) card.changes = [{ path, operation: 'write' }];
+      } else if (card.state === 'completed' && name === 'read' && (resultHasText(card) || card.images?.length)) {
+        const sources = readSources(details);
+        if (sources === WITHHELD) withheld = true;
+        else if (sources) card.sources = sources;
+      }
+    }
+    if (withheld) {
+      card.argumentsText = card.resultText = WITHHELD;
+      delete card.target;
+      delete card.changes;
+      delete card.changesOmitted;
+      delete card.images;
+      delete card.unavailableAttachments;
     }
     if (final) {
       finished.add(id);
@@ -140,10 +274,11 @@ function createToolFeed() {
     } else {
       // A subsequent partial can omit the header/argument that first revealed
       // this was credential material. Do not expose the remaining value.
-      pending.set(id, { card, knownPath, sensitive: sensitive || card.argumentsText === WITHHELD ||
-        (!withholdResult && card.resultText === WITHHELD) });
+      pending.set(id, { card, knownPath, sensitive: withheld });
       if (old && old.card.state === card.state && old.card.argumentsText === card.argumentsText &&
-          old.card.resultText === card.resultText) return;
+          old.card.resultText === card.resultText && old.card.target === card.target &&
+          old.card.changesOmitted === card.changesOmitted &&
+          sameChanges(old.card.changes, card.changes)) return;
     }
     return card;
   }
@@ -185,7 +320,8 @@ function createToolFeed() {
       const cards = [];
       for (const [id, { card }] of pending) {
         finished.add(id);
-        cards.push({ ...card, state: 'interrupted' });
+        const { changes, changesOmitted, ...rest } = card;
+        cards.push({ ...rest, state: 'interrupted' });
       }
       pending.clear();
       return cards;

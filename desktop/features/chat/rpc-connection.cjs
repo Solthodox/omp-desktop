@@ -5,7 +5,8 @@ const path = require('node:path');
 const { profileArgs } = require('../workspace/workspace.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
 const { RpcDialogs } = require('../tools/rpc-dialogs.cjs');
-const { createToolFeed } = require('../tools/tool-feed.cjs');
+const { createToolFeed, validToolCall } = require('../tools/tool-feed.cjs');
+const { projectAssistantBlock } = require('./assistant-content.cjs');
 const { validatePngImages } = require('../attachments/image-input.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
@@ -389,8 +390,8 @@ class RpcConnection {
     this.turnFrame(frame);
   }
 
-  #emitTools(cards) {
-    for (const card of cards) this.onTurn({ kind: 'tool', ...card });
+  #emitTools(cards, deferPlacement = false) {
+    for (const card of cards) this.onTurn({ kind: 'tool', ...card, ...(deferPlacement && { deferPlacement }) });
   }
 
   #interruptTools() {
@@ -400,23 +401,55 @@ class RpcConnection {
   turnFrame(frame) {
     const turn = this.activeTurn;
     if (!turn) return;
-    if (frame.type === 'message_update' && frame.message?.role === 'assistant' &&
-        frame.assistantMessageEvent?.type === 'text_delta' &&
-        typeof frame.assistantMessageEvent.delta === 'string' && frame.assistantMessageEvent.delta &&
-        typeof frame.messageId === 'string') {
-      (turn.streamedMessages ??= new Set()).add(frame.messageId);
-      this.onTurn({ kind: 'delta', messageId: frame.messageId, text: frame.assistantMessageEvent.delta });
+    const { messageId, message } = frame;
+    const assistant = message?.role === 'assistant' && typeof messageId === 'string' &&
+      messageId.length > 0 && messageId.length <= 1024 && !/\p{C}/u.test(messageId);
+    // New cards first seen on this final can be inserted in their canonical
+    // position. Cards already placed by streaming/execution keep their place.
+    if (this.toolFeed && !turn.aborting) {
+      this.#emitTools(this.toolFeed.accept(frame),
+        assistant && frame.type === 'message_end' && Array.isArray(message.content));
     }
-    if (frame.type === 'message_end' && frame.message?.role === 'assistant' &&
-        typeof frame.messageId === 'string' && Array.isArray(frame.message.content)) {
-      const text = frame.message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
-        .map(block => block.text).join('');
-      // An empty authoritative final can retract speculative text, but a
-      // tool-only message with no text stream needs no assistant bubble.
-      const streamed = turn.streamedMessages?.delete(frame.messageId);
-      if (text || streamed) this.onTurn({ kind: 'message', messageId: frame.messageId, text });
+    if (assistant) {
+      if (frame.type === 'message_update') {
+        const event = frame.assistantMessageEvent;
+        const contentIndex = event?.type === 'text_delta' && event.contentIndex === undefined ? 0 : event?.contentIndex;
+        if (!Number.isSafeInteger(contentIndex) || contentIndex < 0) return;
+        if (event.type === 'text_delta' && typeof event.delta === 'string' && event.delta) {
+          (turn.visibleMessages ??= new Set()).add(messageId);
+          this.onTurn({ kind: 'delta', messageId, contentIndex, text: event.delta });
+        } else if (!turn.aborting && (event.type === 'thinking_start' || event.type === 'thinking_delta') &&
+            event.block?.narration !== true && event.partial?.content?.[contentIndex]?.narration !== true) {
+          const messages = turn.thinking ??= new Map();
+          const indices = messages.get(messageId) ?? new Set();
+          if (!indices.has(contentIndex)) {
+            indices.add(contentIndex);
+            messages.set(messageId, indices);
+            (turn.visibleMessages ??= new Set()).add(messageId);
+            this.onTurn({ kind: 'thinking', messageId, contentIndex, state: 'running' });
+          }
+        }
+      } else if (frame.type === 'message_end' && Array.isArray(message.content)) {
+        const blocks = [];
+        const activeThinking = turn.thinking?.get(messageId);
+        const stopped = turn.aborting || message.stopReason === 'aborted' || message.stopReason === 'error';
+        for (const [contentIndex, block] of message.content.entries()) {
+          const projected = projectAssistantBlock(block);
+          if (projected?.role === 'thinking' && stopped && activeThinking?.has(contentIndex)) {
+            blocks.push({ role: 'thinking', contentIndex, state: 'interrupted' });
+          } else if (projected) blocks.push({ ...projected, contentIndex });
+          else if (this.toolFeed && validToolCall(block)) blocks.push({ role: 'tool', contentIndex, toolCallId: block.id });
+          if (projected) activeThinking?.delete(contentIndex);
+        }
+        if (stopped && activeThinking?.size) {
+          for (const contentIndex of activeThinking) blocks.push({ role: 'thinking', contentIndex, state: 'interrupted' });
+          blocks.sort((a, b) => a.contentIndex - b.contentIndex);
+        }
+        turn.thinking?.delete(messageId);
+        const visible = turn.visibleMessages?.delete(messageId);
+        if (blocks.length || visible) this.onTurn({ kind: 'message', messageId, blocks });
+      }
     }
-    if (this.toolFeed && !turn.aborting) this.#emitTools(this.toolFeed.accept(frame));
     if (frame.type === 'prompt_result' && frame.id === turn.id) {
       if (!['completed', 'aborted', 'error'].includes(frame.status)) {
         this.fail('OMP returned an invalid prompt outcome.');

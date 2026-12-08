@@ -50,7 +50,7 @@ test('real OMP streams text into its original session, reports errors and aborts
       assert.equal((await connection.prompt('Say the fixture greeting')).status, 'admitted');
       assert.equal((await settled).status, 'completed');
       assert.equal(events.filter(event => event.kind === 'delta').map(event => event.text).join(''), 'Hello from OMP.');
-      assert.equal(events.find(event => event.kind === 'message')?.text, 'Hello from OMP.');
+      assert.equal(events.find(event => event.kind === 'message')?.blocks[0]?.text, 'Hello from OMP.');
       assert.equal(server.completionCalls, 1);
       assert.ok(path.isAbsolute(connection.sessionFile));
       assert.equal(fs.existsSync(connection.sessionFile), true);
@@ -85,7 +85,7 @@ test('real OMP streams text into its original session, reports errors and aborts
       const longFinished = outcome(connection, longEvents);
       await connection.prompt('large reply');
       assert.equal((await longFinished).status, 'completed');
-      const text = longEvents.find(event => event.kind === 'message')?.text;
+      const text = longEvents.find(event => event.kind === 'message')?.blocks[0]?.text;
       assert.ok(text?.startsWith('BEGIN-LARGE:'));
       assert.ok(text.endsWith(':END-LARGE'));
       assert.equal(text.length, LONG_BODY_LENGTH + 'BEGIN-LARGE::END-LARGE'.length);

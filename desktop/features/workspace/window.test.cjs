@@ -230,9 +230,7 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     assert.equal(await evaluate('document.querySelector("#turns").textContent.includes("Hello from OMP.")'), true);
     assert.equal(await evaluate('document.querySelector("#turns").textContent.match(/Hello from OMP\\./g).length'), 1);
     assert.equal(await evaluate('document.querySelector("#send-prompt").disabled'), true);
-    assert.equal(await evaluate('document.querySelector("#jump-reply").disabled'), false);
-    await evaluate('document.querySelector("#jump-reply").click()');
-    assert.equal(await evaluate('document.activeElement === document.querySelector("#turns li:last-child")'), true);
+    assert.equal(await evaluate('document.querySelector("#jump-reply").hidden'), true, 'a short reply needs no jump overlay');
     await evaluate('document.querySelector("#prompt-text").focus()');
     await cdp.send('Input.insertText', { text: 'provider failure' });
     await evaluate('document.querySelector("#send-prompt").click()');

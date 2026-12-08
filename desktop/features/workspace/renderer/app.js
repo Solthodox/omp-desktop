@@ -27,6 +27,9 @@ const turnStatus = document.getElementById('turn-status');
 const jumpReply = document.getElementById('jump-reply');
 const turnMessages = new Map();
 const toolCards = new Map();
+let activeEvidence;
+let followTail = true, feedFrame, programmaticTop;
+let primaryOrigin;
 let turnBusy = false;
 let aborting = false;
 let writerMode;
@@ -134,8 +137,14 @@ function controls() {
   promptText.disabled = (!connected && !preview) || cannotSwitch() || Boolean(selectionProblem);
   sendPrompt.disabled = promptText.disabled || imageComposer.busy() ||
     (!promptText.value.trim() && !imageComposer.count());
-  stopPrompt.disabled = !connected || !turnBusy || aborting;
-  jumpReply.disabled = !turns.lastElementChild?.hasAttribute('data-reply');
+  sendPrompt.hidden = turnBusy;
+  stopPrompt.hidden = !turnBusy;
+  stopPrompt.disabled = !connected || !turnBusy || admitting || aborting;
+  if (!promptText.disabled && primaryOrigin) {
+    const restore = document.activeElement === document.body || document.activeElement === primaryOrigin;
+    primaryOrigin = undefined;
+    if (restore) promptText.focus({ preventScroll: true });
+  }
   imageComposer.setEnabled(!promptText.disabled);
   draftImages.inert = promptText.disabled;
   acceptContinuation.disabled = busy || accepting || turnBusy || admitting;
@@ -547,20 +556,127 @@ function unbindUnavailableChat() {
   setPanelScope({ handle: undefined });
 }
 
-function addTurnMessage(label, text, formatted = false) {
+function messageRow(label) {
   const item = document.createElement('li');
-  item.tabIndex = 0;
+  item.tabIndex = -1;
   item.dataset.role = label === 'You' ? 'user' : label === 'OMP' ? 'assistant' : 'notice';
-  if (label === 'OMP') item.dataset.reply = '';
   const title = document.createElement('strong');
   title.textContent = label;
   const content = document.createElement('div');
   content.className = 'message-body';
-  if (formatted) window.renderMessageText(content, text);
-  else content.textContent = text;
   item.append(title, content);
-  turns.append(item);
-  return content;
+  return { item, content };
+}
+
+function addTurnMessage(label, text, formatted = false) {
+  const row = messageRow(label);
+  if (formatted) window.renderMessageText(row.content, text);
+  else row.content.textContent = text;
+  turns.append(row.item);
+  return row.content;
+}
+
+function reasoningRow(update, row) {
+  const item = row?.item ?? document.createElement('li');
+  item.dataset.role = 'thinking';
+  item.dataset.reasoningState = update.state;
+  const label = update.summary ? 'Reasoning summary' : {
+    running: 'Thinking…', completed: 'Thinking completed',
+    unavailable: 'Reasoning unavailable', interrupted: 'Thinking interrupted',
+  }[update.state];
+  function reasoningLabel(disclosure) {
+    const node = explorerText('reasoning-label', label);
+    node.prepend(explorerIcon('reasoning'));
+    if (disclosure) node.prepend(explorerIcon('disclosure'));
+    return node;
+  }
+  if (update.summary) {
+    const disclosure = row?.disclosure ?? document.createElement('details');
+    const title = row?.title ?? document.createElement('summary');
+    const content = row?.summaryContent ?? document.createElement('div');
+    content.className = 'message-body';
+    if (!row?.disclosure) {
+      title.append(reasoningLabel(true));
+      disclosure.append(title, content);
+      item.replaceChildren(disclosure);
+    }
+    window.renderMessageText(content, update.summary);
+    return { item, disclosure, title, summaryContent: content };
+  }
+  item.replaceChildren(reasoningLabel(false));
+  return { item };
+}
+
+function finishAssistantRows() {
+  for (const rows of turnMessages.values()) {
+    for (const row of rows.values()) {
+      if (row.item.dataset.reasoningState === 'running') reasoningRow({ state: 'interrupted' }, row);
+    }
+  }
+  turnMessages.clear();
+}
+
+function applyAssistant(update) {
+  let rows = turnMessages.get(update.messageId);
+  if (!rows) turnMessages.set(update.messageId, rows = new Map());
+  if (update.kind !== 'message') {
+    let row = rows.get(update.contentIndex);
+    if (!row) {
+      row = update.kind === 'thinking' ? reasoningRow(update) : messageRow('OMP');
+      rows.set(update.contentIndex, row);
+      turns.append(row.item);
+    }
+    if (update.kind === 'delta') row.content?.append(update.text);
+    return;
+  }
+  const canonical = [], retained = new Set();
+  for (let i = 0; i < update.blocks.length;) {
+    const block = update.blocks[i++];
+    let row = rows.get(block.contentIndex);
+    if (block.role === 'tool') {
+      const card = toolCards.get(block.toolCallId);
+      if (card) canonical.push(card.item);
+      continue;
+    }
+    if (block.role === 'assistant') {
+      const texts = [block.text];
+      let index = block.contentIndex;
+      while (update.blocks[i]?.role === 'assistant' && update.blocks[i].contentIndex === index + 1) {
+        const next = update.blocks[i++];
+        texts.push(next.text);
+        row ??= rows.get(next.contentIndex);
+        index = next.contentIndex;
+      }
+      const text = texts.join('\n');
+      if (!/\S/u.test(text)) continue;
+      if (!row?.content) {
+        const replacement = messageRow('OMP');
+        row?.item.replaceWith(replacement.item);
+        row = replacement;
+      }
+      window.renderMessageText(row.content, text);
+    } else if (block.role === 'thinking') {
+      if (row?.content) {
+        const replacement = reasoningRow(block);
+        row.item.replaceWith(replacement.item);
+        row = replacement;
+      } else row = reasoningRow(block, row);
+    }
+    canonical.push(row.item);
+    retained.add(row.item);
+  }
+  for (const { item } of rows.values()) if (!retained.has(item)) item.remove();
+  turnMessages.delete(update.messageId);
+
+  // Existing items are anchors, not nodes to move. Fill the gaps in their own
+  // message without reordering or moving another message's activity.
+  const last = canonical.findLastIndex(item => item.parentNode === turns);
+  let next = last < 0 ? null : canonical[last].nextSibling;
+  for (let i = canonical.length - 1; i >= 0; i--) {
+    const item = canonical[i];
+    if (item.parentNode !== turns) turns.insertBefore(item, next);
+    next = item;
+  }
 }
 
 function renderAttachments(container, entry, name) {
@@ -570,49 +686,44 @@ function renderAttachments(container, entry, name) {
   if (entry.unavailableAttachments) container.append(document.createTextNode('Attachment unavailable.'));
 }
 
-function toolSection(details, title, className) {
-  const label = document.createElement('h4');
-  label.textContent = title;
-  const text = document.createElement('pre');
-  text.className = className;
-  details.append(label, text);
-  return text;
+const toolView = window.createToolView({ icon: explorerIcon, renderAttachments });
+
+function putTool(update, cards = toolCards) {
+  const previous = cards.get(update.toolCallId);
+  const card = toolView.render(update, previous);
+  if (!previous && !update.deferPlacement) turns.append(card.item);
+  cards.set(update.toolCallId, card);
+  return card;
 }
 
-function setToolState(card, state) {
-  card.item.dataset.toolState = state;
-  card.badge.textContent = state;
+const turnEvidence = window.createTurnEvidence({
+  icon: explorerIcon,
+  jumpToActivity(card) {
+    if (!turns.contains(card.item)) return;
+    card.details.open = true;
+    focusFeedRow(card.summary);
+  },
+});
+
+function appendEvidence(cards) {
+  const footer = turnEvidence(cards);
+  if (footer) turns.append(footer);
 }
 
-function putTool(update) {
-  let card = toolCards.get(update.toolCallId);
-  if (!card) {
-    const item = document.createElement('li');
-    item.tabIndex = -1;
-    item.dataset.reply = '';
-    item.dataset.toolCallId = update.toolCallId;
-    item.dataset.toolName = update.name;
-    const details = document.createElement('details');
-    const summary = document.createElement('summary');
-    const badge = document.createElement('span');
-    badge.className = 'tool-badge';
-    summary.append(document.createTextNode(update.name + ' '), badge);
-    details.append(summary);
-    const args = toolSection(details, 'Arguments / preview', 'tool-arguments');
-    const result = toolSection(details, 'Result', 'tool-result');
-    item.append(details);
-    turns.append(item);
-    toolCards.set(update.toolCallId, card = { item, badge, details, args, result });
-  }
-  setToolState(card, update.state);
-  card.args.textContent = update.argumentsText || 'No displayable arguments.';
-  card.result.textContent = update.resultText || (update.images?.length || update.unavailableAttachments ? '' : 'No result received.');
-  card.media?.remove();
-  card.media = undefined;
-  if (update.images?.length || update.unavailableAttachments) {
-    card.media = document.createElement('div');
-    renderAttachments(card.media, update, 'Tool result PNG');
-    card.details.append(card.media);
+function flushEvidence(connectionLost = false) {
+  if (!activeEvidence?.finished || (!activeEvidence.admitted && !connectionLost)) return;
+  appendEvidence(activeEvidence.cards);
+  activeEvidence = undefined;
+  scheduleFeed();
+}
+
+function finishTurnFeed(connectionLost = false) {
+  finishAssistantRows();
+  for (const card of toolCards.values()) toolView.interrupt(card);
+  toolCards.clear();
+  if (activeEvidence) {
+    activeEvidence.finished = true;
+    flushEvidence(connectionLost);
   }
 }
 
@@ -620,16 +731,33 @@ function installHistory(history, match) {
   const matched = match?.entryId && history.findLast(entry =>
     entry.entryId === match.entryId && searchView.matches(entry.text, match.query));
   let target;
+  pauseFeedFollow();
+  followTail = !matched;
   turns.replaceChildren();
   turnMessages.clear();
   toolCards.clear();
+  activeEvidence = undefined;
+  const savedTools = new Map();
+  let savedTurn;
   for (const entry of history) {
-    if (entry.role === 'tool') { putTool(entry); continue; }
+    if (entry.role === 'user') {
+      if (savedTurn) appendEvidence(savedTurn);
+      savedTurn = [];
+    }
+    if (entry.role === 'tool') {
+      const card = putTool(entry, savedTools);
+      savedTurn?.push(card);
+      continue;
+    }
+    if (entry.role === 'thinking') { turns.append(reasoningRow(entry).item); continue; }
     const label = entry.role === 'user' ? 'You' : entry.role === 'notice' ? 'Session notice' : 'OMP';
     const content = addTurnMessage(label, entry.text, entry.role === 'assistant');
     renderAttachments(content.parentElement, entry, 'Saved PNG');
     if (entry === matched) target = content.parentElement;
   }
+  if (savedTurn) appendEvidence(savedTurn);
+  programmaticTop = turns.scrollTop;
+  scheduleFeed();
   return target;
 }
 
@@ -686,12 +814,95 @@ acceptContinuation.addEventListener('click', async () => {
   }
 });
 
-jumpReply.addEventListener('click', () => {
-  const card = turns.lastElementChild;
-  if (!card?.hasAttribute('data-reply')) return;
-  card.focus();
-  card.scrollTop = card.scrollHeight;
+function nearTail() {
+  return turns.scrollHeight - turns.clientHeight - turns.scrollTop <= 48;
+}
+
+function selectionInFeed() {
+  const selection = document.getSelection();
+  return selection && !selection.isCollapsed && (turns.contains(selection.anchorNode) || turns.contains(selection.focusNode));
+}
+
+function updateJump() {
+  const hidden = !turns.childElementCount || nearTail();
+  if (hidden && document.activeElement === jumpReply) turns.focus({ preventScroll: true });
+  jumpReply.hidden = hidden;
+}
+
+function pauseFeedFollow() {
+  followTail = false;
+  if (feedFrame !== undefined) cancelAnimationFrame(feedFrame);
+  feedFrame = undefined;
+}
+
+function scrollFeedToTail() {
+  turns.scrollTop = turns.scrollHeight;
+  programmaticTop = turns.scrollTop;
+}
+
+function scheduleFeed() {
+  if (feedFrame !== undefined) return;
+  feedFrame = requestAnimationFrame(() => {
+    feedFrame = undefined;
+    if (followTail && turns.clientHeight && turns.childElementCount && !selectionInFeed()) {
+      scrollFeedToTail();
+    }
+    updateJump();
+  });
+}
+
+function focusFeedRow(row) {
+  pauseFeedFollow();
+  row.focus({ preventScroll: true });
+  row.scrollIntoView({ block: 'nearest', container: 'nearest' });
+  programmaticTop = turns.scrollTop;
+  updateJump();
+}
+
+turns.addEventListener('scroll', () => {
+  // Content can grow between our scroll write and its scroll event. Do not
+  // mistake that newly increased distance from the end for user intent.
+  if (programmaticTop !== turns.scrollTop) followTail = nearTail() && !selectionInFeed();
+  programmaticTop = undefined;
+  updateJump();
 });
+turns.addEventListener('wheel', event => {
+  if (event.deltaY < 0) pauseFeedFollow();
+}, { passive: true });
+turns.addEventListener('click', event => {
+  if (event.target.closest('summary')) pauseFeedFollow();
+}, { capture: true });
+turns.addEventListener('toggle', updateJump, { capture: true });
+turns.addEventListener('load', updateJump, { capture: true });
+new ResizeObserver(updateJump).observe(turns);
+document.addEventListener('selectionchange', () => {
+  if (selectionInFeed()) pauseFeedFollow();
+});
+document.addEventListener('focusin', event => {
+  if (primaryOrigin && event.target !== primaryOrigin && event.target !== document.body) primaryOrigin = undefined;
+});
+document.addEventListener('pointerdown', () => { primaryOrigin = undefined; });
+window.addEventListener('blur', () => { primaryOrigin = undefined; });
+
+jumpReply.addEventListener('click', () => {
+  followTail = true;
+  turns.focus({ preventScroll: true });
+  scrollFeedToTail();
+  updateJump();
+});
+
+const macShortcuts = navigator.platform.startsWith('Mac');
+promptText.addEventListener('keydown', event => {
+  const modifier = macShortcuts ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (event.key !== 'Enter' || !modifier || event.shiftKey || event.altKey ||
+      event.repeat || event.isComposing || event.keyCode === 229 || sendPrompt.disabled) return;
+  event.preventDefault();
+  sendPrompt.click();
+});
+
+function rememberPrimaryFocus(button) {
+  if (document.activeElement === button && button.matches(':focus-visible')) primaryOrigin = button;
+}
 
 promptText.addEventListener('input', controls);
 function applyTurn(update) {
@@ -710,21 +921,21 @@ function applyTurn(update) {
     showIdentity(update);
     if (selected && !accepting) void loadSessions();
   } else if (update.kind === 'tool') {
-    putTool(update);
-  } else if (update.kind === 'delta' || update.kind === 'message') {
-    let content = turnMessages.get(update.messageId);
-    if (!update.text || (update.kind === 'message' || !content) && !/\S/u.test(update.text)) {
-      if (content && update.kind === 'message') {
-        content.parentElement.remove();
-        turnMessages.delete(update.messageId);
-      }
-    } else if (!content) {
-      content = addTurnMessage('OMP', update.text, update.kind === 'message');
-      turnMessages.set(update.messageId, content);
-    } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
-    else window.renderMessageText(content, update.text);
+    const first = !toolCards.has(update.toolCallId);
+    const card = putTool(update);
+    if (first) activeEvidence?.cards.push(card);
+    scheduleFeed();
+    return;
+  } else if (update.kind === 'delta' || update.kind === 'thinking' || update.kind === 'message') {
+    applyAssistant(update);
+    scheduleFeed();
+    return;
   } else if (update.kind === 'result') {
     turnBusy = !update.settled;
+    if (update.settled) {
+      aborting = false;
+      finishTurnFeed();
+    } else if (update.status !== 'completed') finishAssistantRows();
     turnStatus.className = update.status === 'completed' ? '' : 'error';
     const hint = update.status === 'error' && update.errorHint ? ` ${update.errorHint}` : '';
     turnStatus.textContent = (update.settled ?
@@ -732,16 +943,21 @@ function applyTurn(update) {
       `OMP reply ${update.status}; waiting for background work to settle.`) + hint;
   } else if (update.kind === 'settled') {
     turnBusy = false;
+    aborting = false;
+    finishTurnFeed();
     turnStatus.textContent = `OMP reply ${update.status}; session settled.` +
       (update.status === 'error' && update.errorHint ? ` ${update.errorHint}` : '');
   } else if (update.kind === 'error') {
     turnBusy = false;
+    aborting = false;
+    finishTurnFeed(true);
     turnStatus.className = 'error';
     turnStatus.textContent = update.message;
   } else if (update.kind === 'admitted' && turnBusy) {
     turnStatus.textContent = 'Prompt admitted; waiting for OMP reply…';
   }
   controls();
+  scheduleFeed();
 }
 window.ompDesktop.onTurn(update => {
   if (openingEvents && owner === undefined) openingEvents.push(update);
@@ -751,14 +967,17 @@ window.ompDesktop.onTurn(update => {
 async function submitDraft(current) {
   if (!connected || current !== owner || identityBlocked || selectionProblem || turnBusy || admitting) return;
   pendingSendTo = undefined;
+  programmaticTop = turns.scrollTop;
+  followTail = true;
   const message = promptText.value;
   const content = addTurnMessage('You', message);
   const sentImages = imageComposer.snapshot();
   if (sentImages.length) imageComposer.renderSent(content.parentElement, sentImages);
-  turnMessages.clear();
+  activeEvidence = { cards: [], admitted: false, finished: false };
   turnBusy = true;
   admitting = true;
   controls();
+  scheduleFeed();
   turnStatus.className = '';
   turnStatus.textContent = 'Submitting prompt to OMP…';
   try {
@@ -767,8 +986,13 @@ async function submitDraft(current) {
     if (result.status === 'admitted') {
       promptText.value = '';
       imageComposer.reset();
+      if (activeEvidence) {
+        activeEvidence.admitted = true;
+        flushEvidence();
+      }
     } else {
       content.parentElement.remove();
+      activeEvidence = undefined;
       turnBusy = false;
       turnStatus.className = 'error';
       turnStatus.textContent = result.message;
@@ -776,12 +1000,14 @@ async function submitDraft(current) {
   } catch {
     if (current !== owner) return;
     content.parentElement.remove();
+    activeEvidence = undefined;
     turnBusy = false;
     turnStatus.className = 'error';
     turnStatus.textContent = 'Could not submit to OMP.';
   } finally {
     if (current === owner) admitting = false;
     controls();
+    scheduleFeed();
   }
 }
 
@@ -789,6 +1015,7 @@ async function submitDraft(current) {
 // reaches prompt(). Keep the composer intact until OMP acknowledges admission.
 sendPrompt.addEventListener('click', async () => {
   if (sendPrompt.disabled) return;
+  rememberPrimaryFocus(sendPrompt);
   if (connected) return submitDraft(owner);
   const row = selected;
   pendingSendTo = row.id;
@@ -810,6 +1037,7 @@ sendPrompt.addEventListener('click', async () => {
 
 stopPrompt.addEventListener('click', async () => {
   if (stopPrompt.disabled) return;
+  rememberPrimaryFocus(stopPrompt);
   const current = owner;
   aborting = true;
   controls();
@@ -819,10 +1047,9 @@ stopPrompt.addEventListener('click', async () => {
     if (result.status === 'error') throw new Error(result.message);
   } catch {
     if (current !== owner) return;
+    aborting = false;
     turnStatus.className = 'error';
     turnStatus.textContent = 'Could not stop the reply; disconnect if necessary.';
-  } finally {
-    if (current === owner) aborting = false;
     controls();
   }
 });
@@ -834,9 +1061,7 @@ function connectionClosed({ generation, message }) {
   writerModel = writerProject = undefined;
   changingOptions = false;
   modelOptions.session(undefined);
-  for (const card of toolCards.values()) {
-    if (['requested', 'running'].includes(card.item.dataset.toolState)) setToolState(card, 'interrupted');
-  }
+  finishTurnFeed(true);
   identityBlocked = accepting = admitting = aborting = false;
   acceptContinuation.hidden = true;
   if (turnBusy) {
@@ -852,6 +1077,7 @@ function connectionClosed({ generation, message }) {
   connectionStatus.className = message === 'Disconnected from OMP.' ? '' : 'error';
   connectionStatus.textContent = message;
   controls();
+  scheduleFeed();
 }
 window.ompDesktop.onConnectionClosed(update => {
   if (openingEvents && owner === undefined) openingEvents.push({ ...update, kind: 'closed' });
@@ -1021,7 +1247,11 @@ async function navigate(row, match) {
     if (closeRail) {
       const focus = anchor ?? (promptText.disabled ? chatTitle : promptText);
       closeSessionsRail(focus);
-      if (row) focus.focus();
+      if (anchor) focusFeedRow(anchor);
+      else if (row) {
+        focus.focus({ preventScroll: true });
+        scheduleFeed();
+      }
     } else if (trigger?.isConnected) trigger.focus();
   }
 }

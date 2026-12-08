@@ -66,7 +66,7 @@ test('live model search and effort are session-local, survive the next reply, an
   assert.ok(refused, 'observed the identity check for the same chat');
   assert.deepEqual((await refused).map(outcome => outcome.status), ['rejected', 'rejected']);
   assert.equal(events.find(e => e.kind === 'result')?.status, 'completed');
-  assert.ok(events.some(e => e.kind === 'message' && e.text === 'DESKTOP-ROUND-TRIP-REPLY'));
+  assert.ok(events.some(e => e.kind === 'message' && e.blocks.some(block => block.text === 'DESKTOP-ROUND-TRIP-REPLY')));
   assert.equal(f.server.lastCompletionModel, reasoning.id);
   assert.equal(ready(await c.getChatOptions(), reasoning).effort, effort);
   await c.stop();

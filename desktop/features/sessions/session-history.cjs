@@ -1,5 +1,6 @@
 const { savedPng } = require('../attachments/image-input.cjs');
 const { createToolFeed, displayText, validToolCall } = require('../tools/tool-feed.cjs');
+const { projectAssistantBlock } = require('../chat/assistant-content.cjs');
 
 function invalidModel() {
   throw new Error('Saved primary model is unverifiable; repair the session in the CLI.');
@@ -74,22 +75,25 @@ function historyProjection({ textOnly = false } = {}) {
             rows.push({ role, text, images, unavailableAttachments,
               ...(entryId && (role === 'user' || role === 'assistant') && { entryId }) });
           }
+          images = []; texts = []; unavailableAttachments = 0;
         }
         if (typeof message.content === 'string') texts.push(message.content);
         else if (Array.isArray(message.content)) {
           for (const block of message.content) {
-            if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text);
+            const projected = !textOnly && role === 'assistant' && projectAssistantBlock(block);
+            if (projected?.role === 'thinking') {
+              flush();
+              rows.push(projected);
+            } else if (projected?.role === 'assistant') texts.push(projected.text);
+            else if (block?.type === 'text' && typeof block.text === 'string') texts.push(block.text);
             else if (!textOnly && block?.type === 'image') {
               const image = savedPng(block);
               if (image) images.push(image);
               else unavailableAttachments++;
             } else if (message.role === 'assistant' && validToolCall(block)) {
               const card = !textOnly && tools.request(block);
-              if (textOnly || card) {
-                flush();
-                images = []; texts = []; unavailableAttachments = 0;
-                if (card) put(card);
-              }
+              if (textOnly || card) flush();
+              if (card) put(card);
             }
           }
         }

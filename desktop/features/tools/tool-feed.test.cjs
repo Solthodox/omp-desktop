@@ -47,11 +47,139 @@ test('streamed edit preview is not an execution result and unrecognized update d
   } };
   const [card] = feed.accept(stream);
   assert.equal(card.state, 'requested');
-  assert.match(card.argumentsText, /src\/foo\n-old\n\+new/);
+  assert.equal(card.argumentsText, '');
+  assert.deepEqual(card.changes, [{ path: 'src/foo', diff: '-old\n+new' }]);
   assert.equal(card.resultText, '');
   assert.doesNotMatch(JSON.stringify(card), /PRIVATE/);
   const [other] = feed.accept({ ...stream, toolCallId: 'B', toolName: 'custom', update: { text: 'PRIVATE', files: stream.update.files } });
   assert.doesNotMatch(JSON.stringify(other), /PRIVATE|src\/foo/);
+});
+
+test('applied edit metadata supersedes proposals and matches the saved projection', () => {
+  const request = call('a', 'edit', { path: 'one/same.txt', input: 'an OMP patch' });
+  const event = end('a', 'edit', 'updated two files');
+  event.result.details = { path: '/ignored', diff: 'ignored', perFileResults: [
+    { path: '/new/same.txt', sourcePath: '/old/same.txt', op: 'update', diff: '-1│before\n+1|after',
+      oldText: 'PRIVATE_SNAPSHOT', newText: 'PRIVATE_SNAPSHOT', diagnostics: 'PRIVATE_DIAGNOSTICS' },
+    { path: '/other/same.txt', op: 'create', diffOmitted: true },
+    { path: '/failed.txt', isError: true, diff: 'PRIVATE_ERROR' },
+  ] };
+  const feed = createToolFeed();
+  feed.request(request);
+  const proposal = { type: 'tool_stream_update', toolCallId: 'a', toolName: 'edit',
+    update: { files: [{ path: 'proposed.txt', diff: '+proposal' }] } };
+  const [pending] = feed.accept(proposal);
+  assert.equal(pending.target, 'one/same.txt');
+  assert.match(pending.argumentsText, /an OMP patch/);
+  assert.deepEqual(feed.accept(proposal), []);
+  const [applied] = feed.accept(event);
+  assert.deepEqual(applied.changes, [
+    { path: '/new/same.txt', sourcePath: '/old/same.txt', operation: 'update', diff: '-1│before\n+1|after' },
+    { path: '/other/same.txt', operation: 'create', omitted: true },
+  ]);
+  assert.deepEqual(projectMessages([assistant(request), saved(event)]), [{ role: 'tool', ...applied }]);
+  assert.deepEqual(feed.accept(proposal), []);
+  assert.doesNotMatch(JSON.stringify(applied), /PRIVATE_|ignored|proposal/);
+  for (const [details, expected] of [
+    [undefined, undefined], [{ diff: '-before\n+after' }, [{ diff: '-before\n+after' }]],
+    [{ path: '/no-diff' }, [{ path: '/no-diff' }]], [{ diffOmitted: true }, [{ omitted: true }]],
+  ]) {
+    const next = createToolFeed();
+    next.request(request);
+    next.accept(proposal);
+    assert.deepEqual(next.accept({ ...event, result: { ...event.result, details } })[0].changes, expected);
+  }
+  const denied = createToolFeed();
+  denied.request(request);
+  denied.accept(proposal);
+  const failure = end('a', 'edit', 'Tool call denied by user: edit', true);
+  failure.result.details = event.result.details;
+  assert.equal(denied.accept(failure)[0].changes, undefined);
+});
+
+test('retains complete safe paths and diff lines within a per-call budget', () => {
+  const feed = createToolFeed();
+  const request = start('bounded', 'edit', { path: 'a'.repeat(200), input: 'patch' });
+  assert.equal(feed.accept(request)[0].target, 'a'.repeat(159) + '…');
+  const files = [{ path: '/a', diff: '+complete\n+' + 'x'.repeat(5000) + '\n+PRIVATE_SUFFIX' },
+    ...Array.from({ length: 8 }, (_, i) => ({ path: `/file-${i}` }))];
+  const [proposal] = feed.accept({ type: 'tool_stream_update', toolCallId: 'bounded', toolName: 'edit', update: { files } });
+  assert.equal(proposal.changesOmitted, true);
+  assert.equal(proposal.changes.length, 8);
+  assert.deepEqual(proposal.changes[0], { path: '/a', diff: '+complete\n', omitted: true });
+  assert.ok(proposal.changes.reduce((size, change) => size + change.path.length + (change.diff?.length ?? 0), 0) <= 4096);
+  const [interrupted] = feed.interrupt();
+  assert.equal(interrupted.changes, undefined);
+  assert.doesNotMatch(JSON.stringify(proposal), /PRIVATE_SUFFIX/);
+});
+
+test('a sensitive structured path or diff clears every preview and latches withholding', () => {
+  for (const secret of [
+    { path: '/safe', sourcePath: '/home/user/.ssh/id_rsa' },
+    { path: '/safe', diff: '+1|Authorization: Bearer PRIVATE' },
+    { path: '/safe', diff: '-1│.env.local' },
+  ]) {
+    const feed = createToolFeed();
+    const stream = { type: 'tool_stream_update', toolCallId: 'a', toolName: 'edit' };
+    feed.accept(start('a', 'edit', { path: 'example.txt', input: 'patch' }));
+    feed.accept({ ...stream, update: { files: [{ path: 'example.txt', diff: '+initial' }] } });
+    const [privateCard] = feed.accept({ ...stream, update: { files: [secret] } });
+    assert.match(privateCard.argumentsText, /withheld/i);
+    assert.match(privateCard.resultText, /withheld/i);
+    assert.equal(privateCard.target, undefined);
+    assert.equal(privateCard.changes, undefined);
+    assert.deepEqual(feed.accept({ ...stream, update: { files: [{ path: 'example.txt', diff: '+later' }] } }), []);
+    const terminal = end('a', 'edit', 'PRIVATE_OUTPUT');
+    terminal.result.details = { path: 'example.txt', diff: '+safe-looking' };
+    const [finished] = feed.accept(terminal);
+    assert.equal(finished.changes, undefined);
+    assert.doesNotMatch(JSON.stringify(finished), /PRIVATE_|example|safe-looking/);
+    const finalOnly = createToolFeed();
+    finalOnly.accept(start('a', 'edit', { path: 'example.txt' }));
+    const [redacted] = finalOnly.accept({ ...terminal, result: { ...terminal.result, details: secret } });
+    assert.equal(redacted.changes, undefined);
+    assert.doesNotMatch(JSON.stringify(redacted), /PRIVATE_|example/);
+  }
+});
+
+test('sources come only from safe completed read metadata and displayable output', () => {
+  function read(details, { output = 'safe output', isError } = {}) {
+    const request = call('r', 'read', { path: 'safe.txt' });
+    const event = end('r', 'read', output, isError);
+    event.result.details = details;
+    const feed = createToolFeed();
+    feed.request(request);
+    const [card] = feed.accept(event);
+    assert.deepEqual(projectMessages([assistant(request), saved(event)]), [{ role: 'tool', ...card }]);
+    return card;
+  }
+  assert.deepEqual(read({ displayReadTargetLinks: [null, '../relative', '/a/file.txt', '/a/file.txt',
+    '/b/file.txt'], resolvedPath: '/ignored' }).sources, [
+    { kind: 'file', target: '/a/file.txt' }, { kind: 'file', target: '/b/file.txt' },
+  ]);
+  assert.equal(read({ displayReadTargetLinks: Array.from({ length: 12 }, (_, i) => `/item-${i}`) }).sources.length, 8);
+  assert.deepEqual(read({ meta: { source: { type: 'path', value: '/fallback' } } }).sources,
+    [{ kind: 'file', target: '/fallback' }]);
+  assert.deepEqual(read({ url: 'https://example.test/before', finalUrl: 'https://example.test/after' }).sources,
+    [{ kind: 'web', target: 'https://example.test/after' }]);
+  for (const details of [
+    undefined, { resolvedPath: 'path guessed from text' }, { resolvedPath: '/dir', isDirectory: true },
+    { resolvedPath: '/newline\npath' }, { resolvedPath: '/' + 'x'.repeat(512) }, { url: 'agent://private' },
+    { url: 'https://username:PRIVATE@example.test/a' }, { url: 'https://example.test/?key=value' },
+    { url: 'https://example.test/a#frag' }, { url: 'https://example.test/%2Eenv' },
+    { url: 'javascript:alert(1)' }, { resolvedPath: '/home/example/.env' },
+  ]) {
+    const card = read(details);
+    assert.equal(card.sources, undefined);
+    assert.doesNotMatch(JSON.stringify(card), /PRIVATE_/);
+  }
+  assert.equal(read({ resolvedPath: '/ok' }, { output: '', isError: false }).sources, undefined);
+  assert.equal(read({ resolvedPath: '/ok' }, { output: 'Tool call denied by user: read', isError: true }).sources, undefined);
+  const write = createToolFeed();
+  write.accept(start('w', 'write', { path: 'out' }));
+  const event = end('w', 'write', 'written');
+  event.result.details = { resolvedPath: '/reported/out', diff: 'PRIVATE_DIFF' };
+  assert.deepEqual(write.accept(event)[0].changes, [{ path: '/reported/out', operation: 'write' }]);
 });
 
 test('exact OMP denials and interrupted dialogs are distinct from successful output and unrelated failures', () => {

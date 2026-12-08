@@ -1,53 +1,127 @@
-// Format only final assistant text. No HTML parser, links, remote images or executable markup.
-window.renderMessageText = function renderMessageText(body, text) {
-  if (text.length > 65536 || !/\n|\*\*|`/.test(text)) { body.textContent = text; return; }
-  const lines = text.split('\n');
-  if (lines.length > 512) { body.textContent = text; return; }
-  const fragment = document.createDocumentFragment();
-  function block(tag) {
-    const el = document.createElement(tag);
-    fragment.append(el);
-    return el;
+// Only finalized assistant text and provider summaries use Markdown.
+(() => {
+  const headings = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
+  const containers = new Map([
+    ['paragraph', 'p'], ['blockquote', 'blockquote'], ['strong', 'strong'],
+    ['em', 'em'], ['del', 'del'],
+  ]);
+  const exhausted = new Error('Markdown render budget exceeded');
+
+  function element(parent, tag, className) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    parent.append(node);
+    return node;
   }
-  function inline(el, value) {
-    let offset = 0;
-    for (const match of value.matchAll(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g)) {
-      el.append(value.slice(offset, match.index));
-      const mark = document.createElement(match[1] === undefined ? 'strong' : 'code');
-      mark.textContent = match[1] ?? match[2];
-      el.append(mark);
-      offset = match.index + match[0].length;
-    }
-    el.append(value.slice(offset));
-  }
-  let paragraph, list;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (!line.trim()) { paragraph = list = null; continue; }
-    if (/^```[\w.+#-]*\s*$/.test(line)) {
-      const start = ++i;
-      while (i < lines.length && !/^```\s*$/.test(lines[i])) i++;
-      const code = document.createElement('code');
-      code.textContent = lines.slice(start, i).join('\n');
-      block('pre').append(code);
-      paragraph = list = null;
-      continue;
-    }
-    const bullet = /^([-*]|\d{1,6}\.)\s+(.+)$/.exec(line);
-    if (bullet) {
-      const tag = bullet[1].endsWith('.') ? 'ol' : 'ul';
-      if (list?.localName !== tag) {
-        list = block(tag);
-        if (tag === 'ol') list.start = Number.parseInt(bullet[1], 10);
+
+  window.renderMessageText = function renderMessageText(body, text) {
+    const { marked } = window;
+    if (!marked) throw new Error('The packaged Markdown lexer is missing.');
+    if (text.length > 65536) { body.textContent = text; return; }
+    let lines = 1;
+    for (let i = 0; i < text.length; i++) {
+      if ((text[i] === '\n' || (text[i] === '\r' && text[i + 1] !== '\n')) && ++lines > 512) {
+        body.textContent = text;
+        return;
       }
-      const item = document.createElement('li'); inline(item, bullet[2]); list.append(item);
-      paragraph = null;
-      continue;
     }
-    list = null;
-    if (line.startsWith('> ')) { inline(block('blockquote'), line.slice(2)); paragraph = null; continue; }
-    if (!paragraph) paragraph = block('p'); else paragraph.append('\n');
-    inline(paragraph, line);
-  }
-  body.replaceChildren(fragment);
-};
+    const fragment = document.createDocumentFragment();
+    let visited = 0;
+    function visit(depth) {
+      if (depth > 24 || ++visited > 4096) throw exhausted;
+    }
+    function render(parent, tokens, depth) {
+      for (const token of tokens) {
+        visit(depth);
+        const tag = containers.get(token.type);
+        if (tag) {
+          render(element(parent, tag), token.tokens, depth + 1);
+          continue;
+        }
+        switch (token.type) {
+          case 'space': break;
+          case 'heading': render(element(parent, headings[token.depth - 1]), token.tokens, depth + 1); break;
+          case 'hr': element(parent, 'hr'); break;
+          case 'br': element(parent, 'br'); break;
+          case 'codespan': element(parent, 'code').textContent = token.text; break;
+          case 'code': {
+            const lang = /^[\w.+#-]{1,32}(?=\s|$)/.exec(token.lang || '')?.[0];
+            const frame = element(parent, 'div', 'message-code');
+            element(frame, 'div', 'message-code-label').textContent = lang || 'Plain text';
+            const pre = element(frame, 'pre');
+            pre.tabIndex = 0;
+            const code = element(pre, 'code');
+            if (lang?.toLowerCase() === 'diff') window.renderDiffLines(code, token.text);
+            else code.textContent = token.text;
+            break;
+          }
+          case 'list': {
+            const list = element(parent, token.ordered ? 'ol' : 'ul');
+            if (token.ordered) list.start = token.start;
+            for (const item of token.items) {
+              visit(depth + 1);
+              render(element(list, 'li'), item.tokens, depth + 2);
+            }
+            break;
+          }
+          case 'checkbox': {
+            const mark = element(parent, 'span', 'message-task-mark');
+            mark.textContent = token.checked ? '☑' : '☐';
+            mark.setAttribute('role', 'img');
+            mark.setAttribute('aria-label', token.checked ? 'Checked task' : 'Unchecked task');
+            break;
+          }
+          case 'table': {
+            const wrapper = element(parent, 'div', 'message-table');
+            wrapper.tabIndex = 0;
+            const table = element(wrapper, 'table');
+            function row(section, cells, tag) {
+              const tr = element(section, 'tr');
+              for (const cell of cells) {
+                visit(depth + 1);
+                const td = element(tr, tag);
+                if (cell.align === 'left' || cell.align === 'center' || cell.align === 'right') {
+                  td.className = `align-${cell.align}`;
+                }
+                render(td, cell.tokens, depth + 2);
+              }
+            }
+            row(element(table, 'thead'), token.header, 'th');
+            const tbody = element(table, 'tbody');
+            for (const cells of token.rows) row(tbody, cells, 'td');
+            break;
+          }
+          case 'link': {
+            // Do not resolve relative links against the app's file: URL.
+            const href = token.href;
+            if (!/^https?:\/\/[^\s]+$/i.test(href)) { parent.append(token.raw); break; }
+            const label = element(parent, 'span', 'message-link-label');
+            render(label, token.tokens, depth + 1);
+            if (label.textContent !== href) {
+              element(parent, 'span', 'message-link-target').textContent = ` (${href})`;
+            }
+            break;
+          }
+          case 'image': parent.append(`Image not embedded: ${token.text}`); break;
+          case 'text':
+            if (token.tokens) render(parent, token.tokens, depth + 1);
+            else parent.append(token.text);
+            break;
+          case 'escape': parent.append(token.text); break;
+          case 'html':
+            if (token.block) element(parent, 'p', 'message-html').textContent = token.raw;
+            else parent.append(token.raw);
+            break;
+          default: parent.append(token.raw);
+        }
+      }
+    }
+    try {
+      render(fragment, marked.lexer(text, { gfm: true, breaks: false }), 0);
+    } catch {
+      body.textContent = text;
+      return;
+    }
+    body.replaceChildren(fragment);
+  };
+})();

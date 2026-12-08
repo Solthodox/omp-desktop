@@ -48,7 +48,7 @@ test('real installed OMP sends distinct PNG input through its own persisted sess
       });
       assert.equal((await connection.prompt('image check', images)).status, 'admitted');
       assert.equal((await settled).status, 'completed');
-      assert.equal(events.find(event => event.kind === 'message')?.text, 'RECEIVED_IMAGES:2');
+      assert.equal(events.find(event => event.kind === 'message')?.blocks[0]?.text, 'RECEIVED_IMAGES:2');
       assert.equal(server.lastImageHashes.length, 2);
       assert.notEqual(server.lastImageHashes[0], server.lastImageHashes[1]);
       await connection.stop();
