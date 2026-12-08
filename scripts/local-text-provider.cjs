@@ -4,6 +4,7 @@ const LONG_LINE_COUNT = 17000;
 const LONG_BODY_LENGTH = LONG_LINE_COUNT * 65;
 const toolPrompts = new Map([
   ['fixture image', [['read', { path: 'fixture.png' }]]],
+  ['fixture ask form', [['ask', { html: '<form><fieldset><legend>Choose a drink</legend><label><input type="radio" name="drink" value="tea" checked>Tea</label><label><input type="radio" name="drink" value="coffee">Coffee</label></fieldset><label>Cups <input type="number" name="cups" value="1"></label><img src="https://example.invalid/sample.png" alt="Optional example"></form>' }]]],
   ['fixture read', [['read', { path: 'marker.txt' }]]],
   ['fixture write', [['write', { path: 'approved.txt', content: 'APPROVED\n' }]]],
   ['fixture edit feed', [['edit', { input: '*** Begin Patch\n*** Update File: change.txt\n@@\n-before\n+after\n*** End Patch' }]]],
@@ -17,11 +18,19 @@ const workspaceReplies = new Map([
   ['check literal markup', 'Examples stay **inert**:\n\n```html\n<img src=x onerror=alert(1)>\n```\n\n- A `code` span\n- Literal <script> text'],
   ['copy markdown fixture', 'Keep **Unicode 世界** and `punctuation`.\n\n```js\n  const word = "λ";  \n\n```\n\n> A final line.'],
   ['fixture portrait reference', 'A current project image: [Portrait](./output/portrait.png)'],
-  ['fixture portrait mixed reference', 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)'],
-  ['fixture links', '- [The Horse](https://example.test/horse)\n- Plain https://example.test/plain.\n\n`https://code.example/test`\n\n```txt\nhttps://fenced.example/test\n```\n\n<em>https://html.example/test</em>\n\n[unsafe](javascript:alert(1))'],
+  ['fixture portrait mixed reference', 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)\n\n~~~md\n[code](output/not-a-preview.png)\n~~~'],
+  ['fixture links', '- [The Horse](https://example.test/horse)\n- Plain https://example.test/plain.\n\n`https://code.example/test`\n\n```txt\nhttps://fenced.example/test\n```\n\n<em>https://html.example/test</em>\n\n[unsafe](javascript:alert(1))\n\n**Size comparison**\n\n| Audit | Footprint | In-scope source | Code type |\n|---|---:|---|---|\n| **Site** | 548 KB | `SCOPE.md` | *HTML* |\n| App | 2 GB | 4 \\| 5 | ~~retired~~ |\n\n- Parent\n  - Child'],
   ['fixture portrait alternatives', '![Portrait](output/portrait.png)\n`output/portrait.png`\n\n```md\n[Not a preview](./output/private.png)\n```\nhttps://example.test/remote.png'],
   ['edited first marker', 'EDITED-FIRST-REPLY'],
 ]);
+function generatedSiteReply(prompt) {
+  const prefix = 'fixture generated website link ';
+  if (typeof prompt !== 'string' || !prompt.startsWith(prefix)) return undefined;
+  let url;
+  try { url = new URL(prompt.slice(prefix.length)); } catch { return undefined; }
+  if (url.protocol !== 'file:' || url.host || url.search || !/\.html?$/iu.test(url.pathname)) return undefined;
+  return `[View generated site](${url.href})\n[personal-site/index.html](personal-site/index.html)\n[Outside page](file:///outside.html)\nFolder path personal-site/assets and \`personal-site\`\n[Assets](personal-site/assets/)`;
+}
 
 // OMP prepends its date/cwd reminder to the first user turn. It is either a separate
 // text part or (for a string message) the exact reminder plus two newlines. Only a
@@ -30,7 +39,8 @@ const dateReminder = /^<system-reminder>\nToday: [^\n]+; current working directo
 function fixturePrompt(content) {
   const match = text => {
     const candidate = text.replace(dateReminder, '');
-    return toolPrompts.has(candidate) || workspaceReplies.has(candidate) ? candidate : undefined;
+    return toolPrompts.has(candidate) || workspaceReplies.has(candidate) || generatedSiteReply(candidate) !== undefined ?
+      candidate : undefined;
   };
   if (typeof content === 'string') return match(content);
   if (!Array.isArray(content)) return;
@@ -151,7 +161,7 @@ function createServer(models = ['test-local']) {
         response.end('data: [DONE]\n\n');
         return;
       }
-      const workspaceReply = workspaceReplies.get(prompt);
+      const workspaceReply = workspaceReplies.get(prompt) ?? generatedSiteReply(prompt);
       if (workspaceReply) {
         chunk({ role: 'assistant', content: workspaceReply }, 'stop');
         response.end('data: [DONE]\n\n');

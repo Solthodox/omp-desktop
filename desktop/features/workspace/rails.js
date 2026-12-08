@@ -17,6 +17,7 @@ window.createWorkspaceRails = function () {
         : available - chatMin);
       width = Math.min(max, Math.max(min, preferred ?? Math.round(available * initial)));
       layout.style.setProperty(property, `${toggle.ariaExpanded === 'true' ? width : 0}px`);
+      if (side === 'workspace') layout.style.setProperty('--closed-inspector-width', `${toggle.ariaExpanded === 'true' ? 0 : width}px`);
       divider.setAttribute('aria-valuemax', max);
       divider.setAttribute('aria-valuenow', width);
       divider.setAttribute('aria-valuetext', `${width} pixels`);

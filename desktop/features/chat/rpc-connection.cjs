@@ -1,20 +1,27 @@
 const { spawn } = require('node:child_process');
 const { constants } = require('node:fs');
 const fs = require('node:fs/promises');
+const readline = require('node:readline');
+const { isDeepStrictEqual } = require('node:util');
 const path = require('node:path');
 const { profileArgs } = require('../workspace/workspace.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
 const { RpcDialogs } = require('../tools/rpc-dialogs.cjs');
-const { createToolFeed } = require('../tools/tool-feed.cjs');
+const { createToolFeed, projectChildren } = require('../tools/tool-feed.cjs');
 const { validatePngImages, savedPng, savedImage } = require('../attachments/image-input.cjs');
 const { fileMentions, validateMentionFiles, FILE_ERROR } = require('../files/file-mentions.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
+const { advisorNotes } = require('./advisor-notes.cjs');
 const { readSessionBranch } = require('../sessions/session-branch.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
 const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('../models/chat-options.cjs');
 const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('./session-info.cjs');
 
+const { SubagentRoster } = require('../subagents/roster.cjs');
+const { openChildTranscript, readTranscriptPage, projectChildMessages, DIRECT_LIMIT } =
+  require('../subagents/child-transcript.cjs');
+const PRIVATE_CHANNEL = /^(?:thinking|reasoning|analysis|environment|system|developer)$/i;
 const JOURNAL_CHANGED = 'The selected journal was removed, replaced, or no longer matches the OMP writer. Refresh sessions.';
 const SNAPSHOT_CHANGED = 'The OMP session changed while loading its history. Retry after it settles.';
 class SnapshotChanged extends Error {
@@ -35,11 +42,52 @@ function requireModel(expected, actual) {
   }
 }
 
+async function journalMatchesWriter(file, expectedIdentity, sessionId, cwd, entries, leafId) {
+  let handle, input;
+  try {
+    handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const before = await handle.stat({ bigint: true });
+    const identityOf = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+    if (!before.isFile() || before.size <= 0n || before.size > BigInt(MAX_LOGICAL) ||
+        identityOf(before) !== expectedIdentity || !Array.isArray(entries)) return false;
+    if (leafId !== null && (typeof leafId !== 'string' || !entries.some(entry => entry?.id === leafId))) return false;
+    input = handle.createReadStream({ start: 0, end: Number(before.size) - 1, autoClose: false, encoding: 'utf8' });
+    const lines = readline.createInterface({ input, crlfDelay: Infinity });
+    let index = -1, sawTitle = false;
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      const record = JSON.parse(line);
+      if (index === -1) {
+        // readChosenJournal already validated the optional v1 title slot.
+        // It precedes the v3 header and isn't an entry in OMP's get_entries.
+        if (!sawTitle && record.type === 'title' && record.v === 1) { sawTitle = true; continue; }
+        if (record.type !== 'session' || record.version !== 3 || record.id !== sessionId || record.cwd !== cwd) return false;
+      } else {
+        const entry = entries[index];
+        // In 19.4.7 the RPC codec returns errorId: 0 for an assistant
+        // message whose journal JSON omits that optional scalar.
+        if (record.type === 'message' && record.message?.role === 'assistant' &&
+            !Object.hasOwn(record.message, 'errorId') && entry?.message?.errorId === 0)
+          record.message.errorId = 0;
+        if (!isDeepStrictEqual(record, entry)) return false;
+      }
+      index++;
+    }
+    if (index !== entries.length) return false;
+    const after = await handle.stat({ bigint: true });
+    const current = await fs.lstat(file, { bigint: true });
+    return identityOf(after) === expectedIdentity && identityOf(current) === expectedIdentity && current.isFile() &&
+      after.size === before.size && after.mtimeNs === before.mtimeNs && after.ctimeNs === before.ctimeNs;
+  } catch { return false; }
+  finally { input?.destroy(); await handle?.close(); }
+}
+
 class RpcConnection {
   // Only the host can provide these options. selection may come from the document;
   // it NEVER supplies resume/new-session flags, an existing journal or a writer cwd.
   constructor(executable, selection, {
-    env = process.env, launch = spawn, resume, newSession = false, version, showDialog, isOwner = () => true,
+    env = process.env, launch = spawn, resume, newSession = false, version, showDialog, showAsk, isOwner = () => true,
+    settingsExtension, showForm,
   } = {}) {
     this.executable = executable;
     this.selection = selection;
@@ -50,11 +98,17 @@ class RpcConnection {
     this.newSession = newSession;
     this.version = resume?.version ?? version;
     this.target = resume;
+    this.settingsExtension = settingsExtension;
+    this.settingsRequests = new Map();
+    this.settingsNextId = 0;
+    this.settingsBuffer = '';
+    this.settingsChannelFailed = false;
     this.revision = 0;
     this.verifiedRevision = 0;
     this.settlements = 0;
     this.optionEpoch = 0;
     this.echoIds = new Set();
+    this.taskRewritePending = false;
     this.validated = false;
     this.checking = false;
     this.waiters = new Set();
@@ -67,10 +121,14 @@ class RpcConnection {
     this.onClose = () => {};
     this.onTurn = () => {};
     this.nextRequest = 0;
-    this.activeTurn = null;
+    this.subagents = new SubagentRoster();
+    this.subagentCursors = new Map();
+    this.subagentHistory = new Map();
     this.isOwner = isOwner;
     this.dialogs = new RpcDialogs({
+      showForm,
       showDialog,
+      showAsk,
       isOwner: () => !this.closed && !this.stopping && !this.failure && this.isOwner(),
       mayApprove: () => this.mode === 'tools' && this.decoder.version === 2 && !this.activeTurn?.aborting &&
         !this.proposed && (!this.resume && !this.newSession || this.validated && !this.checking && this.revision === this.verifiedRevision),
@@ -195,8 +253,6 @@ class RpcConnection {
     if (!file || !path.isAbsolute(file) || path.normalize(file) !== file ||
         (file === target.path) !== (state.sessionId === target.id) ||
         path.dirname(file) !== path.dirname(target.path)) throw new Error(JOURNAL_CHANGED);
-    // A persistence move must stay in the same real bucket as the selected
-    // journal. A matching dirname string alone does not survive a symlink swap.
     let directory, header;
     try {
       directory = await fs.open(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -204,26 +260,49 @@ class RpcConnection {
       const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
       if (this.bucketIdentity !== undefined && this.bucketIdentity !== identity) throw new Error();
       this.bucketIdentity = identity;
-      header = await readChosenJournal(path.join(`/proc/self/fd/${directory.fd}`, path.basename(file)), this.version);
-    } catch { throw new Error(JOURNAL_CHANGED); }
-    finally { if (directory) await directory.close(); }
-    if (header.status !== 'ready' || header.id !== state.sessionId || header.cwd !== target.cwd) throw new Error(JOURNAL_CHANGED);
-    if (file === target.path) {
-      if ((target.identity !== undefined && header.identity !== target.identity) || this.proposed) throw new Error(JOURNAL_CHANGED);
-    } else {
-      // A fork has parentSession too. Only OMP's continuation marker proves the
-      // move, and only a sibling of this journal can be the new writer.
-      if (header.continuationOf !== target.id || header.parentSession !== target.id ||
+      const pinnedFile = path.join(`/proc/self/fd/${directory.fd}`, path.basename(file));
+      header = await readChosenJournal(pinnedFile, this.version);
+      if (header.status !== 'ready' || header.id !== state.sessionId || header.cwd !== target.cwd)
+        throw new Error(JOURNAL_CHANGED);
+      if (file === target.path) {
+        if (this.proposed) throw new Error(JOURNAL_CHANGED);
+        // A root task completion only authorizes a verification attempt. Rebind
+        // only while this OMP process holds the lease and its append-history
+        // exactly matches the descriptor-pinned journal.
+        if (target.identity !== undefined && header.identity !== target.identity) {
+          if (!this.taskRewritePending) throw new Error(JOURNAL_CHANGED);
+          const [entries, lease] = await Promise.all([
+            this.#command('get_entries', {}, 'OMP could not verify its task journal rewrite.'),
+            this.#command('get_session_lease', { sessionIds: [target.id] }, 'OMP could not verify its task journal lease.'),
+          ]);
+          if (!Array.isArray(lease?.held) || !lease.held.includes(target.id) ||
+              !Array.isArray(lease?.unknown) || lease.unknown.includes(target.id) ||
+              !await journalMatchesWriter(pinnedFile, header.identity, target.id, target.cwd,
+                entries?.entries, entries?.leafId)) throw new Error(JOURNAL_CHANGED);
+        }
+      } else if (header.continuationOf !== target.id || header.parentSession !== target.id ||
           (this.proposed && (file !== this.proposed.path || header.id !== this.proposed.id ||
             header.identity !== this.proposed.identity))) throw new Error(JOURNAL_CHANGED);
-    }
-    return { path: file, id: header.id, cwd: header.cwd, identity: header.identity };
+      return { path: file, id: header.id, cwd: header.cwd, identity: header.identity };
+    } catch (error) {
+      if (error.message === JOURNAL_CHANGED) throw error;
+      throw new Error(JOURNAL_CHANGED);
+    } finally { if (directory) await directory.close(); }
   }
 
   #installJournal(journal) {
     this.sessionFile = journal.path;
-    if (journal.id === this.target.id) this.target = journal;
-    else this.proposed = journal;
+    if (journal.id !== this.target.id) { this.proposed = journal; return; }
+    const materialized = !this.target.identity && Boolean(journal.identity);
+    this.target = journal;
+    if (this.taskRewritePending) this.taskRewritePending = false;
+    if (!materialized || !this.subagents.list().length) return;
+    const children = this.subagents.list().map(row => {
+      const source = this.subagents.resolve(row.token);
+      return { ...source, capabilities: this.#childCapabilities(source) };
+    });
+    this.subagents.ingestSnapshot(children);
+    this.onTurn({ kind: 'subagents', children: this.subagents.list() });
   }
 
   #identity() {
@@ -335,7 +414,8 @@ class RpcConnection {
     if (this.target && invoked && !this.firstWriteChecked) {
       this.firstWriteChecked = true;
       this.#markDirty();
-    } else this.#checkWhenIdle();
+    } else if (this.taskRewritePending) this.#markDirty();
+    else this.#checkWhenIdle();
   }
 
   #queueReady() {
@@ -394,6 +474,31 @@ class RpcConnection {
       return;
     }
     if (this.stopping || this.failure) return;
+    if (frame.type.startsWith('subagent_')) {
+      const payload = frame.payload && typeof frame.payload === 'object' ? frame.payload : frame;
+      const enriched = { ...frame, payload: { ...payload,
+        ...(typeof payload.sessionFile === 'string' && { capabilities: this.#childCapabilities(payload) }),
+      } };
+      this.subagents.ingestEvent(enriched);
+      const childStatus = String(payload.status ?? payload.state ?? payload.progress?.status ?? '').toLowerCase();
+      if (['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped'].includes(childStatus) ||
+          /(?:end|complete|fail|cancel|stop)/.test(frame.type)) {
+        this.taskRewritePending = true;
+        if (!this.activeTurn) this.#markDirty();
+      }
+      this.onTurn({ kind: 'subagents', children: this.subagents.list() });
+      return;
+    }
+    if (frame.type === 'message_end' && frame.message?.role === 'custom' &&
+        !PRIVATE_CHANNEL.test(frame.channel || frame.message.channel || '')) {
+      const message = frame.message;
+      const notes = advisorNotes(message);
+      if (notes) this.onTurn({ kind: 'advisor', notes });
+      if (message.customType === 'async-result' && message.display === true && message.attribution === 'agent') {
+        const children = projectChildren(message);
+        if (children?.length) this.onTurn({ kind: 'child-outcomes', children });
+      }
+    }
     if (this.dailyWire && (frame.type === 'auto_compaction_end' || frame.type === 'manual_compaction_end' ||
         frame.type === 'message_end' && frame.message?.role === 'assistant')) this.onTurn({ kind: 'usage-refresh' });
     if (frame.type === 'session_settled') this.settlements++;
@@ -432,11 +537,26 @@ class RpcConnection {
       waiter.resolve(frame);
       break;
     }
+    // Subagent lifecycle is routed above as subagent_*; tool execution frames
+    // on this writer's RPC stream belong to its root agent.
+    if (frame.type === 'tool_execution_end' && frame.toolName === 'task' &&
+        Array.isArray(frame.result?.details?.results) &&
+        (frame.result.details.results.length > 0 || frame.result.details.async === true)) {
+      this.taskRewritePending = true;
+      if (!this.activeTurn) this.#markDirty();
+      this.subagents.attachParentResults(frame.toolCallId, frame.result.details.results);
+      this.onTurn({ kind: 'subagents', children: this.subagents.list() });
+    }
     this.turnFrame(frame);
   }
 
   #emitTools(cards) {
     for (const card of cards) this.onTurn({ kind: 'tool', ...card });
+  }
+  #setTurnPhase(turn, phase, notify = true) {
+    if (turn.phase === phase) return;
+    turn.phase = phase;
+    if (notify) this.onTurn({ kind: 'phase', phase });
   }
 
   #interruptTools() {
@@ -446,12 +566,31 @@ class RpcConnection {
   turnFrame(frame) {
     const turn = this.activeTurn;
     if (!turn) return;
-    if (frame.type === 'message_update' && frame.message?.role === 'assistant' &&
-        frame.assistantMessageEvent?.type === 'text_delta' &&
-        typeof frame.assistantMessageEvent.delta === 'string' && frame.assistantMessageEvent.delta &&
-        typeof frame.messageId === 'string') {
-      (turn.streamedMessages ??= new Set()).add(frame.messageId);
-      this.onTurn({ kind: 'delta', messageId: frame.messageId, text: frame.assistantMessageEvent.delta });
+    if (frame.type === 'agent_start') this.#setTurnPhase(turn, 'working');
+    if (frame.type === 'thinking_start' || frame.type === 'reasoning_start') {
+      this.#setTurnPhase(turn, PRIVATE_CHANNEL.test(frame.channel || '') ? null : 'reasoning');
+    }
+    if (frame.type === 'thinking_end' || frame.type === 'reasoning_end')
+      this.#setTurnPhase(turn, 'working');
+    if (frame.type === 'tool_execution_start' || frame.type === 'tool_stream_update' ||
+        frame.type === 'tool_execution_update' || frame.type === 'tool_execution_end')
+      this.#setTurnPhase(turn, null);
+    if (frame.type === 'message_start' && frame.message?.role === 'assistant' &&
+        PRIVATE_CHANNEL.test(frame.channel || frame.message.channel || ''))
+      this.#setTurnPhase(turn, null);
+    if (frame.type === 'message_update' && frame.message?.role === 'assistant') {
+      const update = frame.assistantMessageEvent;
+      const channel = update?.channel || frame.channel || frame.message.channel || '';
+      if (['thinking_start', 'reasoning_start'].includes(update?.type)) {
+        this.#setTurnPhase(turn, PRIVATE_CHANNEL.test(channel) ? null : 'reasoning');
+      } else if (['thinking_end', 'reasoning_end'].includes(update?.type))
+        this.#setTurnPhase(turn, 'working');
+      else if (update?.type === 'text_delta' && typeof update.delta === 'string' && update.delta &&
+          typeof frame.messageId === 'string' && !PRIVATE_CHANNEL.test(channel)) {
+        this.#setTurnPhase(turn, 'responding', false);
+        (turn.streamedMessages ??= new Set()).add(frame.messageId);
+        this.onTurn({ kind: 'delta', messageId: frame.messageId, text: update.delta });
+      }
     }
     if (this.dailyWire && frame.type === 'message_end' && typeof frame.messageId === 'string' &&
         frame.message?.role === 'user' && frame.message.synthetic !== true &&
@@ -468,18 +607,24 @@ class RpcConnection {
       }
     }
     if (frame.type === 'message_end' && frame.message?.role === 'assistant' &&
-        typeof frame.messageId === 'string' && Array.isArray(frame.message.content)) {
+        Array.isArray(frame.message.content)) {
       turn.assistantFailed = frame.message.stopReason === 'error' && frame.message.model !== '<synthetic>';
-      const text = frame.message.content.filter(block => block?.type === 'text' && typeof block.text === 'string')
-        .map(block => block.text).join('');
-      const streamed = turn.streamedMessages?.delete(frame.messageId);
-      const imageBlocks = frame.message.content.filter(block => block?.type === 'image');
-      const images = imageBlocks.slice(0, 4).map(savedImage).filter(Boolean);
-      const unavailableAttachments = imageBlocks.length - images.length;
-      if (text || streamed || images.length || unavailableAttachments) this.onTurn({
-        kind: 'message', messageId: frame.messageId, text, images,
-        ...(unavailableAttachments > 0 && { unavailableAttachments }),
-      });
+      const privateMessage = PRIVATE_CHANNEL.test(frame.channel || frame.message.channel || '');
+      const text = privateMessage ? '' : frame.message.content
+        .filter(part => part?.type === 'text' && typeof part.text === 'string' && !PRIVATE_CHANNEL.test(part.channel || ''))
+        .map(part => part.text).join('');
+      if (text.trim()) this.#setTurnPhase(turn, 'responding', false);
+      else this.#setTurnPhase(turn, 'working');
+      if (typeof frame.messageId === 'string') {
+        const streamed = turn.streamedMessages?.delete(frame.messageId);
+        const imageBlocks = frame.message.content.filter(block => block?.type === 'image');
+        const images = imageBlocks.slice(0, 4).map(savedImage).filter(Boolean);
+        const unavailableAttachments = imageBlocks.length - images.length;
+        if (text || streamed || images.length || unavailableAttachments) this.onTurn({
+          kind: 'message', messageId: frame.messageId, text, images,
+          ...(unavailableAttachments > 0 && { unavailableAttachments }),
+        });
+      }
     }
     if (turn.replacing && frame.type === 'agent_start') {
       turn.replacing = turn.aborting = false;
@@ -590,6 +735,54 @@ class RpcConnection {
     return header.identity;
   }
 
+  #settingsOutput(chunk) {
+    this.settingsBuffer += chunk.toString('utf8');
+    if (Buffer.byteLength(this.settingsBuffer, 'utf8') > 1024 * 1024) {
+      this.settingsChannelFailed = true;
+      this.settingsBuffer = '';
+      for (const pending of this.settingsRequests.values()) pending.resolve({ status: 'unavailable' });
+      this.settingsRequests.clear();
+      return;
+    }
+    let index;
+    while ((index = this.settingsBuffer.indexOf('\n')) !== -1) {
+      const line = this.settingsBuffer.slice(0, index);
+      this.settingsBuffer = this.settingsBuffer.slice(index + 1);
+      let reply;
+      try { reply = JSON.parse(line); } catch { continue; }
+      if (!reply || typeof reply.id !== 'string') continue;
+      const pending = this.settingsRequests.get(reply.id);
+      if (!pending) continue;
+      this.settingsRequests.delete(reply.id);
+      pending.resolve(reply.result && typeof reply.result === 'object' ?
+        reply.result : { status: 'unavailable' });
+    }
+  }
+
+  async settingsRequest(operation, payload) {
+    if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation) ||
+        !this.settingsEnabled || this.settingsChannelFailed || !this.child?.stdio?.[3] ||
+        !this.validated || !this.hasVerifiedProject() || this.activeTurn || this.dialogWaiting ||
+        this.checking || this.proposed) return { status: 'unavailable' };
+    if (!payload || typeof payload !== 'object' || payload.operation !== operation ||
+        typeof payload.scope !== 'object' || typeof payload.payload !== 'object' ||
+        this.settingsRequests.size >= 16) return { status: 'unavailable' };
+    const id = `desktop-setting-${++this.settingsNextId}`;
+    const frame = JSON.stringify({ id, operation, scope: payload.scope, payload: payload.payload }) + '\n';
+    if (Buffer.byteLength(frame) > 65536) return { status: 'unavailable' };
+    const result = new Promise(resolve => {
+      const timer = setTimeout(() => {
+        this.settingsRequests.delete(id);
+        resolve({ status: ['applySetting', 'setRole'].includes(operation) ? 'uncertain' : 'unavailable' });
+      }, 12000);
+      timer.unref?.();
+      this.settingsRequests.set(id, { resolve: value => { clearTimeout(timer); resolve(value); } });
+    });
+    try { this.child.stdio[3].write(frame); }
+    catch { this.settingsRequests.get(id)?.resolve({ status: 'unavailable' }); this.settingsRequests.delete(id); }
+    return result;
+  }
+
   async start() {
     if (typeof this.executable !== 'string' || !path.isAbsolute(this.executable)) {
       throw new Error('Locate an installed OMP CLI first.');
@@ -619,9 +812,13 @@ class RpcConnection {
       } catch { throw new Error('This OMP version or project scope cannot verify a new persistent chat.'); }
     }
     this.#assertOpen(); // stop() may invalidate ownership before the asynchronous preflight finishes.
+    this.settingsEnabled = mode === 'tools' && this.version === '19.4.7' &&
+      typeof this.settingsExtension === 'string' && path.isAbsolute(this.settingsExtension);
     this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui', ...(mode === 'text' ? ['--no-tools'] : []),
-      ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(this.resume ? ['--resume', this.resume.path] : [])], {
-      cwd, env: this.env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+      ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(this.resume ? ['--resume', this.resume.path] : []),
+      ...(this.settingsEnabled ? ['--extension', this.settingsExtension] : [])], {
+      cwd, env: this.env, shell: false, windowsHide: true,
+      stdio: this.settingsEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
     });
     this.cwd = cwd;
     this.child.stdout.setEncoding('utf8');
@@ -633,9 +830,16 @@ class RpcConnection {
       this.missingModel ||= (this.stderrSuffix + chunk).includes('No default model selected');
       this.stderrSuffix = chunk.slice(-25);
     });
+    if (this.settingsEnabled) {
+      this.child.stdio[3].on('error', () => { this.settingsChannelFailed = true; });
+      this.child.stdio[4].on('data', data => this.#settingsOutput(data));
+      this.child.stdio[4].on('error', () => { this.settingsChannelFailed = true; });
+    }
     this.child.stdin.on('error', () => this.fail('OMP closed its input before it became ready.'));
     this.child.on('error', () => this.fail('Could not start the installed OMP CLI.'));
     this.child.on('close', () => {
+      for (const pending of this.settingsRequests.values()) pending.resolve({ status: 'unavailable' });
+      this.settingsRequests.clear();
       this.closed = true;
       this.fail(this.missingModel ?
         'No default OMP model is selected in this profile. Configure one with the CLI, then retry.' :
@@ -665,6 +869,8 @@ class RpcConnection {
       }
       if (mode === 'tools' && this.decoder.version !== 2) throw new Error('Chat with configured tools requires complete OMP RPC v2 framing.');
       if (this.resume && this.decoder.version !== 2) throw new Error('Resume requires OMP RPC v2 for complete saved history.');
+      if (mode === 'tools' && this.version === '19.4.7' && this.dialogs.showAsk)
+        await this.#command('set_ask_dialog', { enabled: true }, 'OMP could not enable interactive questions.');
       const startupRevision = this.revision;
       const state = await this.#state('desktop-state-1');
       if (this.resume) {
@@ -675,6 +881,7 @@ class RpcConnection {
         this.model = snapshot.model;
         this.validated = true;
         this.verifiedRevision = snapshot.revision;
+        if (mode === 'tools') await this.#startSubagents();
         return this.#ready({ ...this.#identity(), history: snapshot.history }, snapshot.effort);
       }
       if (this.newSession) {
@@ -689,6 +896,7 @@ class RpcConnection {
       this.sessionFile = state.sessionFile;
       this.model = state.model;
       this.validated = true;
+      if (mode === 'tools' && this.decoder.version === 2) await this.#startSubagents();
       return this.#ready({ sessionId: state.sessionId, model: modelLabel(this.model) }, state.effort);
     } catch (error) {
       await this.stop();
@@ -741,6 +949,113 @@ class RpcConnection {
     this.#checkOptionState(state, this.model);
     return { status: 'ready', current: state.model, effort: state.effort, levels, ...catalog };
   }
+  #childCapabilities(child) {
+    const id = child?.progress?.id ?? child?.id;
+    const file = child?.sessionFile;
+    const target = this.target;
+    const owned = target?.identity && typeof id === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(id) &&
+      typeof file === 'string' && target.path?.endsWith('.jsonl') &&
+      file === path.join(target.path.slice(0, -'.jsonl'.length), `${id}.jsonl`);
+    const status = String(child?.status ?? child?.state ?? child?.progress?.status ?? '').toLowerCase();
+    const active = ['running', 'pending', 'started'].includes(status);
+    return { transcript: Boolean(owned), steer: Boolean(owned && active), stop: Boolean(owned && active) };
+  }
+
+  async #startSubagents() {
+    this.subagentCursors.clear();
+    this.subagentHistory.clear();
+    this.subagents.beginRun();
+    try {
+      await this.#command('set_subagent_subscription', { level: 'progress' },
+        'OMP could not subscribe to background task progress.');
+      const snapshot = await this.#command('get_subagents', {},
+        'OMP could not list background tasks.');
+      const children = Array.isArray(snapshot) ? snapshot : snapshot?.subagents;
+      this.subagents.ingestSnapshot(Array.isArray(children) ?
+        children.map(child => ({ ...child, capabilities: this.#childCapabilities(child) })) : children);
+      this.onTurn({ kind: 'subagents', children: this.subagents.list() });
+    } catch {
+      // Child support is optional for older installed OMP builds.
+    }
+  }
+
+  listChildren() { return this.subagents.list(); }
+
+  async readChild(token) {
+    this.#assertOpen();
+    if (!this.hasVerifiedProject() || !this.target?.identity) throw new Error('This background task is not in a verified chat.');
+    const child = this.subagents.resolve(token), target = this.target, revision = this.revision;
+    if (!child || !this.#childCapabilities(child).transcript) throw new Error('That background task is no longer available.');
+    return this.subagents.read(token, async source => {
+      const journal = await this.#journal({ sessionId: target.id, sessionFile: target.path });
+      if (journal.identity !== target.identity || target !== this.target || revision !== this.revision)
+        throw new Error('The parent chat changed while loading a background task.');
+      const opened = await openChildTranscript(target, source);
+      if (!opened) throw new Error('This child transcript cannot be verified.');
+      try {
+        const fromByte = this.subagentCursors.get(source.id) ?? 0;
+        let response, entries, more = false;
+        if (opened.stat.size - fromByte > DIRECT_LIMIT) {
+          const page = await readTranscriptPage(opened, fromByte);
+          if (page.status !== 'ready') throw new Error('This child transcript cannot be read safely.');
+          response = page;
+          entries = page.entries;
+          more = page.more;
+        } else {
+          response = await this.#command('get_subagent_messages',
+            { subagentId: source.id, fromByte }, 'OMP could not read this background task transcript.');
+          entries = projectChildMessages(response?.messages);
+          more = Number.isSafeInteger(response?.nextByte) && response.nextByte < opened.stat.size;
+        }
+        if (!this.hasVerifiedProject() || target !== this.target || revision !== this.revision)
+          throw new Error('The parent chat changed while loading a background task.');
+        let history = this.subagentHistory.get(source.id);
+        if (response?.reset === true || !history) history = new Map();
+        for (const entry of entries) history.set(`${response?.nextByte ?? 0}:${history.size}`, entry);
+        while (history.size > 64) history.delete(history.keys().next().value);
+        this.subagentHistory.set(source.id, history);
+        if (Number.isSafeInteger(response?.nextByte) && response.nextByte >= 0)
+          this.subagentCursors.set(source.id, response.nextByte);
+        return { entries: [...history.values()], reset: response?.reset === true, more };
+      } finally { await opened.handle.close(); }
+    });
+  }
+
+  async #childMutationReady(token, capability) {
+    const source = this.subagents.resolve(token), target = this.target, revision = this.revision;
+    if (!this.hasVerifiedProject() || !source || !this.#childCapabilities(source)[capability]) return false;
+    try {
+      const journal = await this.#journal({ sessionId: target.id, sessionFile: target.path });
+      return this.hasVerifiedProject() && target === this.target && revision === this.revision &&
+        journal.identity === target.identity;
+    } catch { return false; }
+  }
+
+  async steerChild(token, text) {
+    this.#assertOpen();
+    if (typeof text !== 'string' || !text.trim() || text.length > 10000 ||
+        /^[\\/!$^]/.test(text.trimStart())) throw new Error('Enter plain text for the background task.');
+    if (!await this.#childMutationReady(token, 'steer'))
+      throw new Error('The background task is no longer in this verified chat.');
+    return this.subagents.mutate(token, 'canSteer', async child => {
+      const result = await this.#command('steer_subagent',
+        { subagentId: child.id, message: text },
+        'OMP could not steer this background task.');
+      return { status: result?.status === 'completed' ? 'completed' : 'accepted' };
+    });
+  }
+
+  async stopChild(token) {
+    this.#assertOpen();
+    if (!await this.#childMutationReady(token, 'stop'))
+      throw new Error('The background task is no longer in this verified chat.');
+    return this.subagents.mutate(token, 'canStop', async child => {
+      const result = await this.#command('cancel_subagent', { subagentId: child.id },
+        'OMP could not stop this background task.');
+      return { status: result?.status === 'completed' ? 'completed' : 'accepted' };
+    });
+  }
+
 
   async setChatOption(value) {
     this.#optionGate();
@@ -806,6 +1121,24 @@ class RpcConnection {
     return this.dailyWire && this.target && this.cwd && this.mode !== 'startup' && this.validated &&
       !this.stopping && !this.closed && !this.failure && this.isOwner() && !this.proposed &&
       !this.checking && this.verifiedRevision === this.revision;
+  }
+
+  async handoffReady({ allowUnmaterialized = false } = {}) {
+    if (!this.hasVerifiedProject() || !this.target || !this.target.identity && !allowUnmaterialized ||
+        this.activeTurn || this.dialogWaiting || this.listChildren().some(child =>
+          !['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped'].includes(child.status))) return false;
+    const target = this.target, revision = this.revision;
+    try {
+      const state = await this.#state();
+      if (!this.hasVerifiedProject() || this.activeTurn || target !== this.target || revision !== this.revision ||
+          state.sessionId !== target.id || state.sessionFile !== target.path ||
+          state.isSettled !== true || state.queuedMessageCount !== 0 ||
+          state.hasPendingAsyncWork !== false || state.queuesEmpty !== true) return false;
+      if (!target.identity) return allowUnmaterialized && this.newSession && !this.firstWriteChecked;
+      const journal = await this.#journal(state);
+      return this.hasVerifiedProject() && target === this.target && revision === this.revision &&
+        journal.identity === target.identity;
+    } catch { return false; }
   }
 
   async getSessionInfo() {
@@ -1020,6 +1353,7 @@ class RpcConnection {
       this.revision++;
       this.verifiedRevision = this.revision;
       this.checking = false;
+      if (this.mode === 'tools' && this.decoder.version === 2) await this.#startSubagents();
       this.branchTransition = false;
       const branchResult = { status: 'branched', sessionId: journal.id, sourceSessionId: source.id,
         sourceIdentity: sourceBranch.identity, branchIdentity: branched.identity, branchLeafId,
@@ -1171,6 +1505,7 @@ class RpcConnection {
         resolve();
       });
     });
+    if (this.settingsEnabled && !this.child.stdio[3].writableEnded) this.child.stdio[3].end();
     this.child.stdin.end();
     return this.closePromise;
   }

@@ -26,6 +26,13 @@ function inspect(file) {
   assert.ok(fs.statSync(pkg).isFile(), 'expected a Debian archive');
   const field = execFileSync('dpkg-deb', ['--field', pkg, 'Package'], { encoding: 'utf8' }).trim();
   assert.equal(field, 'omp-desktop');
+  const dependencies = execFileSync('dpkg-deb', ['--field', pkg, 'Depends'], { encoding: 'utf8' }).trim();
+  assert.match(dependencies, /(?:^|,\s*)python3(?:\s*\(|,|$)/, 'the package must depend on python3 for its fixed PTY broker');
+  for (const name of ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6',
+    'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0']) {
+    assert.ok(dependencies.split(/,\s*/).some(dependency => dependency.split(/[ (]/, 1)[0] === name),
+      `the package must preserve electron-builder's ${name} dependency`);
+  }
   const listing = execFileSync('dpkg-deb', ['--contents', pkg], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
   checkListing(listing);
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-deb-inspection-'));
@@ -45,12 +52,48 @@ function inspect(file) {
     const files = listPackage(asar);
     assert.ok(files.includes('/desktop/main.cjs') && files.includes('/desktop/features/workspace/renderer/index.html'),
       'the packaged window must contain its host and renderer');
-    assert.ok(files.includes('/desktop/features/sessions/catalog/NOTICE.txt') && files.includes('/desktop/features/sessions/session-history-NOTICE.txt'),
-      'the installed metadata and history adapters must ship their upstream MIT notices');
-    for (const helper of ['omp-manage.mjs', 'omp-restore.mjs', 'omp-pin.mjs']) {
-      assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'sessions', helper)).isFile(),
-        `the installed CLI must be able to open ${helper} outside ASAR`);
+    for (const asset of ['vendor/marked.umd.js', 'vendor/marked-LICENSE.txt', 'vendor/NOTICE.txt', 'render-markdown.js'])
+      assert.ok(files.includes(`/desktop/features/chat/${asset}`), `missing offline Markdown asset: ${asset}`);
+    for (const asset of ['tools/tool-feed.cjs', 'attachments/image-input.cjs'])
+      assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop/features', asset)).isFile(),
+        `the installed OMP extension must resolve its tool feed dependency: ${asset}`);
+    const terminalFiles = [
+      '/desktop/features/chat/interactive/terminal.html',
+      '/desktop/features/chat/interactive/terminal-preload.cjs',
+      '/desktop/features/chat/interactive/terminal-renderer.js',
+      '/desktop/features/chat/interactive/vendor/xterm.js',
+      '/desktop/features/chat/interactive/vendor/xterm.css',
+      '/desktop/features/chat/interactive/vendor/addon-fit.js',
+      '/desktop/features/chat/interactive/vendor/xterm-MIT.txt',
+      '/desktop/features/chat/interactive/vendor/addon-fit-MIT.txt',
+      '/desktop/features/chat/interactive/vendor/NOTICE.txt',
+      '/desktop/features/chat/interactive/terminal-surface.cjs',
+      '/desktop/features/chat/interactive/pty-transport.cjs',
+    ];
+    for (const file of terminalFiles) assert.ok(files.includes(file), `terminal asset must be packaged: ${file}`);
+    for (const asset of ['secret-editor.cjs', 'secret-preload.cjs', 'secret.html', 'secret.css', 'secret-renderer.js']) {
+      assert.ok(files.includes(`/desktop/features/settings/${asset}`),
+        `isolated one-setting credential editor must be packaged: ${asset}`);
     }
+    assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'interactive', 'bridge.mjs')).isFile(),
+      'installed OMP must open the plan extension outside ASAR');
+    assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'interactive', 'event-projection.cjs')).isFile(),
+      'the installed plan extension must resolve its event projector outside ASAR');
+    assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'interactive', 'pty-broker.py')).isFile(),
+      'the fixed Python PTY broker must ship outside ASAR');
+    const unpackedInteractive = fs.readdirSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'interactive')).sort();
+    assert.deepEqual(unpackedInteractive, ['ask-form-bridge.mjs', 'async-jobs.cjs', 'bridge.mjs', 'event-projection.cjs', 'pty-broker.py'],
+      'only fixed interactive OMP entrypoints may be unpacked');
+    for (const helper of ['settings-bridge.mjs', 'live-settings-bridge.mjs']) {
+      assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'settings', helper)).isFile(),
+        `the installed settings adapter must open ${helper} outside ASAR`);
+    }
+    assert.ok(files.includes('/desktop/features/settings/settings-manifest.json'),
+      'the settings classification manifest must ship beside its host and cold helper');
+    const unpackedSettings = fs.readdirSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'settings')).sort();
+    assert.deepEqual(unpackedSettings, ['live-settings-bridge.mjs', 'settings-bridge.mjs'],
+      'only the fixed settings extension entrypoints may be unpacked');
+    assert.ok(!files.some(name => name.startsWith('/node_modules/@xterm/')), 'do not package unrestricted xterm dependencies');
     assert.ok(!files.some(name => name.endsWith('.test.cjs') || /^\/(?:references|node_modules|sessions|desktop\/test)(?:\/|$)/.test(name)),
       'the package must not include OMP CLI checkout, test fixtures, or a second session store');
     const policy = fs.readFileSync(path.join(temp, 'opt', 'OMP Desktop', 'resources',

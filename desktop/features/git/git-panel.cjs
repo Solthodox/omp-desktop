@@ -1,3 +1,5 @@
+'use strict';
+
 const { execFile } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -33,8 +35,6 @@ async function inspectGit(selection, { run = exec, env = process.env } = {}) {
     const cwd = await fs.realpath(selection.cwd);
     if (!(await fs.stat(cwd)).isDirectory()) throw new Error('Invalid directory');
     const gitEnv = { ...env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat' };
-    // A GUI launched from git itself may inherit another repository's index or
-    // worktree. Discover from the supplied directory, never that ambient repo.
     for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_PREFIX',
       'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) delete gitEnv[key];
     const git = async (dir, ...args) => (await run('git', [...base, '--literal-pathspecs', ...args],
@@ -48,7 +48,11 @@ async function inspectGit(selection, { run = exec, env = process.env } = {}) {
       throw error;
     }
     if (!path.isAbsolute(root)) throw new Error('Invalid worktree root');
-    const files = parseStatus(await git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all'));
+    const [statusOutput, branchOutput] = await Promise.all([
+      git(root, 'status', '--porcelain=v1', '-z', '--untracked-files=all'),
+      git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD').catch(() => null),
+    ]);
+    const files = parseStatus(statusOutput);
     const selected = selection.file;
     const entry = typeof selected === 'string' && files.find(item => item.path === selected);
     if (selected !== undefined && !entry) {
@@ -64,7 +68,8 @@ async function inspectGit(selection, { run = exec, env = process.env } = {}) {
         git(root, 'diff', ...flags, '--', ...paths(entry.worktree)),
       ]);
     }
-    return { status: 'ready', cwd, root, files, staged, unstaged };
+    return { status: 'ready', cwd, root, files, staged, unstaged,
+      summary: { project: path.basename(root), branch: branchOutput?.trim() || 'Detached HEAD', changedFiles: files.length } };
   } catch {
     return { status: 'error', message: 'Could not read Git changes. Check the project path and Git installation.' };
   }

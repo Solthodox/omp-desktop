@@ -1,0 +1,27 @@
+.omp-settings-page { display: grid; gap: .8rem; max-height: min(80vh, 56rem); min-width: min(28rem, 90vw); overflow: auto; color: var(--ink, #242321); }
+.omp-settings-page > header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.omp-settings-page > header h2 { margin: 0; }
+.omp-settings-page nav { display: flex; flex-wrap: wrap; gap: .4rem; }
+.omp-settings-page nav [aria-pressed="true"] { outline: 2px solid currentColor; }
+.omp-settings-page input[type="search"] { width: 100%; }
+.omp-settings-content { display: grid; gap: .65rem; }
+.omp-settings-roles { display: grid; gap: .65rem; }
+.omp-settings-roles h3, .omp-settings-roles p { margin: 0; }
+.omp-settings-role-rows { display: grid; gap: .65rem; }
+.omp-settings-role-rows fieldset { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem .8rem; border: 1px solid var(--line, #aaa); border-radius: .45rem; padding: .75rem; }
+.omp-settings-role-rows legend { font-weight: 650; padding: 0 .25rem; }
+.omp-settings-role-rows small { grid-column: 1 / -1; margin: 0; }
+.omp-settings-role-rows select { min-width: 0; }
+.omp-settings-role-rows [aria-busy="true"] { opacity: .75; }
+.omp-settings-content fieldset { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem .8rem; border: 1px solid var(--line, #aaa); border-radius: .45rem; padding: .75rem; }
+.omp-settings-content legend { font-weight: 650; padding: 0 .25rem; }
+.omp-settings-content p, .omp-settings-content small { grid-column: 1 / -1; margin: 0; }
+.omp-settings-content select, .omp-settings-content input[type="number"] { min-width: 0; }
+.omp-settings-content input:not([type="checkbox"]), .omp-settings-content select, .omp-settings-content textarea { box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--line, #aaa); border-radius: .35rem; padding: .45rem .55rem; color: inherit; background: var(--surface, #fff); font: inherit; }
+.omp-settings-content textarea { min-height: 5rem; resize: vertical; }
+.omp-settings-content input[type="checkbox"] { accent-color: var(--accent, #5267a5); }
+.omp-settings-record-entry { display: grid; grid-template-columns: minmax(8rem, .7fr) minmax(0, 1.3fr) auto auto; align-items: start; gap: .5rem; grid-column: 1 / -1; }
+.omp-settings-content button, .omp-settings-page > header button, .omp-settings-page nav button, .omp-settings-page > button { border: 1px solid var(--line, #aaa); border-radius: .35rem; padding: .45rem .7rem; color: inherit; background: var(--surface, #fff); font: inherit; cursor: pointer; }
+.omp-settings-content button:disabled, .omp-settings-page button:disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 600px) { .omp-settings-record-entry { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .omp-settings-content fieldset { grid-template-columns: 1fr; } }

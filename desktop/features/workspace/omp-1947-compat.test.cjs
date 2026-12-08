@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
 const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
 const { privateDisplay } = require('../../test/helpers/private-display.cjs');
+const { pinnedCliEnvironment } = require('../../test/helpers/pinned-cli.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 const options = { skip: !omp || process.platform !== 'linux' || process.env.OMP_DESKTOP_UI_TEST !== '1', timeout: 90000 };
@@ -22,11 +23,12 @@ test('OMP 19.4.7 default profile lists saved chats and creates and resumes exact
   const defaultAgent = path.join(fixture.env.HOME, '.omp', 'agent');
   fs.mkdirSync(defaultAgent, { recursive: true });
   for (const name of ['config.yml', 'models.yml']) fs.copyFileSync(path.join(fixture.agent, name), path.join(defaultAgent, name));
+  fs.appendFileSync(path.join(defaultAgent, 'config.yml'), 'setupVersion: 3\n');
   const cwd = fixture.project('default-profile');
   const saved = await fixture.seedChat(cwd, { text: 'seed north workspace', expectedReply: 'NORTH-SAVED-REPLY', profileName: 'default' });
   const original = fs.readFileSync(saved.file);
   display = await privateDisplay(fixture.root, fixture.env);
-  window = await fixtureWindow({ ...fixture.env, PATH: `${path.dirname(omp)}:${fixture.env.PATH}`,
+  window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd });
   const evaluate = source => window.evaluate(source);
   const ready = selector => until(() => evaluate(`!!${node(selector)} && !${node(selector)}.disabled`));

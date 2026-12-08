@@ -22,7 +22,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   fs.writeFileSync(path.join(cwd, 'marker.txt'), marker + '\n');
   const change = path.join(cwd, 'change.txt');
   fs.writeFileSync(change, 'before\n');
-  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'tools:\n  approvalMode: always-ask\nedit:\n  mode: apply_patch\n');
+  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'setupVersion: 3\ntools:\n  approvalMode: always-ask\nedit:\n  mode: apply_patch\n');
   const chat = await f.seedChat(cwd, { text: 'Native tools test anchor' });
   // OMP itself emits this opaque data in a real tool result and persists it.
   // Neither the event delivered to the page nor any displayed/logged text may contain it.
@@ -109,7 +109,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   assert.match(editCards.at(-1).diff, /\+\d+\|after/);
   assert.equal(editCards.at(-1).summary.includes('edit'), true);
   await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 740, deviceScaleFactor: 1, mobile: false });
-  if (await evaluate(`${node('#toggle-sessions')}.ariaExpanded === 'true'`)) await click('#toggle-sessions');
+  await until(() => evaluate('innerWidth === 520 && document.querySelector(".conversation").checkVisibility()'));
   const activity = `Array.from(document.querySelectorAll('#turns li[data-tool-name="edit"]')).at(-1)?.closest('.processing-activity')`;
   await until(() => evaluate(`!!${activity} && !turnBusy`));
   if (!await evaluate(`${activity}.open`)) await evaluate(`${activity}.querySelector(':scope > summary').click()`);

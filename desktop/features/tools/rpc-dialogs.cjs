@@ -7,6 +7,7 @@ const NO_APPROVAL = 'Tool approval requires a tool-enabled OMP connection with c
 const MAX_PENDING = 64;
 const MAX_IDS = 65536;
 const PAGE_SIZE = 4;
+const MAX_ASK_INPUT = 10000;
 
 // Never truncate the decision the user is being asked to authorize. Reject text
 // with hidden direction changes, terminal escapes or other native display hazards.
@@ -18,12 +19,52 @@ function page(title, message, detail, buttons, replies) {
   return { options: { type: 'question', title, message, detail, buttons, defaultId: 0, cancelId: 0, noLink: true }, replies };
 }
 
-// Compile only displayable fields and the finite choices they authorize. Nothing
-// else from the frame (form HTML, secrets, toolCallId, metadata) enters the queue.
-function projectDialog({ method, title, message, options, secret, selectionMarker, markableCount, checkedIndices }) {
+// Structured extension questions and HTML-backed ask-tool forms use separate OMP wire shapes.
+function projectAsk(questions) {
+  if (!Array.isArray(questions) || !questions.length || questions.length > 32) return null;
+  const projected = [];
+  const ids = new Set();
+  for (const question of questions) {
+    if (!question || typeof question !== 'object' || Array.isArray(question) ||
+        !validId(question.id) || ids.has(question.id) || !plain(question.question, 4096) ||
+        question.header !== undefined && !plain(question.header, 512) ||
+        !Array.isArray(question.options) || !question.options.length || question.options.length > 64) return null;
+    ids.add(question.id);
+    const options = question.options.map(option => {
+      if (!option || typeof option !== 'object' || Array.isArray(option) || !plain(option.label, 512) ||
+          option.description !== undefined && !plain(option.description, 2048) ||
+          option.preview !== undefined && !plain(option.preview, 4096)) return null;
+      return {
+        label: option.label,
+        ...(option.description !== undefined ? { description: option.description } : {}),
+        ...(option.preview !== undefined ? { preview: option.preview } : {}),
+      };
+    });
+    const labels = options.map(option => option?.label);
+    if (!options.every(Boolean) || new Set(labels).size !== labels.length) return null;
+    if (question.recommended !== undefined &&
+        (!Number.isInteger(question.recommended) || question.recommended < 0 || question.recommended >= options.length)) return null;
+    if (question.multi !== undefined && typeof question.multi !== 'boolean') return null;
+    projected.push({
+      id: question.id, question: question.question,
+      ...(question.header !== undefined ? { header: question.header } : {}),
+      options, multi: question.multi === true,
+      ...(Number.isInteger(question.recommended) ? { recommended: question.recommended } : {}),
+    });
+  }
+  return projected;
+}
+
+function projectDialog({ method, title, message, options, questions, html, secret, selectionMarker, markableCount, checkedIndices }) {
   const unsupported = { reply: CANCEL, limitation: UNSUPPORTED };
   if (secret !== undefined && secret !== false) return { reply: CANCEL, limitation: 'Desktop does not collect secret input. The OMP request was cancelled.' };
-  if (['form', 'ask', 'input', 'editor'].includes(method)) {
+  if (method === 'ask') {
+    const projected = projectAsk(questions);
+    return projected ? { ask: projected } : unsupported;
+  }
+  if (method === 'form') return typeof html === 'string' && html.length > 0 && Buffer.byteLength(html) <= 512 * 1024 ?
+    { form: html } : unsupported;
+  if (['input', 'editor'].includes(method)) {
     return { reply: CANCEL, limitation: `Desktop does not support the OMP ${method} dialog. It was cancelled.` };
   }
   if (typeof title === 'string' && /^\s*Allow tool\s*:/i.test(title)) {
@@ -87,8 +128,10 @@ class RpcDialogs {
   #waiting = false;
   #closed = false;
 
-  constructor({ showDialog, isOwner, send, mayApprove = () => false, onWaiting, onLimitation }) {
+  constructor({ showDialog, showAsk, showForm, isOwner, send, mayApprove = () => false, onWaiting, onLimitation }) {
     this.showDialog = showDialog;
+    this.showAsk = showAsk;
+    this.showForm = showForm;
     this.isOwner = isOwner;
     this.send = send;
     this.mayApprove = mayApprove;
@@ -127,8 +170,9 @@ class RpcDialogs {
     }
     const decision = projectDialog(frame);
     if (decision.reply) return this.#reply(id, decision.reply, decision.limitation);
-    if (decision.approval && !this.mayApprove()) return this.#reply(id, DENY, NO_APPROVAL);
-    if (!this.showDialog || this.#pending.size >= MAX_PENDING) return this.#reply(id, CANCEL, UNSUPPORTED);
+    const surface = decision.form ? this.showForm : decision.ask ? this.showAsk : this.showDialog;
+    if (!surface || this.#pending.size >= MAX_PENDING)
+      return this.#reply(id, CANCEL, UNSUPPORTED);
     this.#pending.set(id, decision);
     if (!this.#active) void this.#drain();
   }
@@ -141,6 +185,45 @@ class RpcDialogs {
       const controller = new AbortController();
       this.#active = { id, controller };
       let reply = CANCEL, limitation;
+      if (decision.form) {
+        try {
+          this.#wait(true);
+          const result = await this.showForm({ html: decision.form, signal: controller.signal });
+          if (!controller.signal.aborted && this.isOwner() && result?.data) reply = { data: result.data };
+        } catch { limitation = UNSUPPORTED; }
+        finally { this.#wait(false); }
+        this.#active = undefined;
+        if (this.#pending.delete(id)) this.#reply(id, reply, limitation);
+        continue;
+      }
+      if (decision.ask) {
+        try {
+          this.#wait(true);
+          const result = await this.showAsk({ questions: decision.ask, signal: controller.signal });
+          if (!controller.signal.aborted && this.isOwner()) {
+            if (result?.cancelled === true) reply = CANCEL;
+            else if (Array.isArray(result?.answers) && result.answers.length === decision.ask.length &&
+                result.answers.every((answer, index) => answer && answer.id === decision.ask[index].id &&
+                  Array.isArray(answer.selectedOptions) && answer.selectedOptions.length <= decision.ask[index].options.length &&
+                  new Set(answer.selectedOptions).size === answer.selectedOptions.length &&
+                  answer.selectedOptions.every(value => decision.ask[index].options.some(option => option.label === value)) &&
+                  (answer.customInput === undefined || typeof answer.customInput === 'string' &&
+                    answer.customInput.length <= MAX_ASK_INPUT) &&
+                  (decision.ask[index].multi || answer.selectedOptions.length <= 1 &&
+                    !(answer.selectedOptions.length && answer.customInput?.trim())))) {
+              reply = { answers: result.answers.map(answer => ({
+                id: answer.id, selectedOptions: answer.selectedOptions,
+                ...(typeof answer.customInput === 'string' && answer.customInput.length ?
+                  { customInput: answer.customInput } : {}),
+              })) };
+            } else limitation = UNSUPPORTED;
+          }
+        } catch { limitation = UNSUPPORTED; }
+        finally { this.#wait(false); }
+        this.#active = undefined;
+        if (this.#pending.delete(id)) this.#reply(id, reply, limitation);
+        continue;
+      }
       for (let offset = 0;;) {
         if (decision.approval && !this.mayApprove()) { reply = DENY; limitation = NO_APPROVAL; break; }
         const { options, replies } = decision.page(offset);
@@ -169,8 +252,6 @@ class RpcDialogs {
   }
 
   cancelAll() {
-    // Invalidate everything first. Neither the pending native answer nor any
-    // duplicate frames can turn an abort into an approval, even mid-shutdown.
     const pending = this.#pending;
     this.#pending = new Map();
     this.#dismiss();
@@ -181,8 +262,8 @@ class RpcDialogs {
     this.#closed = true;
     this.#pending.clear();
     this.#seen.clear();
-    this.#dismiss(); // No wire writes on reload, disconnect, error or EOF.
+    this.#dismiss();
   }
 }
 
-module.exports = { projectDialog, RpcDialogs };
+module.exports = { projectAsk, projectDialog, RpcDialogs };

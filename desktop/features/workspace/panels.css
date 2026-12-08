@@ -1,5 +1,5 @@
 #git-root, #files-location { margin-block: .55rem; color: var(--muted); font: .76rem/1.5 var(--mono); }
-#files-list:not(:empty), #git-files:not(:empty) { margin: .7rem 0; }
+#files-list:not(:empty), #git-files:not(:empty), #subagents-list:not(:empty) { margin: .7rem 0; }
 #files-list li button, #git-files li button { font-size: .89rem; }
 #git-preview, #file-preview { min-width: 0; padding-block-start: .85rem; border-block-start: 1px solid var(--line); }
 .git-panel pre {

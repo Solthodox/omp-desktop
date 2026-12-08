@@ -1,0 +1,584 @@
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { StringDecoder } = require('node:string_decoder');
+const { createPtyTransport } = require('./pty-transport.cjs');
+const { profileArgs } = require('../../workspace/workspace.cjs');
+const { readChosenJournal, newSessionDirectory } = require('../../sessions/catalog/omp-metadata.cjs');
+const { completeProjectFiles, fileMentions, validateMentionFiles } = require('../../files/file-mentions.cjs');
+const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('../session-info.cjs');
+const { displayText } = require('../../tools/tool-feed.cjs');
+const { sanitizeAdvisorNotes } = require('../advisor-notes.cjs');
+
+const MAX_LINE = 256 * 1024;
+const MAX_PENDING = 128;
+const BRIDGE = path.join(__dirname, 'bridge.mjs');
+
+function safeChildOutcomes(children) {
+  return Array.isArray(children) ? children.slice(0, 64).filter(child =>
+    typeof child?.key === 'string' && child.key && child.key.length <= 256 && !/\p{C}/u.test(child.key) &&
+    ['running', 'completed', 'failed', 'cancelled'].includes(child.status)).map(child => ({
+      key: child.key,
+      name: displayText(typeof child.name === 'string' ? child.name.slice(0, 120) : child.key),
+      status: child.status,
+      ...(Number.isFinite(child.durationMs) && child.durationMs >= 0 && { durationMs: child.durationMs }),
+    })) : [];
+}
+
+function safeTurn(update) {
+  if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
+  if (update.kind === 'phase' && (update.phase === null || ['waiting', 'working', 'reasoning', 'responding'].includes(update.phase)))
+    return { kind: 'phase', phase: update.phase };
+  if (update.kind === 'advisor') {
+    const notes = sanitizeAdvisorNotes(update.notes);
+    return notes ? { kind: 'advisor', notes } : null;
+  }
+  if (update.kind === 'child-outcomes') {
+    const children = safeChildOutcomes(update.children);
+    return children.length ? { kind: 'child-outcomes', children } : null;
+  }
+  if (update.kind === 'user' || update.kind === 'message' || update.kind === 'delta') {
+    if (typeof update.messageId !== 'string' || update.messageId.length > 256 ||
+        typeof update.text !== 'string') return null;
+    return { kind: update.kind, messageId: update.messageId,
+      text: update.text.slice(0, update.kind === 'user' ? 10000 : 200000),
+      ...(update.phase === 'responding' && { phase: 'responding' }) };
+  }
+  if (update.kind === 'tool') {
+    if (typeof update.toolCallId !== 'string' || update.toolCallId.length > 256 ||
+        typeof update.name !== 'string' || !['requested', 'running', 'completed', 'denied', 'failed', 'interrupted'].includes(update.state)) return null;
+    const safe = { kind: 'tool', toolCallId: update.toolCallId, name: update.name.slice(0, 120), state: update.state };
+    if (typeof update.intent === 'string' && update.intent.length <= 160 &&
+        !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(update.intent) &&
+        !/(?:authorization|password|passwd|secret|cookie|credential|api[-_]?key|private[-_]?key|access[-_]?key|token)[\w-]{0,40}["']?\s*[:=]|\b(?:bearer|basic) +[\w+/=-]+|:\/\/[^/\s@]+@|(?:^|[\s/\\])(?:\.env(?:\.[\w.-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.ssh|\.aws|\.gnupg|\.kube|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?)(?=$|[\s/\\:,;#?'"|&])|\.(?:pem|p12|pfx|key)(?=$|[\s:,;#?'"|&])/i.test(update.intent))
+      safe.intent = update.intent;
+    for (const key of ['argumentsText', 'resultText']) {
+      if (typeof update[key] === 'string') safe[key] = update[key].slice(0, 4096);
+    }
+    if (typeof update.primaryTarget === 'string') safe.primaryTarget = update.primaryTarget.slice(0, 160);
+    if (typeof update.progress === 'string') safe.progress = update.progress.slice(0, 160);
+    if (['task', 'wait'].includes(safe.name) && Array.isArray(update.children))
+      safe.children = safeChildOutcomes(update.children);
+    const changes = update.editChanges;
+    if (record(changes) && ['proposed', 'applied'].includes(changes.kind)) {
+      safe.editChanges = {
+        kind: changes.kind, ...(changes.withheld === true && { withheld: true }),
+        ...(Array.isArray(changes.files) && { files: changes.files.slice(0, 8).filter(file =>
+          record(file) && typeof file.path === 'string' && typeof file.diff === 'string')
+          .map(file => ({ path: file.path.slice(0, 4096), diff: file.diff.slice(0, 4096) })) }),
+        ...(changes.truncated === true && { truncated: true }),
+      };
+    }
+    return safe;
+  }
+  if (update.kind === 'result' && ['completed', 'error', 'interrupted'].includes(update.status))
+    return { kind: 'result', status: update.status, settled: update.settled === true,
+      ...(update.status === 'error' && { errorHint: 'OMP reply failed.' }) };
+  return null;
+}
+
+function record(value) { return value && typeof value === 'object' && !Array.isArray(value); }
+function validReview(review) {
+  return record(review) && typeof review.reviewId === 'string' && typeof review.title === 'string' &&
+    typeof review.content === 'string' && Array.isArray(review.options) &&
+    review.options.every(option => record(option) && typeof option.id === 'string' &&
+      typeof option.label === 'string' && typeof option.enabled === 'boolean');
+}
+function safeReview(review) {
+  if (!validReview(review)) return null;
+  return {
+    reviewId: review.reviewId, title: review.title.slice(0, 300), content: review.content.slice(0, 200000),
+    options: review.options.slice(0, 16).map(option => ({
+      id: option.id.slice(0, 80), label: option.label.slice(0, 160), enabled: option.enabled,
+      ...(typeof option.reason === 'string' ? { reason: option.reason.slice(0, 500) } : {}),
+      ...(Array.isArray(option.roleTiers) ? { roleTiers: option.roleTiers.filter(x => typeof x === 'string').slice(0, 16) } : {}),
+    })),
+  };
+}
+
+function createInteractiveOwner({
+  executable, selection, resume, newSession = false, version, env = process.env, extensionEntry,
+  transportFactory = createPtyTransport, isOwner = () => true, validateIdentity = async () => false,
+  onEvent = () => {}, onTurn = () => {}, onTerminal = () => {}, onClose = () => {}, showForm,
+}) {
+  if (!path.isAbsolute(executable)) throw new TypeError('The installed OMP executable must be absolute.');
+  if (resume && newSession) throw new Error('Choose either an existing journal or an explicitly new chat.');
+  if (!resume && !newSession) throw new Error('Interactive OMP requires an explicitly selected new chat or verified resume.');
+  if (typeof isOwner !== 'function' || typeof validateIdentity !== 'function') throw new TypeError('Host ownership validators are required.');
+  let transport, started = false, closed = false, identity, sessionId, sessionFile, cwd, effectiveProfile;
+  let decoder = '', pendingReview = null, reviewBusy = false, nextId = 0, nextUserMessage = 0, freshApproval;
+  let activeTurn = false;
+  let journalCheck = Promise.resolve(), awaitingJournal = false;
+  let resolveSession, rejectSession;
+  const sessionReady = new Promise((resolve, reject) => { resolveSession = resolve; rejectSession = reject; });
+  const requests = new Map();
+  const emit = (type, fields = {}) => { if (!closed && isOwner()) onEvent({ type, ...fields }); };
+  const outputStreams = [];
+  const utf8 = new StringDecoder('utf8');
+  let question;
+  function dismissQuestion() {
+    question?.controller.abort();
+    question = undefined;
+  }
+  async function presentQuestion(id, html) {
+    const expected = sessionId;
+    if (question || !showForm || !expected || !isOwner()) {
+      await request('answerAskForm', { id });
+      return;
+    }
+    const controller = new AbortController();
+    question = { id, controller };
+    let data;
+    try {
+      const result = await showForm({ html, signal: controller.signal });
+      if (result?.data && sessionId === expected && !controller.signal.aborted) {
+        await requireVerified();
+        data = result.data;
+      }
+    } finally {
+      if (question?.id === id) question = undefined;
+      if (!closed && isOwner() && !controller.signal.aborted)
+        await request('answerAskForm', { id, ...(sessionId === expected && data && { data }) });
+    }
+  }
+  function projectUserMessage(text) {
+    onTurn({ kind: 'user', messageId: `interactive-user-${++nextUserMessage}`, text });
+  }
+
+  function writeMessage(message) {
+    if (!transport || closed || !isOwner()) return false;
+    const line = JSON.stringify(message) + '\n';
+    return Buffer.byteLength(line) <= MAX_LINE && transport.writeSideband(line);
+  }
+  function parseLine(line) {
+    if (Buffer.byteLength(line) > MAX_LINE) return;
+    let message;
+    try { message = JSON.parse(line); } catch { return; }
+    if (!record(message) || typeof message.type !== 'string') return;
+    if (message.type === 'response' && Number.isSafeInteger(message.id)) {
+      const pending = requests.get(message.id);
+      if (pending) { requests.delete(message.id); pending.resolve(message.result); }
+      return;
+    }
+    if (message.type === 'subagents' && message.sessionId === sessionId && Array.isArray(message.children)) {
+      const children = message.children.slice(0, 64).filter(child =>
+        record(child) && typeof child.token === 'string' && child.token.length <= 300 &&
+        typeof child.task === 'string' && child.task.length <= 1000 &&
+        typeof child.status === 'string' && child.status.length <= 64 &&
+        typeof child.name === 'string' && child.name.length <= 120)
+        .map(child => {
+          const value = child.progress;
+          const progress = record(value) ? {
+            ...(typeof value.text === 'string' && { text: displayText(value.text.slice(0, 1000)) }),
+            ...(typeof value.message === 'string' && !value.text &&
+              { text: displayText(value.message.slice(0, 1000)) }),
+            ...(Number.isFinite(value.completed) && { completed: value.completed }),
+            ...(Number.isFinite(value.total) && { total: value.total }),
+          } : typeof value === 'string' ? { text: displayText(value.slice(0, 1000)) } : null;
+          return {
+            token: child.token, ...(typeof child.key === 'string' && child.key.length <= 256 && { key: child.key }),
+            task: displayText(child.task), status: child.status, name: displayText(child.name),
+            progress: progress && Object.keys(progress).length ? progress : null,
+            result: displayText(typeof child.result === 'string' ? child.result.slice(0, 4000) : ''),
+            transcriptAvailable: false, canSteer: false, canStop: false,
+          };
+        });
+      emit('subagents', { sessionId, children });
+      return;
+    }
+    if (message.type === 'plan_review_requested') {
+      const review = safeReview(message.review);
+      if (review && (!message.sessionId || !sessionId || message.sessionId === sessionId)) {
+        pendingReview = review;
+        emit('plan_review_requested', { review });
+      }
+      return;
+    }
+    if (message.type === 'plan_review_receipt') {
+      const receipt = message.receipt;
+      if (record(receipt) && typeof receipt.recordId === 'string' && receipt.recordId.length <= 300 &&
+          typeof receipt.reviewId === 'string' && ['preview', 'decision'].includes(receipt.kind) &&
+          typeof receipt.content === 'string' && receipt.content.length <= 200000 &&
+          (!message.sessionId || !sessionId || message.sessionId === sessionId)) {
+        emit('plan_review_receipt', { receipt });
+      }
+      return;
+    }
+    if (message.type === 'plan_review_resolved') {
+      if (pendingReview && message.reviewId !== pendingReview.reviewId) return;
+      const choice = typeof message.choice === 'string' ? message.choice : null;
+      if (choice !== 'refine' && choice !== 'save') pendingReview = null;
+      emit('plan_review_resolved', { reviewId: message.reviewId, choice, status: 'resolved' });
+      return;
+    }
+    if (message.type === 'ask_form' && typeof message.id === 'string' && message.id.length <= 256 &&
+        typeof message.html === 'string' && Buffer.byteLength(message.html) <= 128 * 1024) {
+      void presentQuestion(message.id, message.html).catch(() => emit('bridge-error', { message: 'Could not confirm the question response.' }));
+      return;
+    }
+    if (message.type === 'ask_form_closed') {
+      if (question?.id === message.id) dismissQuestion();
+      return;
+    }
+    if (message.type === 'session' && typeof message.sessionId === 'string' && typeof message.sessionFile === 'string') {
+      if (sessionId && sessionId !== message.sessionId) dismissQuestion();
+      journalCheck = journalCheck.then(async () => {
+        if (closed || !isOwner() || !identity) return;
+        try {
+          let header;
+          try {
+            const stat = await fs.lstat(message.sessionFile);
+            if (stat.isFile() && !stat.isSymbolicLink()) header = await readChosenJournal(message.sessionFile, version);
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
+          const previous = sessionId && sessionFile ? { sessionId, sessionFile } : null;
+          const changed = previous && (previous.sessionId !== message.sessionId || previous.sessionFile !== message.sessionFile);
+          const approvedFresh = changed && freshApproval?.sessionId === previous.sessionId &&
+            freshApproval.sessionFile === previous.sessionFile;
+          if (!header && approvedFresh && !message.settled &&
+              path.dirname(message.sessionFile) === path.dirname(previous.sessionFile) &&
+              path.basename(message.sessionFile).endsWith(`_${message.sessionId}.jsonl`)) {
+            awaitingJournal = true;
+            return;
+          }
+          if (!header && !changed && identity.newSession && path.isAbsolute(message.sessionFile) &&
+              path.dirname(message.sessionFile) === identity.sessionDir && message.sessionId) {
+            const provisional = {
+              newSession: true, id: message.sessionId, path: message.sessionFile,
+              sessionId: message.sessionId, sessionFile: message.sessionFile, cwd,
+              profile: effectiveProfile, sessionDir: identity.sessionDir, version,
+            };
+            if (!await validateIdentity(provisional)) throw new Error('The new OMP session could not be verified.');
+            sessionId = message.sessionId;
+            sessionFile = message.sessionFile;
+            identity = provisional;
+            emit('session', { status: 'provisional', sessionId, sessionFile, cwd, identity });
+            resolveSession({ sessionId, sessionFile, cwd, identity });
+            return;
+          }
+          if (!header || header.status !== 'ready' || header.id !== message.sessionId || header.cwd !== cwd) {
+            throw new Error('The interactive OMP journal could not be verified.');
+          }
+          if (!changed && identity.identity && header.identity !== identity.identity)
+            throw new Error('The interactive OMP journal was replaced.');
+          if (!changed && identity.sessionId === message.sessionId && header.identity === identity.identity) {
+            resolveSession({ sessionId, sessionFile, identity });
+            return;
+          }
+          const continuationOf = header.continuationOf;
+          const parentSession = header.parentSession;
+          if (changed && continuationOf !== previous.sessionId && parentSession !== previous.sessionId && !approvedFresh) {
+            identity = null; sessionId = undefined; sessionFile = undefined;
+            emit('session', { status: 'identity-changed', previous, sessionId: message.sessionId, sessionFile: message.sessionFile });
+            return;
+          }
+          const wasProvisional = identity?.newSession && sessionId === message.sessionId && sessionFile === message.sessionFile;
+          const actual = {
+            id: message.sessionId, path: message.sessionFile, sessionId: message.sessionId,
+            sessionFile: message.sessionFile, identity: header.identity, cwd, profile: effectiveProfile, version,
+            ...(continuationOf ? { continuationOf } : {}),
+            ...(parentSession ? { parentSession } : {}),
+          };
+          if (!await validateIdentity(actual)) throw new Error('The interactive OMP session identity changed.');
+          if (closed || !isOwner()) return;
+          awaitingJournal = false;
+          sessionId = message.sessionId;
+          sessionFile = message.sessionFile;
+          identity = actual;
+          if (changed) {
+            if (approvedFresh) freshApproval = undefined;
+            emit('session', { status: approvedFresh ? 'plan-fresh' : 'continued',
+              previous, sessionId, sessionFile, cwd, identity, continuationOf, parentSession });
+          }
+          else if (wasProvisional) emit('session', { status: 'materialized', sessionId, sessionFile, cwd, identity });
+          else resolveSession({ sessionId, sessionFile, cwd, identity });
+        } catch {
+          identity = null;
+          awaitingJournal = false;
+          emit('session', { status: 'identity-changed' });
+          rejectSession(new Error('The interactive OMP session identity could not be verified.'));
+        }
+      });
+      return;
+    }
+    if (message.type === 'mode' && ['tools', 'plan', 'goal'].includes(message.mode))
+      emit('mode', { mode: message.mode, ...(message.mode === 'goal' && typeof message.objective === 'string' &&
+        { objective: message.objective.slice(0, 10000) }) });
+    if (message.type === 'turn' && record(message.update)) {
+      const update = safeTurn(message.update);
+      if (update) {
+        if (update.kind !== 'child-outcomes' && update.kind !== 'advisor')
+          activeTurn = update.kind !== 'result' || !update.settled;
+        onTurn(update);
+        if (update.kind === 'result' && update.status !== 'completed' && pendingReview) {
+          emit('plan_review_failed', { reviewId: pendingReview.reviewId, status: update.status });
+        }
+      }
+    }
+  }
+  function consumeSideband(chunk) {
+    decoder += utf8.write(chunk);
+    if (decoder.length > MAX_LINE * 2 && !decoder.includes('\n')) { decoder = ''; return; }
+    let index;
+    while ((index = decoder.indexOf('\n')) !== -1) {
+      const line = decoder.slice(0, index);
+      decoder = decoder.slice(index + 1);
+      parseLine(line);
+    }
+  }
+  function request(method, args = {}, timeout = 12000) {
+    if (closed || !started || !isOwner()) return Promise.reject(new Error('The interactive OMP owner is no longer current.'));
+    if (requests.size >= MAX_PENDING) return Promise.reject(new Error('Too many pending OMP bridge requests.'));
+    const id = ++nextId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { requests.delete(id); reject(new Error('OMP did not respond to the bridge request.')); }, timeout);
+      timer.unref?.();
+      requests.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject });
+      if (!writeMessage({ type: 'request', id, method, args })) {
+        clearTimeout(timer); requests.delete(id); reject(new Error('OMP bridge is unavailable.'));
+      }
+    });
+  }
+  async function requireVerified() {
+    await journalCheck;
+    if (!started || closed || !isOwner() || !identity || awaitingJournal)
+      throw new Error('Interactive OMP is not the current verified writer.');
+    const expected = identity;
+    if (!await validateIdentity(expected) || identity !== expected || !isOwner() || closed)
+      throw new Error('The interactive OMP session identity changed; return to preview and retry.');
+  }
+  async function completeFiles(query) {
+    await requireVerified();
+    const expected = sessionId;
+    const result = await completeProjectFiles({ cwd, query });
+    await requireVerified();
+    return expected === sessionId ? result : { status: 'unavailable' };
+  }
+  async function verifyResume(scope) {
+    const file = scope.path || scope.sessionFile;
+    const id = scope.id || scope.sessionId;
+    if (typeof id !== 'string' || !id || typeof file !== 'string' || !path.isAbsolute(file) ||
+        typeof scope.identity !== 'string' || !scope.identity) throw new Error('The existing OMP journal identity is incomplete.');
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('The selected OMP journal could not be verified.');
+    const header = await readChosenJournal(file, version);
+    if (header.status !== 'ready' || header.id !== id || header.cwd !== scope.cwd || header.identity !== scope.identity ||
+        !await validateIdentity(scope)) throw new Error('The selected OMP journal could not be verified.');
+    return { id, path: file, identity: scope.identity, cwd: scope.cwd, profile: scope.profile, version };
+  }
+  async function start({ rows = 24, cols = 80 } = {}) {
+    if (started || closed) throw new Error('Interactive OMP owner can only be started once.');
+    const scope = resume || selection;
+    if (!path.isAbsolute(scope?.cwd || '')) throw new Error('A host-selected project directory is required.');
+    cwd = await fs.realpath(scope.cwd);
+    if (!(await fs.stat(cwd)).isDirectory()) throw new Error('A host-selected project directory is required.');
+    const args = [...profileArgs(scope.profile)];
+    effectiveProfile = scope.profile;
+    if (resume) {
+      const verified = await verifyResume({ ...resume, cwd });
+      sessionId = verified.id; sessionFile = verified.path; identity = verified;
+      args.push('--resume', verified.path);
+    } else {
+      const fresh = await newSessionDirectory({ cwd, profile: scope.profile, version, env });
+      effectiveProfile = fresh.profile;
+      args.push('--session-dir', fresh.directory);
+      identity = { newSession: true, cwd, profile: effectiveProfile, version, sessionDir: fresh.directory };
+    }
+    if (selection?.mode === 'text') args.push('--no-tools');
+    else args.push('--extension', extensionEntry || BRIDGE);
+    transport = await transportFactory({ executable, cwd, args, env, rows, cols });
+    const failTransport = () => {
+      if (closed) return;
+      dismissQuestion();
+      emit('bridge-error', { message: 'Interactive OMP connection failed.' });
+      rejectSession(new Error('Interactive OMP connection failed before session verification.'));
+      for (const pending of requests.values()) pending.reject(new Error('Interactive OMP connection failed.'));
+      requests.clear();
+      void transport.close();
+    };
+    transport.writeFailure?.then(failure => {
+      if (failure) failTransport();
+    });
+    transport.sideband.on('error', failTransport);
+    outputStreams.push(transport.stdout, transport.stderr);
+    for (const stream of outputStreams) {
+      stream.on('error', failTransport);
+      stream.on('data', data => {
+        if (!closed && isOwner() && onTerminal(Buffer.from(data)) === false) stream.pause();
+      });
+    }
+    transport.sideband.on('data', consumeSideband);
+    started = true;
+    transport.exited.then(result => {
+      if (closed) return;
+      dismissQuestion();
+      emit('closed', { code: result.code, signal: result.signal });
+      closed = true;
+      rejectSession(new Error('Interactive OMP closed before session verification.'));
+      for (const pending of requests.values()) pending.reject(new Error('Interactive OMP closed.'));
+      requests.clear();
+      onClose({ code: result.code, signal: result.signal });
+    }, () => {
+      if (closed) return;
+      dismissQuestion();
+      emit('closed', { code: null });
+      closed = true;
+      rejectSession(new Error('Interactive OMP closed before session verification.'));
+      onClose({ code: null });
+    });
+    writeMessage({ type: 'host-ready', sessionId, sessionFile });
+    if (selection?.mode !== 'text') {
+      await Promise.race([
+        sessionReady,
+        new Promise((_, reject) => {
+          const timer = setTimeout(() => reject(new Error('OMP did not establish a verifiable session identity.')), 20000);
+          timer.unref?.();
+        }),
+      ]);
+    }
+    const modeResult = selection?.mode === 'text' ? null : await request('getMode').catch(() => null);
+    const options = selection?.mode === 'text' ? null : await getChatOptions().catch(() => null);
+    return { status: 'ready', sessionId, sessionFile, cwd, mode: 'interactive',
+      activeMode: modeResult?.mode || 'tools', activeObjective: modeResult?.objective,
+      model: options?.current ? `${options.current.provider}/${options.current.id}` : undefined,
+      effort: options?.effort, interactive: true, bridgeAvailable: selection?.mode !== 'text', identity };
+  }
+  async function send(text) {
+    await requireVerified();
+    if (typeof text !== 'string' || !text.trim()) return { status: 'refused', message: 'Enter a message before sending.' };
+    const mentions = fileMentions(text);
+    if (mentions.length) {
+      const expected = sessionId;
+      await validateMentionFiles(cwd, mentions);
+      await requireVerified();
+      if (expected !== sessionId) return { status: 'refused', message: 'The selected chat changed.' };
+    }
+    const result = await request('send', { text });
+    if (record(result) && result.status === 'admitted') projectUserMessage(text);
+    return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the message.' };
+  }
+  async function enterPlan(text) {
+    await requireVerified();
+    if (pendingReview || reviewBusy) return { status: 'refused', message: 'Resolve the current plan review before starting another plan.' };
+    if (typeof text !== 'string' || !text.trim()) return { status: 'refused', message: 'Enter a request before starting a plan.' };
+    const result = await request('enterPlan', { text });
+    if (record(result) && result.status === 'admitted') projectUserMessage(text);
+    return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm Plan mode.' };
+  }
+  async function setMode(mode, action, objective) {
+    await requireVerified();
+    if (!['plan', 'goal'].includes(mode) ||
+        (mode === 'plan' ? !['enter', 'exit'].includes(action) : !['enter', 'drop'].includes(action)) ||
+        (mode === 'goal' && action === 'enter' && (typeof objective !== 'string' || !objective.trim())))
+      return { status: 'refused', message: 'That OMP mode change is unavailable.' };
+    if (action === 'enter' && (pendingReview || reviewBusy))
+      return { status: 'refused', message: 'Resolve the current plan review before changing modes.' };
+    const result = await request('setMode', { mode, action, ...(action === 'enter' && mode === 'goal' ? { objective: objective.trim() } : {}) });
+    return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the mode change.' };
+  }
+  async function getChatOptions(query = '') {
+    await requireVerified();
+    return request('getChatOptions', { query });
+  }
+  async function listChildren() {
+    await requireVerified();
+    const expected = sessionId;
+    const result = await request('getSubagents');
+    await requireVerified();
+    if (expected !== sessionId) return [];
+    if (result?.sessionId === expected && Array.isArray(result.children)) return result.children;
+    return result?.status === 'unavailable' ? result : [];
+  }
+  async function getSessionInfo() {
+    await requireVerified();
+    const id = sessionId, file = sessionFile;
+    const state = await request('getSessionInfo');
+    await requireVerified();
+    if (!id || !file || sessionId !== id || sessionFile !== file ||
+        state?.sessionId !== id || state.sessionFile !== file) return { status: 'unavailable' };
+    return { status: 'ready', info: {
+      ...projectUsageState(state), id, cwd, profile: effectiveProfile,
+      ...(identity.identity && { journal: safeName(path.basename(file)) }),
+      model: state.model && safeCounterName(`${state.model.provider}/${state.model.id}`),
+      effort: safeName(state.effort), stats: projectSessionStats(state.stats), mode: 'interactive', version,
+    } };
+  }
+  async function verifiedJournalForClipboard() {
+    await requireVerified();
+    return identity.identity ? sessionFile : undefined;
+  }
+  async function setChatOption(choice) {
+    await requireVerified();
+    if (pendingReview || reviewBusy) throw new Error('Resolve the current plan review before changing model options.');
+    return request('setChatOption', { choice });
+  }
+  async function pendingPlan() {
+    await requireVerified();
+    const result = await request('pendingPlan');
+    const review = safeReview(result?.review);
+    if (review) pendingReview = review;
+    return review;
+  }
+  async function answerPlan(reviewId, choice, input = {}) {
+    await requireVerified();
+    if (!pendingReview || reviewId !== pendingReview.reviewId || reviewBusy) return { status: 'refused', message: 'That plan review is no longer current.' };
+    if (!pendingReview.options.some(option => option.id === choice && option.enabled)) return { status: 'refused', message: 'That option is not currently available.' };
+    if (choice === 'refine' && (typeof input.feedback !== 'string' || !input.feedback.trim())) return { status: 'refused', message: 'Request changes needs non-empty feedback.' };
+    reviewBusy = true;
+    if (choice === 'execute') freshApproval = { sessionId, sessionFile, reviewId };
+    try {
+      const result = await request('answerPlan', {
+        reviewId, choice,
+        ...(typeof input.role === 'string' ? { role: input.role } : {}),
+        ...(choice === 'refine' ? { feedback: input.feedback } : {}),
+      });
+      if (record(result) && result.status === 'resolved') {
+        if (choice !== 'refine' && choice !== 'save') pendingReview = null;
+      }
+      if (choice === 'execute' && result?.status === 'refused') freshApproval = undefined;
+      return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the plan review response.' };
+    } finally { reviewBusy = false; }
+  }
+  async function openPlanReview() { await requireVerified(); return request('openPlanReview'); }
+  async function settingsRequest(operation, payload) {
+    await requireVerified();
+    if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation) ||
+        !record(payload) || payload.operation !== operation || !record(payload.scope) || !record(payload.payload))
+      return { status: 'unavailable' };
+    const result = await request('settings', payload);
+    await requireVerified();
+    return record(result) ? result : { status: 'unavailable' };
+  }
+  async function close() {
+    closed = true;
+    dismissQuestion();
+    freshApproval = undefined;
+    pendingReview = null;
+    for (const pending of requests.values()) pending.reject(new Error('Interactive OMP closed.'));
+    requests.clear();
+    if (transport) await transport.close();
+  }
+  return {
+    async abortTurn() {
+      await requireVerified();
+      return activeTurn ? request('abortTurn') : { status: 'idle' };
+    },
+    start, send, enterPlan, setMode, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
+    settingsRequest, listChildren,
+    get settingsEnabled() {
+      return started && !closed && isOwner() && Boolean(identity) &&
+        identity.sessionId === sessionId && identity.sessionFile === sessionFile && identity.cwd === cwd;
+    },
+    completeFiles, getSessionInfo, verifiedJournalForClipboard, close,
+    write: data => started && !closed && isOwner() ? transport.write(data) : false,
+    stop: close,
+    resize: (cols, rows) => started && !closed && isOwner() ? transport.resize(cols, rows) : false,
+    get currentSession() { return sessionId && sessionFile ? { sessionId, sessionFile, cwd, identity } : null; },
+    get activeTurn() { return activeTurn; },
+    get pendingReview() { return pendingReview; },
+    get mode() { return 'interactive'; },
+    resumeTerminal: () => { if (!closed && isOwner()) for (const stream of outputStreams) stream.resume(); },
+  };
+}
+
+module.exports = { createInteractiveOwner, safeReview, validReview, safeTurn };

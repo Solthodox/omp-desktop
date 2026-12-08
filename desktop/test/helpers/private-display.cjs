@@ -16,8 +16,9 @@ async function privateDisplay(root, fixtureEnv) {
   }
   fs.writeFileSync(XAUTHORITY, Buffer.concat([Buffer.from([255, 255]), field(Buffer.alloc(0)), field(Buffer.alloc(0)),
     field(Buffer.from('MIT-MAGIC-COOKIE-1')), field(randomBytes(16))]), { mode: 0o600 });
-  const env = { ...fixtureEnv, PATH: process.env.PATH, XAUTHORITY, GIO_USE_VFS: 'local',
-    GIO_USE_VOLUME_MONITOR: 'unix', GSETTINGS_BACKEND: 'memory' };
+  const env = { ...fixtureEnv, PATH: process.env.PATH, XAUTHORITY,
+    ...(process.env.LD_LIBRARY_PATH && { LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH }),
+    GIO_USE_VFS: 'local', GIO_USE_VOLUME_MONITOR: 'unix', GSETTINGS_BACKEND: 'memory' };
   const jobs = [];
   async function launch(command, args) {
     // Portal-activated processes can inherit the bus daemon's pipes. Never

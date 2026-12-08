@@ -24,7 +24,7 @@ test('parallel requests use call IDs, project bounded partial text as progress, 
   receive({ type: 'message_end', messageId: 'unrelated-message-id', message: requests });
   receive(start('one', 'read', { path: 'first.txt' }));
   receive(start('two', 'read', { path: 'second.txt' }));
-  assert.equal(cards.get('one').state, 'requested');
+  assert.equal(cards.get('one').state, 'running');
   const update = { type: 'tool_execution_update', toolCallId: 'one', toolName: 'read' };
   receive({ ...update, partialResult: { content: [text('initial')] } });
   receive({ ...update, partialResult: { content: [text('revised')] } });
@@ -63,7 +63,7 @@ test('tool execution partials expose only bounded safe text and keep edit propos
   feed.accept(startEvent);
   const [proposal] = feed.accept({ type: 'tool_stream_update', toolCallId: 'edit-call', toolName: 'edit',
     update: { files: [{ path: 'src/main.js', diff: '-old\n+new' }] } });
-  assert.equal(proposal.state, 'requested');
+  assert.equal(proposal.state, 'running');
   assert.equal(proposal.editChanges.kind, 'proposed');
   assert.equal(proposal.progress, '');
   const [running] = feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
@@ -134,6 +134,19 @@ test('a generation seals interrupted calls; another child can reuse that ID', ()
   assert.doesNotMatch(JSON.stringify(aborted), /PRIVATE/);
 });
 
+test('tool intent is projected as a bounded public status and withheld when sensitive', () => {
+  const feed = createToolFeed();
+  const [visible] = feed.accept(start('intent', 'read', { path: 'settings.yml', i: 'Reviewing settings scope' }));
+  assert.equal(visible.intent, 'Reviewing settings scope');
+  const [updated] = feed.accept({ type: 'tool_execution_update', toolCallId: 'intent', toolName: 'read',
+    partialResult: { content: [text('reading')] } });
+  assert.equal(updated.intent, 'Reviewing settings scope');
+
+  const withheld = createToolFeed().accept(start('private-intent', 'bash',
+    { command: 'inspect', i: 'Authorization: Bearer PRIVATE_INTENT' }))[0];
+  assert.equal(withheld.intent, '');
+  assert.doesNotMatch(JSON.stringify(withheld), /PRIVATE_INTENT/);
+});
 test('only allowlisted, bounded display fields cross the IPC/history boundary', () => {
   const feed = createToolFeed();
   const [requested] = feed.accept({ type: 'message_end', message: assistant(
@@ -225,6 +238,43 @@ test('tool card projections keep target, progress, diff lifecycle, and limits ex
   assert.equal(oversized.editChanges.truncated, true);
   assert.ok(oversized.editChanges.files.reduce((n, file) => n + file.path.length + file.diff.length, 0) <= 4096);
 });
+test('task tool jobs are safely projected through partial and completed evidence', () => {
+  const feed = createToolFeed();
+  const jobs = [
+    { type: 'task', id: 'job-1', agentUrlId: 'scout-a', label: 'Scout', intent: 'Inspect renderer',
+      status: 'completed', durationMs: 1234, resultText: 'Found the saved panel.' },
+    { type: 'task', id: 'job-2', label: 'Review', intent: 'Review wiring', status: 'running' },
+    { type: 'read', id: 'not-task', status: 'completed' },
+    { type: 'task', id: 'bad-status', intent: 'skip', status: 'queued' },
+  ];
+  const [partial] = feed.accept({ type: 'tool_execution_update', toolCallId: 'wait-1', toolName: 'wait',
+    partialResult: { content: [text('Waiting')], details: { jobs } } });
+  assert.deepEqual(partial.children, [
+    { key: 'job-1', status: 'completed', name: 'job-1', task: 'Inspect renderer',
+      result: 'Found the saved panel.', durationMs: 1234 },
+    { key: 'job-2', status: 'running', name: 'job-2', task: 'Review wiring' },
+  ]);
+  const [complete] = feed.accept({ type: 'tool_execution_end', toolCallId: 'wait-1', toolName: 'wait',
+    result: { content: [text('Done')], details: { jobs } } });
+  assert.deepEqual(complete.children, partial.children);
+  const privateFeed = createToolFeed();
+  privateFeed.accept({ type: 'tool_execution_update', toolCallId: 'w', toolName: 'wait',
+    partialResult: { content: [text('Waiting')], details: { jobs } } });
+  const [privateJob] = privateFeed.accept({ type: 'tool_execution_update', toolCallId: 'w', toolName: 'wait',
+    partialResult: { content: [text('Authorization:')], details: { jobs } } });
+  assert.equal(privateJob.children, undefined);
+  const [task] = createToolFeed().accept({ type: 'tool_execution_end', toolCallId: 'task-1', toolName: 'task',
+    result: { content: [text('Task complete')], details: { results: [
+      { id: 'Outer.Child', agent: 'reviewer', task: 'Review changes', output: 'Looks good.', durationMs: 2000, exitCode: 0 },
+      { id: 'child-4', agent: 'reviewer', task: 'Test failure', output: 'Failed.', exitCode: 1 },
+      { id: 'unknown', agent: 'agent', task: 'Unknown status' },
+    ] } } });
+  assert.deepEqual(task.children, [
+    { key: 'Outer.Child', name: 'Outer>Child', task: 'Review changes', status: 'completed',
+      result: 'Looks good.', durationMs: 2000 },
+    { key: 'child-4', name: 'child-4', task: 'Test failure', status: 'failed', result: 'Failed.' },
+  ]);
+});
 
 test('late partials cannot override terminal cards and redaction persists', () => {
   const feed = createToolFeed();
@@ -251,6 +301,7 @@ test('tool view links only safe-helper targets and result snippets while preserv
       this.classList = { add: name => { this.className = `${this.className} ${name}`.trim(); },
         contains: name => this.className.split(' ').includes(name) };
       this.attributes = {};
+      this.dataset = {};
       this.open = false;
     }
     append(...nodes) { this.children.push(...nodes); for (const node of nodes) node.parentElement = this; }
@@ -329,4 +380,12 @@ test('tool view links only safe-helper targets and result snippets while preserv
     resultText: `See https://clipped.test/${'x'.repeat(200)}\n[Preview truncated]` });
   assert.equal(linkedTargets.length, 2);
   assert.deepEqual(linkedResults, ['See https://result.test/path']);
+  view.putTool({ toolCallId: 't', name: 'wait', state: 'completed', children: [
+    { key: 'NumericLabels', name: 'NumericLabels', status: 'completed', durationMs: 4600 },
+    { key: 'PointerCancel', status: 'running' },
+    { key: 'TidalHue', status: 'running' },
+  ] });
+  const outcome = item.descendants().find(node => node.className === 'tool-child-outcome');
+  assert.deepEqual(outcome.children.map(node => node.textContent), ['NumericLabels', 'done', '· 4.6s']);
+  assert.equal(item.descendants().find(node => node.className === 'tool-child-running').textContent, '2 still running');
 });

@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const { createResumeFixture, OFF_BRANCH } = require('../../test/helpers/resume-fixture.cjs');
 const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
 const { privateDisplay } = require('../../test/helpers/private-display.cjs');
+const { pinnedCliEnvironment } = require('../../test/helpers/pinned-cli.cjs');
 const { blobSizedPng } = require('../../test/helpers/png-fixture.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
@@ -26,13 +27,14 @@ async function setup(t, seed, { noAutoResize = true } = {}) {
   const north = fixture.project('north'), south = fixture.project('south');
   fs.mkdirSync(path.join(north, 'output'), { recursive: true });
   fs.mkdirSync(path.join(south, 'output'), { recursive: true });
+  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\n');
   if (noAutoResize) fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'images:\n  noAutoResize: true\n');
   const northPng = blobSizedPng('north portrait'), southPng = blobSizedPng('south portrait');
   fs.writeFileSync(path.join(north, 'output/portrait.png'), northPng);
   fs.writeFileSync(path.join(south, 'output/portrait.png'), southPng);
   const chats = await seed(fixture, north, south, northPng);
   display = await privateDisplay(fixture.root, fixture.env);
-  win = await fixtureWindow({ ...fixture.env, PATH: `${path.dirname(omp)}:${process.env.PATH}`, OMP_PROFILE: 'qa',
+  win = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env), OMP_PROFILE: 'qa',
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS },
   { ...display, cwd: launch, binary: process.env.OMP_DESKTOP_TEST_BINARY });
   const evaluate = source => win.evaluate(source);
@@ -51,26 +53,25 @@ async function setup(t, seed, { noAutoResize = true } = {}) {
 }
 
 test('visible final project-image references load verified thumbnails without a preview button', options, async t => {
-  const sourceReply = 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)';
+  const sourceReply = 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)\n\n~~~md\n[code](output/not-a-preview.png)\n~~~';
   const ui = await setup(t, async (f, north, south) => [
     await f.seedChat(north, { text: 'fixture portrait mixed reference', expectedReply: sourceReply }),
     await f.seedChat(south, { text: 'fixture portrait mixed reference', expectedReply: sourceReply }),
   ]);
   const [north, south] = ui.chats;
   const image = '.project-image-offer img';
-  assert.deepEqual(await ui.evaluate(`projectImageOffers([
-    '![alt](<output/portrait space.PNG>)', 'output/portrait.png',
-    '\\x60output/portrait.png\\x60', '[remote](https://example.test/p.png)',
-    '[escape](../outside.png)', '[absolute](/tmp/a.png)', '[hidden](.secret/a.png)',
-    '[query](output/a.png?x=1)', '\\x60\\x60\\x60md', '[fenced](output/secret.png)', '\\x60\\x60\\x60',
-  ].join('\\n'))`), ['output/portrait space.PNG', 'output/portrait.png']);
   await ui.choose(north);
   const row = '#turns > li[data-role=assistant]:last-child';
   await until(() => ui.evaluate(`!!${node(image)}`));
   assert.equal(await ui.evaluate(`${node(image)}.src`), `data:image/png;base64,${ui.northPng.toString('base64')}`);
   assert.equal(await ui.evaluate(`${node('.project-image-offer')}.tagName`), 'FIGURE');
-  assert.equal(await ui.evaluate(`${node(row)}.querySelector('.message-body').textContent.includes('[Portrait]')`), false,
-    'verified image replaces the visible Markdown link');
+  assert.equal(await ui.evaluate(`document.querySelectorAll('.project-image-offer').length`), 1,
+    'traversal and fenced examples must not offer a file preview');
+  assert.equal(await ui.evaluate(`${node(row)}.querySelector('.message-body .project-image-link').textContent`), 'Portrait',
+    'the surrounding sentence retains its readable, clickable illustration label');
+  await ui.click(`${row} .project-image-link`);
+  assert.equal(await ui.evaluate(`${node('#image-dialog')}.open`), true);
+  await ui.click('#close-image');
   assert.equal(await ui.evaluate(`${node(row)}.querySelector('.message-body').textContent.includes('Ordinary output/portrait.png prose; [rejected](../outside.png)')`), true,
     'ordinary prose and rejected path labels remain in the rendered reply');
   const run = promisify(execFile);

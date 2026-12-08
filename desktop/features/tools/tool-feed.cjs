@@ -128,9 +128,39 @@ function outcome(name, result, isError) {
       text === 'RPC client disconnected before extension UI response completed') return 'interrupted';
   return 'failed';
 }
+function subagentHandle(id, nested = true) {
+  if (!validKey(id, 256)) return 'Subagent';
+  const handle = boundedText(id, MAX_TARGET);
+  return nested ? handle.replaceAll('.', '>') : handle;
+}
 
-// One reducer per child or staged history snapshot. A terminal ID is retained
-// without its payload: a toolResult echo cannot duplicate or revive the card.
+const CHILD_STATUSES = new Set(['running', 'completed', 'failed', 'cancelled']);
+function projectChildren(result) {
+  const details = result?.details || result;
+  const taskResults = !Array.isArray(result) && !Array.isArray(details?.jobs) && Array.isArray(details?.results);
+  const jobs = Array.isArray(result) ? result : taskResults ? details.results : details?.jobs;
+  if (!Array.isArray(jobs)) return undefined;
+  const children = [];
+  for (const job of jobs) {
+    if (children.length >= 64) break;
+    const id = job?.jobId ?? job?.id;
+    if ((!taskResults && job?.type !== 'task') || !validKey(id, 256)) continue;
+    const status = CHILD_STATUSES.has(job.status) ? job.status :
+      Number.isFinite(job.exitCode) ? job.exitCode === 0 ? 'completed' : 'failed' : undefined;
+    if (!status) continue;
+    const child = { key: id, name: subagentHandle(id, taskResults), status };
+    const task = boundedText(job.intent || job.task || job.label || '', MAX_PROGRESS);
+    const childResult = boundedText(job.resultText || job.errorText || job.output || job.result || '', MAX_PROGRESS);
+    if (task && task !== WITHHELD) child.task = task;
+    if (childResult && childResult !== WITHHELD) child.result = childResult;
+    if (Number.isFinite(job.durationMs) && job.durationMs >= 0) child.durationMs = job.durationMs;
+    children.push(child);
+  }
+  return children;
+}
+
+
+
 function createToolFeed() {
   const pending = new Map(), finished = new Set();
 
@@ -142,17 +172,22 @@ function createToolFeed() {
     const partialParts = Array.isArray(partialResult?.content) ? partialResult.content : NONE;
     const partialText = partialResult ? preview(resultLines(partialParts)) : '';
     const sensitive = old?.sensitive || CREDENTIAL_TOOL.test(name) ||
-      (args && INPUTS.get(name)?.some(key => sensitiveField(key, args[key]))) ||
+      (args && (INPUTS.get(name)?.some(key => sensitiveField(key, args[key])) || sensitiveField('i', args.i))) ||
       (name === 'edit' && Array.isArray(stream?.files) && stream.files.some(file => sensitiveField('path', file?.path) || sensitiveField('content', file?.diff))) ||
       partialText === WITHHELD || partialParts.some(part => part?.type === 'text' && sensitiveField('content', part.text));
+    const children = !sensitive && ['wait', 'task'].includes(name) ?
+      projectChildren(partialResult) ?? projectChildren(result) : undefined;
     const knownPath = old?.knownPath || typeof args?.path === 'string' && !!args.path;
     const withholdResult = sensitive || (name === 'read' || name === 'write') && !knownPath;
     const argumentsText = args && (name !== 'write' || knownPath) && !sensitive ? preview(argumentLines(name, args)) : '';
+    const intent = sensitive ? '' : boundedText(args?.i, 160) || old?.card.intent || '';
     const card = {
-      toolCallId: id, name,
+      toolCallId: id, name, intent,
       state: final ? outcome(name, result, isError) : old?.card.state === 'running' ? 'running' : state,
       argumentsText: sensitive ? WITHHELD : argumentsText || old?.card.argumentsText || '',
       resultText: sensitive ? WITHHELD : old?.card.resultText || '',
+      ...(children ? { children } : !sensitive && ['wait', 'task'].includes(name) && old?.card.children ?
+        { children: old.card.children } : {}),
       primaryTarget: sensitive ? '' : primaryTarget(name, args) || old?.card.primaryTarget || '',
       progress: sensitive ? '' : old?.card.progress || '',
     };
@@ -234,7 +269,7 @@ function createToolFeed() {
     accept(event) {
       let card;
       switch (event.type) {
-        case 'tool_execution_start': card = update(event.toolCallId, event.toolName, 'requested', event.args); break;
+        case 'tool_execution_start': card = update(event.toolCallId, event.toolName, 'running', event.args); break;
         case 'tool_stream_update': card = update(event.toolCallId, event.toolName, 'requested', null, null, event.update); break;
         case 'tool_execution_update': card = update(event.toolCallId, event.toolName, 'running', event.args, null, null, false, event.partialResult); break;
         case 'tool_execution_end': card = update(event.toolCallId, event.toolName, 'end', null, event.result, null, event.isError === true); break;
@@ -268,4 +303,4 @@ function createToolFeed() {
   };
 }
 
-module.exports = { createToolFeed, displayText, validToolCall, WITHHELD, MAX_EDIT_FILES, primaryTarget };
+module.exports = { createToolFeed, displayText, validToolCall, projectChildren, subagentHandle, WITHHELD, MAX_EDIT_FILES, primaryTarget };

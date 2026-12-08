@@ -12,7 +12,9 @@ const q = JSON.stringify;
 const node = selector => `document.querySelector(${q(selector)})`;
 const reply = '- [The Horse](https://example.test/horse)\n- Plain https://example.test/plain.\n\n' +
   '`https://code.example/test`\n\n```txt\nhttps://fenced.example/test\n```\n\n' +
-  '<em>https://html.example/test</em>\n\n[unsafe](javascript:alert(1))';
+  '<em>https://html.example/test</em>\n\n[unsafe](javascript:alert(1))\n\n**Size comparison**\n\n' +
+  '| Audit | Footprint | In-scope source | Code type |\n|---|---:|---|---|\n' +
+  '| **Site** | 548 KB | `SCOPE.md` | *HTML* |\n| App | 2 GB | 4 \\| 5 | ~~retired~~ |\n\n- Parent\n  - Child';
 
 test('HTTP links render with site badges and open externally only on click; code and unsafe links stay inert', options, async t => {
   const fixture = await createResumeFixture(omp);
@@ -32,6 +34,7 @@ test('HTTP links render with site badges and open externally only on click; code
   fixture.env.BROWSER = browser;
   fixture.env.LINK_TRACE = trace;
   fixture.env.PATH = `${bin}:${fixture.env.PATH}`;
+  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\n');
   display = await privateDisplay(fixture.root, fixture.env);
   window = await fixtureWindow({ ...fixture.env, PATH: `${path.dirname(omp)}:${fixture.env.PATH}`, OMP_PROFILE: 'qa',
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd });
@@ -55,6 +58,16 @@ test('HTTP links render with site badges and open externally only on click; code
   assert.equal(await evaluate(`document.querySelectorAll('#turns code a, #turns pre a').length`), 0);
   assert.equal(await evaluate(`${node('#turns li[data-role=assistant] .message-body')}.textContent.includes('[unsafe](javascript:alert(1))')`), true);
   assert.equal(await evaluate(`${node('#turns li[data-role=assistant] .message-body')}.textContent.includes('<em>https://html.example/test</em>')`), true);
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('#turns table tr'), row =>
+    [...row.cells].map(cell => cell.textContent))`), [
+    ['Audit', 'Footprint', 'In-scope source', 'Code type'],
+    ['Site', '548 KB', 'SCOPE.md', 'HTML'], ['App', '2 GB', '4 | 5', 'retired'],
+  ]);
+  assert.equal(await evaluate(`getComputedStyle(document.querySelector('#turns tbody td:nth-child(2)')).textAlign`), 'right');
+  for (const [selector, value] of [['td strong', 'Site'], ['td code', 'SCOPE.md'], ['td em', 'HTML'],
+    ['td del', 'retired'], ['ul ul li', 'Child']]) {
+    assert.equal(await evaluate(`${node('#turns ' + selector)}.textContent`), value);
+  }
   if (process.env.OMP_DESKTOP_LINK_SCREENSHOT) {
     const { data } = await window.cdp.send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(process.env.OMP_DESKTOP_LINK_SCREENSHOT, Buffer.from(data, 'base64'));

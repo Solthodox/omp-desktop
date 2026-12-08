@@ -89,6 +89,97 @@ In a disposable Linux amd64 account or VM, inspect the candidate and verify its 
 
 Report success and refusal per contribution, including the exact candidate revision, package hash, CLI version, platform, date and human tester. These instructions are not sign-off.
 
+### Test the 0.9.16 agent-workspace candidate
+
+Use a disposable Linux amd64 account or VM with installed standalone OMP **19.4.7**, an empty project, a separate default profile and a loopback model. Inspect and explicitly install `dist/omp-desktop-0.9.16-amd64.deb`; record the package SHA-256 and `omp --version`. Do not test against a personal default profile, credential store or transcript. The [source tests](desktop/features/workspace/plan-ui.test.cjs) use isolated HOME/XDG and a deterministic local model; they are not this human run.
+
+1. Launch with an unconfigured disposable profile: choose to inspect existing settings, then cancel. No chat writer or migration should appear. Open OMP’s embedded setup, finish its applicable model/provider choices, close and relaunch. A configured profile should go directly to a chat without replaying onboarding.
+2. Create a CLI chat in the disposable project, close its writer normally, then open that exact ID in the app. Send one marker reply; **Plan** should hand off to the in-window OMP PTY without changing the ID. Start an unsaved new chat, press **Plan**, then decline the separate-chat confirmation: no new journal or lost draft. Confirm on a second attempt and record the distinct ID. Try a held or changed CLI journal; the desktop must refuse rather than take another writer’s lease.
+3. Ask for a plan that would edit a disposable marker file. The review card must show the plan while the file remains unchanged. Choose **Request changes…** twice; inspect both revised texts and the new picker. Try **Save** without execution, then **Execute** and compare the active session ID, final reply and project file with the CLI. In a separate disposable plan, choose **Compact** if OMP offers it; record OMP’s actual resulting context rather than assuming a compaction occurred in a tiny fixture. Open **interactive OMP** and exercise its own picker and Agent Hub.
+4. In the model selector’s gear, assign different installed models or role aliases to `vision` and `plan`, then `task` and `smol`; toggle `advisor.enabled` in Settings. Check the same profile with `omp config` and verify an unrelated sentinel, named profile and read-only overlay remain unchanged. Search a credential setting: the ordinary page must show only configured state; open its isolated editor and cancel without displaying or changing the value. Try a stale selection or another project scope and expect a visible refusal.
+5. Ask the real local model to launch two distinct read-only subagents in an ordinary configured-tools chat. Collapse **Workspace**: the activity float should show both child rows and project context; click each row to reopen the Subagents tab and inspect its own progress, transcript and final result, with no sibling mix-up. A canceled or completed task must not offer an active Stop control. Switch to an unrelated chat and verify no previous child appears there. Interactive Plan agents remain accessible through the embedded OMP Agent Hub, not the separate structured child registry at this version.
+
+Record tester, date, OS/architecture, candidate revision, package hash, OMP version, sanitized fixture/profile, exact actions and both success and refusal outcomes. These instructions are a recipe, **not a human sign-off**; the corresponding ledger rows remain `Not working` until a reviewer checks same-revision scripted and in-app evidence.
+
+### Test the 0.9.17 chat controls
+
+Use the packaged Linux amd64 window, OMP 19.4.7, two disposable chats and a project containing a small text file. Leave your normal model roles and approval policy unchanged.
+
+1. Type `/pl` in the composer. Dismiss the suggestions with Escape, then reopen them and choose **Plan**. Confirm the input shows the active mode. Change the chat model to another eligible model; send a planning request and check the actual model used. Exit Plan using its close control. Open the other chat and switch back: check the selected conversation, draft and mode, not just the breadcrumb.
+2. Open **+**. Try **Plan** again, then **Goal** with a short objective. Use **Attach files** with a project file and with a supported PNG. Selecting a menu item or file should not send a message by itself.
+3. Ask OMP to use its `ask` tool to offer tea or coffee. Choose coffee and check which answer reaches the model. On a second question, cancel; no answer should be invented. Repeat in Plan. While a plain reply is pending, **Thinking** should be text, not a disclosure or a view of private reasoning.
+4. In a structured chat ask OMP to read the project file and delegate a second read to a worker. Hide Workspace and inspect Activity **inside the chat**. Follow a source and a result, open the worker, and switch chats. The other chat must not inherit the first chat’s activity. Repeat with a narrow window and check that the composer remains usable.
+
+Record the exact package hash, CLI version and any failed step. This is a human review recipe, not sign-off.
+
+### Test the 0.9.18 chat fixes
+
+In the packaged Linux amd64 app with OMP 19.4.7 and a disposable project, open `/pl`, **+**, and **Attach files** in an empty chat and a long chat. Click the first and last menu options and dismiss with Escape. Hide and show Workspace; the input should stay in place. Request a long plan with headings, paragraphs, a numbered list and fenced code. Verify reading and approval controls at normal and short window heights. Request changes: the chip stays active. Approve: the chip and Plan placeholder should disappear when OMP leaves Plan.
+
+During a real reply, compare idle waiting, visible text streaming, and a tool call. **Thinking** must not stand in for text or tool work. If no reasoning phase is reported, no thinking indicator is expected. Ask for a multiple-choice question in both ordinary chat and Plan. Return to chat before answering, use **Answer question** to reopen the same question, then submit once. Cancel a second question and check that its defaults were not submitted. Record build, CLI version, tester and outcomes; this is a recipe, not sign-off.
+
+### Test the 0.9.19 Plan conversation
+
+Use the packaged Linux amd64 app, OMP 19.4.7 and a disposable project/profile.
+
+1. In **Plan**, ask OMP to call `ask` for a site title and a choice of style. Type a distinctive title, return to chat and reopen the question. Submit once and check the proposed plan uses both answers. Repeat and cancel: no defaults should be submitted. No terminal should take over the conversation.
+2. Request a revision, then approve the revised plan. Check that the compact preview shows the **revised** text and your actual choice; expand it to read the full plan. Reopen the chat and compare. In separate plans try the compact-context and keep-context choices when available. A canceled feedback dialog must not add a decision.
+3. Ask OMP to create `my site.html` in the project and link to it using an absolute `file:///` Markdown link. Click the labeled link and check the page title and content. Remove the disposable file and retry: the app must refuse, not open another file. A link to a file outside that project must not open it. Compare **Copy reply** with the original Markdown.
+
+Record the package hash, CLI version and actual outcomes. This recipe is not human sign-off.
+
+### Test the 0.9.20 chat fixes
+
+In a disposable project, ask OMP to create `personal-site/index.html` and link to it as `[Open the site](personal-site/index.html)`. Click **Open the site** in the final reply, then reopen the chat and click again. Check that both show the same project page and **Copy reply** still contains the original Markdown. Include an inline link to a project illustration and check that its label remains part of the sentence. An outside-project link must not open the file.
+
+Ask for a four-column Markdown table with an escaped pipe inside a cell, emphasis and inline code. Check the headers and rows in the reply and again after reopening the chat. On a narrow window the table should stay inside the chat. Try the same formatting in a Plan review. **Copy reply** should still return the Markdown, not flattened table text.
+
+Enter Plan and ask for work that uses two different tools. Watch the compact processing line while the tools are running: the name should change in place without expanding the history. After approving the plan, watch again during execution. Expand **Processed for…** afterwards and compare the cards with the work OMP actually performed. Record the package hash and results; this recipe is not human sign-off.
+
+### Test the 0.9.21 agent-workspace fixes
+
+Use Linux amd64, OMP 19.4.7 and two disposable chats. To change profile-wide model roles, use a disposable configured profile.
+
+1. In chat A, ask OMP to delegate two distinct tasks (e.g. inspect `north.txt` and `south.txt`). Open and collapse Workspace while other sources and results are present. Find both agents in **Subagents**, tell them apart by icon color and name, and open each detail. Once both finish, send a follow-up in A. It should reach the same parent journal exactly once. Removing or replacing a disposable journal externally must still be refused.
+2. While a turn in A is still running, click saved chat B in Sessions and send a message there. Return to A. Verify that A completes without interruption, B has only B’s output, and **Disconnect** in B does not terminate A. **Quit** should close both desktop-owned writers.
+3. Open **Model & effort → gear**. Find `advisor`, `smol`, `vision`, `plan` and `task`, inspect their real eligible choices, change one and reopen the menu. Changing one role must not reset the others or discard your draft. Try this from a chat whose project differs from the app launch folder. Verify your change with the same profile in OMP.
+4. Approve a plan with fresh execution context. Click usage beside the model selector: verify the **execution** session ID and context capacity, not the old Plan ID. During a multi-tool turn compare the model’s public intent, the current tool and its expandable card. **Thinking** should not replace a running tool. After completion expand **Processed for…** and check the tool history.
+
+Record the package hash, fixture and actual outcomes. This recipe is not human sign-off.
+
+### Test the 0.9.22 workspace fixes
+
+In a disposable project on Linux amd64 with OMP 19.4.7:
+
+1. Run two read-only subagents. After both finish, check their names and statuses in **Subagents** and in the floating activity menu. Send a follow-up and check both menus again. Another chat must not show these agents.
+2. Start a turn that takes long enough to watch. Switch to a different saved chat and send a message there. Return while the first chat is running or after it finishes. The app should stay in the same native window, and the original prompt and reply should not be interrupted or replayed.
+3. Watch a multi-tool turn. One expandable row should show the current tool and elapsed time, then become **Processed for…**. There should not be a separate intent heading. Expand the settled row to inspect the tool cards.
+
+Record the exact package and observed outcomes; this recipe is not human sign-off.
+
+## Test the 0.9.23 workspace fixes
+
+Use the candidate Debian package, OMP 19.4.7 and a disposable profile and project.
+
+1. Start a tool-using reply and type a follow-up without sending it. Stop should remain visible through tools and streamed text. Stop the turn; after settlement, check that the draft remains.
+2. Enter Plan from the composer. Type while the mode changes; the draft should stay editable, but not send before Plan is confirmed. Ask for a plan that requires clarification; hide the question, stop the turn, and check that the chat accepts input again.
+3. Open Settings twice. Toggle Advisor on and off in a writable scope, reopen, and compare the value with the same CLI profile. Also inspect an overridden setting without changing its effective scope.
+4. Run two subagents. Inspect each from Workspace and the floating menu before and after completion; switch chats and check that details never cross sessions.
+5. Ask for links to a nested project folder and an HTML page inside it. The folder should open in Files and the HTML page in the browser. Try an outside-project path and a symlink: neither should expose the target.
+
+### Test the 0.9.24 workspace fixes
+
+Use the candidate package with OMP 19.4.7 in a disposable project and profile.
+
+1. Enable Advisor and run a turn that produces a note and follow-up tool work. Expand **Processed for…** and compare the note with OMP: severity and prose should appear between the correct actions, without the literal `<advisory>` wrapper. Close and reopen the saved chat and compare again.
+2. Run two background subagents with different tasks and wait for them. Expand the processing activity to check each name, outcome and elapsed time when OMP reports it. Quit and relaunch Desktop. Before sending anything, reopen the chat and check that both Workspace and the floating menu show the saved agents. Open a different chat and confirm neither child appears there.
+
+### Test the 0.9.25 workspace fixes
+
+In a disposable project with OMP 19.4.7, send a normal message, enter Plan, revise a proposed plan and select **Approve and execute**. After execution starts, quit Desktop and reopen the execution chat. The original conversation, reviewed plan and approval should precede the fresh-context boundary and execution response; earlier prompts should not offer Edit and resend in the execution chat. Open the original planning chat separately and confirm its history is unchanged.
+
+Enable Advisor in the disposable profile and trigger a concern. Its card should be easy to distinguish from the surrounding tool activity, show the severity and preserve readable note text without displaying the advisory wrapper.
+
 ## Review, promotion and regression
 
 Use the [PR template](.github/pull_request_template.md). Keep the scripted and human evidence for the **same revision**. When reviewers can reproduce or inspect both, change only that row to `Working` and give it two labeled Evidence links: `[Script](test-or-run-url)` and `[Human](dated-report-url)` (PR anchors are fine). Keep the links useful to a new contributor. A docs-only PR runs the checks below and states **no app behavior was exercised**. No desktop verification is needed or implied for the documentation itself. On regression, restore `Not working`, link the failing issue/proof and re-run both gates before re-promotion.

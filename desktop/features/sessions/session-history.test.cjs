@@ -54,6 +54,19 @@ test('only user-facing text and original valid PNG bytes cross the history bound
   ]);
 });
 
+test('restores structured Advisor notes chronologically without assistant-facing wrappers', () => {
+  const rows = projectMessages([
+    { role: 'assistant', content: [{ type: 'text', text: 'Before the review.' }] },
+    { role: 'custom', customType: 'advisor', display: true, attribution: 'agent',
+      content: '<advisory severity="concern">RAW_WRAPPER_SENTINEL</advisory>',
+      details: { notes: [{ note: '<img src=x> Keep this inert.', severity: 'concern', advisor: 'reviewer' }] } },
+    { role: 'assistant', content: [{ type: 'text', text: 'After the review.' }] },
+  ]);
+  assert.deepEqual(rows.map(row => row.role), ['assistant', 'advisor', 'assistant']);
+  assert.deepEqual(rows[1].notes, [{ note: '<img src=x> Keep this inert.', severity: 'concern', advisor: 'reviewer' }]);
+  assert.doesNotMatch(JSON.stringify(rows), /RAW_WRAPPER_SENTINEL|<advisory severity/);
+});
+
 test('replays interleaved calls across page boundaries in first-seen order, with only the saved result media', () => {
   const pager = historyPager();
   const call = (id, name, args) => ({ type: 'toolCall', id, name, arguments: args });
@@ -99,4 +112,21 @@ test('does not install a snapshot with missing pages, repeated cursors, or drift
   const empty = historyPager();
   empty.add({ totalMessages: 0, messages: [] });
   assert.deepEqual(empty.finish(), []);
+});
+test('projects only persisted task jobs from async-result notices as compact child rows', () => {
+  const rows = projectMessages([
+    { role: 'assistant', content: [{ type: 'text', text: 'Started work.' }] },
+    { role: 'custom', customType: 'async-result', display: true,
+      content: '<system-notice>RAW_RESULT_SENTINEL</system-notice>',
+      details: { jobs: [
+        { jobId: 'child-1', type: 'task', status: 'completed', agentId: 'scout', label: 'Scout',
+          intent: 'Inspect saved history', durationMs: 2100 },
+        { jobId: 'job-2', type: 'bash', status: 'completed', label: 'Do not show' },
+      ] } },
+  ]);
+  assert.deepEqual(rows.map(row => row.role), ['assistant', 'subagents']);
+  assert.deepEqual(rows[1].children, [{
+    key: 'child-1', name: 'child-1', task: 'Inspect saved history', status: 'completed', durationMs: 2100,
+  }]);
+  assert.doesNotMatch(JSON.stringify(rows), /RAW_RESULT_SENTINEL|Do not show/);
 });

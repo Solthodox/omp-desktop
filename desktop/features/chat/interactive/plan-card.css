@@ -1,0 +1,102 @@
+.timeline { grid-template-rows: minmax(0, 1fr) auto; }
+.timeline:has(> #plan-review-card:not([hidden])) { grid-template-rows: minmax(0, 1fr) minmax(0, 4fr); }
+#plan-review-card {
+  width: min(calc(100% - 1rem), 68rem);
+  min-height: 0;
+  margin: 0 auto .75rem;
+  padding: .85rem 1rem .75rem;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  gap: .55rem;
+  overflow: hidden;
+  border: 1px solid var(--edge);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: .75rem;
+  background: var(--side);
+  box-shadow: 0 .45rem 1.5rem #0004;
+}
+#plan-review-card:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+#plan-review-title { font-size: .94rem; }
+.plan-review-heading { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
+.plan-review-heading button { flex: none; font-size: .8rem; }
+#plan-reader { width: min(76rem, calc(100vw - 1.5rem)); max-width: none; height: calc(100dvh - 1.5rem); max-height: none; padding: 0; overflow: hidden; }
+#plan-reader::backdrop { background: #000a; }
+#plan-reader > #plan-review-card { width: 100%; height: 100%; max-height: none; margin: 0; border: 0; padding: clamp(.7rem, 2vw, 2rem); }
+#plan-reader #plan-review-content { font-size: 1.08rem; line-height: 1.65; }
+#plan-review-content {
+  min-height: 0;
+  padding: .1rem .35rem .2rem 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  color: var(--secondary);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#plan-review-content > :first-child { margin-top: 0; }
+#plan-review-content > :last-child { margin-bottom: 0; }
+#plan-review-content :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.1em 0 .4em;
+  color: var(--ink);
+  line-height: 1.3;
+}
+#plan-review-content h1 { font-size: 1.4em; }
+#plan-review-content h2 { font-size: 1.22em; }
+#plan-review-content h3, #plan-review-content h4 { font-size: 1.08em; }
+#plan-review-content :is(ul, ol) { padding-inline-start: 1.5em; }
+#plan-review-content li + li { margin-top: .3em; }
+#plan-review-content :is(p, blockquote, .fenced-code, ul, ol) + :is(p, blockquote, .fenced-code, ul, ol, h1, h2, h3, h4, h5, h6) {
+  margin-top: .8em;
+}
+#plan-review-options {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  max-height: min(28dvh, 13rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--side);
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  flex-wrap: wrap;
+  padding-top: .15rem;
+  border-top: 1px solid var(--line);
+}
+#plan-review-options select { width: auto; min-width: 11rem; max-width: 100%; }
+#plan-review-options button:disabled { cursor: not-allowed; }
+.plan-review-reason {
+  flex: 1 1 100%;
+  margin: -.25rem 0 .15rem;
+  color: var(--muted);
+  font-size: .82rem;
+  line-height: 1.4;
+}
+#plan-review-status { min-height: 1.2em; color: var(--muted); font-size: .84rem; }
+#plan-review-status:empty { display: none; }
+.plan-feedback-dialog {
+  width: min(38rem, calc(100vw - 2rem));
+  padding: 1.2rem;
+  border: 1px solid var(--edge);
+  border-radius: .85rem;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1.2rem 4rem #0009;
+}
+.plan-feedback-dialog::backdrop { background: #000a; }
+.plan-feedback-dialog form { display: grid; gap: .85rem; }
+.plan-feedback-dialog textarea { min-height: 8rem; resize: vertical; }
+.plan-feedback-dialog .actions { justify-content: flex-end; }
+@media (max-width: 520px) {
+  #plan-review-card { padding: .7rem; }
+  #plan-review-options { align-items: center; max-height: min(24dvh, 8rem); }
+  #plan-review-options button, #plan-review-options select { font-size: .82rem; min-height: 1.85rem; }
+  .plan-review-reason { flex-basis: 100%; }
+}
+@media (max-height: 550px) {
+  .timeline:has(> #plan-review-card:not([hidden])) { grid-template-rows: minmax(0, 1fr) minmax(0, 24fr); }
+}
+@media (forced-colors: active) {
+  #plan-review-card { border: 1px solid CanvasText; }
+  #plan-review-options button:disabled { outline: 1px solid GrayText; }
+}

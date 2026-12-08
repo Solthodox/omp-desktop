@@ -14,11 +14,20 @@
   <link rel="stylesheet" href="../../models/model-options.css">
   <link rel="stylesheet" href="../../tools/tool-view.css">
   <link rel="stylesheet" href="../../chat/conversation-activity.css">
+  <link rel="stylesheet" href="../../chat/interactive/plan-card.css">
+  <link rel="stylesheet" href="../../subagents/renderer.css">
+  <link rel="stylesheet" href="../../settings/renderer.css">
+  <link rel="stylesheet" href="../../tools/rpc-ask.css">
   <script defer src="../../chat/message-copy.js"></script>
+  <script defer src="../../chat/vendor/marked.umd.js"></script>
+  <script defer src="../../chat/render-markdown.js"></script>
   <script defer src="../../chat/message-text.js"></script>
   <script defer src="../../attachments/image-attachments.js"></script>
   <script defer src="../../attachments/restore-image.js"></script>
   <script defer src="../../models/model-options.js"></script>
+  <script defer src="../../chat/interactive/plan-card.js"></script>
+  <script defer src="../../settings/renderer.js"></script>
+  <script defer src="../../subagents/renderer.js"></script>
   <script defer src="../rails.js"></script>
   <script defer src="../../sessions/navigator.js"></script>
   <script defer src="../../sessions/session-search.js"></script>
@@ -32,6 +41,7 @@
   <script defer src="../../files/file-mentions.js"></script>
   <script defer src="../../files/renderer.js"></script>
   <script defer src="../panels.js"></script>
+  <script defer src="../../tools/rpc-ask.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -42,6 +52,8 @@
       <path d="M13.5 11.5L12.67 21.1"/>
       <path d="M18.55 11.65L18.25 17.5C18.13 19.9 18.85 21.1 20.25 21.1C21 21.1 21.55 20.75 21.85 20.02"/>
     </symbol>
+    <symbol id="i-plan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></symbol>
+    <symbol id="i-goal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/></symbol>
     <symbol id="i-sessions" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M9 5v14"/></symbol>
     <symbol id="i-workspace" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M15 5v14"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h10m6 0h2"/><circle cx="10" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></symbol>
@@ -107,13 +119,17 @@
           </dl>
           <div class="actions">
             <button id="rescan" type="button">Detect again</button>
+            <button id="open-omp-settings" type="button">OMP settings…</button>
+            <button id="run-setup-again" type="button">Run OMP setup…</button>
+            <button id="open-provider-signin" type="button">Provider sign-in in OMP…</button>
             <button id="locate" type="button">Locate existing omp…</button>
+            <a id="official-install-help" href="https://omp.sh/docs/install">Official OMP install help</a>
           </div>
         </section>
         <section aria-labelledby="rpc-heading">
           <h2 id="rpc-heading">OMP connection</h2>
           <p class="scope-note">OMP may initialize its normal journal and migrate legacy settings.</p>
-          <p class="scope-note">Chats use the tools configured in your OMP profile. OMP’s policy may allow some actions without asking; confirm before starting each writer.</p>
+          <p class="scope-note">Chats use OMP’s configured tools and approval policy. OMP asks for individual decisions when required.</p>
           <select id="chat-mode" hidden aria-hidden="true" tabindex="-1"><option value="tools" selected>Configured tools</option><option value="text">Without tools</option></select>
           <dl id="connection-details" hidden>
             <div><dt>Project</dt><dd id="connection-project"></dd></div>
@@ -125,6 +141,8 @@
         </section>
       </div>
     </details>
+    <span id="interactive-hint" class="scope-note" hidden></span>
+    <button id="close-interactive-view" type="button" hidden>Return to chat</button>
     <button id="toggle-workspace" class="panel-toggle" type="button" aria-controls="workspace-rail" aria-expanded="true" title="Show or hide workspace"><svg class="icon" aria-hidden="true"><use href="#i-workspace"/></svg><span>Workspace</span></button>
   </header>
   <main class="workspace-layout" aria-label="Chat workspace">
@@ -134,6 +152,7 @@
         <button id="refresh-sessions" class="icon-button" type="button" aria-label="Refresh sessions" title="Refresh sessions" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
       </div>
       <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
+      <button id="return-to-other-chat" type="button" hidden>Back to other chat</button>
       <button id="restore-session-archive" type="button" disabled>Restore archive…</button>
       <button id="search-chats" type="button" aria-haspopup="dialog" disabled>Search chats…</button>
       <section id="unsent-section" aria-labelledby="unsent-heading" hidden>
@@ -176,6 +195,7 @@
               <div><dt>Model</dt><dd id="chat-model"></dd></div>
             </dl>
             <button id="disconnect-omp" type="button" popovertarget="chat-info" popovertargetaction="hide" disabled>Disconnect</button>
+            <button id="open-interactive-omp" type="button" disabled>Open interactive OMP</button>
           </section>
         </div>
         <p id="connection-status" role="status"></p>
@@ -198,11 +218,34 @@
       <section id="turn-preview" class="turn-preview" aria-labelledby="turn-heading" hidden>
         <h3 id="turn-heading" class="visually-hidden">Messages and composer</h3>
         <div class="timeline">
+          <aside id="activity-float" aria-label="Chat activity" hidden>
+            <button id="activity-trigger" type="button" aria-haspopup="dialog" aria-controls="activity-popover">Activity · 0</button>
+            <div id="activity-popover" role="dialog" aria-label="Chat activity" hidden>
+              <div class="activity-heading"><strong>Chat activity</strong><button class="activity-dismiss" type="button" aria-label="Close activity" title="Close activity">×</button></div>
+              <h4 id="activity-subagents-heading" class="activity-section" hidden>Subagents</h4>
+              <ul id="activity-list" aria-label="Subagents"></ul>
+              <div id="activity-summary"></div>
+            </div>
+          </aside>
           <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
+          <section id="plan-review-card" aria-label="OMP plan review" tabindex="-1" hidden>
+            <header class="plan-review-heading">
+              <h3 id="plan-review-title"></h3>
+              <button id="expand-plan-review" type="button" aria-haspopup="dialog">Expand plan</button>
+            </header>
+            <div id="plan-review-content" class="message-body"></div>
+            <div id="plan-review-options"></div>
+            <p id="plan-review-status" role="status"></p>
+          </section>
+          <dialog id="plan-reader" aria-labelledby="plan-review-title"></dialog>
           <button id="jump-reply" class="icon-button" type="button" aria-label="Jump to latest" title="Jump to latest" hidden><svg class="icon" aria-hidden="true"><use href="#i-bottom"/></svg></button>
         </div>
         <p id="clipboard-status" class="scope-note" role="status"></p>
         <div class="composer">
+          <section id="question-notice" aria-label="Pending question" hidden>
+            <strong role="status">OMP needs your answer</strong>
+            <button id="answer-pending-question" type="button">Answer question</button>
+          </section>
           <div id="file-mentions" class="file-mentions" hidden title="OMP reads mentioned project files when the prompt is sent.">
             <p id="file-mention-count" role="status"></p>
             <ul id="file-mention-results" role="listbox" aria-label="Project file suggestions"></ul>
@@ -215,15 +258,31 @@
           </section>
           <div class="composer-surface">
             <label class="visually-hidden" for="prompt-text">Message</label>
-            <textarea id="prompt-text" rows="2" maxlength="10000" placeholder="Message OMP…" aria-controls="file-mention-results" disabled></textarea>
+            <div class="composer-input-wrap">
+              <textarea id="prompt-text" rows="2" maxlength="10000" placeholder="Message…" aria-controls="file-mention-results mode-suggestions" disabled></textarea>
+              <div id="mode-suggestions" class="mode-suggestions" popover="manual" role="listbox" aria-label="Mode suggestions" hidden>
+                <button type="button" role="option" data-mode="plan">Plan <span>Start a plan</span></button>
+                <button type="button" role="option" data-mode="goal">Goal <span>Set a goal</span></button>
+              </div>
+            </div>
             <input id="png-picker" type="file" accept="image/png" multiple hidden>
             <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
             <div class="composer-actions">
-              <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG" title="Attach a PNG, or paste or drop one into your message" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+              <button id="attach-png" class="icon-button" type="button" aria-label="Add to message" title="Add a PNG image or project file mention" aria-haspopup="menu" aria-expanded="false" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+              <div id="add-menu" class="add-menu" popover="manual" role="menu" hidden>
+                <button type="button" role="menuitem" data-mode="plan">Plan</button>
+                <button type="button" role="menuitem" data-mode="goal">Goal</button>
+                <button type="button" role="menuitem" data-action="files" aria-haspopup="menu" aria-expanded="false">Attach files</button>
+              </div>
+              <div id="attach-menu" class="add-menu" popover="manual" role="menu" hidden>
+                <button type="button" role="menuitem" data-action="png">PNG image</button>
+                <button type="button" role="menuitem" data-action="file">Project file mention (@file)</button>
+              </div>
               <button id="prompt-history" type="button" title="Sent prompts in this chat (Ctrl+R)" disabled>Prompt history</button>
               <button id="restore-previous-draft" type="button" hidden>Restore previous draft</button>
-              <span id="composer-policy" class="composer-policy">Configured tools</span>
+              <span id="active-mode" class="active-mode" hidden><svg class="icon" aria-hidden="true"><use id="active-mode-icon" href="#i-plan"/></svg><span id="active-mode-label"></span><button id="clear-active-mode" type="button" aria-label="Exit active mode">×</button></span>
               <button id="model-options-trigger" type="button" popovertarget="model-options" aria-haspopup="dialog" title="Model and effort for this chat" disabled><span id="model-options-label">Model &amp; effort</span></button>
+              <button id="model-settings-gear" class="icon-button" type="button" aria-label="Configure model roles and subagents" title="Configure models and subagents"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
               <section id="model-options" popover="auto" role="dialog" aria-labelledby="model-options-heading">
                 <h4 id="model-options-heading" class="visually-hidden">Model and effort</h4>
                 <div id="model-options-summary" role="menu" aria-label="Chat options">
@@ -254,11 +313,12 @@
     <aside id="workspace-rail" class="rail git-panel" aria-labelledby="workspace-panel-heading">
       <div class="rail-heading">
         <h2 id="workspace-panel-heading">Workspace</h2>
-        <span class="scope-badge">Read-only</span>
+        <span class="scope-badge">Git &amp; Files read-only</span>
       </div>
       <div class="panel-tabs" role="tablist" aria-label="Workspace views">
         <button id="tab-git" role="tab" type="button" aria-controls="git-panel" aria-selected="true"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Git</button>
         <button id="tab-files" role="tab" type="button" aria-controls="files-panel" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Files</button>
+        <button id="tab-subagents" role="tab" type="button" aria-controls="subagents-panel" aria-selected="false" tabindex="-1">Subagents</button>
       </div>
       <section id="git-panel" role="tabpanel" aria-labelledby="tab-git" tabindex="0">
         <div class="tool-heading">
@@ -289,8 +349,49 @@
           <p id="file-note" class="scope-note" hidden></p>
         </div>
       </section>
+      <section id="subagents-panel" role="tabpanel" aria-labelledby="tab-subagents" tabindex="0" hidden>
+        <h3>Subagents · selected chat</h3>
+        <p id="subagents-status" role="status"></p>
+        <ul id="subagents-list" aria-label="Subagents"></ul>
+        <div id="subagent-detail" hidden>
+          <h4 id="subagent-task"></h4>
+          <p id="subagent-progress"></p>
+          <p id="subagent-result" hidden></p>
+          <div id="subagent-transcript"></div>
+          <button id="subagent-more" type="button" hidden>Read more transcript</button>
+          <form id="subagent-steer-form">
+            <label for="subagent-steer-text">Steer this subagent</label>
+            <textarea id="subagent-steer-text" maxlength="10000"></textarea>
+            <button type="submit">Send steer</button>
+          </form>
+          <button id="subagent-stop" type="button">Stop subagent…</button>
+        </div>
+      </section>
     </aside>
   </main>
+  <dialog id="omp-ask-dialog" aria-labelledby="omp-ask-heading">
+    <h2 id="omp-ask-heading">OMP asks</h2>
+    <form>
+      <div class="omp-ask-questions"></div>
+      <div class="actions">
+        <button type="button" value="cancel" autofocus>Decline</button>
+        <button type="submit" value="submit">Submit answers</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="omp-settings-dialog" aria-label="OMP settings">
+    <button id="omp-settings-close" type="button">Close settings</button>
+    <div id="omp-settings-page"></div>
+  </dialog>
+  <section id="first-run" class="first-run" aria-labelledby="first-run-title" hidden>
+    <h2 id="first-run-title">Set up OMP for this workspace</h2>
+    <p id="first-run-scope"></p>
+    <p>Connect a provider or skip; choose your default model in OMP.</p>
+    <button id="first-run-setup" type="button">Set up OMP</button>
+    <button id="first-run-provider" type="button" hidden>Configure provider in OMP…</button>
+    <button id="first-run-existing" type="button">Use existing configuration</button>
+    <p id="first-run-status" role="status"></p>
+  </section>
   <dialog id="search-chats-dialog" aria-labelledby="session-search-heading">
     <h2 id="session-search-heading">Search saved chats</h2>
     <label for="session-search-query">Search titles and messages</label>
@@ -383,6 +484,18 @@
     <p id="image-full-label"></p>
     <img id="image-full" alt="">
     <button id="close-image" type="button">Close image</button>
+  </dialog>
+  <dialog id="goal-objective-dialog" aria-labelledby="goal-objective-heading">
+    <form method="dialog">
+      <h2 id="goal-objective-heading">Set a goal</h2>
+      <p>Describe the outcome OMP should pursue. This sets the Goal mode objective without sending a message.</p>
+      <label for="goal-objective">Goal objective</label>
+      <textarea id="goal-objective" rows="4" maxlength="10000" required></textarea>
+      <div class="actions">
+        <button type="submit" value="cancel">Cancel</button>
+        <button type="submit" value="enter" class="primary">Set goal</button>
+      </div>
+    </form>
   </dialog>
 </body>
 </html>

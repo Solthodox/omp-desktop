@@ -1,0 +1,171 @@
+'use strict';
+
+// Workspace documents are retained as isolated views in one native window.
+// Modal/dialog and preview BrowserWindows are deliberately outside this set.
+function createChatWindows(limit = 8) {
+  const entries = new Map();
+  const closing = new Set();
+  const activationWaiters = new Map();
+  let active;
+  let host;
+  let activationRequest = 0;
+  let quitting = false;
+
+  function announce() {
+    for (const view of entries.keys()) if (!view.webContents.isDestroyed())
+      view.webContents.send('omp:retained-workspaces', { available: entries.size > 1 });
+  }
+  function settleActivation(view, error) {
+    const waiters = activationWaiters.get(view);
+    if (!waiters) return;
+    activationWaiters.delete(view);
+    for (const waiter of waiters) error ? waiter.reject(error) : waiter.resolve();
+  }
+  function waitForActive(view) {
+    if (quitting || !entries.has(view)) return Promise.reject(new Error('This workspace is no longer available.'));
+    if (active === view) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      let waiters = activationWaiters.get(view);
+      if (!waiters) activationWaiters.set(view, waiters = []);
+      waiters.push({ resolve, reject });
+    });
+  }
+  function register(view, matches, stop, window, onActivate, onDeactivate, onResize) {
+    if (!host) host = window;
+    if (host !== window) throw new Error('Workspace views must share the foreground window.');
+    let readyResolve;
+    let ready = new Promise(resolve => { readyResolve = resolve; });
+    const finishReady = success => {
+      if (!readyResolve) return;
+      view.webContents.removeListener('did-finish-load', loaded);
+      view.webContents.removeListener('did-fail-load', failed);
+      view.webContents.removeListener('destroyed', destroyed);
+      const resolve = readyResolve;
+      readyResolve = undefined;
+      resolve(success);
+    };
+    const loaded = () => finishReady(true);
+    const failed = (_event, _code, _description, _url, isMainFrame) => {
+      if (isMainFrame) finishReady(false);
+    };
+    const destroyed = () => finishReady(false);
+    view.webContents.once('did-finish-load', loaded);
+    view.webContents.on('did-fail-load', failed);
+    view.webContents.once('destroyed', destroyed);
+    let stopped = false;
+    const entry = {
+      matches, onActivate, onDeactivate, onResize, ready,
+      stop: () => {
+        if (stopped) return;
+        stopped = true;
+        settleActivation(view, new Error('This workspace is no longer available.'));
+        stop();
+      },
+    };
+    entries.set(view, entry);
+    view.webContents.on('did-finish-load', announce);
+    view.webContents.once('destroyed', () => {
+      entries.delete(view);
+      if (active === view) active = undefined;
+      if (!entries.size) host = undefined;
+      settleActivation(view, new Error('This workspace is no longer available.'));
+      announce();
+    });
+    if (!active) void activate(view);
+  }
+  async function activate(view) {
+    const entry = entries.get(view);
+    if (!entry || quitting || host?.isDestroyed()) return { status: 'unavailable' };
+    const request = ++activationRequest;
+    if (!await entry.ready) {
+      if (entries.has(view)) {
+        entry.stop();
+        if (!host.isDestroyed()) host.contentView.removeChildView(view);
+        if (!view.webContents.isDestroyed()) view.webContents.close();
+      }
+      return { status: 'unavailable' };
+    }
+    if (request !== activationRequest || !entries.has(view) || quitting || host?.isDestroyed())
+      return { status: 'unavailable' };
+    const changed = active !== view;
+    if (changed) {
+      entries.delete(view);
+      entries.set(view, entry);
+      const previous = active;
+      active = view;
+      if (previous) {
+        entries.get(previous)?.onDeactivate?.();
+        previous.setVisible(false);
+      }
+      view.setVisible(true);
+    }
+    host.show();
+    const { width, height } = host.contentView.getBounds();
+    view.setBounds({ x: 0, y: 0, width, height });
+    host.focus();
+    view.webContents.focus();
+    if (changed) entry.onActivate?.();
+    settleActivation(view);
+    announce();
+    return { status: 'activated' };
+  }
+  function back(from) {
+    if (!entries.has(from) || active !== from || quitting) return { status: 'unavailable' };
+    const previous = [...entries.keys()].findLast(view => view !== from);
+    return previous ? activate(previous) : { status: 'unavailable' };
+  }
+  function route(from, target, retain, create) {
+    if (!entries.has(from) || active !== from || quitting)
+      return { status: 'unavailable', message: 'This workspace is no longer active.' };
+    let destination;
+    if (target.id) for (const [view, entry] of entries) {
+      if (entry.matches(target)) { destination = view; break; }
+    }
+    if (destination === from) return { status: retain ? 'activated' : 'local' };
+    if (!destination && !retain) return { status: 'local' };
+    if (!destination) {
+      if (entries.size >= limit)
+        return { status: 'unavailable', message: 'Close an unused chat workspace before opening another. Your running chats are still connected.' };
+      destination = create(target);
+    }
+    return activate(destination);
+  }
+  function drain(promise) {
+    if (!promise) return;
+    closing.add(promise);
+    promise.then(() => closing.delete(promise), () => closing.delete(promise));
+  }
+  function closeViews() {
+    for (const [view, entry] of entries) {
+      entry.stop();
+      if (host && !host.isDestroyed()) host.contentView.removeChildView(view);
+      if (!view.webContents.isDestroyed()) view.webContents.close();
+    }
+  }
+  function closeAll() {
+    for (const view of activationWaiters.keys())
+      settleActivation(view, new Error('The workspace window was closed.'));
+    closeViews();
+    return Promise.allSettled([...closing]);
+  }
+  function shutdown() {
+    quitting = true;
+    for (const view of activationWaiters.keys())
+      settleActivation(view, new Error('The application is shutting down.'));
+    closeViews();
+    return Promise.allSettled([...closing]);
+  }
+  function resize(bounds) {
+    for (const [view, entry] of entries) {
+      view.setBounds(bounds);
+      entry.onResize?.(view === active);
+    }
+  }
+  return {
+    register, route, back, closeAll, shutdown, drain, resize, waitForActive,
+    get active() { return active; },
+    get size() { return entries.size; },
+  };
+}
+
+module.exports = { createChatWindows };

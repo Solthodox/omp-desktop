@@ -181,6 +181,7 @@ async function exerciseSidebars({ cdp, evaluate }) {
 test('actual OMP boot writer closes on reload; explicit new chat supports PNG picker, drop, paste and provider errors',
   { skip: !runUi || !omp, timeout: 90000 }, async t => {
     const f = await createResumeFixture(omp);
+    fs.appendFileSync(path.join(f.agent, 'config.yml'), 'setupVersion: 3\n');
     let display, window;
     t.after(async () => { try { await window?.close(); } finally { try { await display?.close(); } finally { await f.close(); } } });
     const first = f.project('boot'), bin = path.join(f.env.HOME, '.local', 'bin');
@@ -191,17 +192,18 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     // Observe launches without replacing the CLI or its protocol. exec keeps
     // the PID, so a rendered "disconnected" alone cannot pass the EOF check.
     const pidFile = path.join(f.root, 'writers');
-    fs.writeFileSync(path.join(bin, 'omp'), '#!/bin/sh\ncase " $* " in *" --mode rpc-ui "*) echo "$$" >> "$FIXTURE_WRITERS";; esac\nexec "$FIXTURE_OMP" "$@"\n', { mode: 0o700 });
+    const quotedCli = `'${omp.replaceAll("'", "'\\''")}'`;
+    fs.writeFileSync(path.join(bin, 'omp'), `#!/bin/sh\ncase " $* " in *" --mode rpc-ui "*) echo "$$" >> "$FIXTURE_WRITERS";; esac\nexec ${quotedCli} "$@"\n`, { mode: 0o700 });
     display = await privateDisplay(f.root, f.env);
     window = await fixtureWindow({ ...f.env, PATH: `${bin}:${f.env.PATH}`, OMP_PROFILE: 'qa',
-      FIXTURE_OMP: omp, FIXTURE_WRITERS: pidFile, DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS },
+      FIXTURE_WRITERS: pidFile, DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS },
     { ...display, cwd: first });
     const { evaluate, cdp } = window, { prop, click, enabled } = controls(evaluate);
     const writers = () => fs.readFileSync(pidFile, 'utf8').trim().split('\n');
     await enabled('prompt-text').catch(async () => {
       throw new Error(`Automatic chat unavailable: ${await prop('status', 'textContent')} / ${await prop('connection-status', 'textContent')}`);
     });
-    assert.match(await prop('composer-policy', 'textContent'), /configured tools/i);
+    assert.doesNotMatch(await evaluate('document.querySelector(".composer").innerText'), /configured tools/i);
     assert.equal(await prop('connection-project', 'textContent'), first);
     assert.equal(f.server.completionCalls, 0);
     const boot = writers();

@@ -6,11 +6,22 @@ module.exports = {
   productName: 'OMP Desktop',
   artifactName: 'omp-desktop-${version}-${arch}.${ext}',
   directories: { output: 'dist' },
-  files: ['desktop/**/*', '!desktop/test/**/*', '!desktop/features/**/*.test.cjs', '!desktop/features/linux-integration/**/*', 'package.json', 'LICENSE'],
+  files: ['desktop/**/*', '!desktop/test/**/*', '!desktop/features/**/*.test.cjs', '!desktop/features/linux-integration/**/*', '!node_modules/@xterm/**', 'package.json', 'LICENSE'],
   asarUnpack: [
     'desktop/features/sessions/omp-manage.mjs',
     'desktop/features/sessions/omp-restore.mjs',
     'desktop/features/sessions/omp-pin.mjs',
+    'desktop/features/chat/interactive/pty-broker.py',
+    'desktop/features/chat/interactive/bridge.mjs',
+    'desktop/features/chat/interactive/ask-form-bridge.mjs',
+    'desktop/features/chat/interactive/async-jobs.cjs',
+    'desktop/features/chat/interactive/event-projection.cjs',
+    'desktop/features/chat/advisor-notes.cjs',
+    'desktop/features/tools/tool-feed.cjs',
+    'desktop/features/attachments/image-input.cjs',
+    'desktop/features/models/chat-options.cjs',
+    'desktop/features/settings/settings-bridge.mjs',
+    'desktop/features/settings/live-settings-bridge.mjs',
   ],
   linux: {
     target: ['deb'],
@@ -20,7 +31,10 @@ module.exports = {
     executableName: 'omp-desktop',
     syncDesktopName: true,
   },
-  deb: { maintainer: 'OMP Desktop contributors <Solthodox@users.noreply.github.com>' },
+  // electron-builder 26.18.0's Debian defaults, retained when adding python3.
+  deb: { maintainer: 'OMP Desktop contributors <Solthodox@users.noreply.github.com>',
+    depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils',
+      'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'python3'] },
   async afterPack(context) {
     if (context.electronPlatformName !== 'linux') return;
     // A Debian install places this file in a root-owned directory. The package

@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
-const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
+const { fixtureWindow, until, connect } = require('../../test/helpers/electron-window.cjs');
 const { privateDisplay } = require('../../test/helpers/private-display.cjs');
 const { blobSizedPng } = require('../../test/helpers/png-fixture.cjs');
 
@@ -28,7 +28,7 @@ async function setup(t, fixtureOptions) {
   const south = await fixture.seedChat(fixture.project('south'), { title: 'South draft fixture', text: 'seed south workspace' });
   const bytes = blobSizedPng(), png = path.join(launch, 'draft.png');
   fs.writeFileSync(png, bytes);
-  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'images:\n  noAutoResize: true\n');
+  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\nimages:\n  noAutoResize: true\n');
   display = await privateDisplay(fixture.root, fixture.env);
   win = await fixtureWindow({ ...fixture.env, PATH: `${path.dirname(omp)}:${fixture.env.PATH}`, OMP_PROFILE: 'qa',
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS },
@@ -83,6 +83,104 @@ async function setup(t, fixtureOptions) {
   return { fixture, launch, north, south, png, bytes, evaluate, prop, text, click, ready, settled, search, choose, openRail, attach, type,
     native: (title, label) => display.button(win.pid, title, label), cdp, win, display };
 }
+for (const saved of [false, true]) test(`a held writer stays live across another chat (${saved ? 'return via saved row after background completion' : 'return to unfiled turn'})`, options, async t => {
+  const ui = await setup(t), { fixture, north, south } = ui;
+  if (saved) await ui.choose(south);
+  let secondCdp;
+  const running = fixture.server.holdNextReply();
+  let released = false;
+  const release = () => { if (!released) { released = true; running.release(); } };
+  const calls = fixture.server.completionCalls;
+  try {
+    const pages = async () => (await (await fetch(`http://127.0.0.1:${ui.win.debugPort}/json/list`)).json())
+      .filter(page => page.type === 'page' && page.url.endsWith('/desktop/features/workspace/renderer/index.html'));
+    const initial = await pages();
+    assert.equal(initial.length, 1);
+    const originalTarget = initial[0].id;
+    const xdotool = promisify(execFile);
+    const xenv = { ...fixture.env, PATH: process.env.PATH, DISPLAY: ui.display.DISPLAY, XAUTHORITY: ui.display.XAUTHORITY };
+    async function nativeWindowId() {
+      const { stdout } = await xdotool('xdotool', ['search', '--all', '--onlyvisible', '--pid',
+        String(ui.win.pid), '--name', '^OMP desktop$'], { env: xenv, timeout: 5000 });
+      const ids = stdout.trim().split(/\s+/u);
+      assert.equal(ids.length, 1, 'the foreground chat remains one native OMP window');
+      assert.match(ids[0], /^\d+$/u);
+      return ids[0];
+    }
+    const originalNativeWindow = await nativeWindowId();
+    await ui.type('held original chat turn');
+    await ui.click('#send-prompt');
+    await running.entered;
+    await until(() => ui.evaluate('connected && turnBusy && !!document.getElementById("connection-session").textContent'));
+    const originalOwner = await ui.evaluate('owner');
+    const originalId = await ui.prop('#connection-session', 'textContent');
+
+    await ui.openRail();
+    const group = `#sessions button[data-session-group=${q(north.cwd)}]`;
+    await ui.ready(group);
+    if (await ui.prop(group, 'ariaExpanded') === 'false') await ui.click(group);
+    await ui.click(`#sessions button[data-session-id=${q(north.id)}]`);
+
+    const secondTarget = await until(async () => (await pages()).find(page => page.id !== originalTarget), 20000);
+    assert.equal(await nativeWindowId(), originalNativeWindow, 'switching chats reuses the same native window');
+    secondCdp = await connect(secondTarget.webSocketDebuggerUrl);
+    const inSecond = async expression => {
+      const { result, exceptionDetails } = await secondCdp.send('Runtime.evaluate',
+        { expression, awaitPromise: true, returnByValue: true });
+      if (exceptionDetails) throw new Error(exceptionDetails.text);
+      return result.value;
+    };
+    await until(() => inSecond(`selected?.id === ${q(north.id)} && selected?.cwd === ${q(north.cwd)} &&
+      !busy && !catalogBusy && !selectionProblem`), 20000);
+    assert.equal(await inSecond('connected'), false, 'the saved target opens as a preview, not an auto-started writer');
+    assert.equal(await inSecond('document.hasFocus()'), true, 'the selected chat window is actually activated');
+    assert.equal(await ui.evaluate('turnBusy && owner === ' + q(originalOwner)), true,
+      'the original writer and its held turn remain alive behind the other chat');
+
+    const secondPrompt = 'independent second chat turn';
+    await inSecond(`promptText.value = ${q(secondPrompt)}; promptText.dispatchEvent(new Event('input', { bubbles: true }))`);
+    await inSecond('document.getElementById("send-prompt").click()');
+    await until(() => inSecond(`connected && !busy && !turnBusy && !admitting &&
+      Array.from(document.querySelectorAll('#turns [data-role=user] .message-body')).some(node => node.textContent.includes(${q(secondPrompt)}))`), 20000);
+    assert.equal(fixture.server.completionCalls, calls + 2, 'each chat submitted exactly one provider request');
+    assert.equal(await inSecond('selected.id'), north.id);
+    assert.equal(await inSecond('document.getElementById("connection-session").textContent'), north.id);
+    const secondMessages = await inSecond(`Array.from(document.querySelectorAll('#turns [data-role=user] .message-body'))
+      .map(node => node.textContent)`);
+    assert.equal(secondMessages.some(message => message.includes('held original chat turn')), false,
+      `the retained chat's live turn must not leak into the second view: ${JSON.stringify(secondMessages)}`);
+    assert.equal(await inSecond('document.getElementById("return-to-other-chat").hidden'), false);
+
+    if (saved) {
+      release();
+      await ui.settled();
+      assert.equal(await inSecond('document.hasFocus()'), true, 'background completion does not steal focus');
+      await inSecond('document.getElementById("disconnect-omp").click()');
+      await until(() => inSecond('!connected && !busy'));
+      const group = `#sessions button[data-session-group=${q(south.cwd)}]`;
+      const chat = `#sessions button[data-session-id=${q(south.id)}]`;
+      await inSecond(`if (${node(group)}.ariaExpanded === 'false') ${node(group)}.click()`);
+      await until(() => inSecond(`!!${node(chat)} && !${node(chat)}.disabled`));
+      await inSecond(`${node(chat)}.click()`);
+    } else {
+      await inSecond('document.getElementById("return-to-other-chat").click()');
+    }
+    await until(() => ui.evaluate(`document.hasFocus() && connected && owner === ${q(originalOwner)} && turnBusy === ${!saved}`), 20000);
+    assert.equal(await nativeWindowId(), originalNativeWindow, 'returning to the held chat reuses that same native window');
+    assert.equal(await ui.prop('#connection-session', 'textContent'), originalId);
+    assert.equal(await ui.evaluate(`Array.from(document.querySelectorAll('#turns [data-role=user] .message-body'))
+      .filter(node => node.textContent.includes('held original chat turn')).length`), 1);
+    assert.equal(fixture.server.completionCalls, calls + 2, 'returning did not replay either prompt');
+    release();
+    await ui.settled();
+    assert.equal(fixture.server.completionCalls, calls + 2);
+    assert.equal(await ui.evaluate(`Array.from(document.querySelectorAll('#turns [data-role=user] .message-body'))
+      .filter(node => node.textContent.includes('held original chat turn')).length`), 1);
+  } finally {
+    release();
+    secondCdp?.close();
+  }
+});
 
 test('drafts restore text, selection and PNGs only for the original saved chat or local unsent composer', options, async t => {
   const ui = await setup(t), { fixture, north, south } = ui;
@@ -268,6 +366,8 @@ test('Steer interrupts a held reply immediately, sends the selected PNG, and pre
   await send('queue-parent-one');
   await running.entered;
   await until(() => ui.evaluate(`${node('#send-prompt')}.hidden && !${node('#stop-prompt')}.hidden`));
+  await ui.evaluate(`${node('#prompt-text')}.value = 'unsent follow-up'; ${node('#prompt-text')}.dispatchEvent(new Event('input'))`);
+  assert.equal(await ui.evaluate(`${node('#stop-prompt')}.checkVisibility() && ${node('#send-prompt')}.checkVisibility()`), true);
   await add('queue-alpha');
   await add('queue-beta');
   await add('queue-gamma');
