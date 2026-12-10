@@ -88,7 +88,7 @@ async function readOperation(ctx, settings, modelRegistry, request) {
       if (query && !`${row.id} ${item.label} ${item.description} ${item.group}`.toLocaleLowerCase().includes(query)) continue;
       items.push(item);
     }
-    return ok({ items, total: items.length, version: '19.4.7' });
+    return ok({ items, total: items.length, version: scope.version || '19.4.7' });
   }
   if (operation === 'roleChoices') {
     const roles = getKnownRoleIds(settings);

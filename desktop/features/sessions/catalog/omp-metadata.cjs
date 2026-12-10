@@ -52,8 +52,10 @@ async function openDirectory(anchor, parts) {
   }
 }
 
+const { supportsSessionMetadata } = require('../../installation/version-compat.cjs');
+
 function supportsAdapter(version) {
-  return process.platform === 'linux' && ['19.4.4', '19.4.5', '19.4.7'].includes(version);
+  return supportsSessionMetadata(version, process.platform);
 }
 
 function requireAdapter(version) {

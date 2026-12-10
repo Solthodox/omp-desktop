@@ -359,11 +359,14 @@ test('same-writer usage hides private fields, keeps context without stats, and d
     'get_state', 'get_session_stats', 'get_state', 'get_session_stats']);
 });
 
-test('daily chat gates accept only verified Linux RPC v2 versions', () => {
+test('daily chat gates accept Linux RPC v2 versions >= 19.4.5 and reject older versions', () => {
   const writer = new RpcConnection('/unused/omp', {}, { version: '19.4.7' });
   writer.decoder.version = 2;
-  assert.equal(writer.dailyWire, process.platform === 'linux');
-  for (const version of ['19.4.6', '19.4.8']) {
+  for (const version of ['19.4.5', '19.4.7', '19.4.8', '19.5.0-canary.1', '20.0.0']) {
+    writer.version = version;
+    assert.equal(writer.dailyWire, process.platform === 'linux');
+  }
+  for (const version of ['19.4.4', '19.4.3', 'invalid']) {
     writer.version = version;
     assert.equal(writer.dailyWire, false);
   }

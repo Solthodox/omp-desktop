@@ -154,7 +154,8 @@ test('profile precedence, XDG initialization and agent overrides stay scoped', a
     ]) assert.deepEqual((await rows(catalog, { ...opts, profile, env: { ...env, ...extra } })).map(s => s.title), [expected]);
     assert.deepEqual(await rows(catalog, { ...opts, profile: { mode: 'named', name: 'absent' } }), []);
     for (const name of ['../other', 'COM1']) assert.notEqual((await catalog.list({ ...opts, profile: { mode: 'named', name } })).status, 'ready');
-    assert.notEqual((await catalog.list({ ...opts, version: '200.0.0' })).status, 'ready');
+    assert.equal((await catalog.list({ ...opts, version: '200.0.0' })).status, 'ready');
+    assert.notEqual((await catalog.list({ ...opts, version: '19.4.3' })).status, 'ready');
   });
   fs.writeFileSync(path.join(root, 'not-dir'), '');
   assert.notEqual((await catalog.list({ ...opts, sessionDir: 'not-dir' })).status, 'ready');
@@ -193,7 +194,9 @@ test('19.4.7 synthetic v3 journals with title slots list and resolve in the comp
   });
   assert.equal(destination.directory, path.join(opts.env.HOME, '.omp', 'agent', 'sessions',
     `--${root.slice(1).replaceAll('/', '-').replaceAll(':', '-')}--`));
-  assert.notEqual((await new SessionCatalog().list({ ...opts, version: '19.4.8' })).status, 'ready');
+  assert.equal((await new SessionCatalog().list({ ...opts, version: '19.4.8' })).status, 'ready');
+  assert.equal((await new SessionCatalog().list({ ...opts, version: '20.0.0' })).status, 'ready');
+  assert.notEqual((await new SessionCatalog().list({ ...opts, version: '19.4.3' })).status, 'ready');
 });
 
 test('installed OMP 19.4.7 lists two disposable sessions read-only and creates a writer in its verified bucket',

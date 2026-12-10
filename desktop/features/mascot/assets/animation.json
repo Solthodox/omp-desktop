@@ -1,0 +1,116 @@
+{
+  "name": "Pip",
+  "version": 1,
+  "frameSize": {
+    "width": 128,
+    "height": 128
+  },
+  "defaultFrame": "frames/idle/00-neutral.png",
+  "atlas": {
+    "file": "spritesheet.png",
+    "columns": 8,
+    "rows": 2,
+    "idleRow": 0,
+    "hoverRow": 1
+  },
+  "animations": {
+    "idle": {
+      "loop": true,
+      "steps": [
+        {
+          "file": "frames/idle/00-neutral.png",
+          "durationMs": 480
+        },
+        {
+          "file": "frames/idle/01-inhale.png",
+          "durationMs": 240
+        },
+        {
+          "file": "frames/idle/02-look-left.png",
+          "durationMs": 360
+        },
+        {
+          "file": "frames/idle/03-half-blink.png",
+          "durationMs": 60
+        },
+        {
+          "file": "frames/idle/04-blink.png",
+          "durationMs": 100
+        },
+        {
+          "file": "frames/idle/05-reopen.png",
+          "durationMs": 60
+        },
+        {
+          "file": "frames/idle/00-neutral.png",
+          "durationMs": 320
+        },
+        {
+          "file": "frames/idle/01-inhale.png",
+          "durationMs": 180
+        },
+        {
+          "file": "frames/idle/06-look-right.png",
+          "durationMs": 360
+        },
+        {
+          "file": "frames/idle/03-half-blink.png",
+          "durationMs": 60
+        },
+        {
+          "file": "frames/idle/04-blink.png",
+          "durationMs": 100
+        },
+        {
+          "file": "frames/idle/05-reopen.png",
+          "durationMs": 60
+        },
+        {
+          "file": "frames/idle/07-happy.png",
+          "durationMs": 240
+        },
+        {
+          "file": "frames/idle/00-neutral.png",
+          "durationMs": 360
+        }
+      ]
+    },
+    "hover": {
+      "loop": false,
+      "steps": [
+        {
+          "file": "frames/hover/00-neutral.png",
+          "durationMs": 60
+        },
+        {
+          "file": "frames/hover/01-crouch.png",
+          "durationMs": 90
+        },
+        {
+          "file": "frames/hover/02-takeoff.png",
+          "durationMs": 80
+        },
+        {
+          "file": "frames/hover/03-apex.png",
+          "durationMs": 140
+        },
+        {
+          "file": "frames/hover/04-wave.png",
+          "durationMs": 100
+        },
+        {
+          "file": "frames/hover/05-descent.png",
+          "durationMs": 90
+        },
+        {
+          "file": "frames/hover/06-landing.png",
+          "durationMs": 90
+        },
+        {
+          "file": "frames/hover/07-recover.png",
+          "durationMs": 120
+        }
+      ]
+    }
+  }
+}

@@ -343,6 +343,8 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .profile-popover button .icon { width: 1rem; height: 1rem; color: var(--muted); }
 .profile-popover button:hover { background: var(--hover); }
 .profile-menu-hint { margin-left: auto; color: var(--muted); font-size: .78rem; font-variant-numeric: tabular-nums; }
+.profile-menu-hint.is-on { color: #34d399; font-weight: 600; }
+.profile-mascot-icon { width: 16px; height: 16px; image-rendering: pixelated; flex: none; }
 #new-chat { justify-content: flex-start; padding: .48rem .7rem; background: var(--surface); border-color: transparent; font-weight: 530; }
 #session-list-status, .panel-footnote { font-size: .83rem; line-height: 1.5; }
 #session-list-status { margin: 0 .35rem .55rem; }
@@ -630,6 +632,8 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 #turns details pre { margin: .25rem 0; padding: .6rem .8rem; border-radius: .45rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .composer {
+  position: relative;
+  z-index: 2;
   width: 100%;
   min-height: 0;
   padding: .55rem max(clamp(.75rem, 2.2cqi, 1.5rem), calc((100% - var(--measure)) / 2)) .75rem;

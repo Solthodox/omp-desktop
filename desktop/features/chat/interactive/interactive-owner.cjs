@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createPtyTransport } = require('./pty-transport.cjs');
+const { supportsNativeDesktopFeatures } = require('../../installation/version-compat.cjs');
 const { profileArgs } = require('../../workspace/workspace.cjs');
 const { readChosenJournal, newSessionDirectory } = require('../../sessions/catalog/omp-metadata.cjs');
 const { completeProjectFiles, fileMentions, validateMentionFiles, validateSkillMentions } = require('../../files/file-mentions.cjs');
@@ -8,6 +9,7 @@ const { projectUsageState, projectSessionStats, safeName, safeCounterName } = re
 const { displayText } = require('../../tools/tool-feed.cjs');
 const { sanitizeAdvisorNotes } = require('../advisor-notes.cjs');
 const { validatePngImages, savedImage, MAX_IMAGES } = require('../../attachments/image-input.cjs');
+const { GOAL_ACTIONS, parseTokenBudget, normalizeGoalState, sanitizeGuidedGoalArg } = require('./goal-state.cjs');
 const { skillInvocation } = require('../composer-commands.cjs');
 const { MAX_LINE, MAX_SKILL_LINE, sidebandReader } = require('./sideband-frames.cjs');
 
@@ -311,9 +313,17 @@ function createInteractiveOwner({
       });
       return;
     }
-    if (message.type === 'mode' && ['tools', 'plan', 'goal'].includes(message.mode))
-      emit('mode', { mode: message.mode, ...(message.mode === 'goal' && typeof message.objective === 'string' &&
-        { objective: message.objective.slice(0, 10000) }) });
+    if (message.type === 'mode' && ['tools', 'plan', 'goal'].includes(message.mode)) {
+      const goal = normalizeGoalState(message.goal);
+      emit('mode', {
+        mode: message.mode,
+        ...(message.mode === 'goal' && typeof message.objective === 'string' && { objective: message.objective.slice(0, 10000) }),
+        ...(goal && { goal }),
+      });
+    }
+    if (message.type === 'goal') {
+      emit('goal', { goal: normalizeGoalState(message.goal) });
+    }
     if (message.type === 'turn' && record(message.update)) {
       const update = safeTurn(message.update);
       if (update) {
@@ -468,23 +478,47 @@ function createInteractiveOwner({
     if (record(result) && result.status === 'admitted') projectUserMessage(text);
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm Plan mode.' };
   }
-  async function setMode(mode, action, objective) {
+  async function setMode(mode, action, objective, tokenBudget) {
     await requireVerified();
+    const needsObjective = mode === 'goal' && (action === 'enter' || action === 'edit');
+    const parsedBudget = mode === 'goal' ? parseTokenBudget(tokenBudget) : undefined;
     if (!['plan', 'goal'].includes(mode) ||
-        (mode === 'plan' ? !['enter', 'exit'].includes(action) : !['enter', 'drop'].includes(action)) ||
-        (mode === 'goal' && action === 'enter' && (typeof objective !== 'string' || !objective.trim())))
+        (mode === 'plan' ? !['enter', 'exit'].includes(action) : !GOAL_ACTIONS.has(action)) ||
+        (needsObjective && (typeof objective !== 'string' || !objective.trim())) ||
+        parsedBudget === null)
       return { status: 'refused', message: 'That OMP mode change is unavailable.' };
-    if (action === 'enter' && (pendingReview || reviewBusy))
+    if ((action === 'enter' || action === 'edit') && (pendingReview || reviewBusy))
       return { status: 'refused', message: 'Resolve the current plan review before changing modes.' };
-    const result = await request('setMode', { mode, action, ...(action === 'enter' && mode === 'goal' ? { objective: objective.trim() } : {}) });
+    const result = await request('setMode', {
+      mode, action,
+      ...(needsObjective ? { objective: objective.trim() } : {}),
+      ...(parsedBudget !== undefined ? { tokenBudget: parsedBudget } : {}),
+    });
+    if (record(result) && result.goal) result.goal = normalizeGoalState(result.goal);
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the mode change.' };
+  }
+  async function startGuidedGoal(roughObjective = '') {
+    await requireVerified();
+    if (activeTurn || pendingReview || reviewBusy)
+      return { status: 'refused', message: 'Wait for the current turn or plan review to settle before starting Guided Goal.' };
+    const currentMode = await request('getMode').catch(() => null);
+    if (currentMode?.mode === 'goal' || currentMode?.goal?.status === 'active' || currentMode?.goal?.status === 'paused')
+      return { status: 'refused', message: 'Drop the existing goal before starting Guided Goal.' };
+    if (currentMode?.mode === 'plan')
+      return { status: 'refused', message: 'Exit Plan mode before starting Guided Goal.' };
+    const cleaned = sanitizeGuidedGoalArg(roughObjective);
+    const command = cleaned ? `/guided-goal ${cleaned}\r` : '/guided-goal\r';
+    if (!transport || !started || closed || !isOwner())
+      return { status: 'refused', message: 'The interactive OMP owner is unavailable.' };
+    const ok = transport.write(command);
+    return ok ? { status: 'started' } : { status: 'refused', message: 'Could not send /guided-goal to OMP.' };
   }
   async function getChatOptions(query = '') {
     await requireVerified();
     return request('getChatOptions', { query });
   }
   async function listComposerSkills() {
-    if (version !== '19.4.7') return { status: 'unavailable' };
+    if (!supportsNativeDesktopFeatures(version)) return { status: 'unavailable' };
     await requireVerified();
     const expected = { sessionId, sessionFile, cwd };
     const result = await request('listComposerSkills', expected);
@@ -492,7 +526,7 @@ function createInteractiveOwner({
     return sessionId === expected.sessionId && sessionFile === expected.sessionFile ? result : { status: 'unavailable' };
   }
   async function withComposerAction(action) {
-    if (version !== '19.4.7') throw new Error('This chat cannot verify composer commands.');
+    if (!supportsNativeDesktopFeatures(version)) throw new Error('This chat cannot verify composer commands.');
     const check = () => {
       if (activeTurn || question || pendingReview || reviewBusy)
         throw new Error('Wait for this chat’s reply or question to settle.');
@@ -630,7 +664,7 @@ function createInteractiveOwner({
       await requireVerified();
       return activeTurn ? request('abortTurn') : { status: 'idle' };
     },
-    start, send, enterPlan, setMode, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
+    start, send, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
     settingsRequest, listChildren, listComposerSkills, invokeComposerSkill, setComposerAdvisor,
     compactComposerContext, listComposerMcp,
     get settingsEnabled() {

@@ -5,6 +5,7 @@ const readline = require('node:readline');
 const { isDeepStrictEqual } = require('node:util');
 const path = require('node:path');
 const { profileArgs } = require('../workspace/workspace.cjs');
+const { supportsDailyChat, supportsNativeDesktopFeatures } = require('../installation/version-compat.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
 const { RpcDialogs } = require('../tools/rpc-dialogs.cjs');
 const { createToolFeed, projectChildren } = require('../tools/tool-feed.cjs');
@@ -832,7 +833,7 @@ class RpcConnection {
       } catch { throw new Error('This OMP version or project scope cannot verify a new persistent chat.'); }
     }
     this.#assertOpen(); // stop() may invalidate ownership before the asynchronous preflight finishes.
-    this.settingsEnabled = mode === 'tools' && this.version === '19.4.7' &&
+    this.settingsEnabled = mode === 'tools' && supportsNativeDesktopFeatures(this.version) &&
       typeof this.settingsExtension === 'string' && path.isAbsolute(this.settingsExtension);
     const browserExt = mode === 'tools' && typeof this.browserExtension === 'string' && path.isAbsolute(this.browserExtension)
       ? this.browserExtension : null;
@@ -871,9 +872,19 @@ class RpcConnection {
     });
     try {
       const ready = await this.waitFor(frame => frame.type === 'ready');
-      if (ready.protocolVersion !== 1) throw new Error('Unsupported OMP RPC protocol version.');
+      if (ready.protocolVersion !== 1 && ready.protocolVersion !== 2) throw new Error('Unsupported OMP RPC protocol version.');
       if (this.stopping || this.closed) throw new Error(this.failure || 'OMP connection closed before it became ready.');
-      if (Array.isArray(ready.supportedProtocolVersions) && ready.supportedProtocolVersions.includes(2)) {
+      if (ready.protocolVersion === 2) {
+        if (Number.isSafeInteger(ready.maxFrameBytes) && ready.maxFrameBytes >= 1024 && ready.maxFrameBytes <= MAX_PHYSICAL) {
+          this.maxPhysical = ready.maxFrameBytes;
+          this.decoder.frameLimit = ready.maxFrameBytes;
+        }
+        if (Number.isSafeInteger(ready.maxReassembledFrameBytes) && ready.maxReassembledFrameBytes >= this.decoder.frameLimit &&
+            ready.maxReassembledFrameBytes <= MAX_LOGICAL) {
+          this.decoder.maxLogical = ready.maxReassembledFrameBytes;
+        }
+        this.decoder.version = 2;
+      } else if (Array.isArray(ready.supportedProtocolVersions) && ready.supportedProtocolVersions.includes(2)) {
         if (!Number.isSafeInteger(ready.maxFrameBytes) || ready.maxFrameBytes > MAX_PHYSICAL ||
             ready.maxFrameBytes < 1024 || !Number.isSafeInteger(ready.maxReassembledFrameBytes) ||
             ready.maxReassembledFrameBytes > MAX_LOGICAL ||
@@ -892,7 +903,7 @@ class RpcConnection {
       }
       if (mode === 'tools' && this.decoder.version !== 2) throw new Error('Chat with configured tools requires complete OMP RPC v2 framing.');
       if (this.resume && this.decoder.version !== 2) throw new Error('Resume requires OMP RPC v2 for complete saved history.');
-      if (mode === 'tools' && this.version === '19.4.7' && this.dialogs.showAsk)
+      if (mode === 'tools' && supportsNativeDesktopFeatures(this.version) && this.dialogs.showAsk)
         await this.#command('set_ask_dialog', { enabled: true }, 'OMP could not enable interactive questions.');
       const startupRevision = this.revision;
       const state = await this.#state('desktop-state-1');
@@ -1137,7 +1148,7 @@ class RpcConnection {
   }
 
   get dailyWire() {
-    return process.platform === 'linux' && ['19.4.5', '19.4.7'].includes(this.version) && this.decoder.version === 2;
+    return supportsDailyChat(this.version, process.platform) && this.decoder.version === 2;
   }
 
   hasVerifiedProject() {
@@ -1221,7 +1232,7 @@ class RpcConnection {
 
   async #withComposerAction(action) {
     this.#promptGate();
-    if (this.version !== '19.4.7' || !this.hasVerifiedProject()) throw new Error('This chat cannot verify composer commands.');
+    if (!supportsNativeDesktopFeatures(this.version) || !this.hasVerifiedProject()) throw new Error('This chat cannot verify composer commands.');
     const target = this.target, revision = this.revision;
     this.checking = true;
     ++this.optionEpoch;
@@ -1308,7 +1319,7 @@ class RpcConnection {
   }
 
   async listComposerSkills() {
-    if (this.version !== '19.4.7' || !this.hasVerifiedProject()) throw new Error(SKILLS_UNAVAILABLE);
+    if (!supportsNativeDesktopFeatures(this.version) || !this.hasVerifiedProject()) throw new Error(SKILLS_UNAVAILABLE);
     const target = this.target, revision = this.revision;
     const result = await this.#command('get_available_commands', {}, SKILLS_UNAVAILABLE);
     if (target !== this.target || revision !== this.revision || !this.hasVerifiedProject()) throw new Error(SKILLS_UNAVAILABLE);
