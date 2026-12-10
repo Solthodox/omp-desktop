@@ -256,7 +256,7 @@ async function readJournal(filePath, wantedId) {
     if (!stat.isFile() || !stat.size) return null;
     const size = Number(stat.size);
     // Beyond the prompt window only an incomplete header justifies another read.
-    let prefix = Buffer.allocUnsafe(Math.min(size, DISPLAY_BYTES));
+    let prefix = Buffer.allocUnsafe(Math.min(size, wantedId ? 1024 : DISPLAY_BYTES));
     for (let used = 0;;) {
       while (used < prefix.length) {
         const { bytesRead } = await file.read(prefix, used, prefix.length - used, used);
@@ -266,7 +266,7 @@ async function readJournal(filePath, wantedId) {
       const record = decode(prefix, used === size, stat, wantedId);
       if (record !== INCOMPLETE) return record;
       if (used === HEADER_LIMIT) throw new CatalogError('A session header exceeds the supported metadata limit.');
-      const next = Buffer.allocUnsafe(Math.min(size, used < PROMPT_WINDOW ? PROMPT_WINDOW : used * 4, HEADER_LIMIT));
+      const next = Buffer.allocUnsafe(Math.min(size, used < DISPLAY_BYTES ? DISPLAY_BYTES : used < PROMPT_WINDOW ? PROMPT_WINDOW : used * 4, HEADER_LIMIT));
       prefix.copy(next);
       prefix = next;
     }
@@ -333,24 +333,37 @@ async function scan(scope, wantedId, checkCurrent, onSkipped) {
     }
     // Keep directories pinned until all in-flight fd-relative opens finish,
     // including on a read error or a superseded snapshot.
-    if (entries.length < 64) await worker();
-    else await Promise.all(Array.from({ length: 16 }, worker));
+    const concurrency = Math.min(entries.length, 16);
+    if (concurrency <= 1) await worker();
+    else await Promise.all(Array.from({ length: concurrency }, worker));
     if (failure) throw failure;
   }
   try {
     if (scope.flat) await scanBucket(root, scope.root);
     else {
-      for (const entry of await fs.readdir(fdPath(root), { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue;
-        checkCurrent();
-        let dir;
-        try { dir = await fs.open(path.join(fdPath(root), entry.name), DIRECTORY); }
-        catch (error) {
-          if (['ENOENT', 'ELOOP', 'ENOTDIR'].includes(error.code)) continue;
-          throw error;
+      const dirs = (await fs.readdir(fdPath(root), { withFileTypes: true })).filter(entry => entry.isDirectory());
+      let dirIndex = 0, dirFailure;
+      async function bucketWorker() {
+        while (dirIndex < dirs.length && !dirFailure) {
+          const entry = dirs[dirIndex++];
+          try {
+            checkCurrent();
+            let dir;
+            try { dir = await fs.open(path.join(fdPath(root), entry.name), DIRECTORY); }
+            catch (error) {
+              if (['ENOENT', 'ELOOP', 'ENOTDIR'].includes(error.code)) continue;
+              throw error;
+            }
+            try { await scanBucket(dir, path.join(scope.root, entry.name)); } finally { await dir.close(); }
+          } catch (error) {
+            dirFailure = error;
+          }
         }
-        try { await scanBucket(dir, path.join(scope.root, entry.name)); } finally { await dir.close(); }
       }
+      const bucketConcurrency = Math.min(dirs.length, 8);
+      if (bucketConcurrency <= 1) await bucketWorker();
+      else await Promise.all(Array.from({ length: bucketConcurrency }, bucketWorker));
+      if (dirFailure) throw dirFailure;
     }
   } finally { await root.close(); }
   return records;

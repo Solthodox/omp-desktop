@@ -122,7 +122,7 @@ async function runManagement(executable, helper, plan, action, title, version, e
 }
 
 async function manageSessions(request, { catalog, executable, version, env = process.env, signal,
-  writer = () => null, confirm, helper = path.join(__dirname, './omp-manage.mjs') }) {
+  writer = () => null, confirm, onRemoved, onRename, helper = path.join(__dirname, './omp-manage.mjs') }) {
   if (!request || typeof request !== 'object' || typeof request.handle !== 'string' ||
       !['session', 'workspace'].includes(request.scope)) return unavailable(stale);
   const { scope, handle, action } = request;
@@ -153,6 +153,10 @@ async function manageSessions(request, { catalog, executable, version, env = pro
       const { renamed, ...response } = result;
       const rekey = await catalog.acknowledgeRename(handle, plan.targets[0], renamed);
       if (!rekey) return { status: 'partial', changed: 1, message: reasons.rename };
+      if (onRename) {
+        const before = { ...plan.targets[0], cwd: plan.cwd, profile: plan.profile };
+        onRename(before, { ...before, identity: renamed.identity });
+      }
       return { ...response, ...(rekey.before !== rekey.after && { rekey }) };
     }
     const verb = action === 'delete' ? 'Delete' : 'Archive';
@@ -165,7 +169,10 @@ async function manageSessions(request, { catalog, executable, version, env = pro
     if (response !== 1) return { status: 'canceled', changed: 0, message: 'Canceled. No saved chats were changed.' };
     const error = await revalidate();
     if (error) return unavailable(reasons[error]);
-    return await runManagement(executable, helper, plan, action, undefined, version, env, signal, revalidate);
+    const result = await runManagement(executable, helper, plan, action, undefined, version, env, signal, revalidate);
+    if (onRemoved) for (let i = 0; i < result.changed; ++i)
+      onRemoved({ ...plan.targets[i], cwd: plan.cwd, profile: plan.profile });
+    return result;
   } catch { return unavailable(signal?.aborted ? stale : reasons.storage); }
 }
 

@@ -133,16 +133,26 @@ const subagentsView = window.createSubagentsView({
     card.scrollIntoView({ block: 'center' });
     card.focus({ preventScroll: true });
   },
-  onOpen: () => {
+  onOpenChild: child => {
     if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
-    workspacePanels.selectSubagents();
+    workspacePanels.openChild(child);
   },
+  onRemoveChild: key => workspacePanels.removeChild(key),
 });
-const workspacePanels = window.createWorkspacePanels({ git: gitView, files: filesView, subagents: {
-  show: () => subagentsView.show(),
-  setScope: (scope, available) => subagentsView.setScope(scope,
-    available && Number.isSafeInteger(scope?.owner), undefined),
-} });
+const workspaceShellPanel = window.createWorkspaceShellPanel(window.ompDesktop, {
+  refresh: () => void bindWorkspaceTabs(),
+  escape: () => workspacePanels.focusTerminalTab(),
+});
+const workspacePanels = window.createWorkspacePanels({
+  git: gitView, files: filesView, subagents: {
+    show: () => subagentsView.show(),
+    setScope: (scope, available) => subagentsView.setScope(scope, available && Number.isSafeInteger(scope?.owner)),
+  },
+  terminal: workspaceShellPanel,
+  createDetail: (key, panel) => subagentsView.createDetail(key, panel),
+  save: (lease, tabs, active) => void window.ompDesktop.saveWorkspaceTabs(lease, tabs, active).catch(() => {}),
+});
+let workspaceScope, workspaceBinding = 0;
 const workspaceToggle = document.getElementById('toggle-workspace');
 let workspaceOpen = workspaceToggle.getAttribute('aria-expanded') === 'true';
 subagentsView.setWorkspaceOpen(workspaceOpen);
@@ -1016,6 +1026,22 @@ inspect.addEventListener('click', async () => {
   }
 });
 
+async function bindWorkspaceTabs() {
+  const scope = workspaceScope;
+  if (!scope) return;
+  const revision = ++workspaceBinding;
+  workspacePanels.suspend();
+  let result;
+  try { result = await window.ompDesktop.workspaceTabState('handle' in scope ? { handle: scope.handle } : {}); }
+  catch { result = { status: 'unavailable' }; }
+  if (revision !== workspaceBinding) return;
+  if (result.workspaceKey && result.workspaceKey !== scope.workspaceKey) {
+    scope.workspaceKey = result.workspaceKey;
+    subagentsView.setScope(scope, Boolean(scope.handle && Number.isSafeInteger(scope.owner)));
+  }
+  workspacePanels.bind(result);
+}
+
 function setPanelScope(scope) {
   clearChatImagePreviews();
   fileMentions.invalidate();
@@ -1023,6 +1049,8 @@ function setPanelScope(scope) {
   const sessionId = selected?.id || document.getElementById('connection-session').textContent || undefined;
   const panelScope = { ...scope, sessionId, ...(connected && writerPanelHandle && { owner }) };
   workspacePanels.setScope(panelScope, Boolean('handle' in scope ? scope.handle : project));
+  workspaceScope = panelScope;
+  void bindWorkspaceTabs();
   const key = JSON.stringify([scope.handle || null, sessionId, connected ? owner : null]);
   if (key !== activityScopeKey) {
     activityScopeKey = key;
@@ -2662,17 +2690,17 @@ async function openPreview(row, match) {
     if (!current()) return;
     message = selection.message;
     if (selection.status === 'selected' && selection.handle === row.handle) {
+      if (!selection.draftKey || (filedDraft && draftKey !== selection.draftKey && hasDraft())) {
+        setSelected(row, 'This saved chat changed. Open its current row to continue.');
+        return;
+      }
+      if (draftKey !== selection.draftKey) switchDraft(selection.draftKey, true);
+      highlightedHandle = row.handle;
+      setPanelScope({ handle: row.handle });
       const preview = await window.ompDesktop.previewSession(row.handle);
       if (!current()) return;
       if (preview.status === 'ready') {
-        if (!selection.draftKey || (filedDraft && draftKey !== selection.draftKey && hasDraft())) {
-          setSelected(row, 'This saved chat changed. Open its current row to continue.');
-          return;
-        }
-        if (draftKey !== selection.draftKey) switchDraft(selection.draftKey, true);
-        highlightedHandle = row.handle;
         savedContext = preview.context;
-        setPanelScope({ handle: row.handle });
         const anchor = installHistory(preview.history, match, preview.leafId);
         savedRetryEntry = preview.failedEntryId;
         identityStatus.textContent = '';

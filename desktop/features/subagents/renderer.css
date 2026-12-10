@@ -5,11 +5,12 @@
 .subagent-row span:not(.agent-glyph), #activity-list .agent-status { color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
 .subagent-row > span:last-child { grid-column: 2; }
 .subagent-row > span:last-child:not(.agent-status) { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }
-#subagent-detail { min-width: 0; padding-block-start: .75rem; border-block-start: 1px solid var(--line); }
-#subagent-progress { color: var(--muted); }
-#subagent-transcript { max-height: 22rem; overflow: auto; overflow-wrap: anywhere; }
+#subagents-list > li { list-style: none; margin-block: .4rem; }
+.subagent-detail { min-width: 0; padding-block-start: .75rem; border-block-start: 1px solid var(--line); }
+.subagent-progress { color: var(--muted); }
+.subagent-transcript { max-height: 22rem; overflow: auto; overflow-wrap: anywhere; }
 .subagent-entry { white-space: pre-wrap; font-size: .86rem; }
-#subagent-steer-form textarea { box-sizing: border-box; width: 100%; min-height: 5rem; }
+.subagent-steer-form textarea { box-sizing: border-box; width: 100%; min-height: 5rem; }
 #activity-float { position: absolute; z-index: 2; inset: .65rem var(--gutter) auto auto; width: fit-content; max-width: calc(100% - 2 * var(--gutter)); }
 .timeline:has(#turns:empty) #activity-float { display: none; }
 .timeline.activity-gutter { padding-inline-end: calc(17rem + var(--gutter)); }

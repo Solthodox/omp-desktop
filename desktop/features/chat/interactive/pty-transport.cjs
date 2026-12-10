@@ -22,7 +22,8 @@ function checkedWrite(stream, value, onError, limit = MAX_WRITE, acknowledge = f
   }
 }
 
-async function createPtyTransport({ executable, cwd, args = [], env = process.env, rows = 24, cols = 80 }) {
+async function createPtyTransport({ executable, cwd, args = [], env = process.env, rows = 24, cols = 80, mode = 'omp' }) {
+  if (mode !== 'omp' && mode !== 'shell') throw new TypeError('mode must be omp or shell');
   if (typeof executable !== 'string' || !path.isAbsolute(executable)) throw new TypeError('executable must be an absolute path');
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) throw new TypeError('cwd must be an absolute path');
   const [binary, directory] = await Promise.all([fs.promises.stat(executable), fs.promises.stat(cwd)]);
@@ -31,6 +32,7 @@ async function createPtyTransport({ executable, cwd, args = [], env = process.en
   if (!Array.isArray(args) || args.length > MAX_ARGS || args.some(arg => typeof arg !== 'string' || arg.length > MAX_ARG_LENGTH)) {
     throw new TypeError('invalid CLI arguments');
   }
+  if (mode === 'shell' && args.length !== 0) throw new TypeError('shell mode does not accept arguments');
   if (!env || typeof env !== 'object' || Array.isArray(env)) throw new TypeError('env must be an environment object');
   const entries = Object.entries(env);
   if (entries.length > MAX_ENV_ENTRIES || entries.some(([key, value]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || typeof value !== 'string' || value.length > MAX_ENV_LENGTH)) {
@@ -41,11 +43,14 @@ async function createPtyTransport({ executable, cwd, args = [], env = process.en
   }
   const brokerEnv = Object.fromEntries(entries);
   if (!brokerEnv.PATH) brokerEnv.PATH = '/usr/bin:/bin';
-  // This PTY is rendered by xterm.js, regardless of the GUI launcher's TERM.
-  brokerEnv.TERM = 'xterm-256color';
-  const broker = spawn('/usr/bin/python3', ['-I', BROKER, executable, cwd, String(rows), String(cols), JSON.stringify(args)], {
+  // Both modes use xterm; shell receives only its explicitly supplied environment.
+  const brokerArgs = ['-I', BROKER, executable, cwd, String(rows), String(cols), JSON.stringify(args), mode];
+  const broker = spawn('/usr/bin/python3', brokerArgs, {
     cwd: path.dirname(BROKER), env: brokerEnv,
-    shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
+    shell: false, windowsHide: true,
+    stdio: mode === 'shell'
+      ? ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe']
+      : ['ignore', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
   });
   let spawnError;
   const exited = new Promise(resolve => {
@@ -55,14 +60,28 @@ async function createPtyTransport({ executable, cwd, args = [], env = process.en
     });
     broker.once('close', (code, signal) => resolve({ code, signal, ...(spawnError ? { error: spawnError } : {}) }));
   });
+  const started = mode === 'omp'
+    ? Promise.resolve({ started: true })
+    : new Promise(resolve => {
+      let settled = false;
+      const finish = value => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      broker.stdio[5].once('data', data => finish(data[0] === 0x53
+        ? { started: true }
+        : { started: false, error: data.subarray(1).toString('utf8').slice(0, 4096) }));
+      broker.once('close', () => finish({ started: false, error: 'PTY broker exited before shell startup' }));
+      broker.once('error', error => finish({ started: false, error: error.message }));
+    });
   let resolveStreamFailure;
   const streamFailure = new Promise(resolve => { resolveStreamFailure = resolve; });
   let streamFailed = false;
-  for (const [channel, stream] of [
-    ['stdout', broker.stdout],
-    ['stderr', broker.stderr],
-    ['sideband', broker.stdio[4]],
-  ]) {
+  const outputStreams = [['stdout', broker.stdout], ['stderr', broker.stderr]];
+  if (mode === 'omp') outputStreams.push(['sideband', broker.stdio[4]]);
+  else outputStreams.push(['startup', broker.stdio[5]]);
+  for (const [channel, stream] of outputStreams) {
     stream.on('error', error => {
       if (streamFailed) return;
       streamFailed = true;
@@ -77,21 +96,44 @@ async function createPtyTransport({ executable, cwd, args = [], env = process.en
     writeFailed = true;
     resolveWriteFailure({ channel, code: error.code || 'IO_ERROR', error });
   };
-  const channels = { terminalInput: 6, sidebandInput: 3, resizeControl: 5 };
+  const channels = mode === 'shell'
+    ? { terminalInput: 4, resizeControl: 3 }
+    : { terminalInput: 6, sidebandInput: 3, resizeControl: 5 };
   for (const [channel, fd] of Object.entries(channels)) {
     broker.stdio[fd].on('error', error => recordWriteFailure(channel, error));
   }
-  const write = value => checkedWrite(broker.stdio[channels.terminalInput], value,
-    error => recordWriteFailure('terminalInput', error));
-  const writeSideband = (value, limit) => checkedWrite(broker.stdio[channels.sidebandInput], value,
+  let inputBytes = 0;
+  const write = value => {
+    const stream = broker.stdio[channels.terminalInput];
+    if (mode !== 'shell') return checkedWrite(stream, value,
+      error => recordWriteFailure('terminalInput', error));
+    const buffer = Buffer.isBuffer(value) ? value : Buffer.from(String(value));
+    if (buffer.length > MAX_WRITE || inputBytes + buffer.length > MAX_WRITE ||
+        stream.destroyed || stream.writableEnded) return false;
+    inputBytes += buffer.length;
+    try {
+      stream.write(buffer, error => {
+        inputBytes -= buffer.length;
+        if (error) recordWriteFailure('terminalInput', error);
+      });
+      return true;
+    } catch (error) {
+      inputBytes -= buffer.length;
+      recordWriteFailure('terminalInput', error);
+      return false;
+    }
+  };
+  const writeSideband = (value, limit) => mode !== 'omp' ? false : checkedWrite(broker.stdio[channels.sidebandInput], value,
     error => recordWriteFailure('sidebandInput', error), limit, true);
   const writeControl = value => checkedWrite(broker.stdio[channels.resizeControl], value,
     error => recordWriteFailure('resizeControl', error));
   let closed;
   return {
+    mode,
+    started,
     stdout: broker.stdout,
     stderr: broker.stderr,
-    sideband: broker.stdio[4],
+    sideband: mode === 'omp' ? broker.stdio[4] : null,
     write,
     writeSideband,
     resize(nextCols, nextRows) {
@@ -104,7 +146,11 @@ async function createPtyTransport({ executable, cwd, args = [], env = process.en
     close() {
       if (closed) return closed;
       closed = (async () => {
-        for (const fd of [3, 5, 6]) if (!broker.stdio[fd].destroyed && !broker.stdio[fd].writableEnded) broker.stdio[fd].end();
+        if (mode === 'shell') {
+          broker.stdout.resume();
+          broker.stderr.resume();
+        }
+        for (const fd of Object.values(channels)) if (!broker.stdio[fd].destroyed && !broker.stdio[fd].writableEnded) broker.stdio[fd].end();
         if (broker.exitCode === null && broker.signalCode === null) {
           broker.kill('SIGTERM');
           const timer = setTimeout(() => broker.kill('SIGKILL'), 1500);

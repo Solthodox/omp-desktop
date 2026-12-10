@@ -19,21 +19,25 @@ const group = cwd => `#sessions button[data-session-group=${q(cwd)}]`;
 const node = selector => `document.querySelector(${q(selector)})`;
 const input = (selector, value, event = 'input') =>
   `${node(selector)}.value=${q(value)}; ${node(selector)}.dispatchEvent(new Event(${q(event)}, {bubbles:true}));`;
+const shellQuote = value => "'" + value.replace(/'/g, "'\\''") + "'";
 
 async function fixture(t) {
   const f = await createResumeFixture(omp);
   let display, window;
   t.after(async () => { try { await window?.close(); } finally { try { await display?.close(); } finally { await f.close(); } } });
-  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'images:\n  noAutoResize: true\n');
   const north = await f.seedChat(f.project('north'), { text: northText, branched: true, title, expectedReply: 'NORTH-SAVED-REPLY' });
   const south = await f.seedChat(f.project('south'), { text: southText, title, expectedReply: 'SOUTH-SAVED-REPLY' });
+  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'setupVersion: 3\nimages:\n  noAutoResize: true\n');
   async function open() {
     const bin = path.join(f.env.HOME, '.local/bin');
     fs.mkdirSync(bin, { recursive: true });
     // Record even a short-lived RPC writer that exits before the page paints. All
     // commands exec the installed OMP against the same disposable profile.
     const log = path.join(f.root, 'desktop-writers');
-    fs.writeFileSync(path.join(bin, 'omp'), '#!/bin/sh\ncase " $* " in *" --mode rpc-ui "*) echo "$$" >> "$FIXTURE_WRITERS";; esac\nexec "$FIXTURE_OMP" "$@"\n', { mode: 0o700 });
+    fs.writeFileSync(path.join(bin, 'omp'), `#!/bin/sh
+case " $* " in *" --mode rpc-ui "*) echo "$$" >> ${shellQuote(log)};; esac
+exec ${shellQuote(omp)} "$@"
+`, { mode: 0o700 });
     const writerStarts = () => fs.readFileSync(log, 'utf8').trim().split('\n');
     display = await privateDisplay(f.root, f.env);
     window = await fixtureWindow({ ...f.env, OMP_PROFILE: 'qa', PATH: `${bin}:${f.env.PATH}`, FIXTURE_OMP: omp, FIXTURE_WRITERS: log,
@@ -161,6 +165,15 @@ test('grouped keyboard navigation, unseen page and stale catalog results stay re
     assert.equal(await ui.prop(rail, 'checkVisibility()'), true);
     assert.equal(await ui.prop(toggle, "getAttribute('aria-expanded')"), 'true');
     if (toggle === '#toggle-workspace') {
+      await ui.ready('[data-workspace-tool="git"]');
+      await ui.click('[data-workspace-tool="git"]');
+      await ui.ready('#workspace-new-tab');
+      await ui.click('#workspace-new-tab');
+      await until(() => ui.evaluate(`${node('#workspace-chooser')}.checkVisibility()`));
+      await ui.ready('[data-workspace-tool="files"]');
+      await ui.click('[data-workspace-tool="files"]');
+      await ui.key('#tab-files', 'ArrowLeft');
+      assert.equal(await ui.evaluate('document.activeElement.id'), 'tab-git');
       await ui.key('#tab-git', 'ArrowRight');
       assert.equal(await ui.evaluate('document.activeElement.id'), 'tab-files');
       assert.equal(await ui.prop('#files-panel', 'checkVisibility()'), true);
@@ -227,6 +240,10 @@ test('grouped keyboard navigation, unseen page and stale catalog results stay re
   assert.equal(await ui.text('#chat-project'), south.cwd);
   assert.equal(await ui.evaluate(`!!${node('#connect-omp')}`), false);
   assert.equal(await ui.enabled('#send-prompt'), false);
+  // Park the stale draft by navigating to another verified chat. This case
+  // tests catalog invalidation, not the separate profile-discard dialog.
+  await ui.select(north);
+  assert.equal(await ui.prop('#prompt-text', 'value'), '');
 
   const oldPage = await ui.evaluate(`window.ompDesktop.listSessions(${q(selection)})`);
   assert.equal(oldPage.status, 'ready');
@@ -236,8 +253,7 @@ test('grouped keyboard navigation, unseen page and stale catalog results stay re
   // empty listing before testing stale opaque credentials against the host.
   await ui.click('#settings-summary');
   await ui.evaluate(`${node('#refresh-sessions')}.click(); ${input('#profile-mode', 'named', 'change')}`);
-  await until(() => ui.prop('#discard-draft', 'open'));
-  await ui.click('#discard-switch');
+  await until(() => ui.evaluate('!busy'));
   await until(async () => await ui.enabled('#profile-name') && await ui.prop('#profile-mode', 'value') === 'named');
   await ui.evaluate(input('#profile-name', 'other'));
   await ui.ready('#refresh-sessions');
@@ -304,13 +320,14 @@ test('saved history is passive; first Send acquires the original journal exactly
   assert.equal(await ui.text('#chat-model'), 'localfixture/test-local');
   const blocked = await ui.evaluate(`window.ompDesktop.disconnect(${q(owner)}, true)`);
   assert.equal(blocked.status, 'unavailable');
-  assert.match(blocked.message, /stop.*settle/i);
-  await ui.click(row(south.id));
+  assert.deepEqual(await f.lease(north.cwd, north.id), { held: [north.id], unknown: [] });
   assert.equal(await ui.text('#chat-project'), north.cwd);
   assert.equal(writerPid(ui, north), originalPid);
-  assert.equal(await ui.prop('#discard-draft', 'open'), false);
+  assert.equal(f.server.completionCalls, calls + 1);
   const stoppedTurn = ui.turnSettled();
-  await ui.evaluate(`${node('#stop-prompt')}.click(); ${node(row(south.id))}.click()`);
+  // Retained busy-chat switching has its own real-window test. Here settle
+  // before navigating so the local switch must release the original writer.
+  await ui.click('#stop-prompt');
   await stoppedTurn;
   await ui.ready('#prompt-text');
   assert.equal(await ui.text('#chat-project'), north.cwd);

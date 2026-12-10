@@ -28,6 +28,8 @@ const { prepareResume } = require('./features/sessions/session-resume.cjs');
 const { readChosenJournal, resolveScope: resolveMetadataScope, newSessionDirectory } =
   require('./features/sessions/catalog/omp-metadata.cjs');
 const { PanelScope } = require('./features/workspace/panel-scope.cjs');
+const { createWorkspaceShellHost, savedWorkspaceKey } = require('./features/workspace/shell-host.cjs');
+const { createWriterWorkspaceIdentities, resolveWorkspaceIdentity } = require('./features/workspace/shell-identity.cjs');
 const { manageSessions } = require('./features/sessions/session-management.cjs');
 const { restoreSessionArchive } = require('./features/sessions/session-restore.cjs');
 const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
@@ -39,6 +41,7 @@ const page = path.join(__dirname, 'features', 'workspace', 'renderer', 'index.ht
 const pageUrl = pathToFileURL(page).href;
 const chatWindows = require('./features/workspace/chat-windows.cjs').createChatWindows();
 let foregroundWindow;
+let workspaceShells;
 let management;
 
 // Each retained workspace keeps its own catalog, generation, OMP child and
@@ -60,6 +63,9 @@ function createWorkspace(initialTarget) {
   let faviconCache = new Map();
   let settingsAdapters = new Map();
   let terminalSurface, switching = false, setupProcess;
+  let workspaceRequest = 0, previousWorkspace, nativeOverlays = 0, compatibilityShown = false;
+  const provisionalWorkspaces = new Set();
+  const writerWorkspaces = createWriterWorkspaceIdentities(() => workspaceShells);
   const pendingAsks = new Map();
 
   function launchFolder() {
@@ -80,7 +86,73 @@ function createWorkspace(initialTarget) {
     return 'handle' in request ? request : { cwd: project };
   }
 
+  function revokeWorkspace() {
+    ++workspaceRequest;
+    if (contents) workspaceShells?.invalidate(contents);
+  }
+
+  function writerPanels(writer, result) {
+    const handle = panels.writer(writer, result, selectedVersion);
+    const previous = writerWorkspaces.get(writer);
+    writerWorkspaces.acknowledge(writer, selectedExecutable, result);
+    if (handle && previous && !previous.row.identity && writerWorkspaces.get(writer)?.row.identity)
+      provisionalWorkspaces.delete(previous.key);
+    return handle;
+  }
+
+  function workspaceEvent(type) {
+    if (contents && !contents.isDestroyed() && contents.mainFrame.url === pageUrl)
+      contents.send('omp:workspace-terminal', { type });
+  }
+
+  async function workspaceOverlay(action) {
+    ++nativeOverlays;
+    workspaceShells?.suspend(contents);
+    try { return await action(); }
+    finally {
+      if (!--nativeOverlays && contents && !contents.isDestroyed()) workspaceShells?.relayout(contents);
+    }
+  }
+  const workspaceMessageBox = options => workspaceOverlay(() => dialog.showMessageBox(mainWindow, options));
+  const workspaceOpenDialog = options => workspaceOverlay(() => dialog.showOpenDialog(mainWindow, options));
+
+  async function bindWorkspace(event, scope) {
+    trusted(event);
+    if (!scope || typeof scope !== 'object' || Array.isArray(scope) ||
+        Object.keys(scope).some(key => key !== 'handle') ||
+        (scope.handle != null && !isHandle(scope.handle)) || chatWindows.active !== view) return { status: 'unavailable' };
+    revokeWorkspace();
+    const serial = workspaceRequest, revision = panels.revision, owner = generation, writer = connection;
+    const executable = selectedExecutable, version = selectedVersion, catalogScope = catalog.currentScope();
+    const target = writer?.target;
+    const current = () => serial === workspaceRequest && panels.revision === revision && generation === owner &&
+      selectedExecutable === executable && writer === connection && target === writer?.target &&
+      chatWindows.active === view && !contents.isDestroyed() && event.senderFrame === contents.mainFrame &&
+      contents.mainFrame.url === pageUrl;
+    const resolve = () => resolveWorkspaceIdentity({ panels, request: panelRequest(scope), writer, project,
+      acknowledged: writerWorkspaces.get(writer), catalogScope, executable, version, current });
+    let resolved = switching || setupProcess ? undefined : await resolve();
+    if (!current()) return { status: 'unavailable' };
+    if (resolved) {
+      previousWorkspace = { key: resolved.key, handle: scope.handle, writer, owner };
+      if (resolved.provisional) provisionalWorkspaces.add(resolved.key);
+    } else if (previousWorkspace && !switching && !setupProcess &&
+        (previousWorkspace.handle && panels.kind === 'catalog' && panels.handle === previousWorkspace.handle &&
+          (scope.handle === previousWorkspace.handle || scope.handle === undefined) ||
+          writer && writer === previousWorkspace.writer && writerWorkspaces.get(writer)?.key === previousWorkspace.key &&
+          !writer.proposed && !scope.handle ||
+          !writer && previousWorkspace.writer && previousWorkspace.owner === owner && panels.kind === 'unavailable' &&
+          scope.handle === undefined)) {
+      // The old instance is still closable, but no output, spawn or input can
+      // cross a failed identity check. Never take this branch for a new chat.
+      resolved = { key: previousWorkspace.key, closeOnly: true };
+    }
+    return workspaceShells.bind(contents, resolved, current, async () => (await resolve())?.key,
+      () => !nativeOverlays && !compatibilityShown && !setupProcess && !switching);
+  }
+
   function nextGeneration() {
+    revokeWorkspace();
     settingsAdapters.clear();
     if (management?.window === mainWindow) management.abort();
     proposedFolder = undefined;
@@ -135,9 +207,9 @@ function createWorkspace(initialTarget) {
   function showOwnedForm(owner, current, request) {
     const id = randomUUID();
     const forms = require('./features/tools/form-window.cjs');
-    return forms.showForm(mainWindow, contents, request, current, id, active => {
+    return workspaceOverlay(() => forms.showForm(mainWindow, contents, request, current, id, active => {
       if (current()) contents.send('omp:form-state', { generation: owner, id, active });
-    }, () => chatWindows.active === view);
+    }, () => chatWindows.active === view));
   }
 
   async function startWriter(event, owner, selection, options) {
@@ -152,7 +224,7 @@ function createWorkspace(initialTarget) {
       showDialog: async options => {
         await chatWindows.waitForActive(view);
         if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
-        return dialog.showMessageBox(mainWindow, options);
+        return workspaceMessageBox(options);
       },
       showAsk: ({ questions, signal }) => new Promise((resolve, reject) => {
         if (!current() || candidate.stopping || signal.aborted) return reject(new Error('The requesting OMP session has closed.'));
@@ -189,14 +261,14 @@ function createWorkspace(initialTarget) {
       }
       if (update.kind === 'identity-check' || update.kind === 'identity-error') panels.block();
       if (update.kind === 'identity') {
-        update = { ...update, panelHandle: panels.writer(candidate, update, selectedVersion), draftKey: writerDraftKey(candidate, update) };
+        update = { ...update, panelHandle: writerPanels(candidate, update), draftKey: writerDraftKey(candidate, update) };
       }
       contents.send('omp:turn-event', { ...update, generation: owner });
     };
     try {
       const result = await candidate.start();
       if (current()) {
-        const panelHandle = result.mode === 'startup' ? null : panels.writer(candidate, result, selectedVersion);
+        const panelHandle = result.mode === 'startup' ? null : writerPanels(candidate, result);
         return { ...result, generation: owner, panelHandle, draftKey: writerDraftKey(candidate, result) };
       }
       await candidate.stop();
@@ -237,6 +309,8 @@ function createWorkspace(initialTarget) {
 
   async function stopOwner(writer = connection) {
     if (!writer) return;
+    revokeWorkspace();
+    compatibilityShown = false;
     const surface = terminalSurface;
     try {
       if (writer.surface === 'interactive') await writer.close();
@@ -340,7 +414,7 @@ function createWorkspace(initialTarget) {
     try { if (Buffer.byteLength(JSON.stringify(operation), 'utf8') > 65536) return { status: 'unavailable' }; }
     catch { return { status: 'unavailable' }; }
     if (confirm) {
-      const { response } = await dialog.showMessageBox(mainWindow, {
+      const { response } = await workspaceMessageBox({
         type: 'question', title: 'Change OMP settings',
         message: operation.scope === 'project' ? 'Change this project’s OMP settings?' :
           'Change the selected OMP profile’s global settings?',
@@ -448,7 +522,7 @@ function createWorkspace(initialTarget) {
               }
               candidate.target = update.identity;
               candidate.sessionFile = update.sessionFile;
-              const panelHandle = panels.writer(candidate, { sessionId: update.sessionId }, selectedVersion);
+              const panelHandle = writerPanels(candidate, { sessionId: update.sessionId });
               contents.send('omp:turn-event', { kind: 'identity', generation: owner,
                 sessionId: update.sessionId, panelHandle,
                 draftKey: writerDraftKey(candidate, { sessionId: update.sessionId }) });
@@ -475,7 +549,7 @@ function createWorkspace(initialTarget) {
       candidate.sessionFile = result.sessionFile;
       candidate.cwd = scope.cwd;
       candidate.effectiveProfile = newSession ? result.identity.profile : scope.profile;
-      const panelHandle = result.identity?.identity ? panels.writer(candidate, result, selectedVersion) : null;
+      const panelHandle = result.identity?.identity ? writerPanels(candidate, result) : null;
       let pendingReview = candidate.pendingReview;
       if (!pendingReview) {
         try { pendingReview = await candidate.pendingPlan(); }
@@ -497,7 +571,7 @@ function createWorkspace(initialTarget) {
     bootPending = true;
     catalog = new SessionCatalog();
     faviconCache = new Map();
-    panels = new PanelScope(catalog);
+    panels = new PanelScope(catalog, revokeWorkspace);
     previewChatImage = createChatImagePreview(panels);
     mainWindow = foregroundWindow;
     if (!mainWindow || mainWindow.isDestroyed()) {
@@ -507,12 +581,13 @@ function createWorkspace(initialTarget) {
         title: 'OMP desktop',
         icon: path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png'),
       });
+      workspaceShells = createWorkspaceShellHost({ window: mainWindow, drain: chatWindows.drain });
       mainWindow.on('resize', () => {
         const { width, height } = mainWindow.contentView.getBounds();
         chatWindows.resize({ x: 0, y: 0, width, height });
       });
-      mainWindow.on('close', () => { void chatWindows.closeAll(); });
-      mainWindow.on('closed', () => { foregroundWindow = undefined; });
+      mainWindow.on('close', () => { workspaceShells.shutdown(); void chatWindows.closeAll(); });
+      mainWindow.on('closed', () => { foregroundWindow = undefined; workspaceShells = undefined; });
     }
     view = new WebContentsView({ webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -527,6 +602,11 @@ function createWorkspace(initialTarget) {
     contents.on('will-navigate', event => event.preventDefault());
     contents.session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
     const discardDocument = () => {
+      revokeWorkspace();
+      for (const key of provisionalWorkspaces) workspaceShells?.drop(key);
+      provisionalWorkspaces.clear();
+      previousWorkspace = undefined;
+      compatibilityShown = false;
       if (setupProcess) {
         chatWindows.drain(setupProcess.transport?.close());
         setupProcess = undefined;
@@ -551,6 +631,7 @@ function createWorkspace(initialTarget) {
         row.cwd === target.cwd && row.identity === target.identity;
     }, discardDocument, mainWindow, () => {
       require('./features/tools/form-window.cjs').activateForm(contents);
+      workspaceEvent('bind');
       if (!terminalSurface) return;
       if (setupProcess) {
         const { width, height } = mainWindow.contentView.getBounds();
@@ -561,8 +642,11 @@ function createWorkspace(initialTarget) {
       }
     }, () => {
       require('./features/tools/form-window.cjs').deactivateForm(contents);
+      revokeWorkspace();
+      compatibilityShown = false;
       terminalSurface?.hide();
     }, isActive => {
+      if (isActive) workspaceShells?.relayout(contents);
       if (!terminalSurface) return;
       if (!isActive) return terminalSurface.hide();
       if (setupProcess) {
@@ -587,6 +671,33 @@ function createWorkspace(initialTarget) {
   }
 
   function registerHandlers(ipcMain) {
+    ipcMain.handle('omp:workspace-tab-state', (event, scope, ...extra) => {
+      trusted(event);
+      return extra.length ? stale() : bindWorkspace(event, scope);
+    });
+    ipcMain.handle('omp:save-workspace-tabs', (event, lease, tabs, active, ...extra) => {
+      trusted(event);
+      return !extra.length && chatWindows.active === view && workspaceShells.save(contents, lease, tabs, active);
+    });
+    ipcMain.handle('omp:open-workspace-terminal', (event, lease, ...extra) => {
+      trusted(event);
+      return extra.length ? stale() : workspaceShells.open(contents, lease);
+    });
+    ipcMain.handle('omp:layout-workspace-terminal', (event, lease, instance, bounds, ...extra) => {
+      trusted(event);
+      return extra.length ? stale() : workspaceShells.layout(contents, lease, instance, bounds);
+    });
+    ipcMain.handle('omp:close-workspace-terminal', (event, lease, instance, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      return workspaceShells.close(contents, lease, instance, async () => {
+        const { response } = await workspaceMessageBox({
+          type: 'warning', title: 'Close terminal', message: 'Closing this terminal stops its shell and attached jobs.',
+          buttons: ['Cancel', 'Close terminal'], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        return response === 1;
+      });
+    });
     ipcMain.handle('omp:navigation-target', event => {
       trusted(event);
       if (!navigation) return null;
@@ -636,6 +747,7 @@ function createWorkspace(initialTarget) {
       const owner = generation;
       const holder = { transport: null, pending: [] };
       setupProcess = holder;
+      workspaceShells.suspend(contents);
       try {
         terminalSurface = createTerminalSurface({
           window: mainWindow,
@@ -735,18 +847,18 @@ function createWorkspace(initialTarget) {
       try { info = await adapter.secretEditorInfo({ scope: request.scope, token: request.token }); }
       catch { return { status: 'unavailable' }; }
       if (info?.status !== 'ready' || writer !== connection || owner !== generation) return { status: 'unavailable' };
-      return openSecretEditor({
+      return workspaceOverlay(() => openSecretEditor({
         parent: mainWindow, info,
         scopeLabel: request.scope === 'project' ? 'This project' : 'Selected profile · global layer',
         isCurrent: () => writer === connection && owner === generation && !writer.stopping,
         apply: edit => adapter.applySetting({ scope: request.scope, token: request.token, edit }),
-      });
+      }));
     });
     ipcMain.handle('omp:locate', async (event) => {
       trusted(event);
       if (connection || setupProcess) return { status: 'error', message: 'Close OMP before changing the executable.' };
       const revision = generation;
-      const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      const { canceled, filePaths } = await workspaceOpenDialog({
         title: 'Select the installed omp executable', properties: ['openFile'],
       });
       if (canceled || !filePaths.length) return { status: 'canceled' };
@@ -765,7 +877,7 @@ function createWorkspace(initialTarget) {
       if (setupProcess) return { status: 'unavailable', message: 'Finish OMP setup before changing the project.' };
       const revision = generation;
       proposedFolder = undefined;
-      const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      const { canceled, filePaths } = await workspaceOpenDialog({
         title: 'Choose working folder', defaultPath: project, properties: ['openDirectory'],
       });
       trusted(event);
@@ -892,7 +1004,10 @@ function createWorkspace(initialTarget) {
       manageSessions(request, {
         catalog, executable: selectedExecutable, version: selectedVersion, signal,
         helper: maintenanceHelper('omp-manage.mjs'), writer: () => connection,
-        confirm: options => { trusted(event); return dialog.showMessageBox(mainWindow, options); },
+        confirm: options => { trusted(event); return workspaceMessageBox(options); },
+        onRemoved: row => workspaceShells?.drop(savedWorkspaceKey({ executable: selectedExecutable, ...row })),
+        onRename: (before, after) => workspaceShells?.migrate(
+          savedWorkspaceKey({ executable: selectedExecutable, ...before }), savedWorkspaceKey({ executable: selectedExecutable, ...after })),
       })));
     ipcMain.handle('omp:restore-session-archive', (event, ...args) => inMaintenance(event, signal => {
       if (args.length) return stale();
@@ -900,8 +1015,8 @@ function createWorkspace(initialTarget) {
       return restoreSessionArchive({
         catalog, snapshot: catalog.currentScope(), executable: selectedExecutable, version: selectedVersion, signal,
         helper: maintenanceHelper('omp-restore.mjs'), writer: () => connection, isCurrent: () => owner === generation,
-        pick: options => { trusted(event); return dialog.showOpenDialog(mainWindow, options); },
-        confirm: options => { trusted(event); return dialog.showMessageBox(mainWindow, options); },
+        pick: options => { trusted(event); return workspaceOpenDialog(options); },
+        confirm: options => { trusted(event); return workspaceMessageBox(options); },
       });
     }));
     ipcMain.handle('omp:set-session-pinned', (event, request, ...extra) => inMaintenance(event, signal => {
@@ -1116,12 +1231,18 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:reopen-question', (event, owner, id) => withOwner(event, owner, () =>
       typeof id === 'string' && require('./features/tools/form-window.cjs').reopenForm(contents, id)));
     ipcMain.handle('omp:show-interactive', (event, owner, bounds) =>
-      withOwner(event, owner, writer => writer.surface === 'interactive' && terminalSurface?.show(bounds) ?
-        { status: 'ready' } : { status: 'unavailable', message: 'Interactive OMP is not available.' }));
+      withOwner(event, owner, writer => {
+        if (writer.surface !== 'interactive' || chatWindows.active !== view) return stale();
+        workspaceShells.suspend(contents);
+        compatibilityShown = Boolean(terminalSurface?.show(bounds));
+        return compatibilityShown ? { status: 'ready' } : { status: 'unavailable', message: 'Interactive OMP is not available.' };
+      }));
     ipcMain.handle('omp:hide-interactive', (event, owner) =>
       withOwner(event, owner, writer => {
         if (writer.surface !== 'interactive') return stale();
         terminalSurface?.hide();
+        compatibilityShown = false;
+        workspaceShells.relayout(contents);
         return { status: 'hidden' };
       }));
     ipcMain.handle('omp:start-plan', (event, owner, text) =>
@@ -1154,7 +1275,7 @@ function createWorkspace(initialTarget) {
         if (typeof token !== 'string' || token.length > 128 || typeof writer.stopChild !== 'function') return stale();
         const child = writer.listChildren?.().find(row => row.token === token && row.canStop);
         if (!child) return stale();
-        const { response } = await dialog.showMessageBox(mainWindow, {
+        const { response } = await workspaceMessageBox({
           type: 'warning', title: 'Stop subagent',
           message: 'Stop this subagent? Its parent chat will continue.',
           detail: String(child.task).slice(0, 160),
@@ -1266,7 +1387,7 @@ function createWorkspace(initialTarget) {
               preview.history.some(row => row.entryId && !branch.prefixEntryIds.includes(row.entryId))) {
             throw new Error('changed sibling history');
           }
-          const panelHandle = panels.writer(writer, { sessionId: branch.sessionId }, selectedVersion);
+          const panelHandle = writerPanels(writer, { sessionId: branch.sessionId });
           if (!panelHandle) throw new Error('sibling panel unavailable');
           return { status: 'branched', sessionId: branch.sessionId, history: preview.history,
             leafId: preview.leafId, row: branchRow, originalRow: sourceRow,
@@ -1325,7 +1446,7 @@ function createWorkspace(initialTarget) {
         return writer.retry(failedEntryId, async () => {
           trusted(event);
           if (connection !== writer || owner !== generation) return false;
-          const { response } = await dialog.showMessageBox(mainWindow, {
+          const { response } = await workspaceMessageBox({
             type: 'warning', title: 'Retry failed OMP reply',
             message: 'OMP may retry failed tools. Completed calls aren’t replayed by this action.',
             buttons: ['Cancel', 'Retry reply'], defaultId: 0, cancelId: 0, noLink: true,
@@ -1355,6 +1476,7 @@ app.on('before-quit', event => {
   if (drained) return;
   event.preventDefault();
   if (!quitting) {
+    workspaceShells?.shutdown();
     management?.abort();
     quitting = Promise.allSettled([chatWindows.shutdown(), management?.finished]).then(() => {
       drained = true;

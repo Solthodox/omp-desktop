@@ -98,19 +98,21 @@ test('real child appears in collapsed workspace activity and opens its scoped de
         reference.top >= popover.top && reference.bottom <= popover.bottom;
     })()`), true);
     assert.equal(await read('document.querySelector("#activity-list").getBoundingClientRect().top < document.querySelector("#activity-summary").getBoundingClientRect().top'), true);
-    await read('document.querySelector("#activity-list button").click()');
-    await until(() => read('!document.querySelector("#subagent-detail").hidden'), 10000);
-    await until(() => read('document.querySelectorAll("#subagents-list button").length === 2'), 10000);
-    assert.deepEqual(await names('#subagents-list button strong'), handles);
-    assert.equal(await read('[...document.querySelectorAll("#subagents-list button")].every(row => row.textContent.includes("SCOUT-UI-ASSIGNMENT"))'), true,
-      'the right-side child menu retains its task details');
-    await read(`[...document.querySelectorAll("#subagents-list button")].find(row => row.textContent.includes("Independently verify")).click()`);
-    await until(() => read('document.querySelector("#subagent-task").textContent.includes("Independently verify")'), 10000);
-    await until(() => read('!document.querySelector("#subagent-result").hidden && document.querySelector("#subagent-result").textContent.includes("SCOUT-UI-RESULT")'), 15000);
-    await read(`[...document.querySelectorAll("#subagents-list button")].find(row => row.textContent.includes("Read and report")).click()`);
-    await until(() => read('document.querySelector("#subagent-task").textContent.includes("SCOUT-UI-ASSIGNMENT")'), 10000);
-    await until(() => read('!document.querySelector("#subagent-result").hidden && document.querySelector("#subagent-result").textContent.includes("SCOUT-UI-RESULT")'), 15000);
-    await until(() => read('document.querySelector("#subagent-transcript").textContent.includes("SCOUT-UI-RESULT")'), 15000);
+    await read(`[...document.querySelectorAll("#activity-list .activity-row")].find(row => row.textContent.includes("Read and report")).click()`);
+    await until(() => read('[...document.querySelectorAll(".subagent-detail .subagent-task")].some(task => task.textContent.includes("Read and report"))'), 10000);
+    await read('document.querySelector("#workspace-new-tab").click(); document.querySelector("[data-workspace-tool=subagents]").click()');
+    await until(() => read('document.querySelectorAll("#subagents-list .subagent-row").length === 2'), 10000);
+    await read(`[...document.querySelectorAll("#subagents-list .subagent-row")].find(row => row.textContent.includes("Independently verify")).click()`);
+    await until(() => read('document.querySelectorAll(".subagent-detail").length === 2'), 10000);
+    const taskTexts = () => read('Array.from(document.querySelectorAll(".subagent-detail .subagent-task"), node => node.textContent)');
+    assert.equal((await taskTexts()).filter(task => task.includes("Read and report")).length, 1);
+    assert.equal((await taskTexts()).filter(task => task.includes("Independently verify")).length, 1);
+    await read(`[...document.querySelectorAll("#subagents-list .subagent-row")].find(row => row.textContent.includes("Read and report")).click()`);
+    await until(() => read('document.querySelectorAll(".subagent-detail").length === 2'), 10000);
+    assert.equal((await taskTexts()).filter(task => task.includes("Read and report")).length, 1,
+      'opening the same child from the roster focuses its existing detail tab');
+    await until(() => read('[...document.querySelectorAll(".subagent-detail .subagent-result")].some(node => !node.hidden && node.textContent.includes("SCOUT-UI-RESULT"))'), 15000);
+    await until(() => read('[...document.querySelectorAll(".subagent-detail .subagent-transcript")].some(node => node.textContent.includes("SCOUT-UI-RESULT"))'), 15000);
     await until(() => read('[...document.querySelectorAll("#activity-list .agent-status")].every(row => /completed/.test(row.textContent))'), 10000);
     const keptTerminalRows = await read(`const verifiedHandle = writerPanelHandle;
       writerPanelHandle = undefined;
@@ -140,7 +142,7 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     await read('document.querySelector("#tab-subagents").click()');
     await until(() => read('document.querySelectorAll("#subagents-list button").length === 2'), 10000);
     assert.equal(await read('[...document.querySelectorAll("#activity-list .agent-status")].every(row => /completed/.test(row.textContent))'), true);
-    assert.equal(await read('document.querySelector("#subagent-stop").hidden'), true);
+    assert.equal(await read('document.querySelector(".subagent-detail .subagent-stop").hidden'), true);
     assert.equal(await read('document.querySelector("#activity-popover").hidden'), true);
     await read('document.querySelector("#toggle-workspace").click()');
     await until(() => read('document.querySelector("#toggle-workspace").ariaExpanded === "false" && document.querySelector("#activity-trigger").checkVisibility()'));
@@ -152,7 +154,17 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     assert.equal(await read('document.activeElement.id'), 'activity-trigger');
     await read('document.querySelector("#activity-trigger").click()');
     await read('document.querySelector("#activity-list .activity-row").click()');
-    await until(() => read('!document.querySelector("#subagent-result").hidden && document.querySelector("#subagent-result").textContent.includes("SCOUT-UI-RESULT")'), 10000);
+    await until(() => read('[...document.querySelectorAll(".subagent-detail .subagent-result")].some(node => !node.hidden && node.textContent.includes("SCOUT-UI-RESULT"))'), 10000);
+    await read(`(() => {
+      const detail = [...document.querySelectorAll(".subagent-detail")]
+        .find(node => node.querySelector(".subagent-task").textContent.includes("Read and report"));
+      const tab = document.getElementById(detail.parentElement.getAttribute("aria-labelledby"));
+      tab.parentElement.querySelector(".workspace-tab-close").click();
+    })()`);
+    await until(() => read(`document.querySelectorAll(".subagent-detail").length === 1 &&
+      document.querySelector(".subagent-detail .subagent-task").textContent.includes("Independently verify")`), 10000);
+    assert.equal(await read('[...document.querySelectorAll("#activity-list .agent-status")].every(row => /completed/.test(row.textContent))'), true,
+      'closing a detail tab leaves the child running state untouched');
     assert.equal(waited, true, 'the installed OMP wait tool ran');
     assert.equal(await read(`[...document.querySelectorAll('#turns [data-tool-name=wait] .tool-child-outcome')]
       .some(row => row.querySelector('.tool-child-name').textContent.startsWith('Fixture') &&
@@ -175,6 +187,7 @@ test('real child appears in collapsed workspace activity and opens its scoped de
         document.querySelector('#connection-status').textContent.includes('Viewing saved conversation')`));
     }
     await openSaved(project, session);
+    await read('document.querySelector("#workspace-new-tab").click(); document.querySelector("[data-workspace-tool=subagents]").click()');
     await until(() => read(`document.querySelectorAll('#subagents-list button').length === 2 &&
       document.querySelectorAll('#activity-list button').length === 2`));
     assert.deepEqual(await names('#subagents-list button strong'), handles);
@@ -187,8 +200,9 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     }
     if (await read('document.querySelector("#activity-popover").hidden')) await read('document.querySelector("#activity-trigger").click()');
     await read('document.querySelector("#activity-list button").click()');
-    await until(() => read(`!document.querySelector('#subagent-detail').hidden &&
-      document.querySelector('#subagent-stop').hidden && document.querySelector('#subagent-steer-form').hidden`));
+    await until(() => read(`!!document.querySelector('.subagent-detail') &&
+      document.querySelector('.subagent-detail .subagent-stop').hidden &&
+      document.querySelector('.subagent-detail .subagent-steer-form').hidden`));
     await openSaved(other.cwd, other.id);
     assert.equal(await read('document.querySelectorAll("#subagents-list button, #activity-list button").length'), 0);
     assert.equal(provider.requests.length, requestCount, 'saved previews do not prompt the model or relaunch subagents');

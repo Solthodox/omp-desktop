@@ -63,7 +63,7 @@ test('HTML links use the fixture browser and remain scoped to the selected proje
     await evaluate(`getComputedStyle(${node('.message-body')}).color`));
   await evaluate(`${node('a.project-directory-link')}.click()`);
   await until(() => evaluate(`${node('#files-location')}.textContent.includes('personal-site/assets') &&
-    ${node('#tab-files')}.ariaSelected === 'true'`));
+    ${node('#workspace-tablist #tab-files')}.ariaSelected === 'true'`));
   await evaluate(`${node('a.project-html-link')}.click()`);
   await until(() => fs.existsSync(browserLog) && fs.readFileSync(browserLog, 'utf8').trim().split('\n').length === 1)
     .catch(async error => {
