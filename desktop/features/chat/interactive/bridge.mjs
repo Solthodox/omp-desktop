@@ -387,36 +387,62 @@ async function handle(message) {
       const ctx = await rootContextOf();
       const mode = args.mode;
       const action = args.action;
+      const goalActions = ['enter', 'pause', 'resume', 'drop', 'edit'];
+      const needsObjective = mode === 'goal' && (action === 'enter' || action === 'edit');
+      const tokenBudget = Number.isSafeInteger(args.tokenBudget) && args.tokenBudget > 0 ? args.tokenBudget : undefined;
       if (!['plan', 'goal'].includes(mode) ||
-          (mode === 'plan' ? !['enter', 'exit'].includes(action) : !['enter', 'drop'].includes(action)) ||
-          (mode === 'goal' && action === 'enter' && (typeof args.objective !== 'string' || !args.objective.trim())) ||
+          (mode === 'plan' ? !['enter', 'exit'].includes(action) : !goalActions.includes(action)) ||
+          (needsObjective && (typeof args.objective !== 'string' || !args.objective.trim())) ||
           typeof ctx.sessionModes?.set !== 'function' || typeof ctx.sessionModes.getState !== 'function' ||
-          (action === 'enter' && ctx.getPendingPlanReview?.())) throw new Error();
-      const transition = await ctx.sessionModes.set({ mode, action,
-        ...(mode === 'goal' && action === 'enter' ? { objective: args.objective.trim() } : {}) });
-      if (!transition?.ok) result = { status: 'refused' };
+          ((action === 'enter' || action === 'edit') && ctx.getPendingPlanReview?.())) throw new Error();
+      let transition;
+      if (mode === 'goal' && action === 'edit') {
+        const before = await ctx.sessionModes.getState();
+        const wasPaused = before?.goal?.status === 'paused';
+        const dropped = before?.goal?.status && before.goal.status !== 'inactive'
+          ? await ctx.sessionModes.set({ mode: 'goal', action: 'drop' })
+          : { ok: true };
+        if (!dropped?.ok) transition = dropped;
+        else {
+          transition = await ctx.sessionModes.set({
+            mode: 'goal', action: 'enter', objective: args.objective.trim(),
+            ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+          });
+          if (transition?.ok && wasPaused) {
+            await ctx.sessionModes.set({ mode: 'goal', action: 'pause' });
+          }
+        }
+      } else {
+        transition = await ctx.sessionModes.set({ mode, action,
+          ...(mode === 'goal' && action === 'enter' ? {
+            objective: args.objective.trim(),
+            ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+          } : {}) });
+      }
+      if (!transition?.ok) result = { status: 'refused', ...(transition?.message ? { message: safeString(transition.message, 300) } : {}) };
       else {
         const state = await ctx.sessionModes.getState();
-        const active = state?.[mode]?.status === 'active';
-        if (action === 'enter' && ctx.getPendingPlanReview?.()) {
+        if ((action === 'enter' || action === 'edit') && ctx.getPendingPlanReview?.()) {
           await ctx.sessionModes.set({ mode, action: mode === 'goal' ? 'drop' : 'exit' });
           const afterRollback = await ctx.sessionModes.getState();
           const resultingMode = ['plan', 'goal'].find(name => afterRollback?.[name]?.status === 'active') || 'tools';
           result = { status: 'refused', message: 'A plan review became active before the mode change completed.' };
-          send({ type: 'mode', mode: resultingMode, objective: afterRollback?.goal?.objective });
+          publishMode(afterRollback);
         } else {
-          const confirmed = active === (action === 'enter');
-          const currentMode = ['plan', 'goal'].find(name => state?.[name]?.status === 'active') || 'tools';
-          const objective = state?.goal?.objective;
-          result = confirmed ? { status: 'changed', mode: currentMode, objective } : { status: 'refused' };
-          send({ type: 'mode', mode: currentMode, objective });
+          const currentMode = state?.plan?.status === 'active' ? 'plan' :
+            (state?.goal?.status === 'active' || state?.goal?.status === 'paused') ? 'goal' : 'tools';
+          const goalPayload = goalFromModeState(state);
+          result = { status: 'changed', mode: currentMode, objective: goalPayload?.objective, goal: goalPayload };
+          publishMode(state);
         }
       }
     } else if (method === 'getMode') {
       const ctx = await rootContextOf();
       const state = await ctx.sessionModes?.getState?.();
-      result = { mode: ['plan', 'goal'].find(mode => state?.[mode]?.status === 'active') || 'tools',
-        objective: state?.goal?.objective };
+      const currentMode = state?.plan?.status === 'active' ? 'plan' :
+        (state?.goal?.status === 'active' || state?.goal?.status === 'paused') ? 'goal' : 'tools';
+      const goalPayload = goalFromModeState(state);
+      result = { mode: currentMode, objective: goalPayload?.objective, goal: goalPayload };
     } else if (method === 'pendingPlan') {
       const ctx = await rootContextOf();
       result = { review: typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null };
@@ -458,10 +484,49 @@ async function handle(message) {
 host.on('data', sidebandReader(frame => frame.type === 'request' && frame.method === 'invokeComposerSkill',
   frame => { void handle(frame); }));
 
+let latestGoalTelemetry = null;
+
+function sanitizeGoalObject(goal) {
+  if (!goal || typeof goal !== 'object') return null;
+  const status = typeof goal.status === 'string' ? goal.status : 'inactive';
+  if (status === 'inactive' || status === 'dropped') return null;
+  return {
+    ...(typeof goal.id === 'string' ? { id: safeString(goal.id, 128) } : {}),
+    objective: typeof goal.objective === 'string' ? safeString(goal.objective, 10000) : '',
+    status,
+    tokensUsed: Number.isSafeInteger(goal.tokensUsed) && goal.tokensUsed >= 0 ? goal.tokensUsed : 0,
+    ...(Number.isSafeInteger(goal.tokenBudget) && goal.tokenBudget > 0 ? { tokenBudget: goal.tokenBudget } : {}),
+    timeUsedSeconds: Number.isFinite(goal.timeUsedSeconds) && goal.timeUsedSeconds >= 0 ? Math.round(goal.timeUsedSeconds) : 0,
+  };
+}
+
+function goalFromModeState(state) {
+  const g = state?.goal;
+  if (!g || g.status === 'inactive') {
+    if (latestGoalTelemetry && (latestGoalTelemetry.status === 'completed' || latestGoalTelemetry.status === 'budget-limited')) {
+      return latestGoalTelemetry;
+    }
+    return null;
+  }
+  const tokensUsed = latestGoalTelemetry?.objective === g.objective ? latestGoalTelemetry.tokensUsed : 0;
+  const timeUsedSeconds = latestGoalTelemetry?.objective === g.objective ? latestGoalTelemetry.timeUsedSeconds : 0;
+  return sanitizeGoalObject({
+    id: latestGoalTelemetry?.id,
+    objective: g.objective,
+    status: g.status,
+    tokenBudget: g.tokenBudget,
+    tokensUsed,
+    timeUsedSeconds,
+  });
+}
+
 function publishMode(state) {
   if (!state?.plan || !state?.goal) return;
-  const mode = state.plan.status === 'active' ? 'plan' : state.goal.status === 'active' ? 'goal' : 'tools';
-  send({ type: 'mode', mode, ...(mode === 'goal' && { objective: state.goal.objective }) });
+  const mode = state.plan.status === 'active' ? 'plan' :
+    (state.goal.status === 'active' || state.goal.status === 'paused') ? 'goal' : 'tools';
+  const goal = goalFromModeState(state);
+  send({ type: 'mode', mode, ...(goal?.objective ? { objective: goal.objective } : {}), goal });
+  send({ type: 'goal', goal });
 }
 
 export default function registerInteractiveBridge(pi) {
@@ -471,6 +536,7 @@ export default function registerInteractiveBridge(pi) {
     if (ctx?.agent?.kind !== 'main') return;
     rootContext = ctx;
     sendSession(ctx);
+    publishMode(ctx.sessionModes?.getState?.());
     void publishAsyncJobs(ctx);
     const review = safeReview(ctx.getPendingPlanReview?.());
     if (review) {
@@ -512,6 +578,12 @@ export default function registerInteractiveBridge(pi) {
   });
   pi.on('mode_changed', async (event, ctx) => {
     if (ctx?.agent?.kind === 'main') publishMode(event.state);
+  });
+  pi.on('goal_updated', async (event, ctx) => {
+    if (ctx?.agent?.kind !== 'main') return;
+    const goal = sanitizeGoalObject(event?.goal);
+    latestGoalTelemetry = goal;
+    send({ type: 'goal', goal });
   });
   for (const name of ['agent_start', 'message_start', 'message_update', 'message_end',
     'tool_execution_start', 'tool_stream_update', 'tool_execution_update', 'tool_execution_end', 'agent_end']) {

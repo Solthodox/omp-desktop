@@ -15,6 +15,7 @@ const { createSettingsHostAdapter, scopedSettingsRead } = require('./features/se
 const { profileArgs } = require('./features/workspace/workspace.cjs');
 const { openSecretEditor } = require('./features/settings/secret-editor.cjs');
 const { detect, probe } = require('./features/installation/discovery.cjs');
+const { supportsDailyChat, supportsNativeDesktopFeatures } = require('./features/installation/version-compat.cjs');
 const { inspectWorkspace } = require('./features/workspace/workspace.cjs');
 const { inspectGit } = require('./features/git/git-panel.cjs');
 const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
@@ -41,12 +42,15 @@ const { getBrowserSkillStatus, setBrowserSkillEnabled } = require('./features/br
 const { manageSessions } = require('./features/sessions/session-management.cjs');
 const { restoreSessionArchive } = require('./features/sessions/session-restore.cjs');
 const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
+const { createTrayHost } = require('./features/tray/tray-host.cjs');
+const { createMascotHost } = require('./features/mascot/mascot-host.cjs');
 const settingsManifest = require('./features/settings/settings-coverage.cjs').manifest
   .filter(row => row.surface !== 'terminal-only')
   .map(({ id, control, sensitive, surface }) => ({ id, control, sensitive, surface }));
 
 const page = path.join(__dirname, 'features', 'workspace', 'renderer', 'index.html');
 const pageUrl = pathToFileURL(page).href;
+const appIconPath = path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png');
 const chatWindows = require('./features/workspace/chat-windows.cjs').createChatWindows();
 let foregroundWindow;
 let workspaceShells;
@@ -55,6 +59,87 @@ let browserBridge;
 let browserTabStore;
 let browserPrefs = { ...BROWSER_PREF_DEFAULTS };
 let management;
+let trayHost;
+let mascotHost;
+let explicitQuit = false;
+const busyChatViews = new Set();
+const allWorkspaceViews = new Set();
+const viewChatMeta = new WeakMap();
+let lastReplyView = null;
+
+if (process.env.OMP_DESKTOP_UI_TEST !== '1' && process.env.OMP_DESKTOP_NO_TRAY !== '1') {
+  if (!app.requestSingleInstanceLock()) {
+    app.quit();
+  } else {
+    app.on('second-instance', () => showMainWindow());
+  }
+}
+
+function broadcastMascotVisibility() {
+  const payload = { open: Boolean(mascotHost?.isOpen()) };
+  trayHost?.update({ busyCount: busyChatViews.size, mascotVisible: payload.open });
+  for (const v of allWorkspaceViews) {
+    if (!v.webContents.isDestroyed()) {
+      try { v.webContents.send('omp:mascot-state', payload); } catch { /* ignore */ }
+    }
+  }
+}
+
+function showMainWindow() {
+  if (foregroundWindow && !foregroundWindow.isDestroyed()) {
+    if (foregroundWindow.isMinimized()) foregroundWindow.restore();
+    foregroundWindow.show();
+    foregroundWindow.focus();
+    const { width, height } = foregroundWindow.contentView.getBounds();
+    chatWindows.resize({ x: 0, y: 0, width, height });
+    if (chatWindows.active && !chatWindows.active.webContents.isDestroyed()) {
+      chatWindows.active.setVisible(true);
+      chatWindows.active.webContents.focus();
+    }
+    return;
+  }
+  createWorkspace();
+}
+
+function exitApp() {
+  explicitQuit = true;
+  mascotHost?.destroy();
+  trayHost?.destroy();
+  app.quit();
+}
+
+function ensureBackgroundHosts() {
+  if (!mascotHost) {
+    mascotHost = createMascotHost({
+      userDataDir: app.getPath('userData'),
+      onOpenMain: () => showMainWindow(),
+      onSendFollowUp: async message => {
+        const target = (chatWindows.active && !chatWindows.active.webContents.isDestroyed())
+          ? chatWindows.active
+          : (lastReplyView && !lastReplyView.webContents.isDestroyed() && allWorkspaceViews.has(lastReplyView))
+            ? lastReplyView
+            : null;
+        if (!target || target.webContents.isDestroyed()) {
+          return { status: 'unavailable', message: 'Open OMP to start a chat first.' };
+        }
+        target.webContents.send('omp:mascot-follow-up', message);
+        return { status: 'sent' };
+      },
+      onVisibilityChanged: () => broadcastMascotVisibility(),
+    });
+  }
+  if (!trayHost) {
+    trayHost = createTrayHost({
+      iconPath: appIconPath,
+      onOpen: () => showMainWindow(),
+      onToggleMascot: () => {
+        mascotHost?.toggle();
+        broadcastMascotVisibility();
+      },
+      onExit: () => exitApp(),
+    });
+  }
+}
 
 // Each retained workspace keeps its own catalog, generation, OMP child and
 // IPC handlers. Changing the foreground view does not transfer a lease.
@@ -320,7 +405,7 @@ function createWorkspace(initialTarget) {
         browserExtension: unpacked('browser', 'browser-extension.mjs'),
       }),
       isOwner: () => current() && !candidate.stopping,
-      settingsExtension: selection.mode === 'tools' && selectedVersion === '19.4.7' ?
+      settingsExtension: selection.mode === 'tools' && supportsNativeDesktopFeatures(selectedVersion) ?
         unpacked('settings', 'live-settings-bridge.mjs') : undefined,
       showForm: request => showOwnedForm(owner, current, request),
       showDialog: async options => {
@@ -457,7 +542,7 @@ function createWorkspace(initialTarget) {
     return null;
   }
   async function resolveSettingsScope(requested, selectedProfile) {
-    if (!selectedExecutable || selectedVersion !== '19.4.7' || !project) throw new Error('Settings are unavailable.');
+    if (!selectedExecutable || !supportsNativeDesktopFeatures(selectedVersion) || !project) throw new Error('Settings are unavailable.');
     const writer = connection;
     const expected = writer?.effectiveProfile ?? catalog.currentScope()?.request.profile ?? { mode: 'inherited' };
     if (expected.mode === 'inherited' && selectedProfile?.mode !== 'inherited')
@@ -507,7 +592,7 @@ function createWorkspace(initialTarget) {
     trusted(event);
     if (!request || typeof request !== 'object' || Array.isArray(request) ||
         !request.profile || typeof request.profile !== 'object' || switching || setupProcess ||
-        !selectedExecutable || selectedVersion !== '19.4.7') return { status: 'unavailable' };
+        !selectedExecutable || !supportsNativeDesktopFeatures(selectedVersion)) return { status: 'unavailable' };
     try { profileArgs(request.profile); }
     catch { return stale(); }
     const owner = generation;
@@ -537,7 +622,7 @@ function createWorkspace(initialTarget) {
 
   async function startInteractive(event, owner, scope, mode = 'tools', newSession = false) {
     trusted(event);
-    if (connection || setupProcess || owner !== generation || selectedVersion !== '19.4.7') return stale();
+    if (connection || setupProcess || owner !== generation || !supportsNativeDesktopFeatures(selectedVersion)) return stale();
     const fresh = newSession ? await newSessionDirectory({
       cwd: scope.cwd, profile: scope.profile, version: selectedVersion, env: process.env,
     }).catch(() => null) : null;
@@ -594,6 +679,8 @@ function createWorkspace(initialTarget) {
             contents.send('omp:plan-review', { ...update, generation: owner });
           } else if (update.type === 'mode') {
             contents.send('omp:interactive-mode', { ...update, generation: owner });
+          } else if (update.type === 'goal') {
+            contents.send('omp:goal-state', { goal: update.goal ?? null, generation: owner });
           } else if (update.type === 'bridge-error' || update.type === 'closed') {
             contents.send('omp:plan-review', { type: update.type, generation: owner });
           } else if (update.type === 'session') {
@@ -714,7 +801,12 @@ function createWorkspace(initialTarget) {
         const { width, height } = mainWindow.contentView.getBounds();
         chatWindows.resize({ x: 0, y: 0, width, height });
       });
-      mainWindow.on('close', () => {
+      mainWindow.on('close', event => {
+        if (!explicitQuit && trayHost?.isActive()) {
+          event.preventDefault();
+          mainWindow.hide();
+          return;
+        }
         workspaceShells?.shutdown();
         workspaceBrowsers?.shutdown();
         void browserBridge?.close();
@@ -727,6 +819,15 @@ function createWorkspace(initialTarget) {
       nodeIntegration: false, contextIsolation: true, sandbox: true,
     } });
     contents = view.webContents;
+    allWorkspaceViews.add(view);
+    contents.once('destroyed', () => {
+      allWorkspaceViews.delete(view);
+      if (lastReplyView === view) lastReplyView = null;
+      if (busyChatViews.delete(view)) {
+        trayHost?.update({ busyCount: busyChatViews.size, mascotVisible: Boolean(mascotHost?.isOpen()) });
+        mascotHost?.setBusyCount(busyChatViews.size);
+      }
+    });
     mainWindow.contentView.addChildView(view);
     const { width, height } = mainWindow.contentView.getBounds();
     view.setBounds({ x: 0, y: 0, width, height });
@@ -768,6 +869,8 @@ function createWorkspace(initialTarget) {
     }, discardDocument, mainWindow, () => {
       require('./features/tools/form-window.cjs').activateForm(contents);
       workspaceEvent('bind');
+      const activeMeta = viewChatMeta.get(view);
+      if (activeMeta) mascotHost?.setActiveChat(activeMeta);
       if (!terminalSurface) return;
       if (setupProcess) {
         const { width, height } = mainWindow.contentView.getBounds();
@@ -1018,7 +1121,7 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:start-setup', async (event, request) => {
       trusted(event);
-      if (connection || setupProcess || !selectedExecutable || selectedVersion !== '19.4.7' ||
+      if (connection || setupProcess || !selectedExecutable || !supportsNativeDesktopFeatures(selectedVersion) ||
           !request || Object.keys(request).some(key => !['profile', 'kind'].includes(key)) ||
           (request.kind && request.kind !== 'providers')) return stale();
       let args;
@@ -1118,7 +1221,7 @@ function createWorkspace(initialTarget) {
       trusted(event);
       if (!request || Object.keys(request).some(key => !['profile', 'scope', 'token'].includes(key)) ||
           typeof request.token !== 'string' || request.token.length > 128 ||
-          !connection?.settingsEnabled || connection.stopping || selectedVersion !== '19.4.7') return { status: 'unavailable' };
+          !connection?.settingsEnabled || connection.stopping || !supportsNativeDesktopFeatures(selectedVersion)) return { status: 'unavailable' };
       try { profileArgs(request.profile); }
       catch { return stale(); }
       const owner = generation, writer = connection;
@@ -1236,11 +1339,42 @@ function createWorkspace(initialTarget) {
       stopStatsServer();
       return { status: 'stopped' };
     });
-    ipcMain.handle('omp:report-chat-busy', (event, sessionId, busy, ...extra) => {
+    ipcMain.handle('omp:report-chat-busy', (event, sessionId, busy, meta, ...extra) => {
       trusted(event);
       if (extra.length) return stale();
-      chatWindows.reportActivity(view, typeof sessionId === 'string' ? sessionId : '', Boolean(busy));
+      const isBusy = Boolean(busy);
+      const chatMeta = {
+        sessionId: typeof sessionId === 'string' ? sessionId : '',
+        chatTitle: typeof meta?.chatTitle === 'string' && meta.chatTitle.trim() ? meta.chatTitle.trim() : 'OMP chat',
+        workspaceName: typeof meta?.workspaceName === 'string' ? meta.workspaceName.trim() : '',
+      };
+      viewChatMeta.set(view, chatMeta);
+      chatWindows.reportActivity(view, chatMeta.sessionId, isBusy);
+      if (isBusy) busyChatViews.add(view);
+      else busyChatViews.delete(view);
+      trayHost?.update({ busyCount: busyChatViews.size, mascotVisible: Boolean(mascotHost?.isOpen()) });
+      mascotHost?.setBusyCount(busyChatViews.size, chatWindows.active === view ? chatMeta : undefined);
       return { status: 'ok' };
+    });
+    ipcMain.handle('omp:report-chat-reply', (event, payload, ...extra) => {
+      trusted(event);
+      if (extra.length || !payload || typeof payload !== 'object') return stale();
+      lastReplyView = view;
+      mascotHost?.notifyReply(payload);
+      return { status: 'ok' };
+    });
+    ipcMain.handle('omp:toggle-mascot', (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      ensureBackgroundHosts();
+      const open = Boolean(mascotHost?.toggle());
+      broadcastMascotVisibility();
+      return { open };
+    });
+    ipcMain.handle('omp:get-mascot-state', (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      return { open: Boolean(mascotHost?.isOpen()) };
     });
     ipcMain.handle('omp:use-project', async (event, token) => {
       trusted(event);
@@ -1320,7 +1454,7 @@ function createWorkspace(initialTarget) {
         ...(effort && { savedEffort: effort }),
         ...(Number.isFinite(cost) && { savedCost: cost }),
       };
-      if (tokens === undefined || !model || selectedVersion !== '19.4.7') {
+      if (tokens === undefined || !model || !supportsNativeDesktopFeatures(selectedVersion)) {
         return { ...preview, ...savedMeta, ...(tokens !== undefined && { context: { tokens } }) };
       }
       const cacheKey = `${selectedExecutable || ''}\0${model.provider}/${model.id}`;
@@ -1486,7 +1620,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:complete-project-files', async (event, request, ...extra) => {
       trusted(event);
       const unavailable = { status: 'unavailable', message: FILE_ERROR };
-      if (process.platform !== 'linux' || !['19.4.5', '19.4.7'].includes(selectedVersion) || extra.length ||
+      if (!supportsDailyChat(selectedVersion, process.platform) || extra.length ||
           typeof request?.query !== 'string' || request.query.length > 120 || Object.keys(request).length !== 2) return unavailable;
       if (isHandle(request.handle) && !connection) {
         const owner = generation;
@@ -1506,7 +1640,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:list-composer-skills', async (event, request, ...extra) => {
       trusted(event);
       const unavailable = { status: 'unavailable', message: SKILLS_UNAVAILABLE };
-      if (process.platform !== 'linux' || selectedVersion !== '19.4.7' || !selectedExecutable ||
+      if (process.platform !== 'linux' || !supportsNativeDesktopFeatures(selectedVersion) || !selectedExecutable ||
           extra.length || !request || typeof request !== 'object' || Array.isArray(request) || switching || setupProcess)
         return unavailable;
       const keys = Object.keys(request);
@@ -1565,7 +1699,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:switch-interactive', async (event, owner) => {
       trusted(event);
       if (switching || !connection || connection.surface === 'interactive' || owner !== generation ||
-          selectedVersion !== '19.4.7' || connection.mode !== 'tools') {
+          !supportsNativeDesktopFeatures(selectedVersion) || connection.mode !== 'tools') {
         return { status: 'unavailable', message: 'This OMP writer cannot switch to interactive mode.' };
       }
       const writer = connection;
@@ -1599,7 +1733,7 @@ function createWorkspace(initialTarget) {
       trusted(event);
       const writer = connection;
       if (switching || !writer || writer.surface === 'interactive' || owner !== generation ||
-          selectedVersion !== '19.4.7' || writer.mode !== 'tools' || !writer.newSession ||
+          !supportsNativeDesktopFeatures(selectedVersion) || writer.mode !== 'tools' || !writer.newSession ||
           !writer.validated || writer.firstWriteChecked || writer.activeTurn ||
           writer.checking || writer.dialogWaiting || writer.proposed || writer.listChildren?.().some(child =>
             child.canSteer || child.canStop)) return stale();
@@ -1642,12 +1776,15 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:start-plan', (event, owner, text) =>
       withOwner(event, owner, writer => writer.surface === 'interactive' && typeof text === 'string' && text.length <= 10000 ?
         writer.enterPlan(text) : stale()));
-    ipcMain.handle('omp:set-interactive-mode', (event, owner, mode, action, objective) =>
+    ipcMain.handle('omp:set-interactive-mode', (event, owner, mode, action, objective, tokenBudget) =>
       withOwner(event, owner, writer => writer.surface === 'interactive' &&
         ['plan', 'goal'].includes(mode) &&
-        (mode === 'plan' ? ['enter', 'exit'].includes(action) : ['enter', 'drop'].includes(action)) &&
-        (mode !== 'goal' || action !== 'enter' || typeof objective === 'string' && objective.trim()) ?
-        writer.setMode(mode, action, objective) : stale()));
+        (mode === 'plan' ? ['enter', 'exit'].includes(action) : ['enter', 'pause', 'resume', 'drop', 'edit'].includes(action)) &&
+        (mode !== 'goal' || !['enter', 'edit'].includes(action) || (typeof objective === 'string' && objective.trim())) ?
+        writer.setMode(mode, action, objective, tokenBudget) : stale()));
+    ipcMain.handle('omp:start-guided-goal', (event, owner, roughObjective = '') =>
+      withOwner(event, owner, writer => writer.surface === 'interactive' && typeof roughObjective === 'string' && roughObjective.length <= 2000 ?
+        writer.startGuidedGoal(roughObjective) : stale()));
     ipcMain.handle('omp:open-plan', (event, owner) =>
       withOwner(event, owner, writer => writer.surface === 'interactive' ? writer.openPlanReview() : stale()));
     ipcMain.handle('omp:answer-plan', (event, answer) =>
@@ -1966,10 +2103,16 @@ function createWorkspace(initialTarget) {
   return createWindow();
 }
 
-app.whenReady().then(() => createWorkspace());
+app.whenReady().then(() => {
+  ensureBackgroundHosts();
+  createWorkspace();
+});
 
 let quitting, drained = false;
 app.on('before-quit', event => {
+  explicitQuit = true;
+  mascotHost?.destroy();
+  trayHost?.destroy();
   closeGeneratedHtmlBrowsers();
   if (drained) return;
   event.preventDefault();
@@ -1985,8 +2128,8 @@ app.on('before-quit', event => {
   }
 });
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin' && (explicitQuit || !trayHost?.isActive())) app.quit();
 });
 app.on('activate', () => {
-  if (!chatWindows.size) createWorkspace();
+  showMainWindow();
 });

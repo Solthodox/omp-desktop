@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="../../tools/tool-view.css">
   <link rel="stylesheet" href="../../chat/conversation-activity.css">
   <link rel="stylesheet" href="../../chat/interactive/plan-card.css">
+  <link rel="stylesheet" href="../../chat/interactive/goal-card.css">
   <link rel="stylesheet" href="../../subagents/renderer.css">
   <link rel="stylesheet" href="../../settings/renderer.css">
   <link rel="stylesheet" href="../../tools/rpc-ask.css">
@@ -27,6 +28,7 @@
   <script defer src="../../attachments/restore-image.js"></script>
   <script defer src="../../models/model-options.js"></script>
   <script defer src="../../chat/interactive/plan-card.js"></script>
+  <script defer src="../../chat/interactive/goal-card.js"></script>
   <script defer src="../../settings/renderer.js"></script>
   <script defer src="../../subagents/renderer.js"></script>
   <script defer src="../rails.js"></script>
@@ -101,6 +103,9 @@
     <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4m7 14 5-5-5-5m5 5H9"/></symbol>
     <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
     <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M10 14l-7 7M14 10l7-7"/></symbol>
+    <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
   </svg>
   <div id="app-boot-splash" class="app-boot-splash" role="status" aria-label="Loading OMP Desktop">
     <div class="boot-loader">
@@ -244,6 +249,11 @@
             <span>Stats</span>
             <span class="profile-menu-hint">/stats</span>
           </button>
+          <button id="profile-mascot-btn" type="button" role="menuitem">
+            <img class="profile-mascot-icon" src="../../mascot/assets/pip.png" alt="" aria-hidden="true">
+            <span>Mascot</span>
+            <span id="profile-mascot-hint" class="profile-menu-hint">Pip</span>
+          </button>
           <button id="profile-models-btn" type="button" role="menuitem">
             <svg class="icon" aria-hidden="true"><use href="#i-model"/></svg>
             <span>Models &amp; subagents</span>
@@ -358,6 +368,23 @@
             <p id="queue-status" class="scope-note" role="status"></p>
             <button id="resume-queue" type="button" hidden>Resume queue</button>
           </section>
+          <section id="goal-card" class="goal-card" aria-label="Active goal" hidden>
+            <div class="goal-card-head">
+              <svg class="icon goal-card-icon" aria-hidden="true"><use href="#i-goal"/></svg>
+              <span id="goal-card-status" class="goal-card-status">Active</span>
+              <span id="goal-card-meta" class="goal-card-meta"></span>
+              <div class="goal-card-actions">
+                <button id="goal-card-edit" class="icon-button" type="button" aria-label="Edit goal" title="Edit goal"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg></button>
+                <button id="goal-card-toggle" class="icon-button" type="button" aria-label="Pause goal" title="Pause goal"><svg class="icon" aria-hidden="true"><use id="goal-card-toggle-icon" href="#i-pause"/></svg></button>
+                <button id="goal-card-drop" class="icon-button" type="button" aria-label="Delete goal" title="Delete goal"><svg class="icon" aria-hidden="true"><use href="#i-trash"/></svg></button>
+                <button id="goal-card-dismiss" class="icon-button" type="button" aria-label="Dismiss goal notice" title="Dismiss" hidden>×</button>
+              </div>
+            </div>
+            <div id="goal-card-progress" class="goal-card-progress" hidden>
+              <div id="goal-card-progress-fill" class="goal-card-progress-fill"></div>
+            </div>
+            <p id="goal-card-objective" class="goal-card-objective" title="Click to expand or collapse"></p>
+          </section>
           <div class="composer-surface">
             <label class="visually-hidden" for="prompt-text">Message</label>
             <div class="composer-input-wrap">
@@ -374,11 +401,33 @@
               <div id="add-menu" class="add-menu" popover="manual" role="menu" hidden>
                 <button type="button" role="menuitem" data-mode="plan"><svg class="icon" aria-hidden="true"><use href="#i-plan"/></svg><span>Plan</span></button>
                 <button type="button" role="menuitem" data-mode="goal"><svg class="icon" aria-hidden="true"><use href="#i-goal"/></svg><span>Goal</span></button>
+                <button type="button" role="menuitem" data-mode="guided-goal"><svg class="icon" aria-hidden="true"><use href="#i-compass"/></svg><span>Guided goal</span></button>
               </div>
               <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG image" title="Attach PNG image" disabled><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
               <button id="prompt-history" type="button" hidden aria-hidden="true" style="display:none" disabled></button>
               <button id="restore-previous-draft" type="button" hidden>Restore previous draft</button>
               <span id="active-mode" class="active-mode" hidden><svg class="icon" aria-hidden="true"><use id="active-mode-icon" href="#i-plan"/></svg><span id="active-mode-label"></span><button id="clear-active-mode" type="button" aria-label="Exit active mode">×</button></span>
+              <button id="goal-budget-chip" class="goal-budget-chip" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg><span id="goal-budget-chip-label">Token budget (optional)</span></button>
+              <div id="goal-budget-popover" class="goal-budget-popover" popover="manual" role="dialog" aria-label="Token budget" hidden>
+                <div class="goal-budget-pop-head">
+                  <strong>Token budget</strong>
+                  <span id="goal-budget-cost" class="goal-budget-cost">No limit</span>
+                </div>
+                <div class="goal-budget-presets">
+                  <button type="button" data-budget="">No limit</button>
+                  <button type="button" data-budget="50000">50K</button>
+                  <button type="button" data-budget="100000">100K</button>
+                  <button type="button" data-budget="250000">250K</button>
+                  <button type="button" data-budget="500000">500K</button>
+                  <button type="button" data-budget="1000000">1M</button>
+                </div>
+                <input id="goal-budget-slider" class="goal-budget-slider" type="range" min="0" max="2000000" step="10000" value="0" aria-label="Token budget slider">
+                <div class="goal-budget-custom">
+                  <input id="goal-budget-inline" type="number" min="1000" step="1000" placeholder="Custom tokens…" aria-label="Custom token budget">
+                  <button id="goal-budget-done" type="button" class="primary">Done</button>
+                </div>
+                <p id="goal-budget-note" class="goal-budget-note">Approx. cost assumes 70% input / 30% output tokens.</p>
+              </div>
               <button id="model-options-trigger" type="button" popovertarget="model-options" aria-haspopup="dialog" title="Model and effort for this chat" disabled><span id="model-options-label">Model &amp; effort</span></button>
               <button id="model-settings-gear" class="icon-button" type="button" aria-label="Configure model roles and subagents" title="Configure models and subagents"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
               <section id="model-options" popover="auto" role="dialog" aria-labelledby="model-options-heading">
@@ -649,12 +698,16 @@
   <dialog id="goal-objective-dialog" aria-labelledby="goal-objective-heading">
     <form method="dialog">
       <h2 id="goal-objective-heading">Set a goal</h2>
-      <p>Describe the outcome OMP should pursue. This sets the Goal mode objective without sending a message.</p>
+      <p id="goal-objective-desc">Describe the outcome OMP should pursue. This sets Goal mode without sending a message.</p>
       <label for="goal-objective">Goal objective</label>
       <textarea id="goal-objective" rows="4" maxlength="10000" required></textarea>
+      <div class="goal-budget-field">
+        <label for="goal-token-budget">Token budget (optional)</label>
+        <input id="goal-token-budget" type="number" min="1000" step="1000" placeholder="Unbounded (e.g. 200000)">
+      </div>
       <div class="actions">
         <button type="submit" value="cancel" formnovalidate>Cancel</button>
-        <button type="submit" value="enter" class="primary">Set goal</button>
+        <button id="goal-objective-submit" type="submit" value="enter" class="primary">Set goal</button>
       </div>
     </form>
   </dialog>

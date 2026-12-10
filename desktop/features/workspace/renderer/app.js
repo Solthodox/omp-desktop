@@ -86,8 +86,21 @@ let interactive = false;
 let planRequested = false;
 let activeMode = 'tools';
 let activeGoalObjective = '';
+let activeGoal = null;
+let pendingGoalDraft = null; // null | 'enter' | 'edit'
+let guidedGoalInterviewActive = false;
+const goalBudgetChip = document.getElementById('goal-budget-chip');
+const goalBudgetChipLabel = document.getElementById('goal-budget-chip-label');
+const goalBudgetPopover = document.getElementById('goal-budget-popover');
+const goalBudgetSlider = document.getElementById('goal-budget-slider');
+const goalBudgetCost = document.getElementById('goal-budget-cost');
+const goalBudgetNote = document.getElementById('goal-budget-note');
+const goalBudgetInline = document.getElementById('goal-budget-inline');
 const goalObjectiveDialog = document.getElementById('goal-objective-dialog');
 const goalObjectiveInput = document.getElementById('goal-objective');
+const goalTokenBudgetInput = document.getElementById('goal-token-budget');
+const goalObjectiveHeading = document.getElementById('goal-objective-heading');
+const goalObjectiveSubmit = document.getElementById('goal-objective-submit');
 const mcpStatusDialog = document.getElementById('mcp-status-dialog');
 const mcpStatusRefresh = document.getElementById('mcp-status-refresh');
 let mcpStatusView;
@@ -407,6 +420,22 @@ const planCard = window.createPlanReviewCard({
     return result;
   },
 });
+const goalCard = window.createGoalCard({
+  root: document.getElementById('goal-card'),
+  onEdit: goal => {
+    if (!canChangeMode()) return;
+    openGoalDialog({ editing: true, goal });
+  },
+  onTogglePause: goal => {
+    if (!canChangeMode()) return;
+    const action = goal.status === 'paused' ? 'resume' : 'pause';
+    void changeInteractiveMode('goal', undefined, undefined, { goalAction: action });
+  },
+  onDrop: () => {
+    if (!canChangeMode()) return;
+    void changeInteractiveMode('goal', undefined, undefined, { goalAction: 'drop' });
+  },
+});
 const settingsView = document.getElementById('settings-view');
 const workspaceLayout = document.querySelector('.workspace-layout');
 const workspaceCliSettings = document.getElementById('workspace-cli-settings');
@@ -631,6 +660,26 @@ profileDisconnectBtn.addEventListener('click', () => {
   profilePopover?.hidePopover?.();
   void disconnectChat();
 });
+const profileMascotHint = document.getElementById('profile-mascot-hint');
+function updateMascotMenuHint(state) {
+  if (!profileMascotHint) return;
+  const isOpen = Boolean(state?.open);
+  profileMascotHint.textContent = isOpen ? 'On' : 'Pip';
+  profileMascotHint.classList.toggle('is-on', isOpen);
+}
+window.ompDesktop.onMascotState?.(updateMascotMenuHint);
+void window.ompDesktop.getMascotState?.().then(updateMascotMenuHint).catch(() => {});
+document.getElementById('profile-mascot-btn')?.addEventListener('click', async () => {
+  profilePopover?.hidePopover?.();
+  const state = await window.ompDesktop.toggleMascot?.();
+  updateMascotMenuHint(state);
+});
+window.ompDesktop.onMascotFollowUp?.(text => {
+  if (typeof text !== 'string' || !text.trim() || promptText.disabled) return;
+  promptText.value = text.trim();
+  promptText.dispatchEvent(new Event('input', { bubbles: true }));
+  void dispatchComposer();
+});
 document.getElementById('profile-close-btn').addEventListener('click', () => {
   profilePopover?.hidePopover?.();
   void window.ompDesktop.closeWindow?.();
@@ -763,12 +812,26 @@ function showSummary() {
   chatModel.textContent = writerModel || (selected ? 'Verified when sending' : 'No model selected');
 }
 
+function cliSupports(minVersion) {
+  const parse = text => {
+    const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(text || '').trim());
+    return m ? { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre: m[4] || '' } : null;
+  };
+  const a = parse(version.textContent);
+  const b = parse(minVersion);
+  if (!a || !b) return false;
+  if (a.major !== b.major) return a.major > b.major;
+  if (a.minor !== b.minor) return a.minor > b.minor;
+  if (a.patch !== b.patch) return a.patch > b.patch;
+  return !a.pre || Boolean(b.pre && a.pre >= b.pre);
+}
+
 function controls() {
   rescan.disabled = locate.disabled = profileMode.disabled = profileName.disabled =
     busy || connected || Boolean(setupPurpose);
   document.getElementById('run-setup-again').disabled =
     document.getElementById('open-provider-signin').disabled = busy || connected ||
-      Boolean(setupPurpose) || !cliReady || version.textContent !== '19.4.7';
+      Boolean(setupPurpose) || !cliReady || !cliSupports('19.4.7');
   updateActivityVisibility();
   chooseProject.disabled = cannotSwitch() || catalogBusy;
   chatMode.disabled = cannotSwitch();
@@ -779,14 +842,31 @@ function controls() {
   if (modeBlocked) closeModesMenu();
   document.getElementById('clear-active-mode').disabled = modeBlocked || activeMode === 'tools';
   const activeChip = document.getElementById('active-mode');
-  activeChip.hidden = activeMode === 'tools' && !pendingPlanLabel;
-  const goalLabel = activeMode === 'goal' && activeGoalObjective ?
-    `Goal mode: ${activeGoalObjective}` : activeMode === 'goal' ? 'Goal mode' : 'Plan mode';
+  const goalActiveOrPaused = activeMode === 'goal' || activeGoal?.status === 'active' || activeGoal?.status === 'paused';
+  const showGuidedChip = guidedGoalInterviewActive && !goalActiveOrPaused && !pendingGoalDraft;
+  const showGoalChip = goalActiveOrPaused || Boolean(pendingGoalDraft);
+  activeChip.hidden = activeMode === 'tools' && !showGoalChip && !showGuidedChip && !pendingPlanLabel;
+  activeChip.dataset.mode = showGuidedChip ? 'guided-goal' : showGoalChip ? 'goal' : activeMode;
+  const goalLabel = pendingGoalDraft === 'edit' ? 'Edit goal'
+    : pendingGoalDraft === 'enter' ? 'Goal'
+    : showGuidedChip ? 'Guided goal'
+    : goalActiveOrPaused ? (activeGoal?.status === 'paused' ? 'Goal · Paused' : 'Goal')
+    : 'Plan mode';
   document.getElementById('active-mode-label').textContent = pendingPlanLabel || goalLabel;
-  document.getElementById('active-mode-icon').setAttribute('href', activeMode === 'goal' ? '#i-goal' : '#i-plan');
-  promptText.placeholder = activeMode === 'plan' ? 'Message in Plan mode…' :
-    activeMode === 'goal' ? `Message for goal: ${activeGoalObjective || '…'}` : 'Message…';
-  activeChip.title = activeMode === 'goal' ? activeGoalObjective : '';
+  document.getElementById('active-mode-icon').setAttribute('href',
+    showGuidedChip ? '#i-compass' : showGoalChip ? '#i-goal' : '#i-plan');
+  document.getElementById('clear-active-mode').disabled = (pendingGoalDraft || showGuidedChip) ? false : (modeBlocked || (activeMode === 'tools' && !goalActiveOrPaused));
+  goalBudgetChip.hidden = !pendingGoalDraft;
+  goalBudgetChip.disabled = busy || turnBusy;
+  if (!pendingGoalDraft) closeGoalBudgetPopover();
+  syncGoalBudgetUi();
+  promptText.placeholder = pendingGoalDraft === 'edit' ? 'Edit your goal objective and press Enter…'
+    : pendingGoalDraft === 'enter' ? 'Describe your goal objective and press Enter…'
+    : showGuidedChip ? 'Answer OMP’s guided goal interview…'
+    : activeMode === 'plan' ? 'Message in Plan mode…'
+    : goalActiveOrPaused ? `Message for goal: ${activeGoalObjective || '…'}` : 'Message…';
+  activeChip.title = showGuidedChip ? 'Guided Goal interview in progress' : showGoalChip ? (activeGoalObjective || 'Goal mode') : '';
+  goalCard.setBusy(busy || turnBusy || Boolean(compaction));
   document.getElementById('open-interactive-omp').disabled = !connected || busy ||
     (!interactive && cannotSwitch()) || chatMode.value !== 'tools';
   const preview = unfiledPreview || Boolean(highlightedHandle && highlightedHandle === selected?.handle && !catalogBusy);
@@ -807,10 +887,10 @@ function controls() {
     connected && !identityBlocked ? { owner } : highlightedHandle ? { handle: highlightedHandle } : undefined);
   const commandScope = composerScope();
   const commandReady = Boolean(commandScope) && canOpenControls && !cannotSwitch() && !followUps.hasRows();
-  const nativeCommands = commandReady && version.textContent === '19.4.7';
+  const nativeCommands = commandReady && cliSupports('19.4.7');
   composerCommands.bind(commandScope, commandScope && JSON.stringify([
     draftScope(), draftKey, commandScope, document.getElementById('connection-session').textContent,
-  ]), { plan: !modeBlocked, goal: !modeBlocked, model: commandReady, effort: commandReady,
+  ]), { plan: !modeBlocked, goal: !modeBlocked, 'guided-goal': !modeBlocked, model: commandReady, effort: commandReady,
     advisor: nativeCommands, skill: nativeCommands, compact: nativeCommands, mcp: nativeCommands && connected });
   composerSkill.setDisabled(promptText.disabled);
   const hasInput = Boolean(composerSkill.name() || promptText.value.trim() || imageComposer.count() || imageComposer.busy());
@@ -821,20 +901,34 @@ function controls() {
   stopPrompt.disabled = !showStop || aborting || admitting;
   const activeBusy = Boolean(connected && (turnBusy || backgroundSubagentsBusy));
   const activeId = selected?.id || '';
-  if (activeBusy !== lastReportedBusy || activeId !== lastReportedSessionId) {
+  const activeTitle = chatTitle?.textContent?.trim() || 'OMP chat';
+  if (activeBusy !== lastReportedBusy || activeId !== lastReportedSessionId || activeTitle !== lastReportedTitle) {
+    const wasBusySameChat = lastReportedBusy && !activeBusy && (!lastReportedSessionId || lastReportedSessionId === activeId);
+    if (!lastReportedBusy && activeBusy) lastLiveReplyText = '';
     lastReportedBusy = activeBusy;
     lastReportedSessionId = activeId;
-    void window.ompDesktop.reportChatBusy?.(activeId, activeBusy);
+    lastReportedTitle = activeTitle;
+    const workspaceName = folderName?.textContent?.trim() || '';
+    void window.ompDesktop.reportChatBusy?.(activeId, activeBusy, { chatTitle: activeTitle, workspaceName });
+    if (wasBusySameChat) {
+      void window.ompDesktop.reportChatReply?.({
+        sessionId: activeId,
+        chatTitle: activeTitle,
+        workspaceName,
+        text: lastLiveReplyText || 'Work finished.',
+        kind: 'done',
+      });
+    }
   }
   updateProfileFooter();
   followUps.controls({
     steer: canSteer(),
     resume: !queueMutationBlocked() && !turnBusy && !compaction && !reviewPending &&
-      (connected ? (interactive || dailyWire) && queueReady : preview && ['19.4.5', '19.4.7'].includes(version.textContent)),
+      (connected ? (interactive || dailyWire) && queueReady : preview && cliSupports('19.4.5')),
     edit: !queueMutationBlocked(),
   });
   const retryCandidate = connected ? dailyWire && (retryOffer || Boolean(savedRetryEntry)) :
-    preview && ['19.4.5', '19.4.7'].includes(version.textContent) && Boolean(savedRetryEntry);
+    preview && cliSupports('19.4.5') && Boolean(savedRetryEntry);
   retryReply.hidden = !retryCandidate || identityBlocked || Boolean(selectionProblem) || turnBusy || Boolean(compaction);
   retryReply.disabled = retryReply.hidden || queueMutationBlocked();
   tryDrain();
@@ -1035,7 +1129,7 @@ async function loadSessions(cursor) {
   }
 }
 
-let lastReportedBusy = false, lastReportedSessionId = '';
+let lastReportedBusy = false, lastReportedSessionId = '', lastReportedTitle = '', lastLiveReplyText = '';
 chatMode.addEventListener('change', controls);
 
 cancelSwitch.addEventListener('click', () => discardDialog.close('cancel'));
@@ -1058,6 +1152,11 @@ function confirmDiscard() {
 function clearConversation() {
   activeMode = 'tools';
   activeGoalObjective = '';
+  activeGoal = null;
+  pendingGoalDraft = null;
+  guidedGoalInterviewActive = false;
+  goalBudgetInline.value = '';
+  goalCard.clear();
   interactive = false;
   planCard.clear();
   subagentsView.setScope(undefined, false);
@@ -1149,7 +1248,7 @@ function showCli(result) {
 async function openProjectScope(startChat) {
   if (!cliReady || !project) return;
   if (startChat) {
-    if (version.textContent !== '19.4.7') {
+    if (!cliSupports('19.4.7')) {
       void navigate();
       void loadSessions();
       return;
@@ -2006,6 +2105,7 @@ function finishAssistantMessage(content, text, at) {
     ...(excerpt && { results: recentActivity('results', [{ label: excerpt.slice(0, 140), target: content.parentElement }]) }),
   });
   attachMessageFooter(content.parentElement, text, at ?? Number(content.parentElement.dataset.at || Date.now()));
+  if (connected && typeof text === 'string' && text.trim()) lastLiveReplyText = text.trim();
   if (browserFullscreen) syncBrowserReplyPopup({ text, working: false, forceShow: true });
 }
 
@@ -2726,6 +2826,27 @@ async function dispatchComposer() {
     composerCommands.dismiss();
     return runComposerCommand(command);
   }
+  if (pendingGoalDraft) {
+    const objective = promptText.value.trim();
+    if (!objective) {
+      composerStatus('Describe your goal objective before pressing Enter.');
+      promptText.focus();
+      return;
+    }
+    const rawBudget = goalBudgetInline.value.trim();
+    const tokenBudget = rawBudget ? Number(rawBudget) : undefined;
+    if (rawBudget && (!Number.isSafeInteger(tokenBudget) || tokenBudget <= 0)) {
+      composerStatus('Token budget must be a positive whole number.');
+      goalBudgetInline.focus();
+      return;
+    }
+    const action = pendingGoalDraft;
+    pendingGoalDraft = null;
+    goalBudgetInline.value = '';
+    promptText.value = '';
+    promptText.dispatchEvent(new Event('input', { bubbles: true }));
+    return changeInteractiveMode('goal', objective, undefined, { goalAction: action, tokenBudget });
+  }
   if (compaction || turnBusy || followUps.hasRows()) {
     const admission = chatDrafts.takeAndCommit(draftKey, key => key === draftKey);
     if (followUps.enqueue(admission.snapshot)) { admission.commit(); promptRecall.clear(); }
@@ -2851,19 +2972,77 @@ async function ensureInteractive(mode) {
   return true;
 }
 function canChangeMode() {
-  return cliReady && version.textContent === '19.4.7' && chatMode.value === 'tools' &&
+  return cliReady && cliSupports('19.4.7') && chatMode.value === 'tools' &&
     (connected || unfiledPreview || Boolean(highlightedHandle && highlightedHandle === selected?.handle && !catalogBusy)) &&
     !cannotSwitch() && !followUps.hasRows() && !selectionProblem &&
     document.getElementById('plan-review-card').hidden;
 }
-async function changeInteractiveMode(mode, objective, onChanged) {
-  if (!canChangeMode() || !['plan', 'goal'].includes(mode)) return;
-  if (mode === 'goal' && activeMode !== 'goal' && !objective?.trim()) {
-    goalModeIntent = { owner, draftKey, onChanged };
-    goalObjectiveInput.value = '';
-    goalObjectiveDialog.returnValue = 'cancel';
-    goalObjectiveDialog.showModal();
-    goalObjectiveInput.focus();
+function applyGoalState(goal) {
+  activeGoal = goal || null;
+  if (goal && (goal.status === 'active' || goal.status === 'paused')) {
+    guidedGoalInterviewActive = false;
+    activeMode = 'goal';
+    activeGoalObjective = goal.objective || '';
+  } else if (activeMode === 'goal') {
+    activeMode = 'tools';
+    activeGoalObjective = '';
+  }
+  goalCard.update(goal);
+  controls();
+}
+
+function openGoalDialog({ editing = false, goal = null, onChanged } = {}) {
+  pendingGoalDraft = editing ? 'edit' : 'enter';
+  onChanged?.();
+  if (editing) {
+    promptText.value = goal?.objective || activeGoalObjective || '';
+    goalBudgetInline.value = goal?.tokenBudget ? String(goal.tokenBudget) : '';
+  } else {
+    goalBudgetInline.value = '';
+  }
+  promptText.dispatchEvent(new Event('input', { bubbles: true }));
+  controls();
+  promptText.focus();
+}
+
+async function changeInteractiveMode(mode, objective, onChanged, options = {}) {
+  if (!canChangeMode() || !['plan', 'goal', 'guided-goal'].includes(mode)) return;
+  if (mode === 'guided-goal') {
+    busy = true;
+    controls();
+    let started = false;
+    try {
+      if (await openControlWriter(true) === undefined || !await ensureInteractive('goal')) return;
+      if (!document.getElementById('plan-review-card').hidden || dialogWaiting || identityBlocked) return;
+      const current = owner;
+      const result = await window.ompDesktop.startGuidedGoal(current, objective?.trim() || '');
+      if (current !== owner) return;
+      if (result?.status !== 'started') {
+        turnStatus.className = 'error';
+        turnStatus.textContent = result?.message || 'OMP could not start Guided Goal.';
+        return;
+      }
+      guidedGoalInterviewActive = true;
+      turnStatus.className = '';
+      turnStatus.textContent = 'Guided Goal interview started…';
+      started = true;
+      onChanged?.();
+    } catch {
+      turnStatus.className = 'error';
+      turnStatus.textContent = 'Could not start Guided Goal. Your draft was kept.';
+    } finally {
+      busy = false;
+      controls();
+    }
+    if (started) promptText.focus();
+    return;
+  }
+  const explicitAction = options.goalAction;
+  const action = mode === 'goal'
+    ? (explicitAction || (activeMode === 'goal' ? 'drop' : 'enter'))
+    : (activeMode === mode ? 'exit' : 'enter');
+  if (mode === 'goal' && (action === 'enter' || action === 'edit') && !objective?.trim()) {
+    openGoalDialog({ editing: action === 'edit', goal: activeGoal, onChanged });
     return;
   }
   if (mode === 'plan') pendingPlanLabel = activeMode === mode ? 'Leaving Plan…' : 'Entering Plan…';
@@ -2874,8 +3053,7 @@ async function changeInteractiveMode(mode, objective, onChanged) {
     if (await openControlWriter(true) === undefined || !await ensureInteractive(mode)) return;
     if (!document.getElementById('plan-review-card').hidden || dialogWaiting || identityBlocked) return;
     const current = owner;
-    const action = activeMode === mode ? (mode === 'goal' ? 'drop' : 'exit') : 'enter';
-    const result = await window.ompDesktop.setInteractiveMode(current, mode, action, objective?.trim());
+    const result = await window.ompDesktop.setInteractiveMode(current, mode, action, objective?.trim(), options.tokenBudget);
     if (current !== owner) return;
     if (result.status !== 'changed') {
       turnStatus.className = 'error';
@@ -2884,6 +3062,10 @@ async function changeInteractiveMode(mode, objective, onChanged) {
     }
     activeMode = result.mode;
     activeGoalObjective = activeMode === 'goal' ? result.objective || objective || '' : '';
+    if (mode === 'goal') {
+      activeGoal = result.goal ?? (action === 'drop' ? null : activeGoal);
+      goalCard.update(activeGoal);
+    }
     planRequested = activeMode === 'plan';
     turnStatus.textContent = '';
     changed = true;
@@ -2904,18 +3086,178 @@ goalObjectiveDialog.addEventListener('close', () => {
   if (!intent || intent.owner !== owner || intent.draftKey !== draftKey) return;
   if (goalObjectiveDialog.returnValue !== 'enter') { promptText.focus(); return; }
   const objective = goalObjectiveInput.value.trim();
-  void changeInteractiveMode('goal', objective, intent.onChanged);
+  const rawBudget = goalTokenBudgetInput.value.trim();
+  const tokenBudget = rawBudget ? Number(rawBudget) : undefined;
+  if (rawBudget && (!Number.isSafeInteger(tokenBudget) || tokenBudget <= 0)) {
+    composerStatus('Token budget must be a positive whole number.');
+    return;
+  }
+  void changeInteractiveMode('goal', objective, intent.onChanged, { goalAction: intent.action, tokenBudget });
 });
 goalObjectiveDialog.addEventListener('click', event => {
   if (event.target === goalObjectiveDialog) goalObjectiveDialog.close('cancel');
 });
-document.getElementById('clear-active-mode').addEventListener('click', () => void changeInteractiveMode(activeMode));
+// Per-million-token approximate rates [inputPer1M, outputPer1M] in USD
+const MODEL_PRICING_TABLE = [
+  [/opus/i, 15, 75],
+  [/sonnet/i, 3, 15],
+  [/haiku/i, 0.8, 4],
+  [/gpt-5|gpt-6|codex/i, 2.5, 10],
+  [/gpt-4o-mini|o4-mini|o3-mini/i, 0.6, 2.4],
+  [/gpt-4o|o3|o1/i, 2.5, 10],
+  [/gemini.*pro/i, 1.25, 10],
+  [/gemini.*flash/i, 0.15, 0.6],
+  [/deepseek/i, 0.27, 1.1],
+];
+
+function estimateGoalCostUsd(tokens) {
+  if (!Number.isFinite(tokens) || tokens <= 0) return null;
+  const modelName = writerModel || document.getElementById('model-options-label')?.textContent || '';
+  let inputRate = 2.5, outputRate = 10;
+  for (const [pattern, inR, outR] of MODEL_PRICING_TABLE) {
+    if (pattern.test(modelName)) { inputRate = inR; outputRate = outR; break; }
+  }
+  const usd = (tokens * 0.70 / 1e6) * inputRate + (tokens * 0.30 / 1e6) * outputRate;
+  return { usd, inputRate, outputRate, modelLabel: modelName.replace(/^[^/]+\//, '').split(' · ')[0] || 'current model' };
+}
+
+function formatBudgetCompact(tokens) {
+  if (tokens >= 1e6) return `${Number((tokens / 1e6).toFixed(2))}M`;
+  if (tokens >= 1e3) return `${Math.round(tokens / 1e3)}K`;
+  return String(tokens);
+}
+
+function formatUsdApprox(usd) {
+  if (usd < 0.01) return '<$0.01';
+  if (usd < 1) return `~$${usd.toFixed(2)}`;
+  return `~$${usd.toFixed(2)}`;
+}
+
+function syncGoalBudgetUi() {
+  const raw = goalBudgetInline.value.trim();
+  const num = raw ? Number(raw) : 0;
+  const valid = Number.isSafeInteger(num) && num > 0;
+  goalBudgetChip.dataset.hasBudget = valid ? 'true' : 'false';
+  if (valid) {
+    const est = estimateGoalCostUsd(num);
+    const costStr = est ? formatUsdApprox(est.usd) : '';
+    goalBudgetChipLabel.textContent = `${formatBudgetCompact(num)} tokens${costStr ? ` (${costStr})` : ''}`;
+    goalBudgetCost.textContent = costStr || `${formatBudgetCompact(num)} tokens`;
+    goalBudgetNote.textContent = est
+      ? `Approx. 70% in ($${est.inputRate}/M) + 30% out ($${est.outputRate}/M) · ${est.modelLabel}`
+      : 'Approx. cost assumes 70% input / 30% output tokens.';
+    goalBudgetSlider.value = String(Math.min(2000000, num));
+  } else {
+    goalBudgetChipLabel.textContent = 'Token budget (optional)';
+    goalBudgetCost.textContent = 'No limit';
+    goalBudgetNote.textContent = 'Approx. cost assumes 70% input / 30% output tokens.';
+    goalBudgetSlider.value = '0';
+  }
+  for (const btn of goalBudgetPopover.querySelectorAll('[data-budget]')) {
+    const val = btn.dataset.budget;
+    btn.setAttribute('aria-pressed', String(valid ? String(num) === val : val === ''));
+  }
+}
+
+function closeGoalBudgetPopover() {
+  if (goalBudgetPopover.hidden) return;
+  goalBudgetPopover.hidePopover?.();
+  goalBudgetPopover.hidden = true;
+  goalBudgetChip.setAttribute('aria-expanded', 'false');
+}
+
+goalBudgetChip?.addEventListener('click', () => {
+  if (!goalBudgetPopover.hidden) { closeGoalBudgetPopover(); return; }
+  closeModesMenu();
+  composerCommands.dismiss();
+  syncGoalBudgetUi();
+  goalBudgetPopover.hidden = false;
+  goalBudgetPopover.showPopover?.();
+  const rect = goalBudgetChip.getBoundingClientRect();
+  const popH = goalBudgetPopover.offsetHeight || 210;
+  const popW = goalBudgetPopover.offsetWidth || 312;
+  const left = Math.max(8, Math.min(rect.left, innerWidth - popW - 8));
+  const top = rect.top - popH - 8 >= 8 ? rect.top - popH - 8 : Math.min(innerHeight - popH - 8, rect.bottom + 8);
+  goalBudgetPopover.style.left = `${left}px`;
+  goalBudgetPopover.style.top = `${top}px`;
+  goalBudgetChip.setAttribute('aria-expanded', 'true');
+});
+
+for (const btn of goalBudgetPopover?.querySelectorAll('[data-budget]') || []) {
+  btn.addEventListener('click', () => {
+    goalBudgetInline.value = btn.dataset.budget;
+    syncGoalBudgetUi();
+  });
+}
+goalBudgetSlider?.addEventListener('input', () => {
+  const val = Number(goalBudgetSlider.value);
+  goalBudgetInline.value = val > 0 ? String(val) : '';
+  syncGoalBudgetUi();
+});
+goalBudgetInline?.addEventListener('input', syncGoalBudgetUi);
+document.getElementById('goal-budget-done')?.addEventListener('click', () => {
+  syncGoalBudgetUi();
+  closeGoalBudgetPopover();
+  promptText.focus();
+});
+document.addEventListener('pointerdown', event => {
+  if (!goalBudgetPopover.hidden && !goalBudgetChip.contains(event.target) && !goalBudgetPopover.contains(event.target)) {
+    closeGoalBudgetPopover();
+  }
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !goalBudgetPopover.hidden) {
+    event.preventDefault();
+    closeGoalBudgetPopover();
+    goalBudgetChip.focus();
+  }
+});
+
+goalBudgetInline?.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && pendingGoalDraft) {
+    event.preventDefault();
+    closeGoalBudgetPopover();
+    promptText.focus();
+  }
+});
+document.getElementById('clear-active-mode').addEventListener('click', () => {
+  if (pendingGoalDraft) {
+    pendingGoalDraft = null;
+    goalBudgetInline.value = '';
+    controls();
+    promptText.focus();
+    return;
+  }
+  if (guidedGoalInterviewActive && activeMode !== 'goal') {
+    guidedGoalInterviewActive = false;
+    controls();
+    promptText.focus();
+    return;
+  }
+  if (activeMode === 'goal' || activeGoal?.status === 'active' || activeGoal?.status === 'paused') {
+    void changeInteractiveMode('goal', undefined, undefined, { goalAction: 'drop' });
+  } else {
+    void changeInteractiveMode(activeMode);
+  }
+});
 window.ompDesktop.onInteractiveMode(update => {
   if (update.generation !== owner || !['tools', 'plan', 'goal'].includes(update.mode)) return;
   activeMode = update.mode;
+  if (activeMode === 'goal') guidedGoalInterviewActive = false;
   activeGoalObjective = activeMode === 'goal' ? update.objective || '' : '';
+  if (update.goal !== undefined) {
+    activeGoal = update.goal || null;
+    goalCard.update(activeGoal);
+  } else if (activeMode !== 'goal' && activeGoal && (activeGoal.status === 'active' || activeGoal.status === 'paused')) {
+    activeGoal = null;
+    goalCard.update(null);
+  }
   planRequested = activeMode === 'plan';
   controls();
+});
+window.ompDesktop.onGoalState?.(update => {
+  if (!update || update.generation !== owner) return;
+  applyGoalState(update.goal);
 });
 function closeModesMenu() {
   if (addMenu.hidden) return;
@@ -3050,11 +3392,11 @@ async function runComposerCommand(command) {
     promptText.value = value;
     promptText.dispatchEvent(new Event('input', { bubbles: true }));
   };
-  if (action === 'plan' || action === 'goal') {
+  if (action === 'plan' || action === 'goal' || action === 'guided-goal') {
     if (!canChangeMode()) return composerStatus('Plan and Goal require an idle configured-tools chat.');
-    return changeInteractiveMode(action, undefined, () => replaceText(''));
+    return changeInteractiveMode(action, command.objective, () => replaceText(''), { goalAction: command.goalAction });
   }
-  if (['skill', 'advisor', 'compact', 'mcp'].includes(action) && version.textContent !== '19.4.7')
+  if (['skill', 'advisor', 'compact', 'mcp'].includes(action) && !cliSupports('19.4.7'))
     return composerStatus('This installed OMP version cannot verify that command.');
   if (action === 'mcp' && !connected) return composerStatus('MCP status is only available in a connected chat.');
   if (action === 'skill') {
@@ -3153,6 +3495,11 @@ function connectionClosed({ generation, message }) {
   planRequested = false;
   activeMode = 'tools';
   activeGoalObjective = '';
+  activeGoal = null;
+  pendingGoalDraft = null;
+  guidedGoalInterviewActive = false;
+  goalBudgetInline.value = '';
+  goalCard.clear();
   interactive = false;
   document.getElementById('close-interactive-view').hidden = true;
   const unconfirmed = admitting;

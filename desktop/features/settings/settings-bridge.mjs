@@ -86,7 +86,7 @@ export async function createSettingsOperations({ settings, scope, modelRegistry,
       if (section !== 'all' && item.section.toLowerCase() !== String(section).toLowerCase()) return false;
       return !q || `${row.id} ${item.label} ${item.description} ${item.group}`.toLocaleLowerCase().includes(q);
     }).map(readItem);
-    return { status: 'ok', items, total: items.length, version: '19.4.7' };
+    return { status: 'ok', items, total: items.length, version: scope.version || '19.4.7' };
   };
   const readRoles = async ({ role, query = '' } = {}) => {
     const known = getKnownRoleIds(settings);
@@ -113,7 +113,7 @@ export async function createSettingsOperations({ settings, scope, modelRegistry,
   };
   const request = async ({ operation, payload = {} } = {}) => {
     if (!await checkScope(scope)) return error('stale');
-    if (operation === 'coverage') return { status: 'ok', orderedIds: definitions.map(row => row.id), registryIds: registryAll().map(handle => handle.id), version: '19.4.7' };
+    if (operation === 'coverage') return { status: 'ok', orderedIds: definitions.map(row => row.id), registryIds: registryAll().map(handle => handle.id), version: scope.version || '19.4.7' };
     if (operation === 'listSettings') return readSettings(payload);
     if (operation === 'roleChoices') return readRoles(payload);
     if (operation === 'eligibility') {

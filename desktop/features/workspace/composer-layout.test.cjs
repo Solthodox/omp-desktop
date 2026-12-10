@@ -43,8 +43,8 @@ test('composer stays anchored when Workspace closes and picker rows accept point
     await input('/pl'); await frame(); await hit('#mode-suggestions [data-mode=plan]');
     await input('');
     await click('#composer-plus');
-    await hit('#add-menu [data-mode=plan]'); await hit('#add-menu [data-mode=goal]');
-    assert.deepEqual(await read('Array.from(document.querySelectorAll("#add-menu button"), b => b.textContent)'), ['Plan', 'Goal']);
+    await hit('#add-menu [data-mode=plan]'); await hit('#add-menu [data-mode=goal]'); await hit('#add-menu [data-mode=guided-goal]');
+    assert.deepEqual(await read('Array.from(document.querySelectorAll("#add-menu button"), b => b.textContent)'), ['Plan', 'Goal', 'Guided goal']);
     await click('#composer-plus');
     assert.equal(await read('document.querySelector("#add-menu").hidden'), true);
   };

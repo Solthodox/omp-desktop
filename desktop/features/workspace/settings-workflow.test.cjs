@@ -32,7 +32,9 @@ test('pinned settings manifest is exhaustive and rejects drift in both installed
   assert.equal(ids.length, 689);
   assert.equal(new Set(ids).size, 689);
   assert.equal(checkSettingsCoverage({ version: '19.4.7', orderedSettings: ids, registry: [...ids].reverse() }).ok, true);
-  assert.equal(checkSettingsCoverage({ version: '19.4.8', orderedSettings: ids, registry: ids }).reason, 'unsupported-version');
+  assert.equal(checkSettingsCoverage({ version: '19.4.6', orderedSettings: ids, registry: ids }).reason, 'unsupported-version');
+  assert.equal(checkSettingsCoverage({ version: '19.4.8', orderedSettings: [...ids, 'future.setting'], registry: [...ids, 'future.setting'] }).ok, true);
+  assert.equal(checkSettingsCoverage({ version: '20.0.0', orderedSettings: [...ids, 'future.setting'], registry: [...ids, 'future.setting'] }).ok, true);
   assert.equal(checkSettingsCoverage({ version: '19.4.7', orderedSettings: [...ids, 'new.setting'], registry: [...ids, 'new.setting'] }).reason, 'ordered-inventory-mismatch');
 });
 

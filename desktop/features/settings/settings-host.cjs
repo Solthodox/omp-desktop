@@ -10,9 +10,9 @@ const { parseEnv } = require('node:util');
 const { checkStartupEligibility } = require('./startup-eligibility.cjs');
 
 const MAX_FRAME = 1024 * 1024;
-const VERSION = /^19\.4\.7$/;
+const { supportsNativeDesktopFeatures } = require('../installation/version-compat.cjs');
 const safeStatus = status => ({ status });
-const { visibleSettingIds } = require('./settings-coverage.cjs');
+const { isSettingVisible } = require('./settings-coverage.cjs');
 
 // The native bootstrap reads HOME/.env before it loads a trusted extension.
 // Fail closed rather than opening a real broker from a passive picker.
@@ -93,7 +93,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
     return { ...value, home, requested, expectedConfigFiles };
   };
   const cold = async (scope, op, payload = {}) => {
-    if (!VERSION.test(String(scope.version))) return safeStatus('unavailable');
+    if (!supportsNativeDesktopFeatures(String(scope.version || ''))) return safeStatus('unavailable');
     const discoverSkills = op === 'listComposerSkills';
     const skillHome = discoverSkills ? scope.home || os.userInfo().homedir : undefined;
     if (skillHome && !await homeAllowsSkillBootstrap(skillHome)) return safeStatus('unavailable');
@@ -141,7 +141,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
         resolveFrame(null); resolveFrame = null;
       }
     });
-    const request = { operation: op, scope: { cwd: scope.cwd, agentDir: scope.agentDir, configFiles: scope.configFiles, home: scope.home, env: scope.readEnv || {}, requested: scope.requested,
+    const request = { operation: op, scope: { cwd: scope.cwd, agentDir: scope.agentDir, configFiles: scope.configFiles, home: scope.home, env: scope.readEnv || {}, requested: scope.requested, version: scope.version,
       ...(op === 'listComposerSkills' && { profile: scope.profile }) }, payload };
     const inputFrame = JSON.stringify(request) + '\n';
     let timeout;
@@ -165,14 +165,14 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
     }
   };
   const runRead = async (scope, operation, payload) => {
-    const requestScope = { token: scope.token, cwd: scope.cwd, agentDir: scope.agentDir, configFiles: scope.expectedConfigFiles, requested: scope.requested, sessionId: scope.sessionId };
+    const requestScope = { token: scope.token, cwd: scope.cwd, agentDir: scope.agentDir, configFiles: scope.expectedConfigFiles, requested: scope.requested, sessionId: scope.sessionId, version: scope.version };
     const helperPayload = operation === 'listSettings' && payload.section === 'models' ? { ...payload, section: 'all' } : payload;
     const result = bridge?.request
       ? await bridge.request('settings', { operation, scope: requestScope, payload: helperPayload })
       : await cold(scope, operation, helperPayload);
     if (operation === 'listSettings' && result?.status === 'ok' && Array.isArray(result.items)) {
-      const visible = new Set(visibleSettingIds(payload.section || 'all'));
-      return { ...result, items: result.items.filter(item => visible.has(item.id)).map(item => ({ ...item, writable: Boolean(bridge?.request) && item.writable === true, unavailableReason: bridge?.request ? item.unavailableReason : 'Open a configured-tools chat to edit this profile.' })) };
+      const section = payload.section || 'all';
+      return { ...result, items: result.items.filter(item => isSettingVisible(item.id, section)).map(item => ({ ...item, writable: Boolean(bridge?.request) && item.writable === true, unavailableReason: bridge?.request ? item.unavailableReason : 'Open a configured-tools chat to edit this profile.' })) };
     }
     if (operation === 'roleChoices' && result?.status === 'ok') {
       if (typeof result.role === 'string') return { ...result, token: roleTokenFor(scope.token, result.role, result) };

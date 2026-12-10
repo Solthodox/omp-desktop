@@ -1,7 +1,8 @@
 (() => {
   const builtins = [
     { text: '/plan', label: 'Plan', action: 'plan', description: 'Enter or exit planning mode' },
-    { text: '/goal', label: 'Goal', action: 'goal', description: 'Set or leave a goal for this chat' },
+    { text: '/goal', label: 'Goal', action: 'goal', description: 'Set, pause, resume, or drop a goal for this chat' },
+    { text: '/guided-goal', label: 'Guided goal', action: 'guided-goal', description: 'Interview in chat to set up a goal & budget' },
     { text: '/model', label: 'Model', action: 'model', description: 'Choose this chat’s model' },
     { text: '/effort', label: 'Effort', action: 'effort', description: 'Choose this model’s reasoning effort' },
     { text: '/advisor on', label: 'Advisor on', action: 'advisor', enabled: true, description: 'Enable Advisor for this chat' },
@@ -19,6 +20,16 @@
     const normalized = lower(draft).replace(/[^\S\r\n]+/gu, ' ');
     const builtin = builtins.find(row => row.text === (normalized === '/mcp list' ? '/mcp' : normalized));
     if (builtin) return builtin;
+    const guidedMatch = /^\/guided-goal(?:\s+([\s\S]*))?$/iu.exec(draft);
+    if (guidedMatch) return { action: 'guided-goal', objective: (guidedMatch[1] || '').trim() };
+    const goalSub = /^\/goal\s+(pause|resume|drop|set)(?:\s+([\s\S]*))?$/iu.exec(draft);
+    if (goalSub) {
+      const sub = goalSub[1].toLowerCase();
+      const rest = (goalSub[2] || '').trim();
+      if (sub === 'set') return rest ? { action: 'goal', goalAction: 'enter', objective: rest } : { message: 'Enter an objective after /goal set.' };
+      if (!rest) return { action: 'goal', goalAction: sub };
+      return { message: `Use /goal ${sub} without extra arguments.` };
+    }
     if (lower(draft).startsWith(skillPrefix)) {
       const [, name, args = ''] = /^\/skill:([^\s]+)(?:\s+([\s\S]*))?$/iu.exec(draft) || [];
       if (name && /^[^\s\p{C}/\\]+(?:\/[^\s\p{C}/\\]+)?$/u.test(name) &&
@@ -90,7 +101,7 @@
       }
     } else {
       const glyph = svg('use');
-      glyph.setAttribute('href', `#i-${action}`);
+      glyph.setAttribute('href', `#i-${action === 'guided-goal' ? 'compass' : action}`);
       icon.append(glyph);
     }
     return icon;
@@ -223,7 +234,7 @@
           button.id = `composer-command-${buttons.length}`;
           button.setAttribute('role', 'option');
           button.dataset.command = row.text;
-          if (row.action === 'plan' || row.action === 'goal') button.dataset.mode = row.action;
+          if (row.action === 'plan' || row.action === 'goal' || row.action === 'guided-goal') button.dataset.mode = row.action;
           label.textContent = row.label ?? row.name;
           button.append(optionIcon(row.action), label);
           if (row.action === 'compact') {

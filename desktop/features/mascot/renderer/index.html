@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self';">
+  <title>Pip — OMP Mascot</title>
+  <link rel="stylesheet" href="./mascot.css">
+</head>
+<body>
+  <main id="mascot-root" class="mascot-root">
+    <div id="mascot-dock" class="mascot-dock">
+      <div id="pip-stage" class="pip-stage" role="button" tabindex="0" aria-label="Pip OMP mascot — drag to move, double-click to open OMP, right-click for menu" title="Drag to move · Double-click to open OMP · Right-click to close">
+        <div id="pip-sprite" class="pip-sprite" aria-hidden="true"></div>
+        <span id="pip-working-badge" class="pip-working-badge" hidden aria-label="OMP is working">
+          <span></span><span></span><span></span>
+        </span>
+        <span id="pip-unread-dot" class="pip-unread-dot" hidden aria-hidden="true"></span>
+      </div>
+
+      <form id="mascot-followup" class="mascot-followup" autocomplete="off">
+        <input id="mascot-followup-input" class="mascot-followup-input" type="text" placeholder="Follow up…" aria-label="Send follow-up prompt to OMP" maxlength="4000">
+        <button id="mascot-followup-send" class="mascot-followup-send" type="submit" title="Send follow-up" aria-label="Send follow-up">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+            <path d="M8 13V3m0 0-4 4m4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </form>
+    </div>
+
+    <section id="mascot-bubble" class="mascot-bubble" hidden aria-live="polite">
+      <header class="mascot-bubble-head">
+        <span id="mascot-bubble-dot" class="mascot-bubble-dot" aria-hidden="true"></span>
+        <span id="mascot-bubble-title" class="mascot-bubble-title">OMP chat</span>
+        <button id="mascot-bubble-open" class="mascot-bubble-btn" type="button" title="Open in OMP">Open</button>
+        <button id="mascot-bubble-close" class="mascot-bubble-close" type="button" title="Dismiss" aria-label="Dismiss notification">×</button>
+      </header>
+      <div id="mascot-bubble-text" class="mascot-bubble-text"></div>
+    </section>
+  </main>
+  <script src="./mascot.js"></script>
+</body>
+</html>
