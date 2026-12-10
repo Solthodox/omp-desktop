@@ -30,6 +30,11 @@ const { readChosenJournal, resolveScope: resolveMetadataScope, newSessionDirecto
 const { PanelScope } = require('./features/workspace/panel-scope.cjs');
 const { createWorkspaceShellHost, savedWorkspaceKey } = require('./features/workspace/shell-host.cjs');
 const { createWriterWorkspaceIdentities, resolveWorkspaceIdentity } = require('./features/workspace/shell-identity.cjs');
+const { createWorkspaceBrowserHost } = require('./features/browser/browser-host.cjs');
+const { clearPersistentBrowserData } = require('./features/browser/browser-surface.cjs');
+const { getBrowserPrefs, updateBrowserPrefs, setBrowserPersist, createBrowserTabStore, DEFAULTS: BROWSER_PREF_DEFAULTS } = require('./features/browser/browser-prefs.cjs');
+const { createBrowserBridge } = require('./features/browser/browser-bridge.cjs');
+const { getBrowserSkillStatus, setBrowserSkillEnabled } = require('./features/browser/browser-skill.cjs');
 const { manageSessions } = require('./features/sessions/session-management.cjs');
 const { restoreSessionArchive } = require('./features/sessions/session-restore.cjs');
 const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
@@ -42,6 +47,10 @@ const pageUrl = pathToFileURL(page).href;
 const chatWindows = require('./features/workspace/chat-windows.cjs').createChatWindows();
 let foregroundWindow;
 let workspaceShells;
+let workspaceBrowsers;
+let browserBridge;
+let browserTabStore;
+let browserPrefs = { ...BROWSER_PREF_DEFAULTS };
 let management;
 
 // Each retained workspace keeps its own catalog, generation, OMP child and
@@ -65,7 +74,13 @@ function createWorkspace(initialTarget) {
   let terminalSurface, switching = false, setupProcess;
   let workspaceRequest = 0, previousWorkspace, nativeOverlays = 0, compatibilityShown = false;
   const provisionalWorkspaces = new Set();
-  const writerWorkspaces = createWriterWorkspaceIdentities(() => workspaceShells);
+  const writerWorkspaces = createWriterWorkspaceIdentities(() => ({
+    migrate(before, after) {
+      workspaceShells?.migrate(before, after);
+      workspaceBrowsers?.migrate(before, after);
+      void browserTabStore?.migrate(before, after);
+    },
+  }));
   const pendingAsks = new Map();
 
   function launchFolder() {
@@ -88,7 +103,10 @@ function createWorkspace(initialTarget) {
 
   function revokeWorkspace() {
     ++workspaceRequest;
-    if (contents) workspaceShells?.invalidate(contents);
+    if (contents) {
+      workspaceShells?.invalidate(contents);
+      workspaceBrowsers?.invalidate(contents);
+    }
   }
 
   function writerPanels(writer, result) {
@@ -108,9 +126,13 @@ function createWorkspace(initialTarget) {
   async function workspaceOverlay(action) {
     ++nativeOverlays;
     workspaceShells?.suspend(contents);
+    workspaceBrowsers?.suspend(contents);
     try { return await action(); }
     finally {
-      if (!--nativeOverlays && contents && !contents.isDestroyed()) workspaceShells?.relayout(contents);
+      if (!--nativeOverlays && contents && !contents.isDestroyed()) {
+        workspaceShells?.relayout(contents);
+        workspaceBrowsers?.relayout(contents);
+      }
     }
   }
   const workspaceMessageBox = options => workspaceOverlay(() => dialog.showMessageBox(mainWindow, options));
@@ -147,8 +169,17 @@ function createWorkspace(initialTarget) {
       // cross a failed identity check. Never take this branch for a new chat.
       resolved = { key: previousWorkspace.key, closeOnly: true };
     }
-    return workspaceShells.bind(contents, resolved, current, async () => (await resolve())?.key,
-      () => !nativeOverlays && !compatibilityShown && !setupProcess && !switching);
+    const canShow = () => !nativeOverlays && !compatibilityShown && !setupProcess && !switching;
+    const savedTab = resolved?.key && !resolved.closeOnly && browserTabStore ? await browserTabStore.get(resolved.key) : undefined;
+    if (!current()) return { status: 'unavailable' };
+    const initialTabs = savedTab?.open ? { tabs: [{ kind: 'browser' }], active: savedTab.active ? 'browser' : 'browser' } : undefined;
+    const bound = workspaceShells.bind(contents, resolved, current, async () => (await resolve())?.key, canShow, initialTabs);
+    if (bound.status === 'ready' && resolved?.key && !resolved.closeOnly && workspaceBrowsers) {
+      const browserBound = workspaceBrowsers.bind(contents, resolved.key, bound.lease, current, canShow, savedTab?.open ? savedTab.url : '');
+      if (browserBound.status === 'ready' && browserBound.browserState) bound.browserState = browserBound.browserState;
+      if (savedTab?.open && bound.active === 'browser') bound.restoredBrowser = true;
+    }
+    return bound;
   }
 
   function nextGeneration() {
@@ -216,8 +247,33 @@ function createWorkspace(initialTarget) {
     if (owner !== generation || connection || switching || setupProcess) return stale();
     if (management) return { status: 'unavailable', message: 'Wait for the saved chat operation to finish.' };
     trusted(event);
-    const candidate = new RpcConnection(selectedExecutable, selection, {
-      ...options, isOwner: () => current() && !candidate.stopping,
+    let browserSession;
+    let activeCandidate;
+    if (selection.mode === 'tools' && browserBridge) {
+      try {
+        const meta = await resolveMetadataScope({
+          cwd: selection.cwd || project,
+          profile: selection.profile || catalog.currentScope()?.request.profile,
+          env: process.env,
+          version: selectedVersion,
+        });
+        const skill = await getBrowserSkillStatus(meta?.agentConfig?.root);
+        if (skill.enabled) {
+          browserSession = await browserBridge.issueSession(() => writerWorkspaces.get(activeCandidate)?.key || previousWorkspace?.key);
+        }
+      } catch {}
+    }
+    if (owner !== generation || connection || switching || setupProcess) {
+      browserSession?.revoke();
+      return stale();
+    }
+    const candidate = activeCandidate = new RpcConnection(selectedExecutable, selection, {
+      ...options,
+      ...(browserSession && {
+        env: { ...process.env, OMP_DESKTOP_BROWSER_URL: browserSession.url, OMP_DESKTOP_BROWSER_TOKEN: browserSession.token },
+        browserExtension: unpacked('browser', 'browser-extension.mjs'),
+      }),
+      isOwner: () => current() && !candidate.stopping,
       settingsExtension: selection.mode === 'tools' && selectedVersion === '19.4.7' ?
         unpacked('settings', 'live-settings-bridge.mjs') : undefined,
       showForm: request => showOwnedForm(owner, current, request),
@@ -246,6 +302,7 @@ function createWorkspace(initialTarget) {
     const current = () => connection === candidate && owner === generation &&
       mainWindow && !mainWindow.isDestroyed() && contents.mainFrame.url === pageUrl;
     candidate.onClose = message => {
+      browserSession?.revoke();
       for (const ask of pendingAsks.values()) if (ask.candidate === candidate) ask.finish({ cancelled: true });
       if (current()) {
         if (candidate.mode !== 'startup') panels.block();
@@ -581,13 +638,43 @@ function createWorkspace(initialTarget) {
         title: 'OMP desktop',
         icon: path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png'),
       });
+      browserTabStore = createBrowserTabStore(app.getPath('userData'));
       workspaceShells = createWorkspaceShellHost({ window: mainWindow, drain: chatWindows.drain });
+      workspaceBrowsers = createWorkspaceBrowserHost({
+        window: mainWindow,
+        getPrefs: () => browserPrefs,
+        onUrlChanged: (workspaceKey, url) => {
+          void browserTabStore?.set(workspaceKey, { open: true, active: true, url });
+        },
+        confirmNavigation: async targetUrl => {
+          const { response } = await workspaceMessageBox({
+            type: 'question',
+            title: 'Allow OMP to open website',
+            message: 'Allow OMP to navigate the embedded browser to this URL?',
+            detail: String(targetUrl).slice(0, 300),
+            buttons: ['Cancel', 'Open website'],
+            defaultId: 1,
+            cancelId: 0,
+            noLink: true,
+          });
+          return response === 1;
+        },
+      });
+      void getBrowserPrefs(app.getPath('userData')).then(prefs => { browserPrefs = prefs; }).catch(() => {});
+      browserBridge = createBrowserBridge({
+        dispatch: (workspaceKey, payload) => workspaceBrowsers.runAgentAction(workspaceKey, payload),
+      });
       mainWindow.on('resize', () => {
         const { width, height } = mainWindow.contentView.getBounds();
         chatWindows.resize({ x: 0, y: 0, width, height });
       });
-      mainWindow.on('close', () => { workspaceShells.shutdown(); void chatWindows.closeAll(); });
-      mainWindow.on('closed', () => { foregroundWindow = undefined; workspaceShells = undefined; });
+      mainWindow.on('close', () => {
+        workspaceShells?.shutdown();
+        workspaceBrowsers?.shutdown();
+        void browserBridge?.close();
+        void chatWindows.closeAll();
+      });
+      mainWindow.on('closed', () => { foregroundWindow = undefined; workspaceShells = undefined; workspaceBrowsers = undefined; browserBridge = undefined; });
     }
     view = new WebContentsView({ webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -603,7 +690,10 @@ function createWorkspace(initialTarget) {
     contents.session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
     const discardDocument = () => {
       revokeWorkspace();
-      for (const key of provisionalWorkspaces) workspaceShells?.drop(key);
+      for (const key of provisionalWorkspaces) {
+        workspaceShells?.drop(key);
+        workspaceBrowsers?.drop(key);
+      }
       provisionalWorkspaces.clear();
       previousWorkspace = undefined;
       compatibilityShown = false;
@@ -677,11 +767,155 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:save-workspace-tabs', (event, lease, tabs, active, ...extra) => {
       trusted(event);
-      return !extra.length && chatWindows.active === view && workspaceShells.save(contents, lease, tabs, active);
+      const ok = !extra.length && chatWindows.active === view && workspaceShells.save(contents, lease, tabs, active);
+      if (ok && previousWorkspace?.key && browserTabStore) {
+        const hasBrowser = Array.isArray(tabs) && tabs.some(tab => tab?.kind === 'browser');
+        if (!hasBrowser) void browserTabStore.remove(previousWorkspace.key);
+        else void browserTabStore.get(previousWorkspace.key).then(prev =>
+          browserTabStore.set(previousWorkspace.key, { open: true, active: active === 'browser', url: prev?.url || '' }));
+      }
+      return ok;
     });
     ipcMain.handle('omp:open-workspace-terminal', (event, lease, ...extra) => {
       trusted(event);
       return extra.length ? stale() : workspaceShells.open(contents, lease);
+    });
+    ipcMain.handle('omp:workspace-browser-open', (event, lease, ...extra) => {
+      trusted(event);
+      return extra.length || !workspaceBrowsers ? stale() : workspaceBrowsers.open(contents, lease);
+    });
+    ipcMain.handle('omp:workspace-browser-navigate', (event, lease, url, ...extra) => {
+      trusted(event);
+      return extra.length || !workspaceBrowsers ? stale() : workspaceBrowsers.navigate(contents, lease, url);
+    });
+    ipcMain.handle('omp:workspace-browser-control', async (event, lease, instance, action, ...extra) => {
+      trusted(event);
+      if (extra.length || !workspaceBrowsers) return stale();
+      if (action === 'external') {
+        const url = workspaceBrowsers.currentUrl(contents, lease, instance);
+        if (!url) return stale();
+        try { await shell.openExternal(url); return { status: 'opened' }; }
+        catch { return { status: 'unavailable', message: 'Could not open this URL externally.' }; }
+      }
+      return workspaceBrowsers.control(contents, lease, instance, action);
+    });
+    ipcMain.handle('omp:workspace-browser-layout', (event, lease, instance, bounds, ...extra) => {
+      trusted(event);
+      return extra.length || !workspaceBrowsers ? stale() : workspaceBrowsers.layout(contents, lease, instance, bounds);
+    });
+    ipcMain.handle('omp:workspace-browser-close', (event, lease, instance, ...extra) => {
+      trusted(event);
+      const res = extra.length || !workspaceBrowsers ? stale() : workspaceBrowsers.close(contents, lease, instance);
+      if (res?.status === 'closed' && previousWorkspace?.key) void browserTabStore?.remove(previousWorkspace.key);
+      return res;
+    });
+    ipcMain.handle('omp:browser-skill-status', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      try {
+        const scope = await resolveMetadataScope({
+          cwd: project,
+          profile: catalog.currentScope()?.request.profile,
+          env: process.env,
+          version: selectedVersion,
+        });
+        return await getBrowserSkillStatus(scope?.agentConfig?.root);
+      } catch {
+        return { status: 'unavailable', enabled: false, managed: false, message: 'Could not resolve the active OMP profile.' };
+      }
+    });
+    ipcMain.handle('omp:set-browser-skill-enabled', async (event, enabled, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof enabled !== 'boolean') return stale();
+      let agentDir;
+      try {
+        const scope = await resolveMetadataScope({
+          cwd: project,
+          profile: catalog.currentScope()?.request.profile,
+          env: process.env,
+          version: selectedVersion,
+        });
+        agentDir = scope?.agentConfig?.root;
+      } catch {}
+      if (!agentDir) return { status: 'unavailable', enabled: false, managed: false, message: 'Could not resolve the active OMP profile.' };
+      const { response } = await workspaceMessageBox({
+        type: 'question',
+        title: enabled ? 'Enable Browser Use skill' : 'Disable Browser Use skill',
+        message: enabled
+          ? 'Install the browser-use skill in your active OMP profile?'
+          : 'Remove the desktop-managed browser-use skill from your active OMP profile?',
+        detail: enabled
+          ? `Installs ${path.join(agentDir, 'skills', 'browser-use', 'SKILL.md')} and lets OMP control the embedded Browser tab for new tool-enabled chats.`
+          : `Removes ${path.join(agentDir, 'skills', 'browser-use')} and revokes agent browser bridge sessions.`,
+        buttons: ['Cancel', enabled ? 'Enable Browser Use' : 'Disable Browser Use'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (response !== 1) return { status: 'canceled' };
+      const result = await setBrowserSkillEnabled(agentDir, enabled);
+      if (!enabled) browserBridge?.revokeAll();
+      return result;
+    });
+    ipcMain.handle('omp:browser-prefs', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      try {
+        browserPrefs = await getBrowserPrefs(app.getPath('userData'));
+        return { status: 'ready', ...browserPrefs };
+      } catch {
+        return { status: 'ready', ...browserPrefs };
+      }
+    });
+    ipcMain.handle('omp:update-browser-prefs', async (event, patch, ...extra) => {
+      trusted(event);
+      if (extra.length || !patch || typeof patch !== 'object' || Array.isArray(patch)) return stale();
+      try {
+        browserPrefs = await updateBrowserPrefs(app.getPath('userData'), patch);
+        return { status: 'ready', ...browserPrefs };
+      } catch {
+        return { status: 'unavailable', ...browserPrefs, message: 'Could not save browser preferences.' };
+      }
+    });
+    ipcMain.handle('omp:set-browser-persist', async (event, persist, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof persist !== 'boolean') return stale();
+      try {
+        browserPrefs = await setBrowserPersist(app.getPath('userData'), persist);
+        return { status: 'ready', ...browserPrefs };
+      } catch {
+        return { status: 'unavailable', ...browserPrefs, message: 'Could not save browser persistence preference.' };
+      }
+    });
+    ipcMain.handle('omp:clear-browser-data', async (event, kind = 'all', ...extra) => {
+      trusted(event);
+      const allowed = new Set(['all', 'cookies', 'site-data', 'cache']);
+      const scope = allowed.has(kind) ? kind : 'all';
+      if (extra.length) return stale();
+      const labels = {
+        all: ['Clear all browsing data', 'Clear all saved cookies, logins, site storage, and cache for the embedded browser?'],
+        cookies: ['Clear cookies', 'Clear all saved cookies and logins for the embedded browser?'],
+        'site-data': ['Clear site data', 'Clear localStorage, IndexedDB, and site data for the embedded browser?'],
+        cache: ['Clear cached files', 'Clear cached images and files for the embedded browser?'],
+      };
+      const [title, message] = labels[scope];
+      const { response } = await workspaceMessageBox({
+        type: 'warning',
+        title,
+        message,
+        detail: 'This clears only OMP Desktop’s embedded browser storage, not your external browser or OMP data.',
+        buttons: ['Cancel', title],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (response !== 1) return { status: 'canceled' };
+      try {
+        await clearPersistentBrowserData(scope);
+        return { status: 'cleared', message: `${title} completed.` };
+      } catch {
+        return { status: 'unavailable', message: 'Could not clear embedded browser data.' };
+      }
     });
     ipcMain.handle('omp:layout-workspace-terminal', (event, lease, instance, bounds, ...extra) => {
       trusted(event);
@@ -1046,10 +1280,21 @@ function createWorkspace(initialTarget) {
         inspect: current => panels.inspect(current, { relative: '', action: 'list' }, inspectProjectFiles),
         isCurrent: () => owner === generation &&
           (!('handle' in request) || panels.handle === request.handle),
-        open: (root, target) => openGeneratedHtmlInBrowser({
-          root, target, shell,
-          isCurrent: () => owner === generation && (!('handle' in request) || panels.handle === request.handle),
-        }),
+        open: async (root, target) => {
+          if (browserPrefs.localLinkTarget === 'external') {
+            return openGeneratedHtmlInBrowser({
+              root, target, shell,
+              isCurrent: () => owner === generation && (!('handle' in request) || panels.handle === request.handle),
+            });
+          }
+          let previewUrl;
+          const result = await openGeneratedHtmlInBrowser({
+            root, target,
+            shell: { openExternal: async url => { previewUrl = url; } },
+            isCurrent: () => owner === generation && (!('handle' in request) || panels.handle === request.handle),
+          });
+          return result.status === 'ready' && previewUrl ? { ...result, url: previewUrl } : result;
+        },
       });
     });
     ipcMain.handle('omp:project-files', async (event, selection) => {
@@ -1234,6 +1479,7 @@ function createWorkspace(initialTarget) {
       withOwner(event, owner, writer => {
         if (writer.surface !== 'interactive' || chatWindows.active !== view) return stale();
         workspaceShells.suspend(contents);
+        workspaceBrowsers?.suspend(contents);
         compatibilityShown = Boolean(terminalSurface?.show(bounds));
         return compatibilityShown ? { status: 'ready' } : { status: 'unavailable', message: 'Interactive OMP is not available.' };
       }));
@@ -1243,6 +1489,7 @@ function createWorkspace(initialTarget) {
         terminalSurface?.hide();
         compatibilityShown = false;
         workspaceShells.relayout(contents);
+        workspaceBrowsers?.relayout(contents);
         return { status: 'hidden' };
       }));
     ipcMain.handle('omp:start-plan', (event, owner, text) =>
@@ -1477,6 +1724,8 @@ app.on('before-quit', event => {
   event.preventDefault();
   if (!quitting) {
     workspaceShells?.shutdown();
+    workspaceBrowsers?.shutdown();
+    void browserBridge?.close();
     management?.abort();
     quitting = Promise.allSettled([chatWindows.shutdown(), management?.finished]).then(() => {
       drained = true;

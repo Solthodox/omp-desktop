@@ -73,6 +73,9 @@ test('HTTP links render with site badges and open externally only on click; code
     fs.writeFileSync(process.env.OMP_DESKTOP_LINK_SCREENSHOT, Buffer.from(data, 'base64'));
   }
   await evaluate(`document.querySelector('#turns .message-body a.chat-link').click()`);
+  await until(() => evaluate(`Boolean(${node('#tab-browser')}?.checkVisibility() && ${node('#workspace-browser-url')}.value === 'https://example.test/horse')`));
+  await until(() => evaluate(`!${node('#workspace-browser-external')}.disabled`));
+  await evaluate(`${node('#workspace-browser-external')}.click()`);
   await until(() => fs.existsSync(trace) && fs.readFileSync(trace, 'utf8').includes('https://example.test/horse')).catch(async error => {
     throw new Error(`${error.message}: ${await evaluate(`JSON.stringify({
       status:document.querySelector('.chat-link-status')?.textContent,

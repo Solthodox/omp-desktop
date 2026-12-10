@@ -143,12 +143,22 @@ const workspaceShellPanel = window.createWorkspaceShellPanel(window.ompDesktop, 
   refresh: () => void bindWorkspaceTabs(),
   escape: () => workspacePanels.focusTerminalTab(),
 });
+const workspaceBrowserPanel = window.createWorkspaceBrowserPanel(window.ompDesktop, {
+  onAgentOpen: () => {
+    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+    workspacePanels.openBrowser();
+  },
+  onSkillInstalled: () => {
+    if (connected && !turnBusy && !closingWriter) void closeWriter(false);
+  },
+});
 const workspacePanels = window.createWorkspacePanels({
   git: gitView, files: filesView, subagents: {
     show: () => subagentsView.show(),
     setScope: (scope, available) => subagentsView.setScope(scope, available && Number.isSafeInteger(scope?.owner)),
   },
   terminal: workspaceShellPanel,
+  browser: workspaceBrowserPanel,
   createDetail: (key, panel) => subagentsView.createDetail(key, panel),
   save: (lease, tabs, active) => void window.ompDesktop.saveWorkspaceTabs(lease, tabs, active).catch(() => {}),
 });
@@ -1040,6 +1050,7 @@ async function bindWorkspaceTabs() {
     subagentsView.setScope(scope, Boolean(scope.handle && Number.isSafeInteger(scope.owner)));
   }
   workspacePanels.bind(result);
+  if (result.restoredBrowser && workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
 }
 
 function setPanelScope(scope) {
@@ -1172,7 +1183,14 @@ turnPreview.addEventListener('click', async event => {
     try {
       result = await window.ompDesktop.openGeneratedHtml({ ...(handle && { handle }), target });
     } catch { result = { status: 'error' }; }
-    if (!projectLink.isConnected || projectLink.dataset.projectHtmlUrl !== target || result.status === 'ready') return;
+    if (!projectLink.isConnected || projectLink.dataset.projectHtmlUrl !== target) return;
+    if (result.status === 'ready') {
+      if (result.url) {
+        if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+        workspacePanels.openBrowser(result.url);
+      }
+      return;
+    }
     let status = projectLink.nextElementSibling;
     if (!status?.classList.contains('chat-link-status')) {
       status = document.createElement('span');
@@ -1186,23 +1204,20 @@ turnPreview.addEventListener('click', async event => {
   const link = event.target.closest?.('a.chat-link[data-external-url]');
   if (!link) return;
   event.preventDefault();
-  const url = link.dataset.externalUrl, host = link.dataset.siteHost;
-  let result;
-  try { result = await window.ompDesktop.openChatLink(url); }
-  catch { result = { status: 'unavailable' }; }
-  if (!link.isConnected || link.dataset.externalUrl !== url) return;
-  if (result.status === 'opened') {
-    if (result.icon) window.rememberChatFavicon(host, result.icon);
-  } else {
-    let status = link.nextElementSibling;
-    if (!status?.classList.contains('chat-link-status')) {
-      status = document.createElement('span');
-      status.className = 'chat-link-status';
-      status.setAttribute('role', 'status');
-      link.after(status);
-    }
-    status.textContent = 'Could not open this link.';
+  const url = link.dataset.externalUrl;
+  let target = 'embedded';
+  try {
+    const prefs = await window.ompDesktop.getBrowserPrefs?.();
+    const parsed = new URL(url);
+    const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname.toLowerCase());
+    target = isLocal ? (prefs?.localLinkTarget || 'embedded') : (prefs?.webLinkTarget || 'embedded');
+  } catch {}
+  if (target === 'external') {
+    void window.ompDesktop.openChatLink(url);
+    return;
   }
+  if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+  workspacePanels.openBrowser(url);
 });
 
 let imagePreviewGeneration = 0;

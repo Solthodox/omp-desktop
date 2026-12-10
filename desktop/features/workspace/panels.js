@@ -1,4 +1,4 @@
-window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, createDetail, save }) {
+window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, createDetail, save }) {
   const tabs = document.getElementById('workspace-tablist');
   const add = document.getElementById('workspace-new-tab');
   const chooser = document.getElementById('workspace-chooser');
@@ -9,6 +9,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
     files: { label: 'Files', panel: document.getElementById('files-panel'), view: files },
     subagents: { label: 'Subagents', panel: document.getElementById('subagents-panel'), view: subagents },
     terminal: { label: 'Terminal', panel: document.getElementById('terminal-panel'), view: terminal },
+    browser: { label: 'Browser', panel: document.getElementById('browser-panel'), view: browser },
     new: { label: 'New tab', panel: chooser },
   };
   const id = ({ kind, key }) => kind === 'child' ? `child:${key}` : kind;
@@ -54,6 +55,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
     paint(focus);
     persist();
     if (explicit && item.descriptor.kind === 'terminal') terminal.activate();
+    if (explicit && item.descriptor.kind === 'browser') browser?.activate();
   }
   function insert(descriptor, index = items.length) {
     const { kind, label: childLabel } = descriptor;
@@ -121,6 +123,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
   async function closeItem(item, user) {
     if (pending || !items.includes(item)) return;
     if (item.descriptor.kind === 'terminal' && !await terminal.close()) return;
+    if (item.descriptor.kind === 'browser' && browser && !await browser.close()) return;
     const index = items.indexOf(item);
     if (pending || index < 0) return;
     const selected = item === active;
@@ -157,6 +160,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       pending = true;
       lease = undefined;
       terminal.bind();
+      browser?.bind();
       paint();
     },
     bind(state) {
@@ -180,6 +184,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       }
       active = items.find(item => id(item.descriptor) === state.active) ?? items[0];
       terminal.bind(lease, state.terminalState ?? (state.status === 'unavailable' ? state : undefined));
+      browser?.bind(lease, state.browserState);
       paint(!different && focusOnBind && document.activeElement === document.body);
       focusOnBind = undefined;
       const openOnBind = queuedOpen;
@@ -190,6 +195,14 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       const selectFiles = () => open({ kind: 'files' }, { replace: active?.descriptor.kind === 'new' });
       if (pending) queuedOpen = selectFiles;
       else selectFiles();
+    },
+    openBrowser(url) {
+      const selectBrowser = () => {
+        open({ kind: 'browser' }, { replace: active?.descriptor.kind === 'new', explicit: !url });
+        if (url) void browser?.navigate(url);
+      };
+      if (pending) queuedOpen = selectBrowser;
+      else selectBrowser();
     },
     openChild({ key, label }) {
       if (typeof key !== 'string' || !key || key.length > 192 || typeof label !== 'string' || !label) return;

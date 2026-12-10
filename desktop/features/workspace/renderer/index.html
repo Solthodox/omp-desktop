@@ -18,6 +18,7 @@
   <link rel="stylesheet" href="../../subagents/renderer.css">
   <link rel="stylesheet" href="../../settings/renderer.css">
   <link rel="stylesheet" href="../../tools/rpc-ask.css">
+  <link rel="stylesheet" href="../../browser/browser-panel.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/vendor/marked.umd.js"></script>
   <script defer src="../../chat/render-markdown.js"></script>
@@ -42,6 +43,7 @@
   <script defer src="../../files/renderer.js"></script>
   <script defer src="../panels.js"></script>
   <script defer src="../shell-panel.js"></script>
+  <script defer src="../../browser/browser-panel.js"></script>
   <script defer src="../../tools/rpc-ask.js"></script>
   <script defer src="./composer-commands.js"></script>
   <script defer src="./app.js"></script>
@@ -70,6 +72,10 @@
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-git" viewBox="0 0 24 24"><circle cx="7" cy="5" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="7" cy="19" r="2"/><path d="M7 7v10m0-2c0-5 10 0 10-6"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 5h5v5M10 14L19 5M19 14v5H5V5h5"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4"/></symbol>
     <symbol id="i-parent" viewBox="0 0 24 24"><path d="M19 17h-9a3 3 0 0 1-3-3V5m-4 4 4-4 4 4"/></symbol>
@@ -327,6 +333,7 @@
           <button data-workspace-tool="files" type="button"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Files<span class="workspace-choice-open" hidden>Open</span></button>
           <button data-workspace-tool="subagents" type="button"><svg class="icon" aria-hidden="true"><use href="#i-skill"/></svg>Subagents<span class="workspace-choice-open" hidden>Open</span></button>
           <button data-workspace-tool="terminal" type="button"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>Terminal<span class="workspace-choice-open" hidden>Open</span></button>
+          <button data-workspace-tool="browser" type="button"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>Browser<span class="workspace-choice-open" hidden>Open</span></button>
         </div>
       </section>
       <section id="git-panel" role="tabpanel" tabindex="0" hidden>
@@ -369,6 +376,34 @@
         <div id="workspace-terminal-slot" aria-label="Workspace shell"></div>
         <p id="workspace-terminal-status" role="status"></p>
         <button id="workspace-terminal-restart" type="button" hidden>Restart shell</button>
+      </section>
+      <section id="browser-panel" role="tabpanel" tabindex="0" hidden>
+        <div class="browser-toolbar">
+          <button id="workspace-browser-back" class="browser-nav-btn" type="button" aria-label="Back" title="Back" disabled><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+          <button id="workspace-browser-forward" class="browser-nav-btn" type="button" aria-label="Forward" title="Forward" disabled><svg class="icon" aria-hidden="true"><use href="#i-forward"/></svg></button>
+          <button id="workspace-browser-reload" class="browser-nav-btn" type="button" aria-label="Reload page" title="Reload page" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          <form id="workspace-browser-form" class="browser-url-form">
+            <input id="workspace-browser-url" class="browser-url-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="Enter URL (https://…)" aria-label="Browser address">
+          </form>
+          <span id="workspace-browser-agent-badge" class="browser-agent-badge" hidden>Agent</span>
+          <button id="workspace-browser-external" class="browser-nav-btn" type="button" aria-label="Open in external browser" title="Open in external browser" disabled><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></button>
+        </div>
+        <div id="workspace-browser-progress" class="browser-progress" hidden></div>
+        <div id="workspace-browser-skill-banner" class="browser-skill-banner" role="note" hidden>
+          <span class="browser-skill-banner-text">Install the <code>browser-use</code> skill so OMP can see and interact with this browser.</span>
+          <div class="browser-skill-banner-actions">
+            <button id="workspace-browser-install-skill" class="browser-skill-install-btn" type="button">Install skill</button>
+            <button id="workspace-browser-dismiss-banner" class="browser-nav-btn" type="button" aria-label="Dismiss browser skill notice" title="Dismiss">×</button>
+          </div>
+        </div>
+        <div class="browser-stage">
+          <div id="workspace-browser-slot" aria-label="Workspace browser"></div>
+          <div id="workspace-browser-empty" class="browser-empty">
+            <strong>Embedded browser</strong>
+            <p>Enter a URL above or click any link in chat to browse here.</p>
+          </div>
+        </div>
+        <p id="workspace-browser-status" role="status" hidden></p>
       </section>
       <template id="subagent-detail-template">
         <div class="subagent-detail">

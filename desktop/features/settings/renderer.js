@@ -13,7 +13,7 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
   const heading = text('h2', 'Settings'), close = text('button', 'Close'); close.type = 'button'; close.addEventListener('click', onClose);
   const top = document.createElement('header'); top.append(heading, close);
   const nav = document.createElement('nav'); nav.setAttribute('aria-label', 'Settings sections');
-  const sections = [['all', 'All settings'], ['models', 'Models & subagents']];
+  const sections = [['all', 'All settings'], ['models', 'Models & subagents'], ['browser', 'Browser']];
   let selectedSection = sections.some(([id]) => id === initialSection) ? initialSection : 'all';
   const body = document.createElement('div'); body.className = 'omp-settings-content';
   const filter = document.createElement('input'); filter.type = 'search'; filter.placeholder = 'Search settings'; filter.setAttribute('aria-label', 'Search settings');
@@ -27,7 +27,14 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
     button.addEventListener('click', () => {
       selectedSection = id;
       roles.hidden = selectedSection !== 'models';
+      browserCard.hidden = selectedSection === 'models';
+      body.hidden = selectedSection === 'browser';
+      scopeSelect.hidden = selectedSection === 'browser';
+      filter.hidden = selectedSection === 'browser';
+      more.hidden = selectedSection === 'browser' || !cursor;
+      status.hidden = selectedSection === 'browser';
       for (const item of nav.children) item.setAttribute('aria-pressed', String(item === button));
+      if (selectedSection === 'browser') { void loadBrowserSkill(); return; }
       invalidate(); void load();
     }); nav.append(button);
   }
@@ -37,8 +44,142 @@ window.createSettingsPage = function createSettingsPage({ api, container, onClos
   rolesStatus.setAttribute('role', 'status');
   const roleRows = document.createElement('div'); roleRows.className = 'omp-settings-role-rows';
   roles.append(rolesHeading, rolesStatus, roleRows);
+  const browserCard = document.createElement('section'); browserCard.className = 'omp-settings-browser-card';
+  browserCard.hidden = selectedSection === 'models';
+  const browserHeader = document.createElement('header');
+  const browserTitle = text('h3', 'Browser Use (OMP native tool & skill)');
+  const browserLabel = document.createElement('label'); browserLabel.className = 'omp-settings-browser-toggle';
+  const browserToggle = document.createElement('input'); browserToggle.id = 'settings-browser-use-toggle'; browserToggle.type = 'checkbox'; browserToggle.disabled = true;
+  browserLabel.append(browserToggle, document.createTextNode(' Enable Browser Use'));
+  browserHeader.append(browserTitle, browserLabel);
+  const browserDesc = text('p', 'Off by default. Installs the browser-use skill and native desktop_browser tool so OMP can see, screenshot, and interact with the embedded Browser tab.');
+  const browserStatus = text('p', 'Checking OMP profile…'); browserStatus.id = 'settings-browser-use-status'; browserStatus.setAttribute('role', 'status');
+
+  const makeSelectRow = (id, titleText, descText, options) => {
+    const row = document.createElement('div'); row.className = 'omp-settings-browser-row';
+    const copy = document.createElement('div');
+    copy.append(text('strong', titleText), text('p', descText));
+    const select = document.createElement('select'); select.id = id; select.setAttribute('aria-label', titleText); select.disabled = true;
+    for (const [value, label] of options) {
+      const opt = document.createElement('option'); opt.value = value; opt.textContent = label; select.append(opt);
+    }
+    row.append(copy, select);
+    return { row, select };
+  };
+
+  const webTarget = makeSelectRow('settings-browser-web-target', 'Web URLs & links target', 'Where web links clicked in chat open by default', [
+    ['embedded', 'OMP Desktop'], ['external', 'System browser'],
+  ]);
+  const localTarget = makeSelectRow('settings-browser-local-target', 'Local & dev URLs target', 'Where localhost and generated HTML pages open by default', [
+    ['embedded', 'OMP Desktop'], ['external', 'System browser'],
+  ]);
+  const screenshotMode = makeSelectRow('settings-browser-screenshots', 'Page screenshots for OMP', 'Include screenshots with agent browser actions so vision models see the rendered page', [
+    ['always', 'Always include'], ['on-request', 'On request'], ['off', 'Off'],
+  ]);
+  const approvalMode = makeSelectRow('settings-browser-approval', 'Navigation approval', 'Choose whether OMP asks for confirmation before opening a new website', [
+    ['always-allow', 'Always allow'], ['ask', 'Ask every time'],
+  ]);
+
+  const persistRow = document.createElement('div'); persistRow.className = 'omp-settings-browser-row';
+  const persistLabel = document.createElement('label'); persistLabel.className = 'omp-settings-browser-toggle';
+  const persistToggle = document.createElement('input'); persistToggle.id = 'settings-browser-persist-toggle'; persistToggle.type = 'checkbox'; persistToggle.checked = true; persistToggle.disabled = true;
+  persistLabel.append(persistToggle, document.createTextNode(' Persist embedded browser cookies & logins'));
+  persistRow.append(persistLabel);
+
+  const dataDetails = document.createElement('details'); dataDetails.className = 'omp-settings-browser-data';
+  const dataSummary = document.createElement('summary');
+  const dataSummaryCopy = document.createElement('div');
+  dataSummaryCopy.append(text('strong', 'Browsing data'), text('p', 'Clear cookies, site data, and cache for the embedded browser'));
+  const clearAllBtn = text('button', 'Clear all browsing data'); clearAllBtn.id = 'settings-browser-clear-data'; clearAllBtn.type = 'button';
+  dataSummary.append(dataSummaryCopy, clearAllBtn);
+  const dataList = document.createElement('div'); dataList.className = 'omp-settings-browser-data-list';
+  const dataActions = [
+    ['cookies', 'Cookies', 'Clear cookies'],
+    ['site-data', 'Site data', 'Clear site data'],
+    ['cache', 'Cached images & files', 'Clear cache'],
+  ].map(([kind, label, btnLabel]) => {
+    const r = document.createElement('div'); r.className = 'omp-settings-browser-subrow';
+    const b = text('button', btnLabel); b.type = 'button'; b.dataset.clearKind = kind;
+    r.append(text('span', label), b);
+    dataList.append(r);
+    return b;
+  });
+  dataDetails.append(dataSummary, dataList);
+
+  const persistStatus = text('p', 'Cookies and logins persist across restarts in an isolated embedded browser profile.'); persistStatus.id = 'settings-browser-persist-status'; persistStatus.setAttribute('role', 'status');
+  browserCard.append(browserHeader, browserDesc, browserStatus, webTarget.row, localTarget.row, screenshotMode.row, approvalMode.row, persistRow, dataDetails, persistStatus);
+
+  async function saveBrowserPatch(patch) {
+    if (typeof api.updateBrowserPrefs !== 'function') return;
+    const result = await api.updateBrowserPrefs(patch);
+    if (result?.status === 'ready') applyBrowserPrefs(result);
+  }
+  function applyBrowserPrefs(prefs) {
+    persistToggle.checked = prefs?.persistSessions !== false;
+    persistToggle.disabled = false;
+    webTarget.select.value = prefs?.webLinkTarget || 'embedded'; webTarget.select.disabled = false;
+    localTarget.select.value = prefs?.localLinkTarget || 'embedded'; localTarget.select.disabled = false;
+    screenshotMode.select.value = prefs?.screenshots || 'on-request'; screenshotMode.select.disabled = false;
+    approvalMode.select.value = prefs?.navigationApproval || 'always-allow'; approvalMode.select.disabled = false;
+    persistStatus.textContent = persistToggle.checked
+      ? 'Cookies and logins persist across restarts in an isolated embedded browser profile.'
+      : 'Ephemeral mode: newly opened Browser tabs clear cookies and logins when closed.';
+  }
+  async function loadBrowserSkill() {
+    if (typeof api.browserSkillStatus !== 'function') { browserCard.hidden = true; return; }
+    browserToggle.disabled = true;
+    try {
+      const state = await api.browserSkillStatus();
+      browserToggle.checked = Boolean(state?.enabled);
+      browserToggle.disabled = state?.status !== 'ready' || Boolean(state?.conflict);
+      browserStatus.textContent = state?.message || (state?.enabled ? 'Installed in this OMP profile' : 'Off');
+    } catch {
+      browserToggle.disabled = true;
+      browserStatus.textContent = 'Could not inspect Browser Use skill state.';
+    }
+    if (typeof api.getBrowserPrefs === 'function') {
+      try { applyBrowserPrefs(await api.getBrowserPrefs()); } catch { persistToggle.disabled = false; }
+    }
+  }
+  persistToggle.addEventListener('change', () => void saveBrowserPatch({ persistSessions: persistToggle.checked }));
+  webTarget.select.addEventListener('change', () => void saveBrowserPatch({ webLinkTarget: webTarget.select.value }));
+  localTarget.select.addEventListener('change', () => void saveBrowserPatch({ localLinkTarget: localTarget.select.value }));
+  screenshotMode.select.addEventListener('change', () => void saveBrowserPatch({ screenshots: screenshotMode.select.value }));
+  approvalMode.select.addEventListener('change', () => void saveBrowserPatch({ navigationApproval: approvalMode.select.value }));
+
+  async function runClear(kind, btn) {
+    if (typeof api.clearBrowserData !== 'function') return;
+    btn.disabled = true;
+    try {
+      const result = await api.clearBrowserData(kind);
+      if (result?.status === 'cleared') persistStatus.textContent = result.message;
+    } finally { btn.disabled = false; }
+  }
+  clearAllBtn.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); void runClear('all', clearAllBtn); });
+  for (const btn of dataActions) btn.addEventListener('click', () => void runClear(btn.dataset.clearKind, btn));
+  browserToggle.addEventListener('change', async () => {
+    const desired = browserToggle.checked;
+    browserToggle.disabled = true;
+    browserStatus.textContent = desired ? 'Installing browser-use skill…' : 'Removing browser-use skill…';
+    try {
+      const result = await api.setBrowserSkillEnabled(desired);
+      if (result?.status === 'canceled') {
+        browserToggle.checked = !desired;
+        browserStatus.textContent = browserToggle.checked ? 'Installed in this OMP profile' : 'Off';
+      } else {
+        browserToggle.checked = Boolean(result?.enabled);
+        browserStatus.textContent = result?.message || (result?.enabled ? 'Installed in this OMP profile' : 'Off');
+      }
+      browserToggle.disabled = result?.status === 'unavailable' || Boolean(result?.conflict);
+    } catch {
+      browserToggle.checked = !desired;
+      browserToggle.disabled = false;
+      browserStatus.textContent = 'Could not update the browser-use skill.';
+    }
+  });
   const more = text('button', 'Load more settings'); more.type = 'button'; more.hidden = true;
-  root.append(top, nav, scopeSelect, filter, status, roles, body, more); container.replaceChildren(root);
+  root.append(top, nav, scopeSelect, filter, status, roles, browserCard, body, more); container.replaceChildren(root);
+  void loadBrowserSkill();
   status.textContent = 'Loading settings…';
   renderPreview();
   function renderPreview() {
