@@ -11,7 +11,7 @@ const noWorkspace = 'This chat’s terminal workspace is unavailable.';
 const unsupported = 'Workspace terminals are available on Linux only.';
 const unavailable = (message = noWorkspace) => ({ status: 'unavailable', state: 'unavailable', message });
 const unsafeKernel = 'Workspace terminals need Linux pidfds and Python pidfd support to close shell jobs safely.';
-const tools = new Set(['new', 'git', 'files', 'subagents', 'terminal']);
+const tools = new Set(['new', 'git', 'files', 'subagents', 'terminal', 'browser']);
 const isLive = shell => shell?.state === 'starting' || shell?.state === 'running';
 const descriptorId = ({ kind, key }) => kind === 'child' ? `child:${key}` : kind;
 
@@ -130,13 +130,18 @@ function createWorkspaceShellHost({ window, drain }) {
     entry.key = after;
     touch(after, entry);
   }
-  function bind(document, resolved, fence, verify, canShow) {
+  function bind(document, resolved, fence, verify, canShow, initial) {
     invalidate(document);
     if (shutdown || !fence() || !resolved) return unavailable(process.platform === 'linux' ? noWorkspace : unsupported);
     const { key, cwd, closeOnly = false } = resolved;
     let entry = entries.get(key);
     if (!entry && closeOnly) return unavailable();
-    entry ??= { key, workspaceKey: randomUUID(), tabs: [{ kind: 'new' }], active: 'new' };
+    entry ??= {
+      key,
+      workspaceKey: randomUUID(),
+      tabs: initial?.tabs ?? [{ kind: 'new' }],
+      active: initial?.active ?? 'new',
+    };
     const binding = { document, entry, cwd, lease: randomUUID(), closeOnly, current: fence, verify, canShow };
     bindings.set(document, binding);
     touch(key, entry);

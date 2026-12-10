@@ -26,6 +26,7 @@ module.exports = {
     'desktop/features/models/chat-options.cjs',
     'desktop/features/settings/settings-bridge.mjs',
     'desktop/features/settings/live-settings-bridge.mjs',
+    'desktop/features/browser/browser-extension.mjs',
   ],
   linux: {
     target: ['deb'],

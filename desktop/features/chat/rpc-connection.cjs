@@ -89,7 +89,7 @@ class RpcConnection {
   // it NEVER supplies resume/new-session flags, an existing journal or a writer cwd.
   constructor(executable, selection, {
     env = process.env, launch = spawn, resume, newSession = false, version, showDialog, showAsk, isOwner = () => true,
-    settingsExtension, showForm,
+    settingsExtension, browserExtension, showForm,
   } = {}) {
     this.executable = executable;
     this.selection = selection;
@@ -101,6 +101,7 @@ class RpcConnection {
     this.version = resume?.version ?? version;
     this.target = resume;
     this.settingsExtension = settingsExtension;
+    this.browserExtension = browserExtension;
     this.settingsRequests = new Map();
     this.settingsNextId = 0;
     this.settingsBuffer = '';
@@ -833,9 +834,12 @@ class RpcConnection {
     this.#assertOpen(); // stop() may invalidate ownership before the asynchronous preflight finishes.
     this.settingsEnabled = mode === 'tools' && this.version === '19.4.7' &&
       typeof this.settingsExtension === 'string' && path.isAbsolute(this.settingsExtension);
+    const browserExt = mode === 'tools' && typeof this.browserExtension === 'string' && path.isAbsolute(this.browserExtension)
+      ? this.browserExtension : null;
     this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui', ...(mode === 'text' ? ['--no-tools'] : []),
       ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(this.resume ? ['--resume', this.resume.path] : []),
-      ...(this.settingsEnabled ? ['--extension', this.settingsExtension] : [])], {
+      ...(this.settingsEnabled ? ['--extension', this.settingsExtension] : []),
+      ...(browserExt ? ['--extension', browserExt] : [])], {
       cwd, env: this.env, shell: false, windowsHide: true,
       stdio: this.settingsEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
     });
