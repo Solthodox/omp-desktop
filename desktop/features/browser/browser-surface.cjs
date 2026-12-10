@@ -15,59 +15,42 @@ const CURSOR_OVERLAY_SCRIPT = `(() => {
     host.setAttribute('aria-hidden', 'true');
     host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;';
     const shadow = host.attachShadow({ mode: 'open' });
-    shadow.innerHTML = \`
-      <style>
-        .layer { position: fixed; inset: 0; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-        .cursor {
-          position: fixed; top: 0; left: 0; pointer-events: none;
-          transform: translate3d(var(--x, 48px), var(--y, 48px), 0);
-          transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
-          opacity: 0; will-change: transform, opacity;
-        }
-        .cursor.visible { opacity: 1; }
-        .halo {
-          position: absolute; top: -10px; left: -10px; width: 32px; height: 32px; border-radius: 999px;
-          background: radial-gradient(circle, rgba(99, 102, 241, 0.42) 0%, rgba(56, 189, 248, 0.16) 52%, transparent 74%);
-          transform: scale(0.95); transition: transform 180ms ease;
-        }
-        .cursor.clicking .halo { transform: scale(1.35); }
-        .pointer {
-          position: relative; width: 22px; height: 22px;
-          filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.55));
-        }
-        .pill {
-          position: absolute; top: 18px; left: 16px;
-          padding: 3px 9px; border-radius: 999px;
-          background: rgba(15, 18, 28, 0.92);
-          border: 1px solid rgba(129, 140, 248, 0.55);
-          color: #eef2ff; font-size: 11px; font-weight: 500; line-height: 1.3;
-          white-space: nowrap; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-          backdrop-filter: blur(8px);
-          transition: opacity 220ms ease;
-          opacity: 1;
-        }
-        .pill:empty, .pill.faded { opacity: 0; }
-        .ripple {
-          position: fixed; top: 0; left: 0; width: 26px; height: 26px; margin: -13px 0 0 -13px;
-          border-radius: 999px; border: 2px solid rgba(129, 140, 248, 0.9);
-          background: rgba(99, 102, 241, 0.22); pointer-events: none;
-          animation: omp-ripple 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-        }
-        @keyframes omp-ripple {
-          0% { transform: scale(0.35); opacity: 0.95; }
-          100% { transform: scale(2.1); opacity: 0; }
-        }
-      </style>
-      <div class="layer">
-        <div class="cursor">
-          <div class="halo"></div>
-          <svg class="pointer" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M4.5 3.5L19.5 11.2L12.4 13.1L9.6 19.8L4.5 3.5Z" fill="#6366F1" stroke="#FFFFFF" stroke-width="1.7" stroke-linejoin="round"/>
-          </svg>
-          <span class="pill"></span>
-        </div>
-      </div>
-    \`;
+    const style = document.createElement('style');
+    style.textContent = [
+      '.layer { position: fixed; inset: 0; pointer-events: none; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }',
+      '.cursor { position: fixed; top: 0; left: 0; pointer-events: none; transform: translate3d(var(--x, 48px), var(--y, 48px), 0); transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease; opacity: 0; will-change: transform, opacity; }',
+      '.cursor.visible { opacity: 1; }',
+      '.halo { position: absolute; top: -10px; left: -10px; width: 32px; height: 32px; border-radius: 999px; background: radial-gradient(circle, rgba(99, 102, 241, 0.42) 0%, rgba(56, 189, 248, 0.16) 52%, transparent 74%); transform: scale(0.95); transition: transform 180ms ease; }',
+      '.cursor.clicking .halo { transform: scale(1.35); }',
+      '.pointer { position: relative; width: 22px; height: 22px; filter: drop-shadow(0 2px 6px rgba(15, 23, 42, 0.55)); }',
+      '.pill { position: absolute; top: 18px; left: 16px; padding: 3px 9px; border-radius: 999px; background: rgba(15, 18, 28, 0.92); border: 1px solid rgba(129, 140, 248, 0.55); color: #eef2ff; font-size: 11px; font-weight: 500; line-height: 1.3; white-space: nowrap; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); backdrop-filter: blur(8px); transition: opacity 220ms ease; opacity: 1; }',
+      '.pill:empty, .pill.faded { opacity: 0; }',
+      '.ripple { position: fixed; top: 0; left: 0; width: 26px; height: 26px; margin: -13px 0 0 -13px; border-radius: 999px; border: 2px solid rgba(129, 140, 248, 0.9); background: rgba(99, 102, 241, 0.22); pointer-events: none; animation: omp-ripple 460ms cubic-bezier(0.16, 1, 0.3, 1) forwards; }',
+      '@keyframes omp-ripple { 0% { transform: scale(0.35); opacity: 0.95; } 100% { transform: scale(2.1); opacity: 0; } }',
+    ].join('\\n');
+    const layerEl = document.createElement('div');
+    layerEl.className = 'layer';
+    const cursorEl = document.createElement('div');
+    cursorEl.className = 'cursor';
+    const haloEl = document.createElement('div');
+    haloEl.className = 'halo';
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svgEl = document.createElementNS(svgNS, 'svg');
+    svgEl.setAttribute('class', 'pointer');
+    svgEl.setAttribute('viewBox', '0 0 24 24');
+    svgEl.setAttribute('fill', 'none');
+    const pathEl = document.createElementNS(svgNS, 'path');
+    pathEl.setAttribute('d', 'M4.5 3.5L19.5 11.2L12.4 13.1L9.6 19.8L4.5 3.5Z');
+    pathEl.setAttribute('fill', '#6366F1');
+    pathEl.setAttribute('stroke', '#FFFFFF');
+    pathEl.setAttribute('stroke-width', '1.7');
+    pathEl.setAttribute('stroke-linejoin', 'round');
+    svgEl.appendChild(pathEl);
+    const pillEl = document.createElement('span');
+    pillEl.className = 'pill';
+    cursorEl.append(haloEl, svgEl, pillEl);
+    layerEl.appendChild(cursorEl);
+    shadow.append(style, layerEl);
     (document.documentElement || document.body).appendChild(host);
   }
   const shadow = host.shadowRoot;
@@ -440,6 +423,46 @@ function createBrowserSurface({ window, persist = true, onState = () => {}, onCr
     })()`, true);
   }
 
+  function mapKeyCode(raw) {
+    const k = String(raw || '').trim();
+    const map = {
+      Enter: 'Return',
+      ArrowRight: 'Right',
+      ArrowLeft: 'Left',
+      ArrowUp: 'Up',
+      ArrowDown: 'Down',
+      ' ': 'Space',
+      Esc: 'Escape',
+    };
+    return map[k] || k;
+  }
+
+  function nativeClickAt(cx, cy) {
+    contents.focus();
+    contents.sendInputEvent({ type: 'mouseMove', x: cx, y: cy });
+    contents.sendInputEvent({ type: 'mouseDown', x: cx, y: cy, button: 'left', clickCount: 1 });
+    contents.sendInputEvent({ type: 'mouseUp', x: cx, y: cy, button: 'left', clickCount: 1 });
+  }
+
+  async function waitForSettle(quietMs = 150, maxMs = 750) {
+    if (disposed || contents.isDestroyed()) return;
+    try {
+      await contents.executeJavaScript(`new Promise(resolve => {
+        let done = false;
+        const finish = () => { if (!done) { done = true; observer.disconnect(); clearTimeout(maxT); clearTimeout(quietT); resolve(); } };
+        let quietT = setTimeout(finish, ${quietMs});
+        const maxT = setTimeout(finish, ${maxMs});
+        const observer = new MutationObserver(() => {
+          clearTimeout(quietT);
+          quietT = setTimeout(finish, ${quietMs});
+        });
+        if (document.body) observer.observe(document.body, { childList: true, subtree: true, attributes: false });
+      })`, true);
+    } catch {
+      await new Promise(resolve => setTimeout(resolve, quietMs));
+    }
+  }
+
   return {
     getState() { return { ...state }; },
     show(bounds, options = {}) {
@@ -511,74 +534,62 @@ function createBrowserSurface({ window, persist = true, onState = () => {}, onCr
     },
     async agentClick({ index, selector, x, y }) {
       if (disposed || contents.isDestroyed()) throw new Error('Browser view is closed.');
+      let cx, cy;
       if (Number.isFinite(x) && Number.isFinite(y)) {
-        const cx = Math.max(1, Math.round(x));
-        const cy = Math.max(1, Math.round(y));
-        await animateCursor({ x: cx, y: cy, action: 'click', label: 'Clicking…' });
-        await new Promise(resolve => setTimeout(resolve, 260));
-        contents.sendInputEvent({ type: 'mouseMove', x: cx, y: cy });
-        contents.sendInputEvent({ type: 'mouseDown', x: cx, y: cy, button: 'left', clickCount: 1 });
-        contents.sendInputEvent({ type: 'mouseUp', x: cx, y: cy, button: 'left', clickCount: 1 });
-        await new Promise(resolve => setTimeout(resolve, 240));
-        return contents.executeJavaScript(SNAPSHOT_SCRIPT, true);
+        cx = Math.max(1, Math.round(x));
+        cy = Math.max(1, Math.round(y));
+      } else {
+        const target = await locateTarget({ index, selector });
+        if (!target) throw new Error('Target element was not found on the page.');
+        cx = Math.max(1, Math.round(target.x));
+        cy = Math.max(1, Math.round(target.y));
       }
-      const target = await locateTarget({ index, selector });
-      if (!target) throw new Error('Target element was not found on the page.');
-      await animateCursor({ x: target.x, y: target.y, action: 'click', label: 'Clicking…' });
-      await new Promise(resolve => setTimeout(resolve, 260));
-      await contents.executeJavaScript(`(() => {
-        const entry = ${Number.isInteger(index)} ? window.__ompAgentRefs?.get(${Number.isInteger(index) ? index : -1}) : null;
-        const el = (entry?.el?.isConnected ? entry.el : null) || (${Boolean(selector)} ? document.querySelector(${JSON.stringify(String(selector || ''))}) : null);
-        if (!el) return false;
-        el.focus?.();
-        el.click();
-        return true;
-      })()`, true);
-      await new Promise(resolve => setTimeout(resolve, 180));
+      await animateCursor({ x: cx, y: cy, action: 'click', label: 'Clicking…' });
+      await new Promise(resolve => setTimeout(resolve, 220));
+      nativeClickAt(cx, cy);
+      await waitForSettle(160, 800);
       return contents.executeJavaScript(SNAPSHOT_SCRIPT, true);
     },
     async agentPress({ key }) {
       if (disposed || contents.isDestroyed()) throw new Error('Browser view is closed.');
-      const keyCode = typeof key === 'string' && key.trim() ? key.trim().slice(0, 32) : '';
-      if (!keyCode) throw new Error('A key name (e.g. ArrowRight, Enter, Escape) is required.');
+      const raw = typeof key === 'string' && key.trim() ? key.trim().slice(0, 32) : '';
+      if (!raw) throw new Error('A key name (e.g. ArrowRight, Enter, Escape) is required.');
+      const keyCode = mapKeyCode(raw);
       const pos = lastCursor || { x: 80, y: 80 };
-      await animateCursor({ x: pos.x, y: pos.y, action: 'move', label: `Pressing ${keyCode}…` });
+      await animateCursor({ x: pos.x, y: pos.y, action: 'move', label: `Pressing ${raw}…` });
+      contents.focus();
       contents.sendInputEvent({ type: 'keyDown', keyCode });
+      if (keyCode === 'Return') contents.sendInputEvent({ type: 'char', keyCode: '\r' });
       contents.sendInputEvent({ type: 'keyUp', keyCode });
-      await new Promise(resolve => setTimeout(resolve, 260));
+      await waitForSettle(160, 700);
       return contents.executeJavaScript(SNAPSHOT_SCRIPT, true);
     },
     async agentType({ index, selector, text, submit = false }) {
       if (disposed || contents.isDestroyed()) throw new Error('Browser view is closed.');
       const target = await locateTarget({ index, selector });
       if (!target) throw new Error('Target input was not found on the page.');
-      await animateCursor({ x: target.x, y: target.y, action: 'click', label: 'Typing…' });
-      await new Promise(resolve => setTimeout(resolve, 240));
-      await contents.executeJavaScript(`(() => {
-        const entry = ${Number.isInteger(index)} ? window.__ompAgentRefs?.get(${Number.isInteger(index) ? index : -1}) : null;
-        const el = (entry?.el?.isConnected ? entry.el : null) || (${Boolean(selector)} ? document.querySelector(${JSON.stringify(String(selector || ''))}) : null);
-        if (!el) return false;
-        el.focus?.();
-        if ('value' in el) {
-          const win = el.ownerDocument?.defaultView || window;
-          const proto = el.tagName === 'TEXTAREA' ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
-          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-          if (setter) setter.call(el, ${JSON.stringify(String(text || ''))});
-          else el.value = ${JSON.stringify(String(text || ''))};
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-          el.dispatchEvent(new Event('change', { bubbles: true }));
-        } else if (el.isContentEditable) {
-          el.textContent = ${JSON.stringify(String(text || ''))};
-          el.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        if (${Boolean(submit)}) {
-          if (el.form?.requestSubmit) el.form.requestSubmit();
-          else if (el.form?.submit) el.form.submit();
-          else el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-        }
-        return true;
-      })()`, true);
-      await new Promise(resolve => setTimeout(resolve, submit ? 280 : 120));
+      const cx = Math.max(1, Math.round(target.x));
+      const cy = Math.max(1, Math.round(target.y));
+      await animateCursor({ x: cx, y: cy, action: 'click', label: 'Typing…' });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      // Trusted native click to focus input / contenteditable (works in Gmail, React, Slate, ProseMirror)
+      nativeClickAt(cx, cy);
+      await new Promise(resolve => setTimeout(resolve, 70));
+      // Clear existing text natively via Ctrl+A + Backspace, then insertText with isTrusted native events
+      contents.sendInputEvent({ type: 'keyDown', keyCode: 'A', modifiers: ['control'] });
+      contents.sendInputEvent({ type: 'keyUp', keyCode: 'A', modifiers: ['control'] });
+      contents.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' });
+      contents.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' });
+      await new Promise(resolve => setTimeout(resolve, 40));
+      const str = String(text ?? '');
+      if (str) await contents.insertText(str);
+      if (submit) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        contents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+        contents.sendInputEvent({ type: 'char', keyCode: '\r' });
+        contents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+      }
+      await waitForSettle(submit ? 220 : 100, submit ? 950 : 350);
       return contents.executeJavaScript(SNAPSHOT_SCRIPT, true);
     },
     async agentScroll({ direction = 'down', amount = 480 }) {

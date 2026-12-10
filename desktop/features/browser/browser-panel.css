@@ -324,3 +324,95 @@
   font-size: .84rem;
   cursor: pointer;
 }
+
+/* Fullscreen expanded browser mode (covers chat, keeps left Sessions rail) */
+body.browser-fullscreen .conversation,
+body.browser-fullscreen #resize-workspace {
+  display: none !important;
+}
+body.browser-fullscreen #workspace-rail {
+  grid-column: 2 / 4;
+  width: auto;
+  border-left: 0;
+  padding: .55rem .85rem .65rem;
+}
+body.browser-fullscreen .workspace-tab-bar {
+  display: none;
+}
+body.browser-fullscreen #browser-panel:not([hidden]) {
+  margin-top: 0;
+  gap: .5rem;
+}
+#workspace-browser-expand[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+.browser-fullscreen-dock {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .45rem;
+  padding: .25rem 0 0;
+}
+.browser-composer-slot {
+  width: 100%;
+  max-width: 52rem;
+}
+.browser-composer-slot .composer {
+  padding: 0;
+}
+.browser-composer-slot .composer-surface {
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+.browser-reply-popup {
+  width: 100%;
+  max-width: 52rem;
+  border: 1px solid var(--edge);
+  border-radius: .85rem;
+  background: color-mix(in srgb, var(--surface) 94%, var(--canvas));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+.browser-reply-popup-head {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .42rem .65rem;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--rail) 70%, var(--surface));
+}
+.browser-reply-popup-badge {
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: var(--accent);
+}
+.browser-reply-popup-status {
+  font-size: .78rem;
+  color: var(--muted);
+  margin-right: auto;
+}
+.browser-reply-popup-action {
+  min-height: 1.55rem;
+  padding: .1rem .5rem;
+  border-radius: .4rem;
+  font-size: .76rem;
+}
+.browser-reply-popup-body {
+  max-height: 12.5rem;
+  overflow-y: auto;
+  padding: .65rem .85rem;
+  font-size: .92rem;
+  line-height: 1.55;
+}
+.browser-reply-reopen {
+  align-self: flex-end;
+  max-width: 52rem;
+  min-height: 1.7rem;
+  padding: .15rem .65rem;
+  border-radius: 999px;
+  font-size: .76rem;
+  color: var(--secondary);
+}

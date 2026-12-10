@@ -12,9 +12,14 @@ window.createWorkspaceRails = function () {
     let preferred, width, max, drag;
     divider.setAttribute('aria-valuemin', min);
     function update(available) {
-      max = Math.min(cap, neighbor.ariaExpanded === 'true'
-        ? min + Math.floor((available - chatMin - sessionsMin - workspaceMin) * share)
-        : available - chatMin);
+      const browserWide = side === 'workspace' && !document.getElementById('browser-panel')?.hidden;
+      const effectiveCap = browserWide ? Math.round(cap * 1.4) : cap;
+      const effectiveShare = browserWide ? Math.min(.88, share * 1.4) : share;
+      const effectiveChatMin = browserWide ? 240 : chatMin;
+      max = Math.min(effectiveCap, neighbor.ariaExpanded === 'true'
+        ? min + Math.floor((available - effectiveChatMin - sessionsMin - workspaceMin) * effectiveShare)
+        : available - effectiveChatMin);
+      max = Math.max(min, max);
       width = Math.min(max, Math.max(min, preferred ?? Math.round(available * initial)));
       layout.style.setProperty(property, `${toggle.ariaExpanded === 'true' ? width : 0}px`);
       if (side === 'workspace') layout.style.setProperty('--closed-inspector-width', `${toggle.ariaExpanded === 'true' ? 0 : width}px`);
@@ -72,6 +77,8 @@ window.createWorkspaceRails = function () {
   });
   compact.addEventListener('change', sync);
   new ResizeObserver(size).observe(layout);
+  const browserPanelEl = document.getElementById('browser-panel');
+  if (browserPanelEl) new MutationObserver(size).observe(browserPanelEl, { attributes: true, attributeFilter: ['hidden'] });
   sync();
   return { closeSessions(focus) {
     if (!compact.matches || left.ariaExpanded !== 'true') return;

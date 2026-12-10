@@ -433,6 +433,79 @@ function makeSettingsApi() {
   };
 }
 
+const browserExpandBtn = document.getElementById('workspace-browser-expand');
+const browserExpandIcon = document.getElementById('workspace-browser-expand-icon');
+const browserFullscreenDock = document.getElementById('browser-fullscreen-dock');
+const browserComposerSlot = document.getElementById('browser-composer-slot');
+const browserReplyPopup = document.getElementById('browser-reply-popup');
+const browserReplyStatus = document.getElementById('browser-reply-popup-status');
+const browserReplyBody = document.getElementById('browser-reply-popup-body');
+const browserReplyReopen = document.getElementById('browser-reply-reopen');
+const composerEl = document.querySelector('.composer');
+const browserPanelEl = document.getElementById('browser-panel');
+let browserFullscreen = false;
+let browserReplyDismissed = false;
+let browserReplyHasContent = false;
+
+function syncBrowserReplyPopup({ text, working, forceShow = false } = {}) {
+  if (!browserFullscreen) return;
+  if (typeof text === 'string' && text.trim()) {
+    browserReplyHasContent = true;
+    window.renderMessageText(browserReplyBody, text);
+    browserReplyBody.scrollTop = browserReplyBody.scrollHeight;
+  }
+  if (working) {
+    browserReplyStatus.textContent = 'Working…';
+    if (forceShow) browserReplyDismissed = false;
+  } else if (browserReplyHasContent) {
+    browserReplyStatus.textContent = 'Latest reply';
+  }
+  const shouldShow = (working || browserReplyHasContent) && !browserReplyDismissed;
+  browserReplyPopup.hidden = !shouldShow;
+  browserReplyReopen.hidden = shouldShow || !browserReplyHasContent;
+}
+
+function setBrowserFullscreen(next) {
+  const want = Boolean(next) && !browserPanelEl.hidden;
+  if (want === browserFullscreen) return;
+  browserFullscreen = want;
+  document.body.classList.toggle('browser-fullscreen', want);
+  browserExpandBtn.setAttribute('aria-pressed', String(want));
+  browserExpandBtn.title = want ? 'Exit full screen browser' : 'Expand browser full screen';
+  browserExpandBtn.setAttribute('aria-label', browserExpandBtn.title);
+  browserExpandIcon.setAttribute('href', want ? '#i-collapse' : '#i-expand');
+  browserFullscreenDock.hidden = !want;
+  if (want) {
+    browserComposerSlot.append(composerEl);
+    browserReplyDismissed = false;
+    browserReplyHasContent = false;
+    browserReplyPopup.hidden = true;
+    browserReplyReopen.hidden = true;
+    if (turnBusy) syncBrowserReplyPopup({ working: true, forceShow: true });
+  } else {
+    turnPreview.append(composerEl);
+    browserReplyPopup.hidden = true;
+    browserReplyReopen.hidden = true;
+  }
+}
+
+browserExpandBtn?.addEventListener('click', () => setBrowserFullscreen(!browserFullscreen));
+document.getElementById('browser-reply-popup-close')?.addEventListener('click', () => {
+  browserReplyDismissed = true;
+  browserReplyPopup.hidden = true;
+  browserReplyReopen.hidden = !browserReplyHasContent;
+});
+document.getElementById('browser-reply-popup-chat')?.addEventListener('click', () => setBrowserFullscreen(false));
+browserReplyReopen?.addEventListener('click', () => {
+  browserReplyDismissed = false;
+  syncBrowserReplyPopup({ working: turnBusy });
+});
+if (browserPanelEl) {
+  new MutationObserver(() => {
+    if (browserPanelEl.hidden && browserFullscreen) setBrowserFullscreen(false);
+  }).observe(browserPanelEl, { attributes: true, attributeFilter: ['hidden'] });
+}
+
 function closeFullSettings() {
   if (settingsView.hidden) return;
   settingsView.hidden = true;
@@ -443,6 +516,7 @@ function closeFullSettings() {
 
 async function openSettings(section = 'general', trigger) {
   if (setupPurpose) return;
+  if (browserFullscreen) setBrowserFullscreen(false);
   document.getElementById('profile-popover')?.hidePopover?.();
   document.getElementById('model-options').hidePopover?.();
   const closeView = document.getElementById('close-interactive-view');
@@ -1932,6 +2006,7 @@ function finishAssistantMessage(content, text, at) {
     ...(excerpt && { results: recentActivity('results', [{ label: excerpt.slice(0, 140), target: content.parentElement }]) }),
   });
   attachMessageFooter(content.parentElement, text, at ?? Number(content.parentElement.dataset.at || Date.now()));
+  if (browserFullscreen) syncBrowserReplyPopup({ text, working: false, forceShow: true });
 }
 
 function renderAttachments(container, entry, name) {
@@ -2464,6 +2539,7 @@ function applyTurn(update) {
         content = addTurnMessage('OMP', update.kind === 'delta' ? update.text : '');
         turnMessages.set(update.messageId, content);
       } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
+      if (browserFullscreen && update.kind === 'delta') syncBrowserReplyPopup({ text: content.textContent, working: true });
       if (update.kind === 'message') {
         finishAssistantMessage(content, update.text);
         content.parentElement.querySelector('.assistant-media')?.remove();
@@ -2570,6 +2646,7 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
   if (!dailyWire && !skill) {
     optimistic = addTurnMessage('You', text).parentElement;
     attachMessageFooter(optimistic, text, Date.now());
+    if (browserFullscreen) syncBrowserReplyPopup({ working: true, forceShow: true });
     if (images.length) imageComposer.renderSent(optimistic, images);
   }
   if (!steer) {
