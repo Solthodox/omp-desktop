@@ -252,6 +252,10 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
       }
       values(model?.replace(/^[^/]+\//, ''), effort, model);
     },
+    preview(model, effort) {
+      if (owner !== undefined) return;
+      values(model?.replace(/^[^/]+\//, ''), effort, model);
+    },
     enable(value) {
       enabled = value;
       trigger.disabled = !value;

@@ -6,14 +6,40 @@ function createChatWindows(limit = 8) {
   const entries = new Map();
   const closing = new Set();
   const activationWaiters = new Map();
+  const viewActivity = new Map();
+  const unreadSessions = new Set();
   let active;
   let host;
   let activationRequest = 0;
   let quitting = false;
 
+  function broadcastActivity() {
+    const busyIds = [];
+    for (const info of viewActivity.values()) {
+      if (info.busy && info.sessionId) busyIds.push(info.sessionId);
+    }
+    const payload = { busyIds, unreadIds: [...unreadSessions] };
+    for (const view of entries.keys()) if (!view.webContents.isDestroyed())
+      view.webContents.send('omp:chat-activity-state', payload);
+  }
+  function reportActivity(view, sessionId, busy) {
+    if (!entries.has(view)) return;
+    const prev = viewActivity.get(view);
+    const id = typeof sessionId === 'string' && sessionId ? sessionId : prev?.sessionId || '';
+    const wasBusy = Boolean(prev?.busy);
+    viewActivity.set(view, { sessionId: id, busy: Boolean(busy) });
+    if (wasBusy && !busy && id && view !== active) unreadSessions.add(id);
+    if (view === active && id) unreadSessions.delete(id);
+    broadcastActivity();
+  }
+  function markSeen(sessionId) {
+    if (typeof sessionId === 'string' && unreadSessions.delete(sessionId)) broadcastActivity();
+  }
+
   function announce() {
     for (const view of entries.keys()) if (!view.webContents.isDestroyed())
       view.webContents.send('omp:retained-workspaces', { available: entries.size > 1 });
+    broadcastActivity();
   }
   function settleActivation(view, error) {
     const waiters = activationWaiters.get(view);
@@ -66,6 +92,7 @@ function createChatWindows(limit = 8) {
     view.webContents.on('did-finish-load', announce);
     view.webContents.once('destroyed', () => {
       entries.delete(view);
+      viewActivity.delete(view);
       if (active === view) active = undefined;
       if (!entries.size) host = undefined;
       settleActivation(view, new Error('This workspace is no longer available.'));
@@ -104,7 +131,11 @@ function createChatWindows(limit = 8) {
     view.setBounds({ x: 0, y: 0, width, height });
     host.focus();
     view.webContents.focus();
-    if (changed) entry.onActivate?.();
+    if (changed) {
+      const info = viewActivity.get(view);
+      if (info?.sessionId) unreadSessions.delete(info.sessionId);
+      entry.onActivate?.();
+    }
     settleActivation(view);
     announce();
     return { status: 'activated' };
@@ -162,7 +193,7 @@ function createChatWindows(limit = 8) {
     }
   }
   return {
-    register, route, back, closeAll, shutdown, drain, resize, waitForActive,
+    register, route, back, closeAll, shutdown, drain, resize, waitForActive, reportActivity, markSeen,
     get active() { return active; },
     get size() { return entries.size; },
   };

@@ -85,8 +85,11 @@ async function siteFavicon(hostname, { resolve = dns.lookup, request = https.req
       let req;
       try {
         req = request({ hostname, servername: hostname, port: 443, path: url.pathname + url.search, method: 'GET',
-          headers: { Accept: accept }, timeout: 3000,
-          lookup: (_host, _options, callback) => callback(null, address.address, address.family),
+          headers: { Accept: accept, 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) OMP-Desktop/1.0' }, timeout: 3000,
+          lookup: (_host, options, callback) => {
+            if (options?.all) callback(null, [{ address: address.address, family: address.family }]);
+            else callback(null, address.address, address.family);
+          },
         }, response => {
         if (response.statusCode >= 300 && response.statusCode < 400) {
           const location = response.headers.location;

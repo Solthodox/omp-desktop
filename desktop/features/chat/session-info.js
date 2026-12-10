@@ -29,7 +29,7 @@ window.createSessionInfo = function createSessionInfo({ read, copyJournal, onCon
   const copy = document.getElementById('copy-journal-path');
   const copyStatus = document.getElementById('journal-copy-status');
   const interval = 750;
-  let owner, supported = false, blocked = false, deferred = false, data, pending = false, timer, dirty = false;
+  let owner, supported = false, blocked = false, deferred = false, data, previewData, pending = false, timer, dirty = false;
   let epoch = 0, lastRead = -Infinity;
 
   function section(title, rows) {
@@ -54,13 +54,23 @@ window.createSessionInfo = function createSessionInfo({ read, copyJournal, onCon
     return values.map(([key, name]) => [key, name, typeof data.activity[key] === 'boolean' ? data.activity[key] ? 'On' : 'Off' : undefined]);
   }
 
+  function usageLevel(percent) {
+    if (!Number.isFinite(percent)) return 'unknown';
+    if (percent >= 80) return 'high';
+    if (percent >= 60) return 'warn';
+    return 'normal';
+  }
+
   function render() {
-    button.hidden = owner === undefined;
-    button.textContent = window.formatCompactSessionUsage(data);
-    const context = data?.context;
-    onContextUsage?.(context?.capacity > 0 ? context.percent : undefined);
-    button.title = !supported ? 'Session usage requires a verified OMP chat.' :
-      `${context?.tokens == null ? 'Unknown' : usageValue(context.tokens)} of ${context?.capacity == null ? 'unknown' : usageValue(context.capacity)} tokens · ${data?.stats?.cost == null ? 'Session cost unavailable' : 'OMP cost estimate'}`;
+    const active = data || previewData;
+    const context = active?.context;
+    const pct = context?.capacity > 0 && Number.isFinite(context?.percent) ? context.percent : undefined;
+    button.hidden = pct === undefined;
+    button.textContent = window.formatCompactSessionUsage(active);
+    button.dataset.usageLevel = usageLevel(pct);
+    onContextUsage?.(pct);
+    button.title = !supported && !previewData ? 'Session usage requires a verified OMP chat.' :
+      `${context?.tokens == null ? 'Unknown' : usageValue(context.tokens)} of ${context?.capacity == null ? 'unknown' : usageValue(context.capacity)} tokens · ${active?.stats?.cost == null ? 'Session cost unavailable' : 'OMP cost estimate'}`;
     button.setAttribute('aria-label', `Session info: ${button.textContent}`);
     if (!dialog.open) return;
     content.replaceChildren();
@@ -166,15 +176,37 @@ window.createSessionInfo = function createSessionInfo({ read, copyJournal, onCon
     } catch { if (owner === key && epoch === request) copyStatus.textContent = 'Could not copy the journal path.'; }
   });
 
-  return { refresh, bind(next, enabled, waitForIdentity, waitForDialog) {
-    const changed = next !== owner || supported !== enabled || blocked !== waitForIdentity;
-    const disconnect = next !== owner && next === undefined;
-    owner = next;
-    supported = enabled;
-    blocked = waitForIdentity;
-    deferred = waitForDialog;
-    if (disconnect && dialog.open) dialog.close();
-    if (changed) refresh(true);
-    else schedule();
-  } };
+  return {
+    refresh,
+    setPreview(saved) {
+      previewData = saved ? {
+        context: saved.context,
+        stats: saved.cost != null ? { cost: saved.cost } : undefined,
+      } : undefined;
+      render();
+    },
+    currentUsageText() {
+      const active = data || previewData;
+      return active ? window.formatCompactSessionUsage(active) : '';
+    },
+    openDialog() {
+      if (owner === undefined || dialog.open) return false;
+      dialog.showModal();
+      render();
+      refresh();
+      return true;
+    },
+    bind(next, enabled, waitForIdentity, waitForDialog) {
+      const changed = next !== owner || supported !== enabled || blocked !== waitForIdentity;
+      const disconnect = next !== owner && next === undefined;
+      owner = next;
+      supported = enabled;
+      blocked = waitForIdentity;
+      deferred = waitForDialog;
+      if (next !== undefined) previewData = undefined;
+      if (disconnect && dialog.open) dialog.close();
+      if (changed) refresh(true);
+      else schedule();
+    },
+  };
 };

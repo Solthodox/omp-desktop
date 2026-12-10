@@ -157,17 +157,19 @@ function inlineApprovedPlan(message, planPath) {
 // A preview can show the last saved occupancy, not the live tokenizer's
 // current estimate (which also includes unsaved messages and tool schemas).
 function recordContextUsage(saved, message) {
-  if (message?.role !== 'assistant' || message.synthetic === true || message.model === '<synthetic>' ||
-      !['stop', 'length', 'toolUse'].includes(message.stopReason)) return;
+  if (message?.role !== 'assistant' || message.synthetic === true || message.model === '<synthetic>') return;
   const { provider, model, usage, contextSnapshot } = message;
+  const cost = Number(usage?.cost?.total);
+  if (Number.isFinite(cost) && cost >= 0) saved.cost = (saved.cost || 0) + cost;
+  if (!['stop', 'length', 'toolUse'].includes(message.stopReason)) return;
   if (typeof provider !== 'string' || typeof model !== 'string' ||
       !/^[\w.-]{1,100}$/u.test(provider) || !/^[^\s\p{C}]{1,512}$/u.test(model)) return;
+  saved.model = { provider, id: model };
   const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
   const providerTokens = count(usage?.contextTokens) ||
     (count(usage?.input) + count(usage?.cacheRead) + count(usage?.cacheWrite));
   const tokens = count(contextSnapshot?.promptTokens) || providerTokens;
   if (tokens > 0 && Number.isSafeInteger(tokens)) {
-    saved.model = { provider, id: model };
     saved.tokens = Math.max(0, tokens - count(contextSnapshot?.historyRewriteTokensRemoved));
   }
 }
@@ -219,6 +221,17 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan
       case 'branch_summary':
         if (!textOnly) projection.notice(typeof entry.summary === 'string' && entry.summary ?
           `Branch summary\n${entry.summary}` : 'Branch summary');
+        continue;
+      case 'model_change':
+        if (savedContext && typeof entry.provider === 'string' && typeof entry.modelId === 'string' &&
+            /^[\w.-]{1,100}$/u.test(entry.provider) && /^[^\s\p{C}]{1,512}$/u.test(entry.modelId)) {
+          savedContext.model = { provider: entry.provider, id: entry.modelId };
+        }
+        continue;
+      case 'thinking_level_change':
+        if (savedContext && typeof entry.thinkingLevel === 'string' && /^[a-z]{1,16}$/u.test(entry.thinkingLevel)) {
+          savedContext.effort = entry.thinkingLevel;
+        }
         continue;
       default:
         if (!textOnly && !metadata.has(entry.type)) projection.notice('A saved OMP event cannot be displayed in this desktop preview.');
@@ -325,7 +338,7 @@ async function readSessionPreview(scope, request, row, check, checkpoint) {
       }
       const failedEntryId = latestFailedAssistant(newestFirst());
       return { history, leafId: branch.at(-1)?.id ?? null, ...(failedEntryId && { failedEntryId }),
-        ...(savedContext.model && savedContext.tokens !== undefined && { contextAnchor: savedContext }),
+        ...((savedContext.model || savedContext.tokens !== undefined) && { contextAnchor: savedContext }),
         ...(plan.origin && { planOrigin: plan.origin }),
         ...(blobs.external && { hasBlobs: true }) };
     }, checkpoint);

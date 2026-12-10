@@ -60,24 +60,51 @@ window.createSubagentsView = function createSubagentsView({
   }).observe(timeline, { box: 'border-box' });
   syncFloat();
   function announce(message) { status.textContent = message; }
+  const svgIcon = id => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('class', 'icon');
+    svg.setAttribute('aria-hidden', 'true');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', `#i-${id}`);
+    svg.append(use);
+    return svg;
+  };
   function paintSummary() {
     if (!floatSummary) return;
     floatSummary.replaceChildren();
-    function section(label) { floatSummary.append(element('h4', 'activity-section', label)); }
+    function section(label, count) {
+      const h = element('h4', 'activity-section');
+      h.append(element('span', '', label));
+      if (count !== undefined) h.append(element('span', 'activity-section-count', String(count)));
+      floatSummary.append(h);
+    }
     if (summary.project || summary.branch) section('Workspace');
-    if (summary.project) floatSummary.append(element('p', 'activity-project', summary.project));
-    if (summary.branch) floatSummary.append(element('p', '', `${summary.branch} · ${summary.changedFiles ?? 0} changed`));
+    if (summary.project) {
+      const p = element('p', 'activity-meta-row');
+      p.append(svgIcon('folder'), element('span', 'activity-project', summary.project));
+      floatSummary.append(p);
+    }
+    if (summary.branch) {
+      const p = element('p', 'activity-meta-row');
+      p.append(svgIcon('git'), element('span', '', `${summary.branch} · ${summary.changedFiles ?? 0} changed`));
+      floatSummary.append(p);
+    }
     if (summary.plan?.title) {
       section('Plan');
-      const button = element('button', '', `${summary.plan.title} · ${summary.plan.status}`);
-      button.type = 'button'; button.addEventListener('click', onPlanOpen); floatSummary.append(button);
+      const button = element('button', 'activity-reference');
+      button.type = 'button';
+      button.append(svgIcon('plan'), element('span', 'activity-ref-label', `${summary.plan.title} · ${summary.plan.status}`));
+      button.addEventListener('click', onPlanOpen);
+      floatSummary.append(button);
     }
-    for (const [key, name] of [['sources', 'Sources'], ['results', 'Results']]) {
+    for (const [key, name, iconId] of [['sources', 'Sources', 'file'], ['results', 'Results', 'layers']]) {
       if (!summary[key]?.length) continue;
-      section(name);
+      section(name, summary[key].length);
       for (const item of summary[key]) {
-        const button = element('button', 'activity-reference', item.label);
-        button.type = 'button'; button.title = item.label;
+        const button = element('button', 'activity-reference');
+        button.type = 'button';
+        button.title = item.label;
+        button.append(svgIcon(iconId), element('span', 'activity-ref-label', item.label));
         button.addEventListener('click', () => {
           if (compact) { narrowOpen = false; syncFloat(); }
           onSourceOpen(item.target);

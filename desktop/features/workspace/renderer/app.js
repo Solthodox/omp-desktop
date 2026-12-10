@@ -172,18 +172,50 @@ function updateActivityVisibility() {
     workspaceOpen = next;
     subagentsView.setWorkspaceOpen(next);
   }
-  document.getElementById('activity-float').hidden = workspaceOpen || !connected;
+  document.getElementById('activity-float').hidden = workspaceOpen || (!connected && !selected?.handle);
 }
 new MutationObserver(updateActivityVisibility).observe(workspaceToggle, { attributes: true, attributeFilter: ['aria-expanded'] });
+async function openNewChatInFolder(folderPath) {
+  if (!canNavigate() || !folderPath) return;
+  busy = true;
+  controls();
+  let choice;
+  try { choice = await window.ompDesktop.resolveProjectFolder(folderPath); }
+  catch { choice = { status: 'unavailable', message: 'Could not open a new chat in that folder.' }; }
+  finally { busy = false; controls(); }
+  if (choice?.status === 'selected') await navigate(undefined, undefined, undefined, choice);
+  else if (choice?.message) {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = choice.message;
+  }
+}
+
 const sessionNavigator = window.createSessionNavigator({
   icon: explorerIcon, text: explorerText,
   onRefresh: () => loadSessions(), onMore: () => loadSessions(nextCursor),
-  onNavigate: row => row ? navigate(row) : chooseNewChatWorkspace(), onManage: manageSessions,
+  onNavigate: row => row ? navigate(row) : navigate(),
+  onNewChatInFolder: cwd => void openNewChatInFolder(cwd),
+  onManage: manageSessions,
   onRestore: () => libraryMutation(window.ompDesktop.restoreSessionArchive),
   onPin: row => libraryMutation(() => window.ompDesktop.setSessionPinned({ handle: row.handle, pinned: !row.pinned }), row.handle),
+  onContextMenu: async (event, scope, row, meta = {}) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const res = await window.ompDesktop.showContextMenu?.({
+      kind: scope,
+      pinned: Boolean(row?.pinned),
+      canPin: Boolean(meta.canPin),
+    });
+    const action = res?.action;
+    if (!action) return;
+    if (action === 'new-chat' && row?.cwd) void openNewChatInFolder(row.cwd);
+    else if (action === 'pin') void libraryMutation(() => window.ompDesktop.setSessionPinned({ handle: row.handle, pinned: !row.pinned }), row.handle);
+    else if (['rename', 'archive', 'delete'].includes(action)) void manageSessions(action, scope, row);
+  },
 });
-window.ompDesktop.onRetainedWorkspaces(({ available } = {}) => {
-  returnToOtherChat.hidden = available !== true;
+window.ompDesktop.onChatActivityState?.(state => sessionNavigator.setActivityState(state));
+window.ompDesktop.onRetainedWorkspaces(() => {
+  returnToOtherChat.hidden = true;
 });
 returnToOtherChat.addEventListener('click', async () => {
   returnToOtherChat.disabled = true;
@@ -222,11 +254,43 @@ const imageComposer = window.createImageComposer({
   onChange: controls,
   enabled: () => !promptText.disabled,
 });
+function collectGeneratedGallery(clickedEl) {
+  const nodes = [...turns.querySelectorAll('img[data-generated-image="true"], .project-image-view img')];
+  const gallery = nodes.map((img, idx) => ({
+    uri: img.src,
+    name: img.alt || `Generated image ${idx + 1}`,
+    width: img.naturalWidth || undefined,
+    height: img.naturalHeight || undefined,
+  }));
+  const index = Math.max(0, nodes.indexOf(clickedEl));
+  return { gallery, index };
+}
+
 const activity = window.createConversationActivity({
-  turns, onImage: (image, index) => imageComposer.showImage({
-    uri: `data:${image.mimeType};base64,${image.data}`, name: `Seen image ${index + 1}`,
-    width: image.width, height: image.height,
-  }),
+  turns, onImage: (image, index, meta = {}) => {
+    const item = {
+      uri: `data:${image.mimeType};base64,${image.data}`,
+      name: meta.generated ? `Generated image ${index + 1}` : `Seen image ${index + 1}`,
+      width: image.width, height: image.height,
+    };
+    if (meta.generated && meta.element) {
+      const { gallery, index: gIdx } = collectGeneratedGallery(meta.element);
+      if (gallery.length > 1) { imageComposer.showImage(item, { gallery, index: gIdx }); return; }
+    }
+    imageComposer.showImage(item);
+  },
+});
+const chatFind = window.createChatFind({
+  turns,
+  bar: document.getElementById('chat-find-bar'),
+  input: document.getElementById('chat-find-input'),
+  count: document.getElementById('chat-find-count'),
+  prev: document.getElementById('chat-find-prev'),
+  next: document.getElementById('chat-find-next'),
+  close: document.getElementById('chat-find-close'),
+});
+document.getElementById('chat-find-trigger').addEventListener('click', () => {
+  if (!turnPreview.hidden) chatFind.show();
 });
 const composerSkill = window.createComposerSkill({
   editor: promptText, button: document.getElementById('prompt-skill'),
@@ -237,7 +301,101 @@ const chatDrafts = window.createChatDrafts({
   onDiscard: key => promptRecall.forget(key),
 });
 const searchDialog = document.getElementById('search-chats-dialog');
-document.getElementById('search-chats').addEventListener('click', () => chatDrafts.holdSelection(), { capture: true });
+const inlineSearchBtn = document.getElementById('search-chats');
+const inlineSearchBar = document.getElementById('sessions-inline-search-bar');
+const inlineSearchInput = document.getElementById('sessions-inline-search');
+const inlineSearchClose = document.getElementById('sessions-inline-search-close');
+const inlineSearchStatus = document.getElementById('sessions-inline-status');
+const inlineSearchResults = document.getElementById('sessions-inline-results');
+let inlineSearchTimer, inlineSearchEpoch = 0;
+
+function closeInlineSessionSearch() {
+  inlineSearchEpoch++;
+  clearTimeout(inlineSearchTimer);
+  inlineSearchBar.hidden = true;
+  inlineSearchStatus.hidden = true;
+  inlineSearchResults.hidden = true;
+  inlineSearchResults.replaceChildren();
+  inlineSearchInput.value = '';
+  inlineSearchBtn.setAttribute('aria-expanded', 'false');
+}
+
+async function runInlineSessionSearch() {
+  const query = inlineSearchInput.value.trim();
+  const epoch = ++inlineSearchEpoch;
+  if (!query) {
+    inlineSearchStatus.hidden = true;
+    inlineSearchResults.hidden = true;
+    inlineSearchResults.replaceChildren();
+    return;
+  }
+  inlineSearchStatus.hidden = false;
+  inlineSearchStatus.textContent = 'Searching…';
+  try {
+    const result = await window.ompDesktop.searchSessions({ query });
+    if (epoch !== inlineSearchEpoch) return;
+    inlineSearchResults.replaceChildren();
+    if (result?.status !== 'ready' || !Array.isArray(result.matches)) {
+      inlineSearchStatus.textContent = result?.message || 'Could not search saved chats.';
+      inlineSearchResults.hidden = true;
+      return;
+    }
+    if (!result.matches.length) {
+      inlineSearchStatus.textContent = 'No matching chats.';
+      inlineSearchResults.hidden = true;
+      return;
+    }
+    inlineSearchStatus.textContent = `${result.matches.length} ${result.matches.length === 1 ? 'match' : 'matches'}`;
+    inlineSearchResults.hidden = false;
+    for (const match of result.matches) {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const title = document.createElement('span');
+      title.className = 'search-title';
+      title.textContent = (match.session?.title || 'Untitled chat').replace(/^[\u2500-\u27BF\u2800-\u28FF\uE000-\uF8FF\uFE0F\u{F0000}-\u{FFFFD}\s]+/u, '');
+      const snippet = document.createElement('span');
+      snippet.className = 'search-snippet';
+      snippet.textContent = match.snippet || match.session?.cwd || '';
+      btn.append(title, snippet);
+      btn.addEventListener('click', () => {
+        closeInlineSessionSearch();
+        void navigate(match.session, match);
+      });
+      li.append(btn);
+      inlineSearchResults.append(li);
+    }
+  } catch {
+    if (epoch === inlineSearchEpoch) {
+      inlineSearchStatus.textContent = 'Could not search saved chats.';
+      inlineSearchResults.hidden = true;
+    }
+  }
+}
+
+inlineSearchBtn.addEventListener('click', event => {
+  event.stopImmediatePropagation();
+  if (!inlineSearchBar.hidden) { closeInlineSessionSearch(); return; }
+  inlineSearchBar.hidden = false;
+  inlineSearchBtn.setAttribute('aria-expanded', 'true');
+  inlineSearchInput.focus();
+  inlineSearchInput.select();
+}, { capture: true });
+inlineSearchInput.addEventListener('input', () => {
+  clearTimeout(inlineSearchTimer);
+  inlineSearchTimer = setTimeout(() => void runInlineSessionSearch(), 180);
+});
+inlineSearchInput.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeInlineSessionSearch();
+    inlineSearchBtn.focus();
+  }
+});
+inlineSearchClose.addEventListener('click', () => {
+  closeInlineSessionSearch();
+  inlineSearchBtn.focus();
+});
 searchDialog.addEventListener('close', controls);
 const planCard = window.createPlanReviewCard({
   root: document.getElementById('plan-review-card'),
@@ -249,41 +407,185 @@ const planCard = window.createPlanReviewCard({
     return result;
   },
 });
-async function openSettings(section, trigger) {
-  if (!cliReady || !project || setupPurpose) return;
-  settings.open = false;
+const settingsView = document.getElementById('settings-view');
+const workspaceLayout = document.querySelector('.workspace-layout');
+const workspaceCliSettings = document.getElementById('workspace-cli-settings');
+const archivedChatsSettings = document.getElementById('archived-chats-settings');
+let fullSettingsPage, modelsSettingsPage, settingsReturnFocus;
+
+function makeSettingsApi() {
+  return {
+    listSettings: request => window.ompDesktop.listSettings({ ...request, profile: currentProfile() }),
+    applySetting: request => window.ompDesktop.applySetting({ ...request, profile: currentProfile() }),
+    openSecretEditor: request => window.ompDesktop.openSecretEditor({
+      scope: request.scope, token: request.token, profile: currentProfile(),
+    }),
+    knownRoles: request => window.ompDesktop.getKnownRoleIds({ ...request, profile: currentProfile() }),
+    roleChoices: request => window.ompDesktop.roleChoices({ ...request, profile: currentProfile() }),
+    setRole: request => window.ompDesktop.setRole({ ...request, profile: currentProfile() }),
+    browserSkillStatus: () => window.ompDesktop.browserSkillStatus(),
+    setBrowserSkillEnabled: enabled => window.ompDesktop.setBrowserSkillEnabled(enabled),
+    getBrowserPrefs: () => window.ompDesktop.getBrowserPrefs(),
+    updateBrowserPrefs: patch => window.ompDesktop.updateBrowserPrefs(patch),
+    clearBrowserData: kind => window.ompDesktop.clearBrowserData(kind),
+    listSkills: () => window.ompDesktop.listComposerSkills(composerScope() || {}),
+    listMcp: () => connected ? window.ompDesktop.listComposerMcp(owner) : Promise.resolve({ status: 'unavailable', message: 'Connect to a chat to inspect live MCP server connections.' }),
+  };
+}
+
+function closeFullSettings() {
+  if (settingsView.hidden) return;
+  settingsView.hidden = true;
+  workspaceLayout.hidden = false;
+  settingsReturnFocus?.focus();
+  settingsReturnFocus = undefined;
+}
+
+async function openSettings(section = 'general', trigger) {
+  if (setupPurpose) return;
+  document.getElementById('profile-popover')?.hidePopover?.();
   document.getElementById('model-options').hidePopover?.();
   const closeView = document.getElementById('close-interactive-view');
   if (interactive && !closeView.hidden) {
     await window.ompDesktop.hideInteractive(owner);
     closeView.hidden = true;
   }
-  settingsDialog.showModal();
   const settingsScopeKey = JSON.stringify([project, currentProfile(), connected, owner, selected?.id]);
-  if (!settingsPage) settingsPage = window.createSettingsPage({
-    api: {
-      listSettings: request => window.ompDesktop.listSettings({ ...request, profile: currentProfile() }),
-      applySetting: request => window.ompDesktop.applySetting({ ...request, profile: currentProfile() }),
-      openSecretEditor: request => window.ompDesktop.openSecretEditor({
-        scope: request.scope, token: request.token, profile: currentProfile(),
-      }),
-      knownRoles: request => window.ompDesktop.getKnownRoleIds({ ...request, profile: currentProfile() }),
-      roleChoices: request => window.ompDesktop.roleChoices({ ...request, profile: currentProfile() }),
-      setRole: request => window.ompDesktop.setRole({ ...request, profile: currentProfile() }),
-    },
-    container: document.getElementById('omp-settings-page'),
+  if (section === 'models') {
+    if (!cliReady || !project) return;
+    settingsDialog.showModal();
+    if (!modelsSettingsPage) modelsSettingsPage = window.createSettingsPage({
+      api: makeSettingsApi(),
+      container: document.getElementById('omp-settings-page'),
+      mode: 'models',
+      initialSection: 'models',
+      initialScopeKey: settingsScopeKey,
+      settingsManifest: await settingsManifest,
+      onClose: () => settingsDialog.close(),
+    });
+    else void modelsSettingsPage.openSection('models', settingsScopeKey);
+    modelsSettingsPage.focus();
+    settingsDialog.addEventListener('close', () => trigger?.focus(), { once: true });
+    return;
+  }
+  settingsReturnFocus = trigger || document.activeElement;
+  workspaceLayout.hidden = true;
+  settingsView.hidden = false;
+  if (!fullSettingsPage) fullSettingsPage = window.createSettingsPage({
+    api: makeSettingsApi(),
+    container: document.getElementById('omp-settings-full-page'),
+    mode: 'full',
     initialSection: section,
     initialScopeKey: settingsScopeKey,
     settingsManifest: await settingsManifest,
-    onClose: () => settingsDialog.close(),
+    workspacePanel: workspaceCliSettings,
+    archivePanel: archivedChatsSettings,
+    onClose: closeFullSettings,
   });
-  else void settingsPage.openSection(section, settingsScopeKey);
-  settingsPage.focus();
-  settingsDialog.addEventListener('close', () => trigger?.focus(), { once: true });
+  else void fullSettingsPage.openSection(section, settingsScopeKey);
+  fullSettingsPage.focus();
 }
-document.getElementById('open-omp-settings').addEventListener('click', event => openSettings('all', event.currentTarget));
+
 document.getElementById('model-settings-gear').addEventListener('click', event => openSettings('models', event.currentTarget));
-document.getElementById('omp-settings-close').addEventListener('click', () => settingsDialog.close());
+
+// Profile footer & popover
+const profilePopover = document.getElementById('profile-popover');
+const profileAvatar = document.getElementById('profile-avatar');
+const profilePopoverAvatar = document.getElementById('profile-popover-avatar');
+const profileLabel = document.getElementById('profile-label');
+const profilePopoverName = document.getElementById('profile-popover-name');
+const profilePopoverSub = document.getElementById('profile-popover-sub');
+const profileDisconnectBtn = document.getElementById('profile-disconnect-btn');
+
+function updateProfileFooter() {
+  const mode = profileMode.value;
+  const name = mode === 'named' && profileName.value.trim()
+    ? profileName.value.trim()
+    : mode === 'default' ? 'Default profile' : 'OMP profile';
+  const initials = name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map(s => s[0].toUpperCase()).join('') || 'OM';
+  profileAvatar.textContent = profilePopoverAvatar.textContent = initials;
+  profileLabel.textContent = profilePopoverName.textContent = name;
+  const ver = version.textContent ? `omp ${version.textContent}` : (cliReady ? 'OMP ready' : 'CLI not detected');
+  profilePopoverSub.textContent = ver;
+  profileDisconnectBtn.hidden = !connected;
+}
+
+profilePopover?.addEventListener('beforetoggle', event => {
+  if (event.newState === 'open') updateProfileFooter();
+});
+document.getElementById('profile-settings-btn').addEventListener('click', event => openSettings('general', event.currentTarget));
+document.getElementById('profile-models-btn').addEventListener('click', event => openSettings('models', event.currentTarget));
+const statsServerPill = document.getElementById('stats-server-pill');
+const statsServerOpen = document.getElementById('stats-server-open');
+const statsServerStop = document.getElementById('stats-server-stop');
+let activeStatsUrl = '';
+
+function updateStatsPill(state) {
+  const running = Boolean(state?.running && state?.url);
+  activeStatsUrl = running ? state.url : '';
+  statsServerPill.hidden = !running;
+  if (running) {
+    statsServerOpen.textContent = state.port ? `Stats :${state.port}` : 'Stats server';
+  }
+}
+window.ompDesktop.onStatsServerState?.(updateStatsPill);
+statsServerOpen.addEventListener('click', () => {
+  if (!activeStatsUrl) return;
+  closeFullSettings();
+  if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+  workspacePanels.openBrowser(activeStatsUrl);
+});
+statsServerStop.addEventListener('click', async () => {
+  await window.ompDesktop.stopStats?.();
+  updateStatsPill({ running: false });
+});
+
+document.getElementById('profile-stats-btn').addEventListener('click', async () => {
+  profilePopover?.hidePopover?.();
+  closeFullSettings();
+  const result = await window.ompDesktop.openStats?.(currentProfile());
+  if (result?.status === 'ready' && result.url) {
+    updateStatsPill({ running: true, url: result.url, port: result.port });
+    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+    workspacePanels.openBrowser(result.url);
+  } else {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = result?.message || 'Could not open OMP stats dashboard.';
+  }
+});
+profileDisconnectBtn.addEventListener('click', () => {
+  profilePopover?.hidePopover?.();
+  void disconnectChat();
+});
+document.getElementById('profile-close-btn').addEventListener('click', () => {
+  profilePopover?.hidePopover?.();
+  void window.ompDesktop.closeWindow?.();
+});
+document.getElementById('voice-prompt')?.addEventListener('click', () => {
+  composerStatus('Voice prompt is coming soon.', false);
+});
+
+// Global shortcuts: Ctrl+, (Settings) and Ctrl+F (Find in chat)
+document.addEventListener('keydown', event => {
+  const mod = event.ctrlKey || event.metaKey;
+  if (mod && !event.altKey && !event.shiftKey && event.key === ',') {
+    event.preventDefault();
+    if (!settingsView.hidden) closeFullSettings();
+    else void openSettings('general');
+    return;
+  }
+  if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+    if (settingsView.hidden && !turnPreview.hidden) {
+      event.preventDefault();
+      chatFind.show();
+    }
+    return;
+  }
+  if (event.key === 'Escape' && !settingsView.hidden && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    closeFullSettings();
+  }
+});
 
 const followUps = window.createFollowUpQueue({ onSteer: steerFollowUp, onResume: resumeFollowUps, onChange: controls });
 const fileMentions = window.createFileMentions({ editor: promptText, complete: window.ompDesktop.completeProjectFiles });
@@ -443,6 +745,14 @@ function controls() {
   sendPrompt.disabled = Boolean(pendingPlanLabel) || sendPrompt.hidden || promptText.disabled || imageComposer.busy() || !hasInput;
   stopPrompt.hidden = !showStop;
   stopPrompt.disabled = !showStop || aborting || admitting;
+  const activeBusy = Boolean(connected && (turnBusy || backgroundSubagentsBusy));
+  const activeId = selected?.id || '';
+  if (activeBusy !== lastReportedBusy || activeId !== lastReportedSessionId) {
+    lastReportedBusy = activeBusy;
+    lastReportedSessionId = activeId;
+    void window.ompDesktop.reportChatBusy?.(activeId, activeBusy);
+  }
+  updateProfileFooter();
   followUps.controls({
     steer: canSteer(),
     resume: !queueMutationBlocked() && !turnBusy && !compaction && !reviewPending &&
@@ -651,18 +961,8 @@ async function loadSessions(cursor) {
   }
 }
 
+let lastReportedBusy = false, lastReportedSessionId = '';
 chatMode.addEventListener('change', controls);
-
-const settings = document.getElementById('settings');
-document.addEventListener('pointerdown', event => {
-  if (settings.open && !settings.contains(event.target)) settings.open = false;
-});
-settings.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !settings.open) return;
-  settings.open = false;
-  document.getElementById('settings-summary').focus();
-});
-
 
 cancelSwitch.addEventListener('click', () => discardDialog.close('cancel'));
 discardSwitch.addEventListener('click', () => discardDialog.close('discard'));
@@ -704,6 +1004,8 @@ function clearConversation() {
   retryOffer = false;
   savedRetryEntry = undefined;
   highlightedHandle = pendingSendTo = undefined;
+  chatFind.hide();
+  sessionInfo.setPreview(undefined);
   installHistory([]);
   pendingDraftKey = undefined;
 }
@@ -722,9 +1024,8 @@ function resetSelection() {
   connectionStatus.textContent = 'Start a new chat or open a saved conversation.';
 }
 
-document.getElementById('open-workspace-settings').addEventListener('click', () => {
-  document.getElementById('settings').open = true;
-  (cliReady ? chooseProject : locate).focus();
+document.getElementById('open-workspace-settings').addEventListener('click', event => {
+  void openSettings('workspace', event.currentTarget);
 });
 
 function changedScope() {
@@ -869,7 +1170,7 @@ document.getElementById('first-run-setup').addEventListener('click', async () =>
 });
 async function reopenSetup(kind) {
   if (busy || connected || !cliReady || setupPurpose) return;
-  settings.open = false;
+  closeFullSettings();
   setupPurpose = 'starting';
   controls();
   let result;
@@ -1220,6 +1521,97 @@ turnPreview.addEventListener('click', async event => {
   workspacePanels.openBrowser(url);
 });
 
+async function copyDomImageToClipboard(img) {
+  if (!img || !img.src) return;
+  try {
+    let data;
+    const prefix = 'data:image/png;base64,';
+    if (img.src.startsWith(prefix)) data = img.src.slice(prefix.length);
+    else {
+      const width = img.naturalWidth, height = img.naturalHeight;
+      if (!width || !height || width * height > 16 * 1024 * 1024) return;
+      const canvas = document.createElement('canvas');
+      canvas.width = width; canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0);
+      const uri = canvas.toDataURL('image/png');
+      if (!uri.startsWith(prefix)) return;
+      data = uri.slice(prefix.length);
+    }
+    const result = await window.ompDesktop.copyChatImage({ data });
+    const status = document.getElementById('clipboard-status');
+    status.textContent = result?.status === 'done' ? 'Copied image.' : 'Could not copy image.';
+  } catch {
+    document.getElementById('clipboard-status').textContent = 'Could not copy image.';
+  }
+}
+
+document.addEventListener('contextmenu', async event => {
+  if (event.defaultPrevented) return;
+  if (typeof window.ompDesktop?.showContextMenu !== 'function') return;
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+
+  const link = target.closest('a.chat-link[data-external-url]');
+  if (link) {
+    event.preventDefault();
+    const url = link.dataset.externalUrl;
+    const res = await window.ompDesktop.showContextMenu({ kind: 'link', url });
+    if (res?.action === 'open-embedded') {
+      if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+      workspacePanels.openBrowser(url);
+    } else if (res?.action === 'open-external') {
+      void window.ompDesktop.openChatLink(url);
+    }
+    return;
+  }
+
+  const htmlLink = target.closest('a.project-html-link[data-project-html-url]');
+  if (htmlLink) {
+    event.preventDefault();
+    const res = await window.ompDesktop.showContextMenu({ kind: 'project-html', path: htmlLink.dataset.projectHtmlUrl });
+    if (res?.action === 'open-embedded') htmlLink.click();
+    return;
+  }
+
+  const img = target.closest('#turns img, #image-full');
+  if (img instanceof HTMLImageElement) {
+    event.preventDefault();
+    const res = await window.ompDesktop.showContextMenu({ kind: 'image' });
+    if (res?.action === 'copy-image') {
+      void copyDomImageToClipboard(img);
+    } else if (res?.action === 'open-image' && img.id !== 'image-full') {
+      const btn = img.closest('button');
+      if (btn) btn.click();
+      else imageComposer.showImage({ uri: img.src, name: img.alt || 'Image', width: img.naturalWidth, height: img.naturalHeight });
+    }
+    return;
+  }
+
+  const editable = target.closest('input, textarea, [contenteditable="true"]');
+  if (editable) {
+    event.preventDefault();
+    const hasSelection = (editable.selectionStart !== editable.selectionEnd) || Boolean(window.getSelection()?.toString());
+    await window.ompDesktop.showContextMenu({ kind: 'editable', hasSelection });
+    return;
+  }
+
+  const selection = window.getSelection()?.toString() || '';
+  const assistantRow = target.closest('#turns li[data-role="assistant"]');
+  if (selection || assistantRow) {
+    event.preventDefault();
+    const res = await window.ompDesktop.showContextMenu({
+      kind: 'message',
+      hasSelection: Boolean(selection),
+      canCopyReply: Boolean(assistantRow),
+    });
+    if (res?.action === 'copy-reply' && assistantRow) {
+      assistantRow.querySelector('.chat-copy-reply')?.click();
+    }
+  }
+});
+
 let imagePreviewGeneration = 0;
 const imagePreviewReleases = new Set();
 const imageReleasesByContent = new WeakMap();
@@ -1341,8 +1733,13 @@ function projectImagesForReply(content) {
     async function open() {
       if (!region.isConnected || !sameChat()) return;
       if (!picture) await load();
-      if (picture) imageComposer.showImage({ uri: picture.src, name: `Current project image: ${relative}`,
-        width: picture.naturalWidth, height: picture.naturalHeight });
+      if (picture) {
+        const item = { uri: picture.src, name: `Current project image: ${relative}`,
+          width: picture.naturalWidth, height: picture.naturalHeight };
+        const { gallery, index } = collectGeneratedGallery(picture);
+        if (gallery.length > 1) imageComposer.showImage(item, { gallery, index });
+        else imageComposer.showImage(item);
+      }
       else if (region.isConnected) region.scrollIntoView({ block: 'nearest' });
     }
     view.addEventListener('click', open);
@@ -1481,12 +1878,49 @@ function recentActivity(key, fresh) {
     !fresh.some(item => item.target === old.target || item.label === old.label))].slice(0, 3);
 }
 
-function finishAssistantMessage(content, text) {
+function formatMessageTime(ms) {
+  if (!Number.isFinite(ms)) return null;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  const shortText = sameDay
+    ? d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+    : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return { shortText, fullText: d.toLocaleString(), iso: d.toISOString() };
+}
+
+function attachMessageFooter(li, text, at) {
+  if (!li) return;
+  li.querySelector(':scope > .message-footer')?.remove();
+  const hasText = typeof text === 'string' && /\S/u.test(text);
+  const formatted = formatMessageTime(at);
+  if (!hasText && !formatted) return;
+  const footer = document.createElement('div');
+  footer.className = 'message-footer';
+  if (hasText) {
+    const copyBtn = window.createChatCopyButton(text, 'reply');
+    if (li.dataset.role === 'user') copyBtn.ariaLabel = copyBtn.title = 'Copy message';
+    footer.append(copyBtn);
+  }
+  if (formatted) {
+    const time = document.createElement('time');
+    time.className = 'message-time';
+    time.dateTime = formatted.iso;
+    time.title = formatted.fullText;
+    time.textContent = formatted.shortText;
+    footer.append(time);
+  }
+  li.append(footer);
+}
+
+function finishAssistantMessage(content, text, at) {
   for (const release of imageReleasesByContent.get(content) || []) {
     release();
     imagePreviewReleases.delete(release);
   }
   imageReleasesByContent.delete(content);
+  content.parentElement.querySelector(':scope > .message-footer')?.remove();
   content.parentElement.querySelector('.chat-copy-reply')?.remove();
   for (const offer of content.parentElement.querySelectorAll('.project-image-offer')) offer.remove();
   window.renderMessageText(content, text, projectImagesForReply(content), projectDirectoriesForReply(content));
@@ -1497,7 +1931,7 @@ function finishAssistantMessage(content, text) {
     ...(citations.length && { sources: recentActivity('sources', citations) }),
     ...(excerpt && { results: recentActivity('results', [{ label: excerpt.slice(0, 140), target: content.parentElement }]) }),
   });
-  if (/\S/u.test(text)) content.parentElement.append(window.createChatCopyButton(text, 'reply'));
+  attachMessageFooter(content.parentElement, text, at ?? Number(content.parentElement.dataset.at || Date.now()));
 }
 
 function renderAttachments(container, entry, name) {
@@ -1627,9 +2061,11 @@ function installHistory(history, match, leafId) {
       renderPlanReceipt(content, { ...entry.planReceipt, content: entry.text });
     }
     if (advisor) renderAdvisorNotes(content, entry.notes);
-    if (assistant) finishAssistantMessage(content, entry.text);
+    if (Number.isFinite(entry.at)) content.parentElement.dataset.at = String(entry.at);
+    if (assistant) finishAssistantMessage(content, entry.text, entry.at);
     renderAttachments(content.parentElement, entry, 'Saved image');
     if (entry.role === 'user') {
+      attachMessageFooter(content.parentElement, entry.text, entry.at);
       groupStart = groupEnd = entry.at;
       activity.start(content.parentElement, { startedAt: entry.at });
       activity.vision(entry.images, `user:${entry.entryId || index}`);
@@ -1994,6 +2430,7 @@ function applyTurn(update) {
   } else if (update.kind === 'user') {
     beginSettlementEpoch();
     const content = addTurnMessage('You', update.text);
+    attachMessageFooter(content.parentElement, update.text, Date.now());
     if (update.steered) {
       const badge = explorerText('steered-label', 'Steered');
       content.parentElement.firstElementChild.append(badge);
@@ -2132,6 +2569,7 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
   let optimistic;
   if (!dailyWire && !skill) {
     optimistic = addTurnMessage('You', text).parentElement;
+    attachMessageFooter(optimistic, text, Date.now());
     if (images.length) imageComposer.renderSent(optimistic, images);
   }
   if (!steer) {
@@ -2413,6 +2851,13 @@ addTrigger.addEventListener('click', () => {
   composerCommands.dismiss();
   addMenu.hidden = false;
   addMenu.showPopover();
+  const rect = addTrigger.getBoundingClientRect();
+  const menuHeight = addMenu.offsetHeight || 88;
+  const menuWidth = addMenu.offsetWidth || 184;
+  const left = Math.max(8, Math.min(rect.left, innerWidth - menuWidth - 8));
+  const top = rect.top - menuHeight - 8 >= 8 ? rect.top - menuHeight - 8 : Math.min(innerHeight - menuHeight - 8, rect.bottom + 8);
+  addMenu.style.left = `${left}px`;
+  addMenu.style.top = `${top}px`;
   addTrigger.setAttribute('aria-expanded', 'true');
 });
 addMenu.addEventListener('click', event => {
@@ -2716,6 +3161,14 @@ async function openPreview(row, match) {
       if (!current()) return;
       if (preview.status === 'ready') {
         savedContext = preview.context;
+        savedPreviewCost = preview.savedCost;
+        if (preview.savedModel) {
+          modelOptions.preview(preview.savedModel, preview.savedEffort);
+          chatModel.textContent = preview.savedModel;
+        }
+        if (preview.context || preview.savedCost != null) {
+          sessionInfo.setPreview({ context: preview.context, cost: preview.savedCost });
+        }
         const anchor = installHistory(preview.history, match, preview.leafId);
         savedRetryEntry = preview.failedEntryId;
         identityStatus.textContent = '';
@@ -2976,5 +3429,22 @@ async function disconnectChat() {
 }
 disconnectOmp.addEventListener('click', disconnectChat);
 declineContinuation.addEventListener('click', disconnectChat);
+let savedPreviewCost;
+window.ompDesktop.onPreviewContextReady?.(update => {
+  if (!update || connected || update.handle !== highlightedHandle) return;
+  savedContext = update.context;
+  sessionInfo.setPreview({ context: update.context, cost: savedPreviewCost });
+});
+
+function dismissBootSplash() {
+  const splash = document.getElementById('app-boot-splash');
+  if (!splash || splash.hidden) return;
+  splash.classList.add('is-fading');
+  setTimeout(() => { splash.hidden = true; }, 230);
+}
+const bootSafetyTimer = setTimeout(dismissBootSplash, 3000);
 controls();
-runCli(() => window.ompDesktop.detect());
+void runCli(() => window.ompDesktop.detect()).finally(() => {
+  clearTimeout(bootSafetyTimer);
+  dismissBootSplash();
+});
