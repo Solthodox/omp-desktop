@@ -99,6 +99,8 @@
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M12 14l4-4M4.93 19.07a10 10 0 1 1 14.14 0"/></symbol>
     <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4m7 14 5-5-5-5m5 5H9"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
+    <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M10 14l-7 7M14 10l7-7"/></symbol>
   </svg>
   <div id="app-boot-splash" class="app-boot-splash" role="status" aria-label="Loading OMP Desktop">
     <div class="boot-loader">
@@ -473,6 +475,7 @@
           </form>
           <span id="workspace-browser-agent-badge" class="browser-agent-badge" hidden>Agent</span>
           <button id="workspace-browser-external" class="browser-nav-btn" type="button" aria-label="Open in external browser" title="Open in external browser" disabled><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></button>
+          <button id="workspace-browser-expand" class="browser-nav-btn" type="button" aria-label="Expand browser full screen" title="Expand browser full screen" aria-pressed="false"><svg class="icon" aria-hidden="true"><use id="workspace-browser-expand-icon" href="#i-expand"/></svg></button>
         </div>
         <div id="workspace-browser-progress" class="browser-progress" hidden></div>
         <div id="workspace-browser-skill-banner" class="browser-skill-banner" role="note" hidden>
@@ -488,6 +491,19 @@
             <strong>Embedded browser</strong>
             <p>Enter a URL above or click any link in chat to browse here.</p>
           </div>
+        </div>
+        <div id="browser-fullscreen-dock" class="browser-fullscreen-dock" hidden>
+          <div id="browser-reply-popup" class="browser-reply-popup" hidden>
+            <header class="browser-reply-popup-head">
+              <span class="browser-reply-popup-badge">OMP</span>
+              <span id="browser-reply-popup-status" class="browser-reply-popup-status"></span>
+              <button id="browser-reply-popup-chat" class="browser-reply-popup-action" type="button" title="Return to full chat view">Open chat</button>
+              <button id="browser-reply-popup-close" class="browser-nav-btn" type="button" aria-label="Dismiss reply popup" title="Dismiss">×</button>
+            </header>
+            <div id="browser-reply-popup-body" class="browser-reply-popup-body message-body"></div>
+          </div>
+          <button id="browser-reply-reopen" class="browser-reply-reopen" type="button" hidden>Show latest reply</button>
+          <div id="browser-composer-slot" class="browser-composer-slot"></div>
         </div>
         <p id="workspace-browser-status" role="status" hidden></p>
       </section>
