@@ -1,4 +1,20 @@
 const chatFavicons = new Map();
+const requestedFavicons = new Set();
+const faviconObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+  for (const entry of entries) {
+    if (!entry.isIntersecting) continue;
+    const link = entry.target;
+    faviconObserver.unobserve(link);
+    const host = link.dataset.siteHost;
+    const href = link.dataset.externalUrl;
+    if (!host || !href || chatFavicons.has(host) || requestedFavicons.has(host)) continue;
+    if (typeof window.ompDesktop?.fetchFavicon !== 'function') continue;
+    requestedFavicons.add(host);
+    void window.ompDesktop.fetchFavicon(href).then(result => {
+      if (result?.status === 'ready' && result.icon) window.rememberChatFavicon(host, result.icon);
+    }).catch(() => {});
+  }
+}, { rootMargin: '120px' }) : null;
 function safeChatUrl(value) {
   if (typeof value !== 'string' || !value || value.length > 2048 || /\p{C}/u.test(value)) return null;
   try {
@@ -75,7 +91,16 @@ window.createSafeChatLink = function createSafeChatLink(value, label) {
   badge.setAttribute('aria-hidden', 'true');
   const icon = chatFavicons.get(link.dataset.siteHost);
   if (icon) setBadgeIcon(badge, link.dataset.siteHost, icon);
-  else setBadgeGlobe(badge);
+  else {
+    setBadgeGlobe(badge);
+    const host = link.dataset.siteHost;
+    if (host && !requestedFavicons.has(host) && typeof window.ompDesktop?.fetchFavicon === 'function') {
+      requestedFavicons.add(host);
+      void window.ompDesktop.fetchFavicon(link.dataset.externalUrl).then(result => {
+        if (result?.status === 'ready' && result.icon) window.rememberChatFavicon(host, result.icon);
+      }).catch(() => {});
+    }
+  }
   const title = document.createElement('span');
   title.className = 'chat-link-label';
   title.textContent = label;

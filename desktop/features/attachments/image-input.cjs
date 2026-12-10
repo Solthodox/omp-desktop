@@ -1,6 +1,6 @@
 const { crc32 } = require('node:zlib');
 
-const MAX_IMAGES = 4;
+const MAX_IMAGES = 16;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
@@ -8,7 +8,7 @@ const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
 function validatePngImages(images) {
   if (images === undefined) return undefined;
   if (!Array.isArray(images) || images.length > MAX_IMAGES) {
-    throw new Error('Attach at most four PNG images.');
+    throw new Error(`Attach at most ${MAX_IMAGES} PNG images.`);
   }
   return images.map(image => {
     if (!image || image.type !== 'image' || image.mimeType !== 'image/png' ||

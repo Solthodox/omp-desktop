@@ -2,7 +2,7 @@
 // Convert the displayed, host-validated saved image back to sendable PNG bytes
 // only when the user explicitly recalls or edits that prompt.
 window.restoreSavedPromptImages = async function restoreSavedPromptImages(images) {
-  if (!Array.isArray(images) || images.length > 4) throw new Error('Original attachments are unavailable.');
+  if (!Array.isArray(images) || images.length > 16) throw new Error('Original attachments are unavailable.');
   const restored = [];
   for (const [index, image] of images.entries()) {
     if (!['image/png', 'image/jpeg', 'image/webp'].includes(image?.mimeType) ||

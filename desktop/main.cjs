@@ -1,8 +1,11 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const net = require('node:net');
+const http = require('node:http');
+const { spawn } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, WebContentsView, clipboard, ClipboardItem, dialog, nativeImage, protocol, shell } = require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, clipboard, ClipboardItem, dialog, nativeImage, protocol, shell } = require('electron');
 const { openGeneratedHtmlInBrowser, closeGeneratedHtmlBrowsers } =
   require('./features/files/open-generated-html-browser.cjs');
 const { createInteractiveOwner } = require('./features/chat/interactive/interactive-owner.cjs');
@@ -16,7 +19,7 @@ const { inspectWorkspace } = require('./features/workspace/workspace.cjs');
 const { inspectGit } = require('./features/git/git-panel.cjs');
 const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
 const { MAX_LOGICAL } = require('./features/chat/rpc-frame.cjs');
-const { externalUrl, siteFavicon } = require('./features/chat/external-links.cjs');
+const { externalUrl, siteFavicon, faviconBytes } = require('./features/chat/external-links.cjs');
 const { inspectProjectFiles } = require('./features/files/project-files.cjs');
 const { openGeneratedHtmlFromSelection } = require('./features/files/open-generated-html.cjs');
 const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
@@ -70,6 +73,49 @@ function createWorkspace(initialTarget) {
   let highlightedHandle;
   let project, proposedFolder, bootPending;
   let faviconCache = new Map();
+  let faviconInFlight = new Map();
+  const capacityCache = new Map();
+  let statsServer = null;
+
+  function broadcastStatsState() {
+    const running = Boolean(statsServer && statsServer.child && !statsServer.child.killed && statsServer.child.exitCode === null);
+    const payload = running ? { running: true, url: statsServer.url, port: statsServer.port } : { running: false };
+    if (!contents.isDestroyed()) contents.send('omp:stats-server-state', payload);
+  }
+  function stopStatsServer() {
+    if (!statsServer) return;
+    try { statsServer.child?.kill('SIGTERM'); } catch {}
+    statsServer = null;
+    broadcastStatsState();
+  }
+  function findFreeLoopbackPort() {
+    return new Promise((resolve, reject) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const { port } = srv.address();
+        srv.close(() => resolve(port));
+      });
+    });
+  }
+  function waitForHttpReady(url, timeoutMs = 6000) {
+    const start = Date.now();
+    return new Promise(resolve => {
+      const attempt = () => {
+        const req = http.get(url, res => {
+          res.resume();
+          resolve(true);
+        });
+        req.on('error', () => {
+          if (Date.now() - start >= timeoutMs) resolve(false);
+          else setTimeout(attempt, 150);
+        });
+        req.setTimeout(800, () => { req.destroy(); });
+      };
+      attempt();
+    });
+  }
   let settingsAdapters = new Map();
   let terminalSurface, switching = false, setupProcess;
   let workspaceRequest = 0, previousWorkspace, nativeOverlays = 0, compatibilityShown = false;
@@ -1120,6 +1166,82 @@ function createWorkspace(initialTarget) {
       proposedFolder = { token: randomUUID(), path: filePaths[0] };
       return { status: 'selected', ...proposedFolder };
     });
+    ipcMain.handle('omp:resolve-project-folder', async (event, folderPath, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof folderPath !== 'string' || !folderPath || setupProcess) return stale();
+      const revision = generation;
+      try {
+        const dir = await fs.realpath(folderPath);
+        if (!(await fs.stat(dir)).isDirectory()) return { status: 'unavailable', message: 'That folder no longer exists.' };
+        trusted(event);
+        if (revision !== generation || setupProcess) return stale();
+        proposedFolder = { token: randomUUID(), path: dir };
+        return { status: 'selected', ...proposedFolder };
+      } catch {
+        return { status: 'unavailable', message: 'That folder is unavailable.' };
+      }
+    });
+    ipcMain.handle('omp:close-window', (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      stopStatsServer();
+      if (!window.isDestroyed()) window.close();
+      return { status: 'closing' };
+    });
+    ipcMain.handle('omp:open-stats', async (event, profile, ...extra) => {
+      trusted(event);
+      if (extra.length || !selectedExecutable) return { status: 'unavailable', message: 'OMP CLI is not detected.' };
+      const key = JSON.stringify([selectedExecutable, profile || null]);
+      if (statsServer && statsServer.key === key && statsServer.child && !statsServer.child.killed && statsServer.child.exitCode === null) {
+        return { status: 'ready', url: statsServer.url };
+      }
+      stopStatsServer();
+      try {
+        const port = await findFreeLoopbackPort();
+        const url = `http://127.0.0.1:${port}/`;
+        const args = ['stats', '--host', '127.0.0.1', '--port', String(port)];
+        const env = { ...process.env };
+        if (profile?.mode === 'named' && typeof profile.name === 'string' && profile.name.trim()) {
+          env.OMP_PROFILE = profile.name.trim();
+        } else if (profile?.mode === 'default') {
+          delete env.OMP_PROFILE;
+        }
+        const child = spawn(selectedExecutable, args, {
+          cwd: project || process.cwd(),
+          env,
+          stdio: ['ignore', 'ignore', 'ignore'],
+        });
+        statsServer = { key, url, port, child };
+        child.once('exit', () => {
+          if (statsServer?.child === child) {
+            statsServer = null;
+            broadcastStatsState();
+          }
+        });
+        const ready = await waitForHttpReady(url, 6000);
+        if (!ready) {
+          stopStatsServer();
+          return { status: 'unavailable', message: 'OMP stats dashboard did not respond in time.' };
+        }
+        broadcastStatsState();
+        return { status: 'ready', url, port };
+      } catch {
+        stopStatsServer();
+        return { status: 'unavailable', message: 'Could not start OMP stats dashboard.' };
+      }
+    });
+    ipcMain.handle('omp:stop-stats', (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      stopStatsServer();
+      return { status: 'stopped' };
+    });
+    ipcMain.handle('omp:report-chat-busy', (event, sessionId, busy, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      chatWindows.reportActivity(view, typeof sessionId === 'string' ? sessionId : '', Boolean(busy));
+      return { status: 'ok' };
+    });
     ipcMain.handle('omp:use-project', async (event, token) => {
       trusted(event);
       if (connection || setupProcess || !proposedFolder || proposedFolder.token !== token) return stale();
@@ -1191,22 +1313,47 @@ function createWorkspace(initialTarget) {
       trusted(event);
       if (owner !== generation) return stale();
       const { contextAnchor, ...preview } = result;
-      if (!contextAnchor || connection || handle !== highlightedHandle || selectedVersion !== '19.4.7') return preview;
-      const { model, tokens } = contextAnchor;
-      let capacity;
-      try {
-        const row = await catalog.resolve(handle);
-        if (owner !== generation || row.status !== 'ready') return stale();
-        const { cwd, profile } = row;
-        const scope = await resolveMetadataScope({ cwd, profile, env: process.env, version: selectedVersion });
-        const info = await scopedSettingsRead({ executable: selectedExecutable, version: selectedVersion, cwd, profile,
-          env: { HOME: process.env.HOME }, agentDir: scope.agentConfig.root, model, purpose: 'saved-model-capacity',
-          helper: unpacked('settings', 'settings-bridge.mjs') });
-        if (info.status === 'ok') capacity = info.capacity;
-      } catch { /* A missing model must not hide the saved conversation. */ }
-      trusted(event);
-      return owner === generation ? { ...preview, context: { tokens,
-        ...(capacity > 0 && { capacity, percent: tokens / capacity * 100 }) } } : stale();
+      if (!contextAnchor || connection || handle !== highlightedHandle) return preview;
+      const { model, effort, tokens, cost } = contextAnchor;
+      const savedMeta = {
+        ...(model && { savedModel: `${model.provider}/${model.id}`, savedModelId: model.id }),
+        ...(effort && { savedEffort: effort }),
+        ...(Number.isFinite(cost) && { savedCost: cost }),
+      };
+      if (tokens === undefined || !model || selectedVersion !== '19.4.7') {
+        return { ...preview, ...savedMeta, ...(tokens !== undefined && { context: { tokens } }) };
+      }
+      const cacheKey = `${selectedExecutable || ''}\0${model.provider}/${model.id}`;
+      const cachedCapacity = capacityCache.get(cacheKey);
+      if (cachedCapacity > 0) {
+        return {
+          ...preview, ...savedMeta,
+          context: { tokens, capacity: cachedCapacity, percent: tokens / cachedCapacity * 100 },
+        };
+      }
+      // Return immediately so chat opening feels instant; resolve capacity asynchronously.
+      void (async () => {
+        try {
+          const row = await catalog.resolve(handle);
+          if (owner !== generation || row.status !== 'ready') return;
+          const { cwd, profile } = row;
+          const scope = await resolveMetadataScope({ cwd, profile, env: process.env, version: selectedVersion });
+          const info = await scopedSettingsRead({ executable: selectedExecutable, version: selectedVersion, cwd, profile,
+            env: { HOME: process.env.HOME }, agentDir: scope.agentConfig.root, model, purpose: 'saved-model-capacity',
+            helper: unpacked('settings', 'settings-bridge.mjs') });
+          if (info.status === 'ok' && info.capacity > 0) {
+            if (capacityCache.size >= 128) capacityCache.delete(capacityCache.keys().next().value);
+            capacityCache.set(cacheKey, info.capacity);
+            if (owner === generation && !contents.isDestroyed()) {
+              contents.send('omp:preview-context-ready', {
+                handle,
+                context: { tokens, capacity: info.capacity, percent: tokens / info.capacity * 100 },
+              });
+            }
+          }
+        } catch { /* A missing model must not hide the saved conversation. */ }
+      })();
+      return { ...preview, ...savedMeta, context: { tokens } };
     });
     ipcMain.handle('omp:verified-chat-history', (event, owner, ...extra) =>
       withOwner(event, owner, async writer => {
@@ -1675,6 +1822,110 @@ function createWorkspace(initialTarget) {
       }
       trusted(event);
       return { status: 'opened', ...(owner === generation && icon && { icon }) };
+    });
+    ipcMain.handle('omp:fetch-favicon', async (event, value, ...extra) => {
+      trusted(event);
+      const url = !extra.length && externalUrl(value);
+      if (!url) return { status: 'unavailable' };
+      const host = url.hostname.toLowerCase();
+      if (faviconCache.has(host)) {
+        const cached = faviconCache.get(host);
+        return cached ? { status: 'ready', host, icon: cached } : { status: 'unavailable', host };
+      }
+      let pending = faviconInFlight.get(host);
+      if (!pending) {
+        pending = (async () => {
+          let found = await siteFavicon(host, { pagePath: url.pathname }).catch(() => null);
+          if (!found && host.includes('.') && !/(?:^|\.)(?:localhost|local|internal|test|example)$/iu.test(host)) {
+            try {
+              const controller = new AbortController();
+              const timer = setTimeout(() => controller.abort(), 3500);
+              try {
+                const res = await fetch(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`, {
+                  signal: controller.signal,
+                  headers: { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) OMP-Desktop/1.0' },
+                });
+                if (res.ok) {
+                  const buf = Buffer.from(await res.arrayBuffer());
+                  if (buf.length <= 64 * 1024) found = faviconBytes(buf);
+                }
+              } finally { clearTimeout(timer); }
+            } catch {}
+          }
+          return found;
+        })().finally(() => {
+          faviconInFlight.delete(host);
+        });
+        faviconInFlight.set(host, pending);
+      }
+      const icon = await pending;
+      if (faviconCache.size >= 64) faviconCache.delete(faviconCache.keys().next().value);
+      faviconCache.set(host, icon || null);
+      return icon ? { status: 'ready', host, icon } : { status: 'unavailable', host };
+    });
+    ipcMain.handle('omp:show-context-menu', (event, payload, ...extra) => {
+      trusted(event);
+      if (extra.length || !payload || typeof payload !== 'object') return { action: null };
+      return new Promise(resolve => {
+        let picked = null;
+        const choose = action => { picked = action; };
+        const template = [];
+        const kind = payload.kind;
+        if (kind === 'link' && typeof payload.url === 'string') {
+          template.push(
+            { label: 'Open in embedded browser', click: () => choose('open-embedded') },
+            { label: 'Open in external browser', click: () => choose('open-external') },
+            { type: 'separator' },
+            { label: 'Copy link address', click: () => { clipboard.writeText(payload.url); choose('copied'); } },
+          );
+        } else if (kind === 'project-html' && typeof payload.path === 'string') {
+          template.push(
+            { label: 'Open in embedded browser', click: () => choose('open-embedded') },
+            { label: 'Copy path', click: () => { clipboard.writeText(payload.path); choose('copied'); } },
+          );
+        } else if (kind === 'image') {
+          template.push(
+            { label: 'Copy image', click: () => choose('copy-image') },
+            { label: 'Open full size', click: () => choose('open-image') },
+          );
+        } else if (kind === 'editable') {
+          if (payload.hasSelection) {
+            template.push(
+              { role: 'cut' },
+              { role: 'copy' },
+            );
+          }
+          template.push(
+            { role: 'paste' },
+            { type: 'separator' },
+            { role: 'selectAll' },
+          );
+        } else if (kind === 'session') {
+          template.push(
+            { label: 'Rename…', click: () => choose('rename') },
+            ...(payload.canPin ? [{ label: payload.pinned ? 'Unpin chat' : 'Pin chat', click: () => choose('pin') }] : []),
+            { label: 'Archive…', click: () => choose('archive') },
+            { type: 'separator' },
+            { label: 'Delete…', click: () => choose('delete') },
+          );
+        } else if (kind === 'workspace') {
+          template.push(
+            { label: 'New chat in this folder', click: () => choose('new-chat') },
+            { type: 'separator' },
+            { label: 'Archive all chats…', click: () => choose('archive') },
+            { label: 'Delete all chats…', click: () => choose('delete') },
+          );
+        } else {
+          if (payload.hasSelection) template.push({ role: 'copy' });
+          if (payload.canCopyReply) template.push({ label: 'Copy reply', click: () => choose('copy-reply') });
+          if (!template.length) template.push({ role: 'selectAll' });
+        }
+        const menu = Menu.buildFromTemplate(template);
+        menu.popup({
+          window,
+          callback: () => resolve({ action: picked }),
+        });
+      });
     });
     ipcMain.handle('omp:get-chat-session-info', (event, owner, ...extra) =>
       withChatWriter(event, owner, writer => extra.length ? stale() : writer.getSessionInfo()));

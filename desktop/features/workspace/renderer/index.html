@@ -37,6 +37,7 @@
   <script defer src="../../chat/prompt-history.js"></script>
   <script defer src="../../tools/tool-view.js"></script>
   <script defer src="../../chat/conversation-activity.js"></script>
+  <script defer src="../../chat/chat-find.js"></script>
   <script defer src="../../chat/session-info.js"></script>
   <script defer src="../../git/renderer.js"></script>
   <script defer src="../../files/file-mentions.js"></script>
@@ -87,109 +88,184 @@
     <symbol id="i-bottom" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m1 0v13a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V6m3 5v6m4-6v6"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3m-3 0h6"/></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 4.5-9 4.5-9-4.5L12 3Zm-9 9 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><path d="M12 14l4-4M4.93 19.07a10 10 0 1 1 14.14 0"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4m7 14 5-5-5-5m5 5H9"/></symbol>
   </svg>
+  <div id="app-boot-splash" class="app-boot-splash" role="status" aria-label="Loading OMP Desktop">
+    <div class="boot-loader">
+      <div class="boot-spinner" aria-hidden="true"></div>
+      <svg class="omp-icon boot-mark" aria-hidden="true"><use href="#i-mark"/></svg>
+    </div>
+  </div>
   <header class="masthead">
     <div class="masthead-start">
       <button id="toggle-sessions" class="panel-toggle" type="button" aria-controls="sessions-rail" aria-expanded="true" title="Show or hide sessions"><svg class="icon" aria-hidden="true"><use href="#i-sessions"/></svg><span>Sessions</span></button>
       <h1><svg class="omp-icon brand-mark" aria-hidden="true"><use href="#i-mark"/></svg>OMP <span>desktop</span></h1>
     </div>
-    <details id="settings">
-      <summary id="settings-summary"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</summary>
-      <div class="settings-body">
-        <section aria-labelledby="project-heading">
-          <h2 id="project-heading">Project directory</h2>
-          <div class="folder-picker">
-            <span id="project-folder">Finding project…</span>
-            <button id="choose-project" type="button" disabled>Choose folder…</button>
-          </div>
-          <p class="scope-note">Used for new chats and project previews. A saved chat keeps its recorded directory.</p>
-          <h3 id="workspace-heading">OMP profile</h3>
-          <label class="visually-hidden" for="profile-mode">OMP profile</label>
-          <select id="profile-mode">
-            <option value="inherited">Inherit CLI environment</option>
-            <option value="default">Default profile</option>
-            <option value="named">Named profile</option>
-          </select>
-          <label id="profile-name-field" for="profile-name" hidden>Profile name
-            <input id="profile-name" type="text" placeholder="work" autocomplete="off" spellcheck="false">
-          </label>
-          <p class="scope-note">Disconnect the active chat before inspecting or changing its profile.</p>
-          <button id="inspect-workspace" type="button" disabled>Inspect selected project</button>
-          <p id="scope-status" role="status"></p>
-          <dl id="scope-details" hidden>
-            <div><dt>Project directory</dt><dd id="scope-project"></dd></div>
-            <div><dt>Profile selection</dt><dd id="scope-profile"></dd></div>
-            <div><dt>OMP agent directory</dt><dd id="scope-agent"></dd></div>
-            <div><dt>Effective composer shape</dt><dd id="scope-composer"></dd></div>
-            <div><dt>Effective dark theme</dt><dd id="scope-theme"></dd></div>
-          </dl>
-          <p class="scope-note">Inspection runs the installed <code>omp config</code> commands, which may migrate legacy settings.</p>
-        </section>
-        <section aria-labelledby="connection-heading">
-          <h2 id="connection-heading">CLI installation</h2>
-          <p id="status" role="status">Looking for omp…</p>
-          <dl id="details" hidden>
-            <div><dt>Executable</dt><dd id="executable"></dd></div>
-            <div><dt>Version</dt><dd id="version"></dd></div>
-          </dl>
-          <div class="actions">
-            <button id="rescan" type="button">Detect again</button>
-            <button id="open-omp-settings" type="button">OMP settings…</button>
-            <button id="run-setup-again" type="button">Run OMP setup…</button>
-            <button id="open-provider-signin" type="button">Provider sign-in in OMP…</button>
-            <button id="locate" type="button">Locate existing omp…</button>
-            <a id="official-install-help" href="https://omp.sh/docs/install">Official OMP install help</a>
-          </div>
-        </section>
-        <section aria-labelledby="rpc-heading">
-          <h2 id="rpc-heading">OMP connection</h2>
-          <p class="scope-note">OMP may initialize its normal journal and migrate legacy settings.</p>
-          <p class="scope-note">Chats use OMP’s configured tools and approval policy. OMP asks for individual decisions when required.</p>
-          <select id="chat-mode" hidden aria-hidden="true" tabindex="-1"><option value="tools" selected>Configured tools</option><option value="text">Without tools</option></select>
-          <dl id="connection-details" hidden>
-            <div><dt>Project</dt><dd id="connection-project"></dd></div>
-            <div><dt>Profile</dt><dd id="connection-profile"></dd></div>
-            <div><dt>Session ID</dt><dd id="connection-session"></dd></div>
-            <div><dt>Model</dt><dd id="connection-model"></dd></div>
-            <div><dt>RPC protocol</dt><dd id="connection-protocol"></dd></div>
-          </dl>
-        </section>
-      </div>
-    </details>
     <span id="interactive-hint" class="scope-note" hidden></span>
     <button id="close-interactive-view" type="button" hidden>Return to chat</button>
     <button id="toggle-workspace" class="panel-toggle" type="button" aria-controls="workspace-rail" aria-expanded="true" title="Show or hide workspace"><svg class="icon" aria-hidden="true"><use href="#i-workspace"/></svg><span>Workspace</span></button>
   </header>
+  <div id="settings-panels-staging" hidden>
+    <div id="workspace-cli-settings">
+      <section aria-labelledby="project-heading">
+        <h3 id="project-heading">Project directory</h3>
+        <div class="folder-picker">
+          <span id="project-folder">Finding project…</span>
+          <button id="choose-project" type="button" disabled>Choose folder…</button>
+        </div>
+        <p class="scope-note">Used for new chats and project previews. A saved chat keeps its recorded directory.</p>
+        <h3 id="workspace-heading">OMP profile</h3>
+        <label class="visually-hidden" for="profile-mode">OMP profile</label>
+        <select id="profile-mode">
+          <option value="inherited">Inherit CLI environment</option>
+          <option value="default">Default profile</option>
+          <option value="named">Named profile</option>
+        </select>
+        <label id="profile-name-field" for="profile-name" hidden>Profile name
+          <input id="profile-name" type="text" placeholder="work" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="scope-note">Disconnect the active chat before inspecting or changing its profile.</p>
+        <button id="inspect-workspace" type="button" disabled>Inspect selected project</button>
+        <p id="scope-status" role="status"></p>
+        <dl id="scope-details" hidden>
+          <div><dt>Project directory</dt><dd id="scope-project"></dd></div>
+          <div><dt>Profile selection</dt><dd id="scope-profile"></dd></div>
+          <div><dt>OMP agent directory</dt><dd id="scope-agent"></dd></div>
+          <div><dt>Effective composer shape</dt><dd id="scope-composer"></dd></div>
+          <div><dt>Effective dark theme</dt><dd id="scope-theme"></dd></div>
+        </dl>
+        <p class="scope-note">Inspection runs the installed <code>omp config</code> commands, which may migrate legacy settings.</p>
+      </section>
+      <section aria-labelledby="connection-heading">
+        <h3 id="connection-heading">CLI installation</h3>
+        <p id="status" role="status">Looking for omp…</p>
+        <dl id="details" hidden>
+          <div><dt>Executable</dt><dd id="executable"></dd></div>
+          <div><dt>Version</dt><dd id="version"></dd></div>
+        </dl>
+        <div class="actions">
+          <button id="rescan" type="button">Detect again</button>
+          <button id="run-setup-again" type="button">Run OMP setup…</button>
+          <button id="open-provider-signin" type="button">Provider sign-in in OMP…</button>
+          <button id="locate" type="button">Locate existing omp…</button>
+          <a id="official-install-help" href="https://omp.sh/docs/install">Official OMP install help</a>
+        </div>
+      </section>
+      <section aria-labelledby="rpc-heading">
+        <h3 id="rpc-heading">OMP connection</h3>
+        <p class="scope-note">OMP may initialize its normal journal and migrate legacy settings.</p>
+        <p class="scope-note">Chats use OMP’s configured tools and approval policy. OMP asks for individual decisions when required.</p>
+        <select id="chat-mode" hidden aria-hidden="true" tabindex="-1"><option value="tools" selected>Configured tools</option><option value="text">Without tools</option></select>
+        <dl id="connection-details" hidden>
+          <div><dt>Project</dt><dd id="connection-project"></dd></div>
+          <div><dt>Profile</dt><dd id="connection-profile"></dd></div>
+          <div><dt>Session ID</dt><dd id="connection-session"></dd></div>
+          <div><dt>Model</dt><dd id="connection-model"></dd></div>
+          <div><dt>RPC protocol</dt><dd id="connection-protocol"></dd></div>
+        </dl>
+      </section>
+    </div>
+    <div id="archived-chats-settings">
+      <section aria-labelledby="archived-chats-heading">
+        <h3 id="archived-chats-heading">Restore archived sessions</h3>
+        <p class="scope-note">Restore previously archived OMP chat archives back into your active profile session list.</p>
+        <div class="actions">
+          <button id="restore-session-archive" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-archive"/></svg>Restore archive…</button>
+        </div>
+      </section>
+    </div>
+  </div>
+  <section id="settings-view" class="settings-view" aria-label="Settings" hidden>
+    <div id="omp-settings-full-page"></div>
+  </section>
   <main class="workspace-layout" aria-label="Chat workspace">
     <nav id="sessions-rail" class="rail" aria-labelledby="sessions-heading">
-      <div class="rail-heading">
-        <h2 id="sessions-heading">Sessions</h2>
-        <button id="refresh-sessions" class="icon-button" type="button" aria-label="Refresh sessions" title="Refresh sessions" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+      <div class="rail-scroll">
+        <div class="rail-heading">
+          <h2 id="sessions-heading">Sessions</h2>
+          <div class="rail-heading-actions">
+            <button id="search-chats" class="icon-button" type="button" aria-expanded="false" aria-controls="sessions-inline-search-bar" aria-label="Search saved chats" title="Search saved chats" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+            <button id="refresh-sessions" class="icon-button" type="button" aria-label="Refresh sessions" title="Refresh sessions" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          </div>
+        </div>
+        <div id="sessions-inline-search-bar" class="sessions-inline-search-bar" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+          <input id="sessions-inline-search" type="search" placeholder="Search chats…" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Search saved chats">
+          <button id="sessions-inline-search-close" class="icon-button" type="button" aria-label="Close search" title="Close search">×</button>
+        </div>
+        <p id="sessions-inline-status" role="status" hidden></p>
+        <ul id="sessions-inline-results" aria-label="Matching saved chats" hidden></ul>
+        <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
+        <button id="return-to-other-chat" type="button" hidden aria-hidden="true" style="display:none"></button>
+        <section id="unsent-section" aria-labelledby="unsent-heading" hidden>
+          <h3 id="unsent-heading" class="section-label">Unsent chats</h3>
+          <ul id="unsent-chats" aria-labelledby="unsent-heading"></ul>
+        </section>
+        <button id="discard-parked-drafts" type="button" aria-haspopup="dialog" hidden>Discard parked drafts…</button>
+        <section id="pinned-section" aria-labelledby="pinned-heading" hidden>
+          <h3 id="pinned-heading" class="section-label">Pinned</h3>
+          <ul id="pinned-sessions" aria-labelledby="pinned-heading"></ul>
+        </section>
+        <h3 class="section-label">Projects</h3>
+        <p id="session-list-status" role="status">Looking for saved chats…</p>
+        <ul id="sessions" aria-label="Saved chats by project"></ul>
+        <button id="more-sessions" type="button" hidden>Load more</button>
+        <p id="management-status" role="status"></p>
       </div>
-      <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
-      <button id="return-to-other-chat" type="button" hidden>Back to other chat</button>
-      <button id="restore-session-archive" type="button" disabled>Restore archive…</button>
-      <button id="search-chats" type="button" aria-haspopup="dialog" disabled>Search chats…</button>
-      <section id="unsent-section" aria-labelledby="unsent-heading" hidden>
-        <h3 id="unsent-heading" class="section-label">Unsent chats</h3>
-        <ul id="unsent-chats" aria-labelledby="unsent-heading"></ul>
-      </section>
-      <button id="discard-parked-drafts" type="button" aria-haspopup="dialog" hidden>Discard parked drafts…</button>
-      <section id="pinned-section" aria-labelledby="pinned-heading" hidden>
-        <h3 id="pinned-heading" class="section-label">Pinned</h3>
-        <ul id="pinned-sessions" aria-labelledby="pinned-heading"></ul>
-      </section>
-      <h3 class="section-label">Projects</h3>
-      <p id="session-list-status" role="status">Looking for saved chats…</p>
-      <ul id="sessions" aria-label="Saved chats by project"></ul>
-      <button id="more-sessions" type="button" hidden>Load more</button>
-      <p id="management-status" role="status"></p>
-      <div id="session-actions" popover="auto" aria-label="Saved chat actions">
-        <button type="button" data-action="rename">Rename…</button>
-        <button type="button" data-action="pin" aria-describedby="pin-unavailable" hidden>Pin chat</button>
-        <p id="pin-unavailable" class="entry-problem" hidden></p>
-        <button type="button" data-action="archive">Archive…</button>
-        <button type="button" data-action="delete">Delete…</button>
+      <div class="rail-profile-footer">
+        <div id="stats-server-pill" class="stats-server-pill" role="status" hidden>
+          <span class="stats-server-dot" aria-hidden="true"></span>
+          <button id="stats-server-open" class="stats-server-open" type="button" title="Open OMP stats dashboard">Stats server</button>
+          <button id="stats-server-stop" class="stats-server-stop" type="button" title="Stop local OMP stats server" aria-label="Stop local OMP stats server">Stop</button>
+        </div>
+        <div id="profile-popover" class="profile-popover" popover="auto" role="menu" aria-label="Profile menu">
+          <div class="profile-popover-head">
+            <span id="profile-popover-avatar" class="profile-avatar" aria-hidden="true">OM</span>
+            <div class="profile-popover-meta">
+              <strong id="profile-popover-name">OMP Profile</strong>
+              <small id="profile-popover-sub">Detecting CLI…</small>
+            </div>
+          </div>
+          <div class="profile-popover-divider"></div>
+          <button id="profile-stats-btn" type="button" role="menuitem">
+            <svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg>
+            <span>Stats</span>
+            <span class="profile-menu-hint">/stats</span>
+          </button>
+          <button id="profile-models-btn" type="button" role="menuitem">
+            <svg class="icon" aria-hidden="true"><use href="#i-model"/></svg>
+            <span>Models &amp; subagents</span>
+          </button>
+          <button id="profile-settings-btn" type="button" role="menuitem">
+            <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>
+            <span>Settings</span>
+            <span class="profile-menu-hint">Ctrl+,</span>
+          </button>
+          <div class="profile-popover-divider"></div>
+          <button id="profile-disconnect-btn" type="button" role="menuitem" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>
+            <span>Disconnect chat</span>
+          </button>
+          <button id="profile-close-btn" type="button" role="menuitem">
+            <svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>
+            <span>Close app</span>
+          </button>
+        </div>
+        <button id="profile-trigger" class="profile-trigger" type="button" popovertarget="profile-popover" aria-haspopup="menu" title="Profile and settings">
+          <span id="profile-avatar" class="profile-avatar" aria-hidden="true">OM</span>
+          <span id="profile-label" class="profile-label">Default profile</span>
+          <svg class="icon profile-settings-icon" aria-hidden="true"><use href="#i-settings"/></svg>
+        </button>
       </div>
     </nav>
     <div id="resize-sessions" class="rail-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Sessions width" aria-controls="sessions-rail" title="Drag to resize Sessions, or use the arrow keys"></div>
@@ -202,6 +278,7 @@
             <h2 id="chat-title" tabindex="-1">Conversation</h2>
           </div>
           <span id="chat-state">No writer open</span>
+          <button id="chat-find-trigger" class="icon-button" type="button" aria-label="Find in this chat" title="Find in this chat (Ctrl+F)"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
           <button id="chat-info-trigger" class="icon-button" type="button" popovertarget="chat-info" aria-label="Chat details and connection controls" title="Chat details"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
           <section id="chat-info" popover="auto" role="dialog" aria-labelledby="chat-info-heading">
             <h3 id="chat-info-heading">Chat details</h3>
@@ -233,6 +310,14 @@
       <section id="turn-preview" class="turn-preview" aria-labelledby="turn-heading" hidden>
         <h3 id="turn-heading" class="visually-hidden">Messages and composer</h3>
         <div class="timeline">
+          <div id="chat-find-bar" class="chat-find-bar" role="search" aria-label="Find in chat" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="chat-find-input" type="search" placeholder="Find in chat…" autocomplete="off" spellcheck="false" aria-label="Find in chat">
+            <span id="chat-find-count" class="chat-find-count" role="status"></span>
+            <button id="chat-find-prev" class="icon-button" type="button" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled>↑</button>
+            <button id="chat-find-next" class="icon-button" type="button" aria-label="Next match" title="Next match (Enter)" disabled>↓</button>
+            <button id="chat-find-close" class="icon-button" type="button" aria-label="Close find bar" title="Close (Escape)">×</button>
+          </div>
           <aside id="activity-float" aria-label="Chat activity" hidden>
             <button id="activity-trigger" type="button" aria-haspopup="dialog" aria-controls="activity-popover">Activity · 0</button>
             <div id="activity-popover" role="dialog" aria-label="Chat activity" hidden>
@@ -285,11 +370,11 @@
             <div class="composer-actions">
               <button id="composer-plus" class="icon-button" type="button" aria-label="Modes" title="Modes" aria-haspopup="menu" aria-controls="add-menu" aria-expanded="false" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
               <div id="add-menu" class="add-menu" popover="manual" role="menu" hidden>
-                <button type="button" role="menuitem" data-mode="plan">Plan</button>
-                <button type="button" role="menuitem" data-mode="goal">Goal</button>
+                <button type="button" role="menuitem" data-mode="plan"><svg class="icon" aria-hidden="true"><use href="#i-plan"/></svg><span>Plan</span></button>
+                <button type="button" role="menuitem" data-mode="goal"><svg class="icon" aria-hidden="true"><use href="#i-goal"/></svg><span>Goal</span></button>
               </div>
               <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG image" title="Attach PNG image" disabled><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
-              <button id="prompt-history" type="button" title="Sent prompts in this chat (Ctrl+R)" disabled>Prompt history</button>
+              <button id="prompt-history" type="button" hidden aria-hidden="true" style="display:none" disabled></button>
               <button id="restore-previous-draft" type="button" hidden>Restore previous draft</button>
               <span id="active-mode" class="active-mode" hidden><svg class="icon" aria-hidden="true"><use id="active-mode-icon" href="#i-plan"/></svg><span id="active-mode-label"></span><button id="clear-active-mode" type="button" aria-label="Exit active mode">×</button></span>
               <button id="model-options-trigger" type="button" popovertarget="model-options" aria-haspopup="dialog" title="Model and effort for this chat" disabled><span id="model-options-label">Model &amp; effort</span></button>
@@ -309,6 +394,7 @@
               </section>
               <button id="session-usage" type="button" aria-haspopup="dialog" aria-controls="session-info-dialog" hidden>— · —</button>
               <span class="compose-trailing">
+                <button id="voice-prompt" class="icon-button" type="button" aria-label="Voice prompt (coming soon)" title="Voice prompt (coming soon)"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
                 <button id="stop-prompt" class="icon-button" type="button" aria-label="Stop reply" title="Stop reply" hidden disabled><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button>
                 <button id="send-prompt" class="icon-button" type="button" aria-label="Send to OMP" title="Send to OMP (Enter)" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
               </span>
@@ -432,8 +518,7 @@
       </div>
     </form>
   </dialog>
-  <dialog id="omp-settings-dialog" aria-label="OMP settings">
-    <button id="omp-settings-close" type="button">Close settings</button>
+  <dialog id="omp-settings-dialog" class="models-settings-dialog" aria-label="Models and subagents">
     <div id="omp-settings-page"></div>
   </dialog>
   <section id="first-run" class="first-run" aria-labelledby="first-run-title" hidden>
@@ -534,9 +619,16 @@
     </form>
   </dialog>
   <dialog id="image-dialog" aria-labelledby="image-full-label">
-    <p id="image-full-label"></p>
-    <img id="image-full" alt="">
-    <button id="close-image" type="button">Close image</button>
+    <div class="image-dialog-head">
+      <p id="image-full-label"></p>
+      <span id="image-counter" class="image-counter" hidden></span>
+      <button id="close-image" class="icon-button" type="button" aria-label="Close image" title="Close">×</button>
+    </div>
+    <div class="image-dialog-stage">
+      <button id="image-prev" class="icon-button image-nav-btn image-nav-prev" type="button" aria-label="Previous image" title="Previous image (←)" hidden><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+      <img id="image-full" alt="">
+      <button id="image-next" class="icon-button image-nav-btn image-nav-next" type="button" aria-label="Next image" title="Next image (→)" hidden><svg class="icon" aria-hidden="true"><use href="#i-forward"/></svg></button>
+    </div>
   </dialog>
   <dialog id="goal-objective-dialog" aria-labelledby="goal-objective-heading">
     <form method="dialog">

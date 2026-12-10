@@ -51,6 +51,10 @@ test('favicon transport refuses local networks and accepts only bounded raster b
     assert.deepEqual([address, family], ['93.184.216.34', 4]);
     resolve();
   }));
+  await new Promise(resolve => chosen.lookup('public.example.org', { all: true }, (_error, list) => {
+    assert.deepEqual(list, [{ address: '93.184.216.34', family: 4 }]);
+    resolve();
+  }));
   assert.equal(chosen.path, '/favicon.ico');
 });
 test('a declared same-site icon is fetched only after the conventional icon is missing', async () => {

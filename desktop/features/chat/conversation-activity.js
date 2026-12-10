@@ -53,8 +53,12 @@
         const thumbnail = document.createElement('img');
         thumbnail.src = `data:${image.mimeType};base64,${image.data}`;
         thumbnail.alt = '';
+        if (labelText === 'Generated') {
+          button.dataset.generatedImage = 'true';
+          thumbnail.dataset.generatedImage = 'true';
+        }
         button.append(thumbnail);
-        button.addEventListener('click', () => onImage(image, index));
+        button.addEventListener('click', () => onImage(image, index, { generated: labelText === 'Generated', element: thumbnail }));
         gallery.append(button);
       }
       if (!gallery.childElementCount) return;

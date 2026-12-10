@@ -8,20 +8,50 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
   const dialog = document.getElementById('image-dialog');
   const full = document.getElementById('image-full');
   const fullLabel = document.getElementById('image-full-label');
+  const prevBtn = document.getElementById('image-prev');
+  const nextBtn = document.getElementById('image-next');
+  const counter = document.getElementById('image-counter');
   const images = [];
+  let gallery = [];
+  let galleryIndex = -1;
   let revision = 0;
   let loading = 0;
-  const maxImages = 4;
+  const maxImages = 16;
   const maxBytes = 8 * 1024 * 1024;
 
   const dimensions = image => Number.isSafeInteger(image.width) && Number.isSafeInteger(image.height) ?
     ` · ${image.width} × ${image.height}` : '';
 
-  function showImage(image) {
+  function paintLightbox(image) {
     full.src = image.uri;
-    full.alt = image.name;
-    fullLabel.textContent = image.name + dimensions(image);
+    full.alt = image.name || 'Image preview';
+    fullLabel.textContent = (image.name || 'Image') + dimensions(image);
     full.classList.toggle('pixel-preview', image.width <= 32 && image.height <= 32);
+    const hasNav = gallery.length > 1;
+    if (prevBtn) prevBtn.hidden = !hasNav;
+    if (nextBtn) nextBtn.hidden = !hasNav;
+    if (counter) {
+      counter.hidden = !hasNav;
+      counter.textContent = hasNav ? `${galleryIndex + 1} / ${gallery.length}` : '';
+    }
+  }
+
+  function stepGallery(delta) {
+    if (gallery.length < 2) return;
+    galleryIndex = (galleryIndex + delta + gallery.length) % gallery.length;
+    paintLightbox(gallery[galleryIndex]);
+  }
+
+  function showImage(image, options = {}) {
+    if (Array.isArray(options.gallery) && options.gallery.length > 1) {
+      gallery = options.gallery;
+      galleryIndex = Math.max(0, Math.min(options.index ?? 0, gallery.length - 1));
+      paintLightbox(gallery[galleryIndex]);
+    } else {
+      gallery = [];
+      galleryIndex = -1;
+      paintLightbox(image);
+    }
     if (!dialog.open) dialog.showModal();
   }
 
@@ -79,7 +109,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
     for (const file of files) {
       if (images.length >= maxImages) {
         status.className = 'error';
-        status.textContent = 'Attach at most four PNG images.';
+        status.textContent = `Attach at most ${maxImages} PNG images.`;
         break;
       }
       if ((file.type && file.type !== 'image/png') ||
@@ -140,7 +170,31 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
     void addFiles([...event.clipboardData.files]);
   });
   document.getElementById('close-image').addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => { if (!dialog.open) full.removeAttribute('src'); });
+  prevBtn?.addEventListener('click', () => stepGallery(-1));
+  nextBtn?.addEventListener('click', () => stepGallery(1));
+  dialog.addEventListener('keydown', event => {
+    if (gallery.length < 2) return;
+    if (event.key === 'ArrowLeft') { event.preventDefault(); stepGallery(-1); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); stepGallery(1); }
+  });
+  let wheelLock = 0;
+  dialog.addEventListener('wheel', event => {
+    if (gallery.length < 2) return;
+    const now = performance.now();
+    if (now - wheelLock < 180) return;
+    const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
+    if (Math.abs(delta) < 8) return;
+    event.preventDefault();
+    wheelLock = now;
+    stepGallery(delta > 0 ? 1 : -1);
+  }, { passive: false });
+  dialog.addEventListener('close', () => {
+    if (!dialog.open) {
+      full.removeAttribute('src');
+      gallery = [];
+      galleryIndex = -1;
+    }
+  });
 
   return {
     showImage,

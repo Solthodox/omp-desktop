@@ -1,4 +1,7 @@
-window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNavigate, onManage, onRestore, onPin }) {
+window.createSessionNavigator = function ({
+  icon, text, onRefresh, onMore, onNavigate, onManage, onRestore, onPin,
+  onNewChatInFolder, onContextMenu,
+}) {
   const refresh = document.getElementById('refresh-sessions');
   const more = document.getElementById('more-sessions');
   const newChat = document.getElementById('new-chat');
@@ -7,33 +10,21 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
   const pinnedSection = document.getElementById('pinned-section');
   const pinnedRows = document.getElementById('pinned-sessions');
   const status = document.getElementById('session-list-status');
-  const menu = document.getElementById('session-actions');
-  const rename = menu.querySelector('[data-action=rename]');
   const renameDialog = document.getElementById('rename-chat');
   const renameTitle = document.getElementById('rename-title');
   const renameSave = document.getElementById('rename-save');
-  const pin = menu.querySelector('[data-action="pin"]');
-  const pinUnavailable = document.getElementById('pin-unavailable');
   const management = document.getElementById('management-status');
   const groups = new Map();
   const projectLabels = new Map();
   const expandedGroups = new Map();
   const listed = new Map();
-  let selectedButton, actionTarget, rowsLocked, pinsAvailable = false;
+  let selectedButton, rowsLocked, pinsAvailable = false;
+  let busyIds = new Set(), unreadIds = new Set();
 
   refresh.addEventListener('click', () => onRefresh());
   more.addEventListener('click', () => onMore());
   newChat.addEventListener('click', () => { if (!newChat.disabled) onNavigate(); });
-  restore.addEventListener('click', () => onRestore());
-  menu.addEventListener('click', event => {
-    const action = event.target.closest('button')?.dataset.action;
-    if (!action || !actionTarget || rowsLocked) return;
-    const { row, scope } = actionTarget;
-    if (!listed.has(row.handle) || (action === 'pin' && (scope !== 'session' || pin.disabled))) return;
-    menu.hidePopover();
-    if (action === 'pin') onPin(row);
-    else onManage(action, scope, row);
-  });
+  restore?.addEventListener('click', () => onRestore());
   renameTitle.addEventListener('input', () => { renameSave.disabled = !renameTitle.value.trim(); });
   document.getElementById('rename-cancel').addEventListener('click', () => renameDialog.close());
 
@@ -51,8 +42,7 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
   }
 
   function clearRows() {
-    menu.hidePopover();
-    actionTarget = selectedButton = undefined;
+    selectedButton = undefined;
     groups.clear();
     projectLabels.clear();
     listed.clear();
@@ -93,32 +83,61 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
     peers.hints.set(hint, parent);
   }
 
+  function makeHoverButton(iconName, title, cls, onClick, disabled = false) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `row-action-btn ${cls || ''}`.trim();
+    btn.title = title;
+    btn.setAttribute('aria-label', title);
+    btn.disabled = rowsLocked || disabled;
+    btn.append(icon(iconName));
+    btn.addEventListener('click', event => {
+      event.stopPropagation();
+      if (!btn.disabled && !rowsLocked) onClick();
+    });
+    return btn;
+  }
+
   function sessionItem(primary, row, scope) {
     const line = document.createElement('div');
     line.className = 'session-line';
-    const actions = document.createElement('button');
-    actions.type = 'button';
-    actions.className = 'row-actions';
-    actions.disabled = rowsLocked;
-    const name = scope === 'workspace' ? row.cwd : row.title || 'Untitled chat';
-    actions.title = `Actions for ${scope}: ${name || 'Unknown folder'}`;
-    actions.setAttribute('aria-label', actions.title);
-    actions.popoverTargetElement = menu;
-    actions.append(icon('more'));
-    actions.addEventListener('click', () => {
-      actionTarget = { row, scope };
-      rename.hidden = scope !== 'session';
-      pin.hidden = scope !== 'session';
-      pinUnavailable.hidden = true;
-      if (pin.hidden) return;
-      const problem = row.unavailableReason || (!pinsAvailable && 'OMP session pins are unavailable. Check the profile’s pin file and refresh.');
-      pin.textContent = row.pinned ? 'Unpin chat' : 'Pin chat';
-      pin.disabled = Boolean(problem);
-      pinUnavailable.hidden = !problem;
-      pinUnavailable.textContent = problem || '';
+    const actions = document.createElement('div');
+    actions.className = 'row-hover-actions';
+    if (scope === 'workspace') {
+      if (row.cwd) {
+        actions.append(makeHoverButton('plus', `New chat in ${row.cwd}`, 'row-action-new', () => onNewChatInFolder?.(row.cwd)));
+      }
+      actions.append(
+        makeHoverButton('archive', `Archive chats in ${row.cwd || 'folder'}`, '', () => onManage('archive', 'workspace', row)),
+        makeHoverButton('trash', `Delete chats in ${row.cwd || 'folder'}`, 'row-action-danger', () => onManage('delete', 'workspace', row)),
+      );
+    } else {
+      const canPin = pinsAvailable && !row.unavailableReason;
+      if (canPin) {
+        actions.append(makeHoverButton('pin', row.pinned ? 'Unpin chat' : 'Pin chat', row.pinned ? 'is-pinned' : '', () => onPin(row)));
+      }
+      actions.append(
+        makeHoverButton('edit', 'Rename chat', '', () => onManage('rename', 'session', row)),
+        makeHoverButton('archive', 'Archive chat', '', () => onManage('archive', 'session', row)),
+        makeHoverButton('trash', 'Delete chat', 'row-action-danger', () => onManage('delete', 'session', row)),
+      );
+    }
+    line.addEventListener('contextmenu', event => {
+      if (rowsLocked) return;
+      onContextMenu?.(event, scope, row, { canPin: scope === 'session' && pinsAvailable && !row.unavailableReason });
     });
     line.append(primary, actions);
-    return line;
+    return { line, actions };
+  }
+
+  function applyActivityToRow(entry) {
+    if (!entry) return;
+    const isBusy = busyIds.has(entry.id);
+    const isUnread = !isBusy && unreadIds.has(entry.id);
+    entry.spinner.hidden = !isBusy;
+    entry.unreadDot.hidden = !isUnread;
+    entry.button.dataset.busy = isBusy ? 'true' : 'false';
+    entry.button.dataset.unread = isUnread ? 'true' : 'false';
   }
 
   function addRow(row, activeProject) {
@@ -145,23 +164,37 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
         toggle.setAttribute('aria-expanded', String(!list.hidden));
       });
       groups.set(cwd, list);
-      item.append(sessionItem(toggle, row, 'workspace'), list);
+      item.append(sessionItem(toggle, row, 'workspace').line, list);
       rows.append(item);
     }
     const item = document.createElement('li');
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.sessionId = row.id;
-    const title = row.title || 'Untitled chat';
-    button.append(text('session-title', title));
+    const titleRow = document.createElement('span');
+    titleRow.className = 'session-title-row';
+    const spinner = document.createElement('span');
+    spinner.className = 'session-spinner';
+    spinner.setAttribute('aria-label', 'Working');
+    spinner.hidden = true;
+    const unreadDot = document.createElement('span');
+    unreadDot.className = 'session-unread-dot';
+    unreadDot.setAttribute('aria-label', 'New reply');
+    unreadDot.hidden = true;
+    const rawTitle = row.title || 'Untitled chat';
+    const title = rawTitle.replace(/^[\u2500-\u27BF\u2800-\u28FF\uE000-\uF8FF\uFE0F\u{F0000}-\u{FFFFD}\s]+/u, '') || rawTitle;
+    titleRow.append(text('session-title', title), spinner, unreadDot);
+    button.append(titleRow);
     if (row.pinned) button.append(text('project-context pin-context', cwd));
     if (row.unavailableReason) button.append(text('entry-problem', row.unavailableReason));
     button.title = `${title}\n${cwd || 'Project unavailable'}\n${row.id}${row.unavailableReason ? `\n${row.unavailableReason}` : ''}`;
     button.setAttribute('aria-label', button.title);
     button.disabled = rowsLocked;
     button.addEventListener('click', () => onNavigate(row));
-    const line = sessionItem(button, row, 'session');
-    listed.set(row.handle, { button, actions: line.lastElementChild });
+    const { line, actions } = sessionItem(button, row, 'session');
+    const entry = { id: row.id, button, actions, spinner, unreadDot };
+    listed.set(row.handle, entry);
+    applyActivityToRow(entry);
     item.append(line);
     if (row.pinned) {
       pinnedRows.append(item);
@@ -177,6 +210,11 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
     requestTitle,
     clearRows,
     setPinsAvailable(available) { pinsAvailable = available; },
+    setActivityState(state) {
+      busyIds = new Set(Array.isArray(state?.busyIds) ? state.busyIds : []);
+      unreadIds = new Set(Array.isArray(state?.unreadIds) ? state.unreadIds : []);
+      for (const entry of listed.values()) applyActivityToRow(entry);
+    },
     reset() {
       expandedGroups.clear();
       clearRows();
@@ -200,14 +238,15 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
       }
     },
     setControls(locked, available, hasMore) {
-      newChat.disabled = refresh.disabled = restore.disabled = locked || !available;
+      newChat.disabled = refresh.disabled = locked || !available;
+      if (restore) restore.disabled = locked || !available;
       more.disabled = refresh.disabled || !hasMore;
       more.hidden = !hasMore;
       if (locked === rowsLocked) return;
       rowsLocked = locked;
       for (const { button } of listed.values()) button.disabled = locked;
       for (const list of [rows, pinnedRows]) {
-        for (const button of list.querySelectorAll('.row-actions')) button.disabled = locked;
+        for (const button of list.querySelectorAll('.row-action-btn')) button.disabled = locked;
       }
     },
     setStatus(message) { status.textContent = message; },
@@ -220,8 +259,8 @@ window.createSessionNavigator = function ({ icon, text, onRefresh, onMore, onNav
     },
     focusRefresh() { refresh.focus(); },
     focusAction(handle) {
-      const actions = listed.get(handle)?.actions;
-      (actions?.checkVisibility() ? actions : refresh).focus();
+      const firstBtn = listed.get(handle)?.actions?.querySelector('button');
+      (firstBtn?.checkVisibility?.() ? firstBtn : refresh).focus();
     },
   };
 };

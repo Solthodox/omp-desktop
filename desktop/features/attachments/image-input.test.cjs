@@ -36,6 +36,6 @@ test('rejects oversize, malformed, misdeclared and excessive image input before 
     { ...image, data: 'A'.repeat(Math.ceil(MAX_IMAGE_BYTES / 3) * 4 + 4) },
     { ...image, data: hugeDimensions.toString('base64') },
   ]) assert.throws(() => validatePngImages([bad]), /valid PNG/);
-  assert.throws(() => validatePngImages(Array(5).fill(image)), /at most four/);
-  assert.throws(() => validatePngImages('image'), /at most four/);
+  assert.throws(() => validatePngImages(Array(17).fill(image)), /at most 16/);
+  assert.throws(() => validatePngImages('image'), /at most 16/);
 });
