@@ -1,6 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
+  workspaceTabState: scope => ipcRenderer.invoke('omp:workspace-tab-state', scope),
+  saveWorkspaceTabs: (lease, tabs, active) => ipcRenderer.invoke('omp:save-workspace-tabs', lease, tabs, active),
+  openWorkspaceTerminal: lease => ipcRenderer.invoke('omp:open-workspace-terminal', lease),
+  layoutWorkspaceTerminal: (lease, instance, bounds) => ipcRenderer.invoke('omp:layout-workspace-terminal', lease, instance, bounds),
+  closeWorkspaceTerminal: (lease, instance) => ipcRenderer.invoke('omp:close-workspace-terminal', lease, instance),
+  onWorkspaceTerminal: callback => { ipcRenderer.on('omp:workspace-terminal', (_event, state) => callback(state)); },
   detect: () => ipcRenderer.invoke('omp:detect'),
   locate: () => ipcRenderer.invoke('omp:locate'),
   chooseProject: () => ipcRenderer.invoke('omp:choose-project'),

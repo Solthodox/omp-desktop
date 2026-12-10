@@ -1,6 +1,6 @@
 {
   "name": "omp-desktop",
-  "version": "0.9.34",
+  "version": "0.9.35",
   "private": true,
   "description": "Unofficial desktop client for the user's existing Oh My Pi installation",
   "homepage": "https://github.com/Solthodox/omp-desktop",

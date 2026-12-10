@@ -18,6 +18,7 @@ const file = name => `#git-files [data-path=${q(name)}]`;
 // of the panel under test. Files can exercise the same switches with another corpus.
 async function panelFixture(t) {
   const f = await createResumeFixture(omp);
+  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'setupVersion: 3\n');
   let display, window;
   t.after(async () => {
     try { await window?.close(); }
@@ -37,12 +38,38 @@ async function panelFixture(t) {
     const click = async selector => { await ready(selector); await evaluate(`${node(selector)}.click()`); };
     const set = (selector, value, event) => evaluate(`${node(selector)}.value=${q(value)}; ${node(selector)}.dispatchEvent(new Event(${q(event)}, {bubbles:true}))`);
     const bridge = (method, request) => evaluate(`window.ompDesktop[${q(method)}](${q(request)})`);
+    const workspaceTabs = new Map();
+    async function openTool(tool) {
+      const tab = `#tab-${tool}`;
+      await until(() => evaluate(`!busy && !catalogBusy && !${node('#workspace-new-tab')}.disabled`));
+      const sessionId = await evaluate(`selected?.id || ${node('#connection-session')}.textContent`);
+      if (await evaluate(`!!${node(tab)} && ${node(tab)}.checkVisibility()`)) {
+        if (await evaluate(`${node(tab)}.getAttribute('aria-selected') !== 'true'`)) await click(tab);
+      } else {
+        await ready('#workspace-new-tab');
+        if (!await evaluate(`${node('#workspace-chooser')}.checkVisibility()`)) {
+          await click('#workspace-new-tab');
+          await until(() => evaluate(`${node('#workspace-chooser')}.checkVisibility()`));
+        }
+        await click(`[data-workspace-tool=${q(tool)}]`);
+      }
+      await until(() => evaluate(`${node('#workspace-tablist [role=tab][aria-selected=true]') }?.id === ${q(tab.slice(1))}`)).catch(async error => {
+        const state = await evaluate(`JSON.stringify({tabs:Array.from(document.querySelectorAll('#workspace-tablist [role=tab]'), tab => [tab.id,tab.getAttribute('aria-selected')]),
+          chooser:${node('#workspace-chooser')}.hidden, plusDisabled:${node('#workspace-new-tab')}.disabled})`);
+        throw new Error(`${error.message}; tab state=${state}`);
+      });
+      if (sessionId) workspaceTabs.set(sessionId, tab.slice(1));
+    }
     async function select(chat) {
       const group = `#sessions [data-session-group=${q(chat.cwd)}]`;
       await ready(group);
       if (await evaluate(`${node(group)}.getAttribute('aria-expanded') !== 'true'`)) await click(group);
       await click(row(chat.id));
-      await until(async () => await text('#chat-project') === chat.cwd && await evaluate(`${node(row(chat.id))}.getAttribute('aria-current') === 'true'`));
+      await until(async () => await text('#chat-project') === chat.cwd && await evaluate(
+        `!busy && !catalogBusy && !${node('#workspace-new-tab')}.disabled &&
+         ${node(row(chat.id))}.getAttribute('aria-current') === 'true'`));
+      const expectedTab = workspaceTabs.get(chat.id) || 'tab-new';
+      await until(() => evaluate(`selectionProblem || ${node('#workspace-tablist [role=tab][aria-selected=true]')}?.id === ${q(expectedTab)}`));
     }
     async function sendFirst(chat) {
       await see('#turns', chat.marker); await ready('#prompt-text');
@@ -58,7 +85,7 @@ async function panelFixture(t) {
     assert.equal(await text('#connection-project'), project);
     assert.equal(await text('#chat-model'), 'localfixture/test-local');
     assert.equal(await evaluate(`!!${node('#connect-omp')}`), false);
-    return { cdp: window.cdp, evaluate, text, see, ready, click, set, select, sendFirst, bridge,
+    return { cdp: window.cdp, evaluate, text, see, ready, click, set, select, sendFirst, openTool, bridge,
       native: (title, label, press) => display.button(window.pid, title, label, press) };
   }
   async function seed(cwd, marker) { return { ...await f.seedChat(cwd, { text: marker }), marker }; }
@@ -106,14 +133,19 @@ test('Git follows the selected journal and writer, never the picker or a previou
   fs.appendFileSync(path.join(primary, magic), 'literal working\n'); fs.appendFileSync(path.join(primary, decoy), 'decoy working\n');
   const a = await f.seed(nested, 'History from nested Primary'), b = await f.seed(linked, 'History from Linked'), c = await f.seed(plain, 'History from Plain');
   const gate = gitGate(f), ui = await f.open(linked);
+  await ui.openTool('git');
   const inspect = request => ui.bridge('inspectGit', request);
   const paths = () => ui.evaluate(`Array.from(document.querySelectorAll('#git-files [data-path]'), b => b.dataset.path).sort()`);
   const expectRoot = async (root, names) => {
+    await ui.openTool('git');
+    await ui.click('#refresh-git');
+    await ui.openTool('git');
     await ui.see('#git-root', root); await ui.ready(file(names[0]));
     assert.deepEqual(await paths(), names.toSorted());
     assert.equal(await ui.evaluate(`${node('#git-root')}.hidden`), false);
   };
   const diff = async (name, marker) => {
+    await ui.openTool('git');
     const scopeBefore = await ui.evaluate('writerPanelHandle');
     await ui.click(file(name));
     try { await ui.see('#git-staged', marker); }
@@ -138,6 +170,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
   // Boot is already a configured-tools chat, but has not yet written a journal to authorize Git.
   assertRejected(await inspect({}));
   await ui.click('#disconnect-omp'); await ui.see('#connection-status', 'Disconnected');
+  await ui.openTool('git');
   await ui.click('#refresh-git');
   await expectRoot(linked, ['linked-only.txt']); await ui.see('#git-heading', 'project');
   assert.equal((await inspect({})).root, linked, 'pre-chat inspection uses the host launch folder');
@@ -146,6 +179,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
 
   await ui.click('#new-chat'); await ui.click('#new-chat-here');
   await ui.ready('#prompt-text');
+  await ui.openTool('git');
   await ui.see('#git-heading', 'chat'); assertRejected(await inspect({}));
   assertRejected(await inspect({ cwd: linked })); // Even the actual launch folder needs a handle.
   await ui.set('#prompt-text', 'Materialize the new text chat', 'input'); await ui.click('#send-prompt');
@@ -179,7 +213,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
   assertRejected(await inspect({ cwd: linked }));
   await ui.sendFirst(a);
   assertRejected(await inspect({ cwd: linked }));
-  await ui.click('#refresh-git'); await expectRoot(primary, primaryNames);
+  await ui.openTool('git');
   await diff(decoy, markup);
   assert.match(await ui.text('#git-staged'), /preview truncated/i);
   assert.doesNotMatch(await ui.text('#git-staged'), /end of long patch/);
@@ -206,11 +240,11 @@ test('Git follows the selected journal and writer, never the picker or a previou
   assert.equal(await ui.evaluate(`${node('#git-preview')}.hidden`), false);
   assert.deepEqual(await paths(), ['linked-only.txt']);
   assertRejected(await inspect({ handle: handles.get(a.id) }));
-  await ui.sendFirst(b); await ui.click('#refresh-git'); await expectRoot(linked, ['linked-only.txt']);
+  await ui.sendFirst(b); await ui.openTool('git'); await ui.click('#refresh-git'); await expectRoot(linked, ['linked-only.txt']);
   assertRejected(await inspect({ cwd: linked }));
-  await ui.select(c); await ui.see('#git-status', 'not a Git repository');
+  await ui.select(c); await ui.openTool('git'); await ui.see('#git-status', 'not a Git repository');
   await emptyPanes(); assert.deepEqual(await paths(), []);
-  await ui.sendFirst(c); await ui.click('#refresh-git'); await ui.see('#git-status', 'not a Git repository');
+  await ui.sendFirst(c); await ui.openTool('git'); await ui.click('#refresh-git'); await ui.see('#git-status', 'not a Git repository');
   assertRejected(await inspect({ cwd: linked }));
 
   // A fresh writer is a chat context immediately, not a project-only loophole.
@@ -223,6 +257,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
   });
   const fresh = await ui.text('#connection-session');
   assert.ok(fresh && !handles.has(fresh)); assert.equal(await ui.text('#connection-project'), linked);
+  await ui.openTool('git');
   assertRejected(await inspect({ cwd: linked }));
   assert.equal(await ui.evaluate(`${node('#refresh-git')}.disabled`), true, 'unmaterialized chat has no authorized Git scope');
   await emptyPanes(); assert.deepEqual(await paths(), []);
@@ -253,7 +288,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
   // so this is a directory failure, not an intentionally stale journal identity.
   await ui.click('#refresh-sessions'); await ui.ready('#refresh-sessions');
   fs.renameSync(plain, path.join(corpus, 'removed Plain'));
-  await ui.select(c); await ui.see('#chat-state', 'unavailable');
+  await ui.select(c); await ui.openTool('git'); await ui.see('#chat-state', 'unavailable');
   assert.equal(await ui.evaluate(`${node('#refresh-git')}.disabled`), true);
   await emptyPanes(); assert.deepEqual(await paths(), []);
   assert.equal(await ui.evaluate(`${node('#git-root')}.hidden`), true);
@@ -307,6 +342,7 @@ test('Files follows the recorded chat directory and discards old reads and image
   fs.writeFileSync(path.join(picker, 'picker.txt'), 'PRE-CHAT-PICKER\n');
   const northGuide = path.join(north, 'nested/guide.txt'), gate = fileReadGate(f.root, northGuide);
   const ui = await f.open(picker, gate.entrypoint);
+  await ui.openTool('files');
   const inspect = request => ui.bridge('projectFiles', { action: 'list', relative: '', ...request });
   const fileButton = relative => node(`#files-list button[data-path=${q(relative)}]`);
   const entry = async label => {
@@ -314,6 +350,9 @@ test('Files follows the recorded chat directory and discards old reads and image
     await ui.evaluate(`${fileButton(label)}.click()`);
   };
   const rootListing = async cwd => {
+    await ui.openTool('files');
+    await ui.click('#refresh-files');
+    await ui.openTool('files');
     await ui.see('#files-location', cwd);
     await until(() => ui.evaluate(`${node('#files-location')}.checkVisibility() && ${node('#files-location')}.textContent.endsWith(${q(cwd)}) &&
       !${fileButton('')} && !!${fileButton('nested')}`));
@@ -347,7 +386,7 @@ test('Files follows the recorded chat directory and discards old reads and image
 
   assertRejected(await inspect({}));
   await ui.click('#disconnect-omp'); await ui.see('#connection-status', 'Disconnected');
-  await ui.click('#tab-files'); await entry('picker.txt'); await ui.see('#file-text', 'PRE-CHAT-PICKER');
+  await ui.openTool('files'); await entry('picker.txt'); await ui.see('#file-text', 'PRE-CHAT-PICKER');
   await ui.see('#files-heading', 'project');
   assert.equal((await inspect({})).root, picker);
   assertRejected(await inspect({ cwd: picker }));

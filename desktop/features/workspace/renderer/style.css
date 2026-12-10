@@ -475,9 +475,22 @@ dialog > * + * { margin-top: .8rem; }
 
 #workspace-rail { background: var(--side); border-left: 1px solid var(--line); }
 .scope-badge { padding: .1rem .45rem; border: 1px solid var(--line); border-radius: 1rem; color: var(--muted); font-size: .75rem; }
-.panel-tabs { display: flex; gap: .2rem; padding: .2rem; border-radius: .62rem; background: #161616; }
-.panel-tabs button { flex: 1; min-height: 2rem; background: transparent; border-color: transparent; color: var(--muted); }
-.panel-tabs button[aria-selected="true"] { background: var(--surface); color: var(--ink); }
+.workspace-tab-bar { display: flex; align-items: start; gap: .25rem; }
+.panel-tabs { display: flex; flex: 1; min-width: 0; gap: .15rem; padding: .15rem; overflow-x: auto; scrollbar-width: thin; }
+.workspace-tab { display: flex; flex: 0 0 auto; align-items: stretch; border-radius: .5rem; overflow: hidden; }
+.workspace-tab:has([aria-selected="true"]) { background: var(--surface); }
+.workspace-tab button { min-height: 2rem; background: transparent; border-color: transparent; color: var(--muted); white-space: nowrap; }
+.workspace-tab button[role="tab"] { max-width: 11rem; overflow: hidden; text-overflow: ellipsis; display: block; }
+.workspace-tab button[aria-selected="true"] { color: var(--ink); }
+.workspace-tab .workspace-tab-close { padding-inline: .34rem; }
+.workspace-choices { display: grid; gap: .35rem; margin-top: .65rem; }
+.workspace-choices button { justify-content: flex-start; text-align: left; }
+.workspace-choice-open { margin-left: auto; color: var(--muted); font-size: .8rem; }
+#terminal-panel:not([hidden]) { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; margin-bottom: 0; gap: .35rem; }
+#workspace-terminal-slot { flex: 1; min-height: 0; background: #101216; border-radius: .45rem; overflow: hidden; }
+#workspace-terminal-status { margin: 0; font-size: .78rem; color: var(--muted); }
+#workspace-terminal-status:empty { display: none; }
+#workspace-terminal-restart { align-self: start; }
 .git-panel [role="tabpanel"] { margin-top: 1.2rem; padding: 0 .15rem; }
 .tool-heading h3 { font-size: .89rem; font-weight: 560; }
 .git-panel [role="status"] { margin-top: .35rem; font-size: .86rem; }

@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
 const { CatalogError, resolveScope, scan, readSelected, readSessionPins } = require('./catalog/omp-metadata.cjs');
-const { readSessionPreview, searchSavedMessages } = require('./session-preview.cjs');
+const { readSessionPreview, searchSavedMessages, statSelected } = require('./session-preview.cjs');
 const { PAGE_SIZE: SEARCH_PAGE, JOURNAL_LIMIT, normalizeQuery, titlePage } = require('./session-search.cjs');
 
 const PAGE_SIZE = 50;
@@ -57,6 +57,7 @@ class SessionCatalog {
   #generation = 0;
   #snapshot;
   #searchState;
+  #previewCache = new Map();
   #filesystemSerial = Promise.resolve();
   #draftSecret = randomBytes(32);
 
@@ -71,6 +72,7 @@ class SessionCatalog {
   clear() {
     ++this.#generation;
     this.#searchState = undefined;
+    this.#previewCache.clear();
     this.#snapshot = undefined;
   }
 
@@ -229,15 +231,39 @@ class SessionCatalog {
     const run = this.#filesystemSerial.then(async () => {
       try {
         check();
+        const verifiedPromise = this.resolve(handle);
+        const cached = this.#previewCache.get(handle);
+        if (cached && cached.snapshot === snapshot) {
+          let fresh = true;
+          for (const [cachedRow, expected] of cached.stamps) {
+            const stamp = await statSelected(snapshot.scope, cachedRow);
+            if (!stamp || stamp !== expected) { fresh = false; break; }
+          }
+          check();
+          if (fresh) {
+            const verified = await verifiedPromise;
+            if (verified.status !== 'ready') return verified;
+            check();
+            this.#previewCache.delete(handle);
+            this.#previewCache.set(handle, cached);
+            return cached.response;
+          }
+          this.#previewCache.delete(handle);
+        }
+        const stamps = [];
+        const primaryStamp = await statSelected(snapshot.scope, row);
         const preview = await readSessionPreview(snapshot.scope, snapshot.request, row, check);
+        const primaryAfter = primaryStamp && await statSelected(snapshot.scope, row);
+        if (primaryStamp && primaryAfter === primaryStamp) stamps.push([row, primaryStamp]);
         check();
-        const verified = await this.resolve(handle);
+        const verified = await verifiedPromise;
         if (verified.status !== 'ready') return verified;
         check();
-        const { planOrigin, ...result } = preview;
+        const { planOrigin, hasBlobs, ...result } = preview;
         const earlier = [];
         const seen = new Set([row.id]);
         let origin = planOrigin;
+        let cacheable = Boolean(primaryStamp && primaryAfter === primaryStamp && !hasBlobs);
         while (origin && earlier.length < 4 && !seen.has(origin.sourceId)) {
           const source = snapshot.records.find(candidate =>
             candidate.id === origin.sourceId && candidate.cwd === row.cwd && !candidate.unavailableReason);
@@ -245,9 +271,13 @@ class SessionCatalog {
           seen.add(source.id);
           const confirmed = await this.resolve(source.handle);
           if (confirmed.status !== 'ready') break;
+          const sourceStamp = await statSelected(snapshot.scope, source);
           let saved;
           try { saved = await readSessionPreview(snapshot.scope, snapshot.request, source, check, origin); }
           catch (error) { check(); if (error instanceof CatalogError) break; throw error; }
+          const sourceAfter = sourceStamp && await statSelected(snapshot.scope, source);
+          if (sourceStamp && sourceAfter === sourceStamp && !saved.hasBlobs) stamps.push([source, sourceStamp]);
+          else cacheable = false;
           check();
           earlier.unshift(saved.history);
           origin = saved.planOrigin;
@@ -266,8 +296,15 @@ class SessionCatalog {
           result.history = archived.concat(result.history.filter(entry => !entry.planReceipt?.originFallback));
         }
         if (origin) result.history.unshift({ role: 'notice', text: 'An earlier planning chat is unavailable.' });
-        return { status: 'ready', ...result };
+        const response = { status: 'ready', ...result };
+        if (cacheable) {
+          this.#previewCache.delete(handle);
+          this.#previewCache.set(handle, { snapshot, stamps, response });
+          if (this.#previewCache.size > 8) this.#previewCache.delete(this.#previewCache.keys().next().value);
+        }
+        return response;
       } catch (error) {
+        this.#previewCache.delete(handle);
         return unavailable(error instanceof CatalogError ? error.message : 'Could not read the saved conversation. Refresh sessions and retry.');
       }
     });
@@ -314,6 +351,7 @@ class SessionCatalog {
         current.title !== after.title) return false;
     row.identity = current.identity;
     row.title = current.title;
+    this.#previewCache.delete(handle);
     return { before: oldKey, after: this.draftKeyFor(snapshot.scope.profile, row) };
   }
 

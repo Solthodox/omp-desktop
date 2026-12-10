@@ -41,6 +41,7 @@
   <script defer src="../../files/file-mentions.js"></script>
   <script defer src="../../files/renderer.js"></script>
   <script defer src="../panels.js"></script>
+  <script defer src="../shell-panel.js"></script>
   <script defer src="../../tools/rpc-ask.js"></script>
   <script defer src="./composer-commands.js"></script>
   <script defer src="./app.js"></script>
@@ -68,6 +69,7 @@
     <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
     <symbol id="i-git" viewBox="0 0 24 24"><circle cx="7" cy="5" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="7" cy="19" r="2"/><path d="M7 7v10m0-2c0-5 10 0 10-6"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4"/></symbol>
     <symbol id="i-parent" viewBox="0 0 24 24"><path d="M19 17h-9a3 3 0 0 1-3-3V5m-4 4 4-4 4 4"/></symbol>
@@ -313,19 +315,24 @@
       </section>
     </section>
     <div id="resize-workspace" class="rail-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Workspace width" aria-controls="workspace-rail" title="Drag to resize Workspace, or use the arrow keys"></div>
-    <aside id="workspace-rail" class="rail git-panel" aria-labelledby="workspace-panel-heading">
-      <div class="rail-heading">
-        <h2 id="workspace-panel-heading">Workspace</h2>
-        <span class="scope-badge">Git &amp; Files read-only</span>
+    <aside id="workspace-rail" class="rail git-panel" aria-label="Workspace">
+      <div class="workspace-tab-bar">
+        <div id="workspace-tablist" class="panel-tabs" role="tablist" aria-label="Workspace views"></div>
+        <button id="workspace-new-tab" class="icon-button" type="button" aria-label="New workspace tab" title="New workspace tab"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
       </div>
-      <div class="panel-tabs" role="tablist" aria-label="Workspace views">
-        <button id="tab-git" role="tab" type="button" aria-controls="git-panel" aria-selected="true"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Git</button>
-        <button id="tab-files" role="tab" type="button" aria-controls="files-panel" aria-selected="false" tabindex="-1"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Files</button>
-        <button id="tab-subagents" role="tab" type="button" aria-controls="subagents-panel" aria-selected="false" tabindex="-1">Subagents</button>
-      </div>
-      <section id="git-panel" role="tabpanel" aria-labelledby="tab-git" tabindex="0">
+      <section id="workspace-chooser" role="tabpanel" tabindex="0" hidden>
+        <h3>Open a workspace tool</h3>
+        <div class="workspace-choices">
+          <button data-workspace-tool="git" type="button"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Git changes<span class="workspace-choice-open" hidden>Open</span></button>
+          <button data-workspace-tool="files" type="button"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Files<span class="workspace-choice-open" hidden>Open</span></button>
+          <button data-workspace-tool="subagents" type="button"><svg class="icon" aria-hidden="true"><use href="#i-skill"/></svg>Subagents<span class="workspace-choice-open" hidden>Open</span></button>
+          <button data-workspace-tool="terminal" type="button"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>Terminal<span class="workspace-choice-open" hidden>Open</span></button>
+        </div>
+      </section>
+      <section id="git-panel" role="tabpanel" tabindex="0" hidden>
         <div class="tool-heading">
           <h3 id="git-heading">Git changes · selected project</h3>
+          <span class="scope-badge">Read-only</span>
           <button id="refresh-git" class="icon-button" type="button" aria-label="Refresh Git changes" title="Refresh Git changes" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
         </div>
         <p id="git-status" role="status">Finding project…</p>
@@ -337,9 +344,10 @@
           <h4>Unstaged</h4><pre id="git-unstaged"></pre>
         </div>
       </section>
-      <section id="files-panel" role="tabpanel" aria-labelledby="tab-files" tabindex="0" hidden>
+      <section id="files-panel" role="tabpanel" tabindex="0" hidden>
         <div class="tool-heading">
           <h3 id="files-heading">Files · selected project</h3>
+          <span class="scope-badge">Read-only</span>
           <button id="refresh-files" class="icon-button" type="button" aria-label="Refresh files" title="Refresh files" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
         </div>
         <p id="files-status" role="status">Finding project…</p>
@@ -352,24 +360,31 @@
           <p id="file-note" class="scope-note" hidden></p>
         </div>
       </section>
-      <section id="subagents-panel" role="tabpanel" aria-labelledby="tab-subagents" tabindex="0" hidden>
+      <section id="subagents-panel" role="tabpanel" tabindex="0" hidden>
         <h3>Subagents · selected chat</h3>
         <p id="subagents-status" role="status"></p>
         <ul id="subagents-list" aria-label="Subagents"></ul>
-        <div id="subagent-detail" hidden>
-          <h4 id="subagent-task"></h4>
-          <p id="subagent-progress"></p>
-          <p id="subagent-result" hidden></p>
-          <div id="subagent-transcript"></div>
-          <button id="subagent-more" type="button" hidden>Read more transcript</button>
-          <form id="subagent-steer-form">
-            <label for="subagent-steer-text">Steer this subagent</label>
-            <textarea id="subagent-steer-text" maxlength="10000"></textarea>
+      </section>
+      <section id="terminal-panel" role="tabpanel" tabindex="0" hidden>
+        <div id="workspace-terminal-slot" aria-label="Workspace shell"></div>
+        <p id="workspace-terminal-status" role="status"></p>
+        <button id="workspace-terminal-restart" type="button" hidden>Restart shell</button>
+      </section>
+      <template id="subagent-detail-template">
+        <div class="subagent-detail">
+          <h4 class="subagent-task"></h4>
+          <p class="subagent-progress"></p>
+          <p class="subagent-result" hidden></p>
+          <div class="subagent-transcript"></div>
+          <button class="subagent-more" type="button" hidden>Read more transcript</button>
+          <form class="subagent-steer-form">
+            <label for="">Steer this subagent</label>
+            <textarea class="subagent-steer-text" maxlength="10000"></textarea>
             <button type="submit">Send steer</button>
           </form>
-          <button id="subagent-stop" type="button">Stop subagent…</button>
+          <button class="subagent-stop" type="button">Stop subagent…</button>
         </div>
-      </section>
+      </template>
     </aside>
   </main>
   <dialog id="omp-ask-dialog" aria-labelledby="omp-ask-heading">

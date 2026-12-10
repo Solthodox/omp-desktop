@@ -99,17 +99,19 @@ async function activeBranch(bytes, row, check, checkpoint) {
 }
 
 function blobReader(scope, request, check) {
-  let directory, initialized = false, count = 0, remaining = MEDIA_BUDGET, limited = false;
+  let directory, initialized = false, count = 0, remaining = MEDIA_BUDGET, limited = false, external = false;
   async function openStore() {
     // A CLI --session-dir/PI_CODING_AGENT_SESSION_DIR changes journals, never blobs.
     const data = scope.flat ? await resolveScope({ ...request, sessionDir: '' }) : scope;
     return openDirectory(data.anchor, [...data.parts.slice(0, -1), 'blobs']);
   }
   return {
+    get external() { return external; },
     async hydrate(block) {
       if (!['image/png', 'image/jpeg', 'image/webp'].includes(block.mimeType) || typeof block.data !== 'string') return;
       const hash = BLOB.exec(block.data)?.[1];
       if (!hash && block.data.startsWith('blob:')) return; // never resolve a path or URL
+      if (hash) external = true;
       if (++count > MAX_PICTURES) { limited = true; block.data = undefined; return; }
       if (!hash) {
         const size = Buffer.byteLength(block.data, 'base64');
@@ -324,7 +326,8 @@ async function readSessionPreview(scope, request, row, check, checkpoint) {
       const failedEntryId = latestFailedAssistant(newestFirst());
       return { history, leafId: branch.at(-1)?.id ?? null, ...(failedEntryId && { failedEntryId }),
         ...(savedContext.model && savedContext.tokens !== undefined && { contextAnchor: savedContext }),
-        ...(plan.origin && { planOrigin: plan.origin }) };
+        ...(plan.origin && { planOrigin: plan.origin }),
+        ...(blobs.external && { hasBlobs: true }) };
     }, checkpoint);
   } finally { await blobs.close(); }
 }
@@ -343,4 +346,15 @@ async function searchSavedMessages(scope, row, query, check) {
   return undefined;
 }
 
-module.exports = { readSessionPreview, searchSavedMessages };
+async function statSelected(scope, row) {
+  return withSelectedPath(scope, row, async selected => {
+    const file = await fs.open(selected, READ);
+    try {
+      const info = await file.stat({ bigint: true });
+      if (!info.isFile() || `${info.dev}:${info.ino}:${info.birthtimeNs}` !== row.identity) return null;
+      return `${row.path}\0${row.identity}\0${info.size}\0${info.mtimeNs}\0${info.ctimeNs}`;
+    } finally { await file.close(); }
+  });
+}
+
+module.exports = { readSessionPreview, searchSavedMessages, statSelected };

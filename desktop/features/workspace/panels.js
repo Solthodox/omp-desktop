@@ -1,58 +1,208 @@
-window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents }) {
-  const descriptors = [
-    { tab: document.getElementById('tab-git'), panel: document.getElementById('git-panel'), view: git },
-    { tab: document.getElementById('tab-files'), panel: document.getElementById('files-panel'), view: files },
-    ...(subagents ? [{ tab: document.getElementById('tab-subagents'), panel: document.getElementById('subagents-panel'), view: subagents }] : []),
-  ];
+window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, createDetail, save }) {
+  const tabs = document.getElementById('workspace-tablist');
+  const add = document.getElementById('workspace-new-tab');
+  const chooser = document.getElementById('workspace-chooser');
+  const choices = Array.from(chooser.querySelectorAll('[data-workspace-tool]'));
+  const rail = tabs.closest('aside');
+  const tools = {
+    git: { label: 'Git', panel: document.getElementById('git-panel'), view: git },
+    files: { label: 'Files', panel: document.getElementById('files-panel'), view: files },
+    subagents: { label: 'Subagents', panel: document.getElementById('subagents-panel'), view: subagents },
+    terminal: { label: 'Terminal', panel: document.getElementById('terminal-panel'), view: terminal },
+    new: { label: 'New tab', panel: chooser },
+  };
+  const id = ({ kind, key }) => kind === 'child' ? `child:${key}` : kind;
+  const items = [];
+  let active, workspaceKey, lease, pending = false, serial = 0, queuedOpen, focusOnBind;
 
-  const visibility = new ResizeObserver(entries => {
-    for (const { target, contentRect } of entries) {
-      if (contentRect.width) descriptors.find(item => item.panel === target)?.view.show();
-    }
-  });
-  for (const { panel } of descriptors) visibility.observe(panel);
-
-  function select(tab) {
-    const selected = descriptors.find(item => item.tab === tab);
-    if (!selected) return;
-    for (const item of descriptors) {
-      const active = item === selected;
-      item.tab.setAttribute('aria-selected', String(active));
-      item.tab.tabIndex = active ? 0 : -1;
-      item.panel.hidden = !active;
-    }
-    if (selected.panel.checkVisibility()) selected.view.show();
+  function show() {
+    if (!pending && active?.panel.checkVisibility()) active.view?.show();
   }
+  const visibility = new ResizeObserver(show);
+  visibility.observe(rail);
 
-  for (const { tab } of descriptors) {
-    tab.addEventListener('click', () => select(tab));
+  function persist() {
+    if (lease) save(lease, items.map(item => item.descriptor), id(active.descriptor));
+  }
+  function scrollTab(item) {
+    const a = tabs.getBoundingClientRect(), b = item.group.getBoundingClientRect();
+    if (b.left < a.left) tabs.scrollLeft += b.left - a.left;
+    else if (b.right > a.right) tabs.scrollLeft += b.right - a.right;
+  }
+  function paint(focus = false) {
+    add.disabled = pending;
+    tabs.hidden = pending;
+    for (const item of items) {
+      const selected = item === active;
+      item.tab.setAttribute('aria-selected', String(selected));
+      item.tab.tabIndex = selected ? 0 : -1;
+      item.panel.hidden = pending || !selected;
+    }
+    for (const button of choices) {
+      button.querySelector('.workspace-choice-open').hidden = !items.some(item => item.descriptor.kind === button.dataset.workspaceTool);
+    }
+    if (!pending) {
+      scrollTab(active);
+      if (focus) active.tab.focus({ preventScroll: true });
+      show();
+    }
+  }
+  function select(item, focus, explicit = false) {
+    if (pending) return;
+    if (active !== item) active?.view?.hide?.();
+    active = item;
+    paint(focus);
+    persist();
+    if (explicit && item.descriptor.kind === 'terminal') terminal.activate();
+  }
+  function insert(descriptor, index = items.length) {
+    const { kind, label: childLabel } = descriptor;
+    const child = kind === 'child';
+    const { label, panel, view } = child ? { label: childLabel, panel: document.createElement('section') } : tools[kind];
+    if (child) {
+      panel.id = `workspace-child-panel-${++serial}`;
+      panel.setAttribute('role', 'tabpanel');
+      panel.tabIndex = 0;
+      rail.append(panel);
+    }
+    const group = document.createElement('div');
+    group.className = 'workspace-tab';
+    group.setAttribute('role', 'presentation');
+    const tab = document.createElement('button');
+    tab.type = 'button';
+    tab.id = child ? `tab-child-${serial}` : `tab-${kind}`;
+    tab.textContent = label;
+    tab.title = label;
+    tab.setAttribute('role', 'tab');
+    tab.setAttribute('aria-controls', panel.id);
+    panel.setAttribute('aria-labelledby', tab.id);
+    group.append(tab);
+    const item = { descriptor, panel, view: child ? createDetail(descriptor.key, panel) : view, label, group, tab };
+    if (kind !== 'new') {
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'workspace-tab-close';
+      close.setAttribute('aria-label', `Close ${label}`);
+      close.title = `Close ${label}`;
+      close.textContent = '×';
+      close.addEventListener('click', () => void closeItem(item, true));
+      group.append(close);
+    }
+    tab.addEventListener('click', () => select(item, true, true));
     tab.addEventListener('keydown', event => {
-      const index = descriptors.findIndex(item => item.tab === tab);
-      let target;
-      if (event.key === 'Home') target = descriptors[0];
-      else if (event.key === 'End') target = descriptors.at(-1);
-      else if (event.key === 'ArrowLeft') target = descriptors[(index + descriptors.length - 1) % descriptors.length];
-      else if (event.key === 'ArrowRight') target = descriptors[(index + 1) % descriptors.length];
-      else return;
+      const position = items.indexOf(item);
+      let next;
+      if (event.key === 'Home') next = items[0];
+      else if (event.key === 'End') next = items.at(-1);
+      else if (event.key === 'ArrowLeft') next = items[(position + items.length - 1) % items.length];
+      else if (event.key === 'ArrowRight') next = items[(position + 1) % items.length];
+      else if (event.key === 'Delete') {
+        event.preventDefault();
+        void closeItem(item, true);
+        return;
+      } else return;
       event.preventDefault();
-      select(target.tab);
-      target.tab.focus();
+      select(next, true);
     });
+    tabs.insertBefore(group, items[index]?.group ?? null);
+    items.splice(index, 0, item);
+    return item;
   }
+  function remove(index) {
+    const [item] = items.splice(index, 1);
+    item.view?.hide?.();
+    item.panel.hidden = true;
+    item.group.remove();
+    if (item.descriptor.kind === 'child') {
+      item.view.dispose();
+      item.panel.remove();
+    }
+  }
+  async function closeItem(item, user) {
+    if (pending || !items.includes(item)) return;
+    if (item.descriptor.kind === 'terminal' && !await terminal.close()) return;
+    const index = items.indexOf(item);
+    if (pending || index < 0) return;
+    const selected = item === active;
+    const focus = user && (selected || item.group.contains(document.activeElement));
+    remove(index);
+    if (selected) active = items[index] ?? items[index - 1] ?? insert({ kind: 'new' });
+    paint(focus);
+    persist();
+  }
+  function open(descriptor, { replace = false, explicit = false } = {}) {
+    if (pending) return;
+    const existing = items.find(item => id(item.descriptor) === id(descriptor));
+    const chooserIndex = replace ? items.findIndex(item => item.descriptor.kind === 'new') : -1;
+    if (!existing && items.length >= 32 && chooserIndex < 0) return;
+    if (chooserIndex >= 0) remove(chooserIndex);
+    const item = existing ?? insert(descriptor, chooserIndex < 0 ? items.length : chooserIndex);
+    select(item, true, explicit);
+  }
+  add.addEventListener('click', () => open({ kind: 'new' }));
+  for (const button of choices) button.addEventListener('click', () =>
+    open({ kind: button.dataset.workspaceTool }, { replace: true, explicit: true }));
 
+  active = insert({ kind: 'new' });
+  paint();
   return {
     setScope(scope, available) {
-      for (const { view } of descriptors) view.setScope(scope, available);
-      if (!available) return;
-      descriptors.find(({ panel }) => panel.checkVisibility())?.view.show();
+      queuedOpen = undefined;
+      git.setScope(scope, available);
+      files.setScope(scope, available);
+      subagents.setScope(scope, available);
+    },
+    suspend() {
+      if (!pending && items.some(item => item.group.contains(document.activeElement))) focusOnBind = document.activeElement;
+      pending = true;
+      lease = undefined;
+      terminal.bind();
+      paint();
+    },
+    bind(state) {
+      pending = false;
+      lease = state.lease;
+      const different = state.workspaceKey !== workspaceKey || !state.workspaceKey;
+      workspaceKey = state.workspaceKey;
+      if (different) while (items.length) remove(items.length - 1);
+      const restored = state.tabs ?? [{ kind: 'new' }];
+      for (let i = items.length - 1; i >= 0; --i) {
+        if (!restored.some(descriptor => id(descriptor) === id(items[i].descriptor))) remove(i);
+      }
+      for (const [index, descriptor] of restored.entries()) {
+        const position = items.findIndex(item => id(item.descriptor) === id(descriptor));
+        if (position < 0) insert(descriptor, index);
+        else if (position !== index) {
+          const [item] = items.splice(position, 1);
+          tabs.insertBefore(item.group, items[index]?.group ?? null);
+          items.splice(index, 0, item);
+        }
+      }
+      active = items.find(item => id(item.descriptor) === state.active) ?? items[0];
+      terminal.bind(lease, state.terminalState ?? (state.status === 'unavailable' ? state : undefined));
+      paint(!different && focusOnBind && document.activeElement === document.body);
+      focusOnBind = undefined;
+      const openOnBind = queuedOpen;
+      queuedOpen = undefined;
+      if (openOnBind) openOnBind();
     },
     selectFiles() {
-      const item = descriptors.find(({ tab }) => tab.id === 'tab-files');
-      if (item) { select(item.tab); item.tab.focus(); }
+      const selectFiles = () => open({ kind: 'files' }, { replace: active?.descriptor.kind === 'new' });
+      if (pending) queuedOpen = selectFiles;
+      else selectFiles();
     },
-    selectSubagents() {
-      const item = descriptors.find(({ tab }) => tab.id === 'tab-subagents');
-      if (item) { select(item.tab); item.tab.focus(); }
+    openChild({ key, label }) {
+      if (typeof key !== 'string' || !key || key.length > 192 || typeof label !== 'string' || !label) return;
+      const selectChild = () => open({ kind: 'child', key, label: label.slice(0, 512) }, { replace: active?.descriptor.kind === 'new' });
+      if (pending) queuedOpen = selectChild;
+      else selectChild();
+    },
+    removeChild(key) {
+      const item = items.find(candidate => candidate.descriptor.kind === 'child' && candidate.descriptor.key === key);
+      if (item) void closeItem(item, false);
+    },
+    focusTerminalTab() {
+      if (!pending && active?.descriptor.kind === 'terminal') active.tab.focus({ preventScroll: true });
     },
   };
 };

@@ -13,9 +13,10 @@ const q = JSON.stringify;
 
 test('saved CLI chat hands off once to the embedded interactive owner with its exact OMP identity', options, async t => {
   const fixture = await createResumeFixture(omp, { reasoningModel: 'test-reasoning' });
-  let window, display, terminal;
+  let window, display, terminal, workspaceShell;
   t.after(async () => {
     terminal?.close();
+    workspaceShell?.close();
     try { await window?.close(); }
     finally { try { await display?.close(); } finally { await fixture.close(); } }
   });
@@ -31,7 +32,7 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
   const other = await fixture.seedChat(cwd, { text: 'seed south workspace', expectedReply: 'SOUTH-SAVED-REPLY', profileName: 'default' });
   const logs = [];
   display = await privateDisplay(fixture.root, fixture.env);
-  window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
+  window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env), SHELL: '/bin/bash',
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd }, line => {
     logs.push(line.slice(0, 500));
     if (logs.length > 24) logs.shift();
@@ -76,6 +77,24 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
     })`);
     throw new Error(`Saved preview did not open: ${state}`);
   }
+  await until(() => read('document.querySelector("[data-workspace-tool=terminal]").checkVisibility()'));
+  await read('document.querySelector("[data-workspace-tool=terminal]").click()');
+  await until(() => read('document.querySelector("#workspace-terminal-status").textContent === "Shell running"'));
+  const shellTarget = await until(async () => (await (await fetch(`http://127.0.0.1:${window.debugPort}/json/list`)).json())
+    .find(item => item.url.includes('/terminal.html?')));
+  workspaceShell = await connect(shellTarget.webSocketDebuggerUrl);
+  async function shellInput(text) {
+    await workspaceShell.send('Runtime.evaluate', { expression: 'document.querySelector(".xterm-helper-textarea").focus()' });
+    await workspaceShell.send('Input.insertText', { text });
+    const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 };
+    await workspaceShell.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...enter });
+    await workspaceShell.send('Input.dispatchKeyEvent', { type: 'keyUp', ...enter });
+  }
+  const originalShell = path.join(fixture.root, 'original workspace shell');
+  const hiddenInput = path.join(fixture.root, 'hidden workspace shell input');
+  const restoredShell = path.join(fixture.root, 'restored workspace shell');
+  await shellInput(`echo "$$" > ${q(originalShell)}`);
+  await until(() => fs.existsSync(originalShell));
   await read(`document.querySelector('#prompt-text').value='desktop round trip';
     document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));
     document.querySelector('#send-prompt').click();`);
@@ -148,8 +167,14 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
     returnByValue: true,
   });
   assert.equal(result.value, true, 'a visible isolated xterm screen is mounted');
+  await shellInput(`echo blocked > ${q(hiddenInput)}`);
   await read('document.querySelector("#close-interactive-view").click()');
   await until(() => read('document.querySelector("#close-interactive-view").hidden === true'));
+  await read('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  await shellInput(`echo "$$" > ${q(restoredShell)}`);
+  await until(() => fs.existsSync(restoredShell));
+  assert.equal(fs.existsSync(hiddenInput), false);
+  assert.equal(fs.readFileSync(restoredShell, 'utf8'), fs.readFileSync(originalShell, 'utf8'));
   const turnCount = await read('document.querySelector("#turns").children.length');
   await read(`document.querySelector('#prompt-text').value='plan a follow-up request';
     document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));
