@@ -41,6 +41,14 @@ test('fallback finds the official user executable when GUI PATH is missing it', 
   });
 });
 
+test('darwin candidate paths include Homebrew, MacPorts, ~/.local/bin and ~/.bun/bin', () => {
+  const paths = candidatePaths({ PATH: '/usr/bin:/bin' }, '/Users/alice', 'darwin');
+  assert.ok(paths.includes('/opt/homebrew/bin/omp'));
+  assert.ok(paths.includes('/opt/local/bin/omp'));
+  assert.ok(paths.includes('/Users/alice/.local/bin/omp'));
+  assert.ok(paths.includes('/Users/alice/.bun/bin/omp'));
+});
+
 test('manual selection checks executable and version, no shell interpolation', async () => {
   await fixture(async root => {
     const exe = path.join(root, 'CLI with spaces', 'omp');

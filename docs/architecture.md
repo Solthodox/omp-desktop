@@ -16,6 +16,7 @@ A **feature is a durable user capability**, not a PR, an upstream command, a pla
 | [git](../desktop/features/git/) | Read-only worktree changes and staged/unstaged diffs | `desktop-git-panel` |
 | [files](../desktop/features/files/) | Read-only directory listing and bounded file previews | `desktop-project-files`, `desktop-file-panel` |
 | [browser](../desktop/features/browser/) | Per-chat isolated embedded browser tab, chat-link routing, opt-in `browser-use` skill installer, and loopback agent cursor bridge | `desktop-browser-panel` |
+| [platform](../desktop/features/platform/) | Cross-platform host adapters: anchored directory traversal (`pinned-dir`), macOS login-shell `PATH` resolution (`shell-env`), and safe Python 3 runtime lookup (`python-runtime`) | `host-detect-macos`, `host-macos-pinned-fs`, `host-macos-pty` |
 | [linux-integration](../desktop/features/linux-integration/) | Debian package and Linux launcher behavior | App-menu entry, OS sandbox policy, distribution checks |
 
 There is no runtime directory scan or plugin manifest. The Electron host and the window explicitly import the capabilities they use. A folder is an ownership boundary, **not** a new permission boundary. A feature can span several files and depend explicitly on another feature's narrow API.

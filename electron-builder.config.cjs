@@ -30,7 +30,27 @@ module.exports = {
     'desktop/features/settings/settings-bridge.mjs',
     'desktop/features/settings/live-settings-bridge.mjs',
     'desktop/features/browser/browser-extension.mjs',
+    'desktop/features/platform/pinned-dir.cjs',
+    'desktop/features/platform/python-runtime.cjs',
   ],
+  mac: {
+    target: [
+      { target: 'dmg', arch: ['arm64', 'x64'] },
+      { target: 'zip', arch: ['arm64', 'x64'] },
+    ],
+    category: 'public.app-category.developer-tools',
+    icon: 'desktop/features/workspace/brand/512x512.png',
+    hardenedRuntime: true,
+    entitlements: 'build/entitlements.mac.plist',
+    entitlementsInherit: 'build/entitlements.mac.plist',
+    // Use Developer ID when CSC_LINK/CSC_NAME is provided; otherwise ad-hoc sign
+    // so Apple Silicon can launch the local/CI build without a paid certificate.
+    identity: process.env.CSC_LINK || process.env.CSC_NAME ? undefined : '-',
+    notarize: Boolean(process.env.APPLE_TEAM_ID),
+  },
+  dmg: {
+    title: 'OMP Desktop ${version}',
+  },
   linux: {
     target: ['deb'],
     icon: 'desktop/features/workspace/brand/512x512.png',

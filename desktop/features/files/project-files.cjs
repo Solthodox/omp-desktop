@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
+const { defaultPins, supportsPinnedFs } = require('../platform/pinned-dir.cjs');
 
 const MAX_ENTRIES = 500;
 const MAX_TEXT_BYTES = 1024 * 1024;
@@ -25,10 +26,10 @@ async function withProjectEntry(root, relative, visit) {
     throw new Error('Select a file inside the project.');
   }
   const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
-  const pin = process.platform === 'linux';
-  let directory = pin ? await fs.open(root, directoryFlags) : null;
+  const pin = supportsPinnedFs(process.platform);
+  let directory = pin ? await defaultPins.open(root, directoryFlags) : null;
   try {
-    let target = directory ? `/proc/self/fd/${directory.fd}` : root;
+    let target = directory ? defaultPins.handlePath(directory) : root;
     let stat = directory ? await directory.stat() : await fs.lstat(root);
     for (const part of components) {
       if (!stat.isDirectory()) throw new Error('Choose a directory to browse.');
@@ -38,10 +39,10 @@ async function withProjectEntry(root, relative, visit) {
       if (pin && stat.isDirectory()) {
         // Keep traversal anchored even if a directory name changes during
         // listing/preview. Opening the next component cannot follow a symlink.
-        const child = await fs.open(target, directoryFlags);
+        const child = await defaultPins.open(target, directoryFlags);
         await directory.close();
         directory = child;
-        target = `/proc/self/fd/${directory.fd}`;
+        target = defaultPins.handlePath(directory);
       }
     }
     return await visit(target, stat);

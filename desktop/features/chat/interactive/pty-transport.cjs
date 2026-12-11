@@ -1,6 +1,7 @@
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { resolvePython } = require('../../platform/python-runtime.cjs');
 
 const MAX_WRITE = 1024 * 1024;
 const MAX_ARGS = 256;
@@ -43,9 +44,10 @@ async function createPtyTransport({ executable, cwd, args = [], env = process.en
   }
   const brokerEnv = Object.fromEntries(entries);
   if (!brokerEnv.PATH) brokerEnv.PATH = '/usr/bin:/bin';
+  const python = await resolvePython();
   // Both modes use xterm; shell receives only its explicitly supplied environment.
   const brokerArgs = ['-I', BROKER, executable, cwd, String(rows), String(cols), JSON.stringify(args), mode];
-  const broker = spawn('/usr/bin/python3', brokerArgs, {
+  const broker = spawn(python, brokerArgs, {
     cwd: path.dirname(BROKER), env: brokerEnv,
     shell: false, windowsHide: true,
     stdio: mode === 'shell'

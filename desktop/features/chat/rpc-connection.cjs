@@ -6,6 +6,7 @@ const { isDeepStrictEqual } = require('node:util');
 const path = require('node:path');
 const { profileArgs } = require('../workspace/workspace.cjs');
 const { supportsDailyChat, supportsNativeDesktopFeatures } = require('../installation/version-compat.cjs');
+const { defaultPins } = require('../platform/pinned-dir.cjs');
 const { RpcFrameDecoder, MAX_PHYSICAL, MAX_LOGICAL } = require('./rpc-frame.cjs');
 const { RpcDialogs } = require('../tools/rpc-dialogs.cjs');
 const { createToolFeed, projectChildren } = require('../tools/tool-feed.cjs');
@@ -315,12 +316,12 @@ class RpcConnection {
         path.dirname(file) !== path.dirname(target.path)) throw new Error(JOURNAL_CHANGED);
     let directory, header;
     try {
-      directory = await fs.open(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      directory = await defaultPins.open(path.dirname(file), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       const stat = await directory.stat({ bigint: true });
       const identity = `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
       if (this.bucketIdentity !== undefined && this.bucketIdentity !== identity) throw new Error();
       this.bucketIdentity = identity;
-      const pinnedFile = path.join(`/proc/self/fd/${directory.fd}`, path.basename(file));
+      const pinnedFile = path.join(defaultPins.handlePath(directory), path.basename(file));
       header = await readChosenJournal(pinnedFile, this.version);
       if (header.status !== 'ready' || header.id !== state.sessionId || header.cwd !== target.cwd)
         throw new Error(JOURNAL_CHANGED);

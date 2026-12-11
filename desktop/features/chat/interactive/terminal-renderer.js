@@ -61,10 +61,28 @@
   document.title = label;
   document.getElementById('terminal').setAttribute('aria-label', label);
   if (workspaceShell) {
+    const isMac = /mac/iu.test(navigator.platform || '');
     terminal.attachCustomKeyEventHandler(event => {
       if (event.type !== 'keydown') return true;
+      const key = event.key.toLowerCase();
+      if (isMac && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+        if (key === 'c' && terminal.hasSelection()) {
+          event.preventDefault();
+          api.copy(terminal.getSelection());
+          return false;
+        }
+        if (key === 'v') {
+          event.preventDefault();
+          api.requestPaste();
+          return false;
+        }
+        if (key === 'k') {
+          event.preventDefault();
+          terminal.clear();
+          return false;
+        }
+      }
       if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey) {
-        const key = event.key.toLowerCase();
         if (event.key === 'F6') {
           event.preventDefault();
           api.escape();

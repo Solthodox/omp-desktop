@@ -44,6 +44,8 @@ const { restoreSessionArchive } = require('./features/sessions/session-restore.c
 const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
 const { createTrayHost } = require('./features/tray/tray-host.cjs');
 const { createMascotHost } = require('./features/mascot/mascot-host.cjs');
+const { supportsPinnedFs } = require('./features/platform/pinned-dir.cjs');
+const { loadLoginShellEnv } = require('./features/platform/shell-env.cjs');
 const settingsManifest = require('./features/settings/settings-coverage.cjs').manifest
   .filter(row => row.surface !== 'terminal-only')
   .map(({ id, control, sensitive, surface }) => ({ id, control, sensitive, surface }));
@@ -1673,7 +1675,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:list-composer-skills', async (event, request, ...extra) => {
       trusted(event);
       const unavailable = { status: 'unavailable', message: SKILLS_UNAVAILABLE };
-      if (process.platform !== 'linux' || !supportsNativeDesktopFeatures(selectedVersion) || !selectedExecutable ||
+      if (!supportsPinnedFs(process.platform) || !supportsNativeDesktopFeatures(selectedVersion) || !selectedExecutable ||
           extra.length || !request || typeof request !== 'object' || Array.isArray(request) || switching || setupProcess)
         return unavailable;
       const keys = Object.keys(request);
@@ -2172,7 +2174,15 @@ function createWorkspace(initialTarget) {
   return createWindow();
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  await loadLoginShellEnv();
+  if (process.platform === 'darwin' && app.dock?.setMenu) {
+    try {
+      app.dock.setMenu(Menu.buildFromTemplate([
+        { label: 'New chat', click: () => { showMainWindow(); createWorkspace(); } },
+      ]));
+    } catch { /* ignore */ }
+  }
   ensureBackgroundHosts();
   createWorkspace();
 });

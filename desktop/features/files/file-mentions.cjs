@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
 const { withProjectEntry } = require('./project-files.cjs');
+const { defaultPins } = require('../platform/pinned-dir.cjs');
 
 const MAX_VISITS = 4096, MAX_DEPTH = 16, MAX_RESULTS = 24;
 const FILE_ERROR = 'Choose an available file inside this chat’s project.';
@@ -46,12 +47,12 @@ async function completeProjectFiles({ cwd, query }) {
       } else {
         if (depth === MAX_DEPTH || visited === MAX_VISITS) { limited = true; continue; }
         let child;
-        try { child = await fs.open(path.join(target, entry.name), directoryFlags); }
+        try { child = await defaultPins.open(path.join(target, entry.name), directoryFlags); }
         catch (error) {
           if (['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM'].includes(error.code)) continue;
           throw error;
         }
-        try { await walk(`/proc/self/fd/${child.fd}`, relative, depth + 1); }
+        try { await walk(defaultPins.handlePath(child), relative, depth + 1); }
         finally { await child.close(); }
       }
     }

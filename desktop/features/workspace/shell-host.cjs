@@ -6,9 +6,11 @@ const { setTimeout: delay } = require('node:timers/promises');
 const path = require('node:path');
 const { createPtyTransport } = require('../chat/interactive/pty-transport.cjs');
 const { createTerminalSurface } = require('../chat/interactive/terminal-surface.cjs');
+const { supportsPinnedFs } = require('../platform/pinned-dir.cjs');
+const { resolvePython, MACOS_PYTHON_ERROR, LINUX_PYTHON_ERROR } = require('../platform/python-runtime.cjs');
 
 const noWorkspace = 'This chat’s terminal workspace is unavailable.';
-const unsupported = 'Workspace terminals are available on Linux only.';
+const unsupported = 'Workspace terminals are available on Linux and macOS only.';
 const unavailable = (message = noWorkspace) => ({ status: 'unavailable', state: 'unavailable', message });
 const unsafeKernel = 'Workspace terminals need Linux pidfds and Python pidfd support to close shell jobs safely.';
 const tools = new Set(['new', 'git', 'files', 'subagents', 'terminal', 'browser', 'side-chat']);
@@ -57,7 +59,7 @@ async function shellLaunch(cwd) {
     if (await executableFile(file)) { executable = file; break; }
   }
   if (!executable) throw new Error('No executable local shell was found. Check SHELL or your account shell.');
-  if (!await executableFile('/usr/bin/python3')) throw new Error('Workspace terminals require /usr/bin/python3.');
+  await resolvePython();
   const env = {
     HOME: process.env.HOME || user.homedir,
     USER: user.username,
@@ -67,7 +69,7 @@ async function shellLaunch(cwd) {
     COLORTERM: 'truecolor',
   };
   for (const [key, value] of Object.entries(process.env)) {
-    if (/^(?:PATH|LANG|LANGUAGE|LC_[A-Z_]+|TZ|TMPDIR|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|DESKTOP_SESSION|XDG_(?:RUNTIME_DIR|CURRENT_DESKTOP|SESSION_TYPE|SESSION_DESKTOP|SESSION_ID|(?:CONFIG|CACHE|DATA|STATE)_HOME|(?:CONFIG|DATA)_DIRS)|SSH_AUTH_SOCK)$/.test(key)) env[key] = value;
+    if (/^(?:PATH|LANG|LANGUAGE|LC_[A-Z_]+|TZ|TMPDIR|__CF_USER_TEXT_ENCODING|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|DESKTOP_SESSION|XDG_(?:RUNTIME_DIR|CURRENT_DESKTOP|SESSION_TYPE|SESSION_DESKTOP|SESSION_ID|(?:CONFIG|CACHE|DATA|STATE)_HOME|(?:CONFIG|DATA)_DIRS)|SSH_AUTH_SOCK)$/.test(key)) env[key] = value;
   }
   return { executable, cwd, env };
 }
@@ -132,7 +134,7 @@ function createWorkspaceShellHost({ window, drain }) {
   }
   function bind(document, resolved, fence, verify, canShow, initial) {
     invalidate(document);
-    if (shutdown || !fence() || !resolved) return unavailable(process.platform === 'linux' ? noWorkspace : unsupported);
+    if (shutdown || !fence() || !resolved) return unavailable(supportsPinnedFs(process.platform) ? noWorkspace : unsupported);
     const { key, cwd, closeOnly = false } = resolved;
     let entry = entries.get(key);
     if (!entry && closeOnly) return unavailable();
@@ -146,7 +148,7 @@ function createWorkspaceShellHost({ window, drain }) {
     bindings.set(document, binding);
     touch(key, entry);
     const terminalState = closeOnly ? { ...unavailable(), instance: entry.shell?.instance } :
-      process.platform !== 'linux' ? unavailable(unsupported) : status(entry.shell);
+      !supportsPinnedFs(process.platform) ? unavailable(unsupported) : status(entry.shell);
     return { status: 'ready', workspaceKey: entry.workspaceKey, lease: binding.lease,
       tabs: entry.tabs, active: entry.active, terminalState };
   }
@@ -247,14 +249,14 @@ function createWorkspaceShellHost({ window, drain }) {
       disposeShell(shell);
       shell.state = 'failed';
       shell.message = [noWorkspace, unsafeKernel, 'No executable local shell was found. Check SHELL or your account shell.',
-        'Workspace terminals require /usr/bin/python3.'].includes(error.message) ? error.message : 'Could not start the workspace shell.';
+        LINUX_PYTHON_ERROR, MACOS_PYTHON_ERROR].includes(error.message) ? error.message : 'Could not start the workspace shell.';
       update(entry);
     }
   }
   async function open(document, lease) {
     const binding = bound(document, lease);
     if (!binding || binding.closeOnly || !binding.canShow() || binding.entry.active !== 'terminal') return unavailable();
-    if (process.platform !== 'linux') return unavailable(unsupported);
+    if (!supportsPinnedFs(process.platform)) return unavailable(unsupported);
     const { entry } = binding;
     const existing = entry.shell;
     if (existing?.state === 'running') {

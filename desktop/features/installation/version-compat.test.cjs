@@ -33,13 +33,18 @@ test('capability gates enforce minimum OMP CLI versions while accepting all newe
   assert.equal(supportsSessionMetadata('19.4.7', 'linux'), true);
   assert.equal(supportsSessionMetadata('19.4.8', 'linux'), true);
   assert.equal(supportsSessionMetadata('20.1.0', 'linux'), true);
-  assert.equal(supportsSessionMetadata('19.4.7', 'darwin'), false);
+  assert.equal(supportsSessionMetadata('19.4.7', 'darwin'), true);
+  assert.equal(supportsSessionMetadata('19.4.3', 'darwin'), false);
+  assert.equal(supportsSessionMetadata('19.4.7', 'win32'), false);
 
   assert.equal(supportsDailyChat('19.4.4', 'linux'), false);
   assert.equal(supportsDailyChat('19.4.5', 'linux'), true);
   assert.equal(supportsDailyChat('19.4.7', 'linux'), true);
   assert.equal(supportsDailyChat('19.5.0-canary.1', 'linux'), true);
   assert.equal(supportsDailyChat('21.0.0', 'linux'), true);
+  assert.equal(supportsDailyChat('19.4.5', 'darwin'), true);
+  assert.equal(supportsDailyChat('19.4.4', 'darwin'), false);
+  assert.equal(supportsDailyChat('19.4.7', 'win32'), false);
 
   assert.equal(supportsNativeDesktopFeatures('19.4.5'), false);
   assert.equal(supportsNativeDesktopFeatures('19.4.6'), false);

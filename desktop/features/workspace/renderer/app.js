@@ -812,7 +812,15 @@ document.getElementById('voice-prompt')?.addEventListener('click', () => {
   composerStatus('Voice prompt is coming soon.', false);
 });
 
-// Global shortcuts: Ctrl+, (Settings) and Ctrl+F (Find in chat)
+// Global shortcuts: Ctrl+, / ⌘, (Settings) and Ctrl+F / ⌘F (Find in chat)
+if (/mac/iu.test(navigator.platform || '')) {
+  const hint = document.querySelector('.profile-menu-hint');
+  if (hint && hint.textContent === 'Ctrl+,') hint.textContent = '⌘,';
+  const findBtn = document.getElementById('chat-find-trigger');
+  if (findBtn) findBtn.title = findBtn.title.replace('Ctrl+F', '⌘F');
+  const copyImgBtn = document.getElementById('image-copy');
+  if (copyImgBtn) copyImgBtn.title = copyImgBtn.title.replace('Ctrl+C', '⌘C');
+}
 document.addEventListener('keydown', event => {
   const mod = event.ctrlKey || event.metaKey;
   if (mod && !event.altKey && !event.shiftKey && event.key === ',') {

@@ -6,6 +6,7 @@ import pty
 import select
 import signal
 import struct
+import subprocess
 import sys
 import termios
 import time
@@ -57,14 +58,45 @@ def main():
     if shell_mode:
         if args:
             raise ValueError('shell mode does not accept arguments')
-        if not pidfd_available():
+        if not pidfd_available() and sys.platform != 'darwin':
             os.write(5, b'FPTY_PIDFD_UNAVAILABLE')
             sys.exit(1)
         run_shell(executable, cwd, rows, cols)
         return
     run_omp(executable, cwd, rows, cols, args)
 
+def session_members_portable(target_sid, ps_output=None, getsid=os.getsid):
+    members = []
+    if target_sid <= 0:
+        return members
+    if ps_output is None:
+        try:
+            proc = subprocess.run(
+                ['/bin/ps', '-A', '-o', 'pid=,stat='],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            ps_output = proc.stdout
+        except OSError:
+            return members
+    for line in ps_output.splitlines():
+        parts = line.split()
+        if len(parts) < 2 or not parts[0].isdigit():
+            continue
+        pid = int(parts[0])
+        state = parts[1][0]
+        try:
+            if getsid(pid) == target_sid:
+                members.append((pid, state))
+        except OSError:
+            pass
+    return members
+
 def session_members():
+    if not pidfd_available() and sys.platform == 'darwin':
+        return session_members_portable(child)
     members = []
     if child <= 0:
         return members
@@ -86,7 +118,15 @@ def session_members():
     return members
 
 def signal_session(sig):
+    use_pidfd = pidfd_available()
     for pid, _state in session_members():
+        if not use_pidfd and sys.platform == 'darwin':
+            try:
+                if os.getsid(pid) == child:
+                    os.kill(pid, sig)
+            except (OSError, ProcessLookupError):
+                pass
+            continue
         try:
             pidfd = os.pidfd_open(pid, 0)
         except (OSError, ProcessLookupError):
@@ -123,14 +163,8 @@ def run_shell(executable, cwd, rows, cols):
             os.close(exec_read)
             os.chdir(cwd)
             set_size(0, cols, rows)
-            for name in os.listdir('/proc/self/fd'):
-                fd = int(name)
-                if fd > 2 and fd != exec_write:
-                    try:
-                        os.close(fd)
-                    except OSError as exc:
-                        if exc.errno != errno.EBADF:
-                            raise
+            os.closerange(3, exec_write)
+            os.closerange(exec_write + 1, 4096)
             os.execve(executable, [executable], os.environ.copy())
         except BaseException as exc:
             try:

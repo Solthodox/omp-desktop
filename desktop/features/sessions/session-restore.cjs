@@ -57,7 +57,7 @@ async function restoreSessionArchive({ catalog, snapshot, executable, version, e
       detail: `Archive: ${path.basename(archive)}\nProfile: ${scope.profile.name || 'default'}\nWorkspace: ${cwd}\n\nThe archive is kept. An existing chat with the same ID will not be replaced.`,
       buttons: ['Cancel', 'Restore'], defaultId: 0, cancelId: 0, noLink: true, signal });
     if (!current() || response !== 1) return canceled();
-    staging = await fs.mkdtemp(path.join(os.tmpdir(), 'omp-desktop-restore-'));
+    staging = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'omp-desktop-restore-'));
     check();
     reason = 'unsupported';
     let started = false, id, restored;

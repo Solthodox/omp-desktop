@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { getActiveProfile, getAgentDir } from '@oh-my-pi/pi-utils';
 import { loadPinnedSessionIds, setSessionPinned } from '@oh-my-pi/pi-coding-agent/session/session-pins';
 
@@ -7,19 +8,15 @@ const READ = fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NO
 const LIMIT = 1024 * 1024;
 const send = (event, data) => fs.writeSync(4, JSON.stringify({ event, ...data }) + '\n');
 const fail = reason => { throw Object.assign(new Error('Pin operation refused'), { reason }); };
-const fdPath = fd => `/proc/self/fd/${fd}`;
+// Anchored traversal: /proc/self/fd on Linux, verified-path walk on macOS.
+const { createPins } = createRequire(import.meta.url)('../platform/pinned-dir.cjs');
+const pins = createPins();
+const fdPath = fd => pins.pathOf(fd);
 
 function openAgent(root) {
-  let fd = fs.openSync('/', READ | fs.constants.O_DIRECTORY);
   try {
-    for (const part of root.split('/').filter(Boolean)) {
-      const next = fs.openSync(path.join(fdPath(fd), part), READ | fs.constants.O_DIRECTORY);
-      fs.closeSync(fd);
-      fd = next;
-    }
-    return fd;
+    return pins.openChainSync(root, READ | fs.constants.O_DIRECTORY);
   } catch (error) {
-    fs.closeSync(fd);
     if (error.code !== 'ENOENT') throw error;
   }
 }
@@ -56,7 +53,7 @@ function inspect(plan, requireFile = false) {
       if (!Array.isArray(ids) || !ids.every(id => typeof id === 'string')) fail('pins');
       return ids.includes(plan.id);
     } finally { fs.closeSync(fd); }
-  } finally { fs.closeSync(dir); }
+  } finally { pins.closeSync(dir); }
 }
 
 export default async function pin(api) {

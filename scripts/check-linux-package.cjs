@@ -54,9 +54,9 @@ function inspect(file) {
       'the packaged window must contain its host and renderer');
     for (const asset of ['vendor/marked.umd.js', 'vendor/marked-LICENSE.txt', 'vendor/NOTICE.txt', 'render-markdown.js'])
       assert.ok(files.includes(`/desktop/features/chat/${asset}`), `missing offline Markdown asset: ${asset}`);
-    for (const asset of ['tools/tool-feed.cjs', 'attachments/image-input.cjs'])
+    for (const asset of ['tools/tool-feed.cjs', 'attachments/image-input.cjs', 'platform/pinned-dir.cjs', 'platform/python-runtime.cjs'])
       assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop/features', asset)).isFile(),
-        `the installed OMP extension must resolve its tool feed dependency: ${asset}`);
+        `the installed OMP extension must resolve its unpacked helper dependency: ${asset}`);
     const terminalFiles = [
       '/desktop/features/chat/interactive/terminal.html',
       '/desktop/features/chat/interactive/terminal-preload.cjs',

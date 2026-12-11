@@ -15,8 +15,9 @@ function candidatePaths(env = process.env, home = os.homedir(), platform = proce
   if (platform === 'win32') {
     if (env.LOCALAPPDATA) dirs.push(path.join(env.LOCALAPPDATA, 'omp'));
   } else {
-    dirs.push(path.join(home, '.local', 'bin'), '/usr/local/bin', '/usr/bin',
-      path.join(home, '.bun', 'bin'));
+    dirs.push(path.join(home, '.local', 'bin'));
+    if (platform === 'darwin') dirs.push('/opt/homebrew/bin', '/opt/local/bin');
+    dirs.push('/usr/local/bin', '/usr/bin', path.join(home, '.bun', 'bin'));
   }
   return [...new Set(dirs.map(dir => path.resolve(dir, name)))];
 }

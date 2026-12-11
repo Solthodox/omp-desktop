@@ -47,7 +47,8 @@ function createTrayHost({
 
   try {
     const raw = fs.readFileSync(iconPath);
-    const image = nativeImage.createFromBuffer(raw).resize({ width: 22, height: 22 });
+    const size = process.platform === 'darwin' ? 18 : 22;
+    const image = nativeImage.createFromBuffer(raw).resize({ width: size, height: size });
     tray = new Tray(image);
   } catch {
     return noop;

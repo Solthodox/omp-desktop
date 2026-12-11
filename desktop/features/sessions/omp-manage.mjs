@@ -3,6 +3,7 @@
 // engine. No model prompt, tool call, persistent agent or personal log output.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { getSessionsDir } from '@oh-my-pi/pi-utils';
 import { readArchiveEntries } from '@oh-my-pi/pi-utils/ar';
@@ -10,7 +11,10 @@ import { packSession } from '@oh-my-pi/pi-coding-agent/session/session-transfer'
 import { purgeDeletedSessionRows } from '@oh-my-pi/pi-coding-agent/session/session-db-purge';
 
 const dirFlags = fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW | fs.constants.O_RDONLY;
-const pinned = fd => `/proc/self/fd/${fd}`;
+// Anchored traversal: /proc/self/fd on Linux, verified-path walk on macOS.
+const { createPins } = createRequire(import.meta.url)('../platform/pinned-dir.cjs');
+const pins = createPins();
+const pinned = fd => pins.pathOf(fd);
 const fail = reason => { throw Object.assign(new Error('Scoped management refused'), { reason }); };
 const send = (event, extra) => fs.writeSync(4, JSON.stringify({ event, ...extra }) + '\n');
 const inside = (root, leaf) => leaf === root || leaf.startsWith(root.endsWith('/') ? root : root + '/');
@@ -18,20 +22,13 @@ const displayable = value => !/[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u206
 const noEntry = file => fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
 const identity = s => `${s.dev}:${s.ino}:${s.birthtimeNs}`;
 const stamp = s => `${identity(s)}:${s.mtimeNs}:${s.ctimeNs}:${s.size}`;
-const mount = fd => fs.readFileSync(`/proc/self/fdinfo/${fd}`, 'utf8').match(/^mnt_id:\s*(\d+)$/m)?.[1] || fail('unsafe');
+const mount = fd => { try { return pins.mountId(fd); } catch { fail('unsafe'); } };
 
 // Pin every directory component (no ancestor symlink, no bucket swap into a
 // workspace between checks). Open a fresh private leaf for each archive batch.
 function directory(absolute) {
   if (!path.isAbsolute(absolute) || path.resolve(absolute) !== absolute) fail('unsafe');
-  let fd = fs.openSync('/', dirFlags);
-  try {
-    for (const part of absolute.split('/').filter(Boolean)) {
-      const next = fs.openSync(path.join(pinned(fd), part), dirFlags);
-      fs.closeSync(fd); fd = next;
-    }
-    return fd;
-  } catch (err) { fs.closeSync(fd); throw err; }
+  return pins.openChainSync(absolute, dirFlags);
 }
 
 function archiveDirectory(sessions, fds) {
@@ -39,10 +36,10 @@ function archiveDirectory(sessions, fds) {
   for (const part of ['archive', 'packed-sessions']) {
     const dir = path.join(pinned(fd), part);
     try { fs.mkdirSync(dir, { mode: 0o700 }); } catch (err) { if (err.code !== 'EEXIST') throw err; }
-    fd = fs.openSync(dir, dirFlags); fds.push(fd);
+    fd = pins.openSync(dir, dirFlags); fds.push(fd);
   }
   const dir = fs.mkdtempSync(path.join(pinned(fd), 'chats-'));
-  fd = fs.openSync(dir, dirFlags); fds.push(fd);
+  fd = pins.openSync(dir, dirFlags); fds.push(fd);
   const location = fs.realpathSync(pinned(fd));
   if (!displayable(location)) fail('unsafe');
   send('folder', { path: location });
@@ -78,7 +75,7 @@ async function inspect(row, pi, projects, action) {
     if (!st.isDirectory()) fail('unsafe');
     const topMount = mount(row.parentFd);
     async function walk(dir, prefix) {
-      const fd = fs.openSync(dir, dirFlags);
+      const fd = pins.openSync(dir, dirFlags);
       try {
         if (mount(fd) !== topMount) fail('unsafe');
         evidence.push([prefix, stamp(fs.fstatSync(fd, { bigint: true }))]);
@@ -97,7 +94,7 @@ async function inspect(row, pi, projects, action) {
             }
           } else fail('unsafe');
         }
-      } finally { fs.closeSync(fd); }
+      } finally { pins.closeSync(fd); }
     }
     await walk(root, '');
   }
@@ -257,7 +254,7 @@ export default async function manage(api) {
       // Only our own unpublished archive in this exclusive, pinned batch dir.
       try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') reason ||= 'storage'; }
     }
-    for (const fd of fds.reverse()) fs.closeSync(fd);
+    for (const fd of fds.reverse()) pins.closeSync(fd);
     send(reason ? 'failed' : 'done', reason ? { reason } : undefined);
   }
 }

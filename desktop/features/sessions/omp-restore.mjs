@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { getActiveProfile, getBlobsDir, getSessionsDir } from '@oh-my-pi/pi-utils';
 import { readArchiveEntries } from '@oh-my-pi/pi-utils/ar';
@@ -19,27 +20,22 @@ const lstat = value => fs.lstatSync(value, { bigint: true, throwIfNoEntry: false
 const stamp = stat => ({ dev: String(stat.dev), ino: String(stat.ino), size: String(stat.size), mtimeNs: String(stat.mtimeNs), ctimeNs: String(stat.ctimeNs) });
 const sameStamp = (a, b) => Object.keys(a).every(key => a[key] === b[key]);
 const sameIdentity = (stat, wanted) => String(stat.dev) === wanted.dev && String(stat.ino) === wanted.ino;
+// Anchored traversal: /proc/self/fd on Linux, verified-path walk on macOS.
+const { createPins } = createRequire(import.meta.url)('../platform/pinned-dir.cjs');
+const pins = createPins();
 
 function openDirectory(absolute, missing = false) {
   if (!path.isAbsolute(absolute) || path.resolve(absolute) !== absolute) fail('unsafe');
-  const root = path.parse(absolute).root;
-  let fd = fs.openSync(root, DIR);
   try {
-    for (const part of absolute.slice(root.length).split(path.sep).filter(Boolean)) {
-      const next = fs.openSync(path.join(`/proc/self/fd/${fd}`, part), DIR);
-      fs.closeSync(fd);
-      fd = next;
-    }
-    return fd;
+    return pins.openChainSync(absolute, DIR);
   } catch (error) {
-    fs.closeSync(fd);
     if (missing && error.code === 'ENOENT') return;
     throw error;
   }
 }
 function verifyDir(absolute) {
   const fd = openDirectory(absolute);
-  try { return fs.fstatSync(fd, { bigint: true }); } finally { fs.closeSync(fd); }
+  try { return fs.fstatSync(fd, { bigint: true }); } finally { pins.closeSync(fd); }
 }
 function verifyScope(plan) {
   const root = path.resolve(plan.root);
@@ -51,7 +47,7 @@ function verifyScope(plan) {
   const bucket = path.resolve(sessionDirForCwd(cwd, root));
   if (path.dirname(bucket) !== root) fail('unsafe');
   const fd = openDirectory(bucket, true);
-  if (fd !== undefined) fs.closeSync(fd);
+  if (fd !== undefined) pins.closeSync(fd);
   return { root, cwd, bucket };
 }
 
@@ -156,23 +152,22 @@ async function scanLegacyHeaders(root, id) {
   const rootFd = openDirectory(root, true);
   if (rootFd === undefined) return;
   try {
-    const anchor = `/proc/self/fd/${rootFd}`;
+    const anchor = pins.pathOf(rootFd);
     for (const bucket of fs.readdirSync(anchor, { withFileTypes: true })) {
       if (!bucket.isDirectory()) continue;
-      const bucketFd = fs.openSync(path.join(anchor, bucket.name), DIR);
+      const bucketFd = pins.openSync(pins.child(rootFd, bucket.name), DIR);
       try {
-        const dir = `/proc/self/fd/${bucketFd}`;
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        for (const entry of fs.readdirSync(pins.pathOf(bucketFd), { withFileTypes: true })) {
           if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue;
-          const fd = fs.openSync(path.join(dir, entry.name), FILE);
+          const fd = pins.openSync(pins.child(bucketFd, entry.name), FILE);
           try {
             if (!fs.fstatSync(fd).isFile()) fail('unsafe');
-            if (await readSessionHeaderId(`/proc/self/fd/${fd}`) === id) fail('duplicate');
-          } finally { fs.closeSync(fd); }
+            if (await readSessionHeaderId(pins.pathOf(fd)) === id) fail('duplicate');
+          } finally { pins.closeSync(fd); }
         }
-      } finally { fs.closeSync(bucketFd); }
+      } finally { pins.closeSync(bucketFd); }
     }
-  } finally { fs.closeSync(rootFd); }
+  } finally { pins.closeSync(rootFd); }
 }
 
 function verifyBlobStore(root, blobs) {
@@ -183,7 +178,7 @@ function verifyBlobStore(root, blobs) {
   if (fd === undefined) return;
   try {
     for (const [hash, bytes] of blobs) {
-      const file = path.join(`/proc/self/fd/${fd}`, hash);
+      const file = pins.child(fd, hash);
       const stat = lstat(file);
       if (!stat) continue;
       if (!stat.isFile() || stat.nlink !== 1n || stat.size !== BigInt(bytes)) fail('unsafe');
@@ -193,7 +188,7 @@ function verifyBlobStore(root, blobs) {
             createHash('sha256').update(fs.readFileSync(existing)).digest('hex') !== hash) fail('unsafe');
       } finally { fs.closeSync(existing); }
     }
-  } finally { fs.closeSync(fd); }
+  } finally { pins.closeSync(fd); }
 }
 async function readApply() {
   let value = '';

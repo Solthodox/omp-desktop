@@ -31,16 +31,17 @@ function safeProfile(value) {
   try { return normalizeProfile(value); } catch { return undefined; }
 }
 
-const fdPath = handle => `/proc/self/fd/${handle.fd}`;
+const { defaultPins, supportsPinnedFs } = require('../../platform/pinned-dir.cjs');
+const fdPath = handle => defaultPins.handlePath(handle);
 
 // Open each profile-derived component relative to its already-open parent. A bucket
 // exchanged for a symlink during enumeration must not redirect even a prefix read.
 async function openDirectory(anchor, parts) {
   let dir;
   try {
-    dir = await fs.open(anchor, DIRECTORY);
+    dir = await defaultPins.open(anchor, DIRECTORY);
     for (const part of parts) {
-      const child = await fs.open(path.join(fdPath(dir), part), DIRECTORY);
+      const child = await defaultPins.open(path.join(fdPath(dir), part), DIRECTORY);
       await dir.close();
       dir = child;
     }
@@ -70,7 +71,8 @@ async function resolveScope({ cwd, profile, version, env, sessionDir }) {
   const project = await fs.realpath(cwd);
   if (!(await fs.stat(project)).isDirectory()) throw new CatalogError('Choose an existing project directory.');
   await fs.access(project, constants.X_OK);
-  await fs.access('/proc/self/fd', constants.X_OK);
+  if (process.platform === 'linux') await fs.access('/proc/self/fd', constants.X_OK);
+  else if (!supportsPinnedFs(process.platform)) throw new CatalogError('Passive session listing is unavailable for this OMP version or platform.');
   const mode = profile?.mode ?? 'inherited';
   let name;
   if (mode === 'inherited') name = inheritedProfile(env);
@@ -351,7 +353,7 @@ async function scan(scope, wantedId, checkCurrent, onSkipped) {
           try {
             checkCurrent();
             let dir;
-            try { dir = await fs.open(path.join(fdPath(root), entry.name), DIRECTORY); }
+            try { dir = await defaultPins.open(path.join(fdPath(root), entry.name), DIRECTORY); }
             catch (error) {
               if (['ENOENT', 'ELOOP', 'ENOTDIR'].includes(error.code)) continue;
               throw error;

@@ -1,5 +1,7 @@
 'use strict';
 
+const { supportsPinnedFs } = require('../platform/pinned-dir.cjs');
+
 const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 
 const MIN_METADATA_VERSION = '19.4.4';
@@ -57,11 +59,11 @@ function semverGte(version, minVersion) {
 }
 
 function supportsSessionMetadata(version, platform = process.platform) {
-  return platform === 'linux' && semverGte(version, MIN_METADATA_VERSION);
+  return supportsPinnedFs(platform) && semverGte(version, MIN_METADATA_VERSION);
 }
 
 function supportsDailyChat(version, platform = process.platform) {
-  return platform === 'linux' && semverGte(version, MIN_DAILY_CHAT_VERSION);
+  return supportsPinnedFs(platform) && semverGte(version, MIN_DAILY_CHAT_VERSION);
 }
 
 function supportsNativeDesktopFeatures(version) {
