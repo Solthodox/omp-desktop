@@ -10,6 +10,10 @@ const { displayText } = require('../../tools/tool-feed.cjs');
 const { sanitizeAdvisorNotes } = require('../advisor-notes.cjs');
 const { validatePngImages, savedImage, MAX_IMAGES } = require('../../attachments/image-input.cjs');
 const { GOAL_ACTIONS, parseTokenBudget, normalizeGoalState, sanitizeGuidedGoalArg } = require('./goal-state.cjs');
+const { normalizeVibeWorkers, sanitizeWorkerMessage } = require('./vibe-state.cjs');
+const { normalizeTodoPhases } = require('../todo-state.cjs');
+const { normalizeBtwRecord, formatBtwWithFiles } = require('../btw-state.cjs');
+const { sanitizeTurnError } = require('../error-text.cjs');
 const { skillInvocation } = require('../composer-commands.cjs');
 const { MAX_LINE, MAX_SKILL_LINE, sidebandReader } = require('./sideband-frames.cjs');
 
@@ -30,6 +34,13 @@ function safeChildOutcomes(children) {
 function safeTurn(update) {
   if (!update || typeof update !== 'object' || Array.isArray(update)) return null;
   if (update.kind === 'queue-ready') return { kind: 'queue-ready' };
+  if (update.kind === 'btw-delta' && typeof update.recordId === 'string' && typeof update.delta === 'string') {
+    return { kind: 'btw-delta', recordId: update.recordId.slice(0, 128), delta: update.delta.slice(0, 16384) };
+  }
+  if (update.kind === 'btw-record' && update.record) {
+    const rec = normalizeBtwRecord(update.record, update.inject);
+    return rec ? { kind: 'btw-record', record: rec } : null;
+  }
   if (update.kind === 'phase' && (update.phase === null || ['waiting', 'working', 'reasoning', 'responding'].includes(update.phase)))
     return { kind: 'phase', phase: update.phase };
   if (update.kind === 'advisor') {
@@ -83,7 +94,7 @@ function safeTurn(update) {
   }
   if (update.kind === 'result' && ['completed', 'error', 'interrupted'].includes(update.status))
     return { kind: 'result', status: update.status, settled: update.settled === true,
-      ...(update.status === 'error' && { errorHint: 'OMP reply failed.' }) };
+      ...(update.status === 'error' && { errorHint: sanitizeTurnError(update.errorHint, 600) || 'OMP reply failed.' }) };
   return null;
 }
 
@@ -150,8 +161,8 @@ function createInteractiveOwner({
         await request('answerAskForm', { id, ...(sessionId === expected && data && { data }) });
     }
   }
-  function projectUserMessage(text) {
-    onTurn({ kind: 'user', messageId: `interactive-user-${++nextUserMessage}`, text });
+  function projectUserMessage(text, { steered = false } = {}) {
+    onTurn({ kind: 'user', messageId: `interactive-user-${++nextUserMessage}`, text, ...(steered && { steered: true }) });
   }
 
   function writeMessage(message) {
@@ -313,13 +324,24 @@ function createInteractiveOwner({
       });
       return;
     }
-    if (message.type === 'mode' && ['tools', 'plan', 'goal'].includes(message.mode)) {
+    if (message.type === 'mode' && ['tools', 'plan', 'goal', 'vibe'].includes(message.mode)) {
       const goal = normalizeGoalState(message.goal);
       emit('mode', {
         mode: message.mode,
+        vibe: message.vibe === true || message.mode === 'vibe',
         ...(message.mode === 'goal' && typeof message.objective === 'string' && { objective: message.objective.slice(0, 10000) }),
         ...(goal && { goal }),
       });
+    }
+    if (message.type === 'vibe_workers' && Array.isArray(message.workers)) {
+      if (!message.sessionId || message.sessionId === sessionId) {
+        onTurn({ kind: 'vibe-workers', workers: normalizeVibeWorkers(message.workers) });
+      }
+    }
+    if (message.type === 'todo' && Array.isArray(message.phases)) {
+      if (!message.sessionId || message.sessionId === sessionId) {
+        onTurn({ kind: 'todo', phases: normalizeTodoPhases(message.phases) });
+      }
     }
     if (message.type === 'goal') {
       emit('goal', { goal: normalizeGoalState(message.goal) });
@@ -327,7 +349,7 @@ function createInteractiveOwner({
     if (message.type === 'turn' && record(message.update)) {
       const update = safeTurn(message.update);
       if (update) {
-        if (!['child-outcomes', 'advisor', 'queue-ready'].includes(update.kind))
+        if (!['child-outcomes', 'advisor', 'queue-ready', 'btw-delta', 'btw-record'].includes(update.kind))
           activeTurn = update.kind !== 'result' || !update.settled;
         onTurn(update);
         if (update.kind === 'result' && update.status !== 'completed' && pendingReview) {
@@ -486,7 +508,7 @@ function createInteractiveOwner({
       if (expected !== sessionId) return { status: 'refused', message: 'The selected chat changed.' };
     }
     const result = await request('steer', { text });
-    if (record(result) && result.status === 'admitted') projectUserMessage(text);
+    if (record(result) && result.status === 'admitted') projectUserMessage(text, { steered: true });
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the steer message.' };
   }
   async function enterPlan(text) {
@@ -501,8 +523,8 @@ function createInteractiveOwner({
     await requireVerified();
     const needsObjective = mode === 'goal' && (action === 'enter' || action === 'edit');
     const parsedBudget = mode === 'goal' ? parseTokenBudget(tokenBudget) : undefined;
-    if (!['plan', 'goal'].includes(mode) ||
-        (mode === 'plan' ? !['enter', 'exit'].includes(action) : !GOAL_ACTIONS.has(action)) ||
+    if (!['plan', 'goal', 'vibe'].includes(mode) ||
+        (mode === 'plan' || mode === 'vibe' ? !['enter', 'exit'].includes(action) : !GOAL_ACTIONS.has(action)) ||
         (needsObjective && (typeof objective !== 'string' || !objective.trim())) ||
         parsedBudget === null)
       return { status: 'refused', message: 'That OMP mode change is unavailable.' };
@@ -600,6 +622,38 @@ function createInteractiveOwner({
       return expected.sessionId === sessionId && expected.sessionFile === sessionFile ? result : { status: 'unavailable' };
     });
   }
+  async function listVibeWorkers() {
+    await requireVerified();
+    const result = await request('listVibeWorkers');
+    await requireVerified();
+    return record(result) && Array.isArray(result.workers)
+      ? { status: result.status || 'ready', workers: normalizeVibeWorkers(result.workers) }
+      : { status: 'unavailable', workers: [] };
+  }
+  async function readVibeWorker(workerId) {
+    await requireVerified();
+    if (typeof workerId !== 'string' || !workerId.trim() || workerId.length > 128) return { status: 'unavailable' };
+    const result = await request('readVibeWorker', { workerId: workerId.trim() });
+    await requireVerified();
+    return record(result) ? result : { status: 'unavailable' };
+  }
+  async function sendVibeWorker(workerId, message) {
+    await requireVerified();
+    const cleaned = sanitizeWorkerMessage(message);
+    if (typeof workerId !== 'string' || !workerId.trim() || workerId.length > 128 || !cleaned) {
+      return { status: 'refused', message: 'Enter a message for this worker.' };
+    }
+    const result = await request('sendVibeWorker', { workerId: workerId.trim(), message: cleaned });
+    await requireVerified();
+    return record(result) ? result : { status: 'refused', message: 'OMP did not confirm the worker message.' };
+  }
+  async function killVibeWorker(workerId) {
+    await requireVerified();
+    if (typeof workerId !== 'string' || !workerId.trim() || workerId.length > 128) return { status: 'refused', message: 'Worker unavailable.' };
+    const result = await request('killVibeWorker', { workerId: workerId.trim() });
+    await requireVerified();
+    return record(result) ? result : { status: 'refused', message: 'Could not terminate worker.' };
+  }
   async function listChildren() {
     await requireVerified();
     const expected = sessionId;
@@ -669,6 +723,60 @@ function createInteractiveOwner({
     await requireVerified();
     return record(result) ? result : { status: 'unavailable' };
   }
+  async function btwAsk({ question, recordId, files, inject = false } = {}) {
+    if (closed || !started || !isOwner()) {
+      return { status: 'unavailable', message: 'This chat is not connected.' };
+    }
+    const rawQuestion = typeof question === 'string' ? question.trim() : '';
+    const fileList = Array.isArray(files) ? files.filter(f => typeof f === 'string' && f.trim()) : [];
+    const formatted = formatBtwWithFiles(rawQuestion, fileList);
+    if (!formatted) return { status: 'error', message: 'Enter a side question first.' };
+    if (fileList.length && cwd) {
+      const mentions = fileMentions(formatted);
+      if (mentions.length) {
+        try {
+          await validateMentionFiles(cwd, mentions);
+        } catch (err) {
+          return { status: 'error', message: err?.message || 'Selected file could not be verified.' };
+        }
+      }
+    }
+    try {
+      const payload = {
+        question: formatted,
+        ...(typeof recordId === 'string' && recordId.trim() ? { recordId: recordId.trim() } : {}),
+        ...(inject ? { inject: true } : {}),
+      };
+      const result = await request('btwAsk', payload, 30000);
+      if (!record(result)) return { status: 'error', message: 'OMP could not start the side question.' };
+      if (result.status !== 'started') return result;
+      const normalized = normalizeBtwRecord(result.record);
+      return normalized ? { status: 'started', record: normalized } : { status: 'started' };
+    } catch (err) {
+      return { status: 'error', message: err?.message || 'OMP could not start the side question.' };
+    }
+  }
+  async function btwCancel(recordId) {
+    if (closed || !started || !isOwner()) return { status: 'idle' };
+    try {
+      const payload = typeof recordId === 'string' && recordId.trim() ? { recordId: recordId.trim() } : {};
+      const result = await request('btwCancel', payload, 10000);
+      return record(result) ? result : { status: 'idle' };
+    } catch (err) {
+      return { status: 'error', message: err?.message || 'Could not cancel the side question.' };
+    }
+  }
+  async function btwHistory() {
+    if (closed || !started || !isOwner()) return { status: 'ready', records: [] };
+    try {
+      const result = await request('btwHistory', {}, 15000);
+      const rawList = Array.isArray(result?.records) ? result.records : [];
+      const records = rawList.map(item => normalizeBtwRecord(item)).filter(Boolean);
+      return { status: 'ready', records };
+    } catch {
+      return { status: 'ready', records: [] };
+    }
+  }
   async function close() {
     closed = true;
     dismissQuestion();
@@ -684,8 +792,8 @@ function createInteractiveOwner({
       return activeTurn ? request('abortTurn') : { status: 'idle' };
     },
     start, send, steer, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
-    settingsRequest, listChildren, listComposerSkills, invokeComposerSkill, setComposerAdvisor,
-    compactComposerContext, listComposerMcp,
+    settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listComposerSkills, invokeComposerSkill, setComposerAdvisor,
+    compactComposerContext, listComposerMcp, btwAsk, btwCancel, btwHistory,
     get settingsEnabled() {
       return started && !closed && isOwner() && Boolean(identity) &&
         identity.sessionId === sessionId && identity.sessionFile === sessionFile && identity.cwd === cwd;

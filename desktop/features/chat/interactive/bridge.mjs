@@ -1,4 +1,7 @@
 import { createReadStream, writeSync } from 'node:fs';
+import * as fsp from 'node:fs/promises';
+import * as path from 'node:path';
+import * as crypto from 'node:crypto';
 import { projectBridgeEvent } from './event-projection.cjs';
 import chatOptions from '../../models/chat-options.cjs';
 import { installAskFormBridge } from './ask-form-bridge.mjs';
@@ -9,6 +12,280 @@ import { MAX_LINE, MAX_SKILL_LINE, sidebandReader } from './sideband-frames.cjs'
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { asyncJobRows } = require('./async-jobs.cjs');
+const { normalizeVibeWorkers, projectWorkerTranscript, sanitizeWorkerMessage } = require('./vibe-state.cjs');
+const { normalizeTodoPhases, extractTodoPhasesFromToolEnd } = require('../todo-state.cjs');
+const { sanitizeTurnError } = require('../error-text.cjs');
+
+function getMainSession() {
+  try {
+    return piRef?.pi?.AgentRegistry?.global?.()?.get?.(piRef.pi.MAIN_AGENT_ID)?.session || null;
+  } catch {
+    return null;
+  }
+}
+
+async function execVibeTool(toolName, params = {}) {
+  const mainSession = getMainSession();
+  const tool = mainSession?.getToolByName?.(toolName);
+  if (!tool || typeof tool.execute !== 'function') return null;
+  return tool.execute(`desktop-${toolName}-${Date.now()}`, params);
+}
+
+let vibePushTimer = null;
+let backgroundPollTimer = null;
+let activeBackgroundJobs = false;
+let activeBackgroundVibe = false;
+
+function scheduleBackgroundSync(ctx) {
+  if (!activeBackgroundJobs && !activeBackgroundVibe) {
+    if (backgroundPollTimer) { clearTimeout(backgroundPollTimer); backgroundPollTimer = null; }
+    return;
+  }
+  if (backgroundPollTimer) return;
+  backgroundPollTimer = setTimeout(() => {
+    backgroundPollTimer = null;
+    const target = rootContext || ctx;
+    if (!target) return;
+    if (activeBackgroundJobs) void publishAsyncJobs(target);
+    if (activeBackgroundVibe) void publishVibeWorkers(target);
+  }, 2000);
+  backgroundPollTimer.unref?.();
+}
+
+async function publishVibeWorkers(ctx) {
+  try {
+    if (!ctx || ctx.agent?.kind !== 'main') return;
+    const res = await execVibeTool('vibe_list', {});
+    const screens = res?.details?.screens;
+    if (!Array.isArray(screens)) {
+      activeBackgroundVibe = false;
+      return;
+    }
+    const workers = normalizeVibeWorkers(screens);
+    send({ type: 'vibe_workers', workers, sessionId: ctx.sessionManager?.getSessionId?.() });
+    activeBackgroundVibe = workers.some(w => w.state === 'running');
+    scheduleBackgroundSync(ctx);
+  } catch {
+    activeBackgroundVibe = false;
+  }
+}
+
+let runningBtw = null;
+const memoryBtwRecords = new Map();
+
+function renderBtwPrompt(question, inject) {
+  const injectBlock = inject ? [
+    'Steering: only when the question asks for a steering, correction, or instruction prompt for the main session, draft the exact message for the main agent inside ONE `<inject>…</inject>` block, written as the user speaking to it. The user can send that block to the main session verbatim, so it MUST stand alone. Write it exactly in this form, plain text between the tags:',
+    '<inject>Pause the refactor and fix the failing build first, then rerun the tests before continuing.</inject>',
+    'NEVER put quote markers, bullets, or code fences around or inside the block, and NEVER write the tag anywhere else.',
+  ].join('\n') + '\n' : '';
+  return `<btw>\nEphemeral side question for current interactive session.\nAnswer briefly, directly; use conversation context already provided.\nNEVER use tools.\nNEVER ask follow-up questions.\n${injectBlock}Question:\n${question}\n</btw>`;
+}
+
+function extractBtwInject(answer) {
+  if (typeof answer !== 'string') return undefined;
+  const match = /<inject>([\s\S]*?)<\/inject>/i.exec(answer);
+  const text = match?.[1]?.trim();
+  return text || undefined;
+}
+
+function patchBtwLatest(record, patch) {
+  if (Array.isArray(record.followUps) && record.followUps.length > 0) {
+    const next = record.followUps.slice();
+    next[next.length - 1] = { ...next[next.length - 1], ...patch };
+    return { ...record, followUps: next };
+  }
+  return { ...record, ...patch };
+}
+
+function btwHistoryDir(mainSession) {
+  try {
+    const artifactsDir = mainSession?.sessionManager?.getArtifactsDir?.();
+    return typeof artifactsDir === 'string' && artifactsDir ? path.join(artifactsDir, 'btw-history') : null;
+  } catch {
+    return null;
+  }
+}
+
+async function readBtwHistoryDisk(dir) {
+  if (!dir) return [];
+  try {
+    const names = await fsp.readdir(dir);
+    const out = [];
+    for (const name of names) {
+      if (!name.startsWith('entry-') || !name.endsWith('.json')) continue;
+      try {
+        const raw = await fsp.readFile(path.join(dir, name), 'utf8');
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.id === 'string' && typeof parsed.question === 'string') {
+          out.push(parsed);
+        }
+      } catch { /* ignore unreadable sidecar */ }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function writeBtwRecordDisk(dir, record) {
+  if (!dir || !record?.id) return;
+  try {
+    await fsp.mkdir(dir, { recursive: true });
+    const target = path.join(dir, `entry-${record.id}.json`);
+    const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
+    await fsp.writeFile(tmp, JSON.stringify(record, null, 2), 'utf8');
+    await fsp.rename(tmp, target);
+  } catch { /* best-effort sidecar persistence */ }
+}
+
+async function listInteractiveBtwRecords(mainSession) {
+  const dir = btwHistoryDir(mainSession);
+  const disk = await readBtwHistoryDisk(dir);
+  const byId = new Map();
+  for (const r of disk) byId.set(r.id, r);
+  for (const [id, r] of memoryBtwRecords.entries()) byId.set(id, r);
+  if (runningBtw?.record) byId.set(runningBtw.record.id, runningBtw.record);
+  return [...byId.values()].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+
+function emitBtwRecord(record) {
+  const latest = Array.isArray(record.followUps) && record.followUps.length > 0
+    ? record.followUps[record.followUps.length - 1]
+    : record;
+  const inject = extractBtwInject(latest?.answer);
+  send({ type: 'turn', update: { kind: 'btw-record', record, ...(inject ? { inject } : {}) } });
+}
+
+async function handleBtwAsk(args) {
+  const mainSession = getMainSession();
+  if (!mainSession || typeof mainSession.runEphemeralTurn !== 'function') {
+    return { status: 'unavailable', message: 'Side chat (/btw) is unavailable in this OMP session.' };
+  }
+  if (!mainSession.model) {
+    return { status: 'error', message: 'No active model available for /btw.' };
+  }
+  if (runningBtw) {
+    return { status: 'error', message: 'A /btw question is still running; cancel it first.' };
+  }
+  const question = typeof args.question === 'string' ? args.question.trim() : '';
+  if (!question) return { status: 'error', message: 'Enter a side question first.' };
+  const inject = Boolean(args.inject);
+  const records = await listInteractiveBtwRecords(mainSession);
+  const requestedId = typeof args.recordId === 'string' && args.recordId.trim() ? args.recordId.trim() : undefined;
+  const previous = requestedId ? records.find(r => r.id === requestedId) : undefined;
+  if (requestedId && !previous) {
+    return { status: 'error', message: `Unknown /btw topic: ${requestedId}` };
+  }
+  try { await mainSession.sessionManager?.ensureOnDisk?.(); } catch { /* ok if unmaterialized */ }
+  const now = Date.now();
+  const turn = { question, answer: '', status: 'running', createdAt: now, updatedAt: now };
+  const record = previous
+    ? { ...previous, followUps: [...(Array.isArray(previous.followUps) ? previous.followUps : []), turn] }
+    : {
+        ...turn,
+        id: `btw-${now}-${crypto.randomBytes(4).toString('hex')}`,
+        leafId: mainSession.sessionManager?.getLeafId?.() ?? null,
+      };
+  const priorTurns = previous
+    ? [previous, ...(Array.isArray(previous.followUps) ? previous.followUps : [])]
+    : [];
+  const history = [];
+  const model = mainSession.model;
+  for (const prev of priorTurns) {
+    history.push({
+      role: 'user',
+      content: [{ type: 'text', text: renderBtwPrompt(prev.question, inject) }],
+      attribution: 'agent',
+      timestamp: prev.createdAt || now,
+    });
+    if (!prev.answer) continue;
+    history.push({
+      role: 'assistant',
+      content: [{ type: 'text', text: prev.answer }],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: 'stop',
+      timestamp: prev.updatedAt || now,
+    });
+  }
+  const dir = btwHistoryDir(mainSession);
+  const abort = new AbortController();
+  const state = { record, dir, abort };
+  runningBtw = state;
+  memoryBtwRecords.set(record.id, record);
+  await writeBtwRecordDisk(dir, record);
+  emitBtwRecord(record);
+
+  const conversationKey = `btw:${record.id}:${priorTurns.length}`;
+  setTimeout(async () => {
+    if (runningBtw !== state) return;
+    try {
+      const { replyText } = await mainSession.runEphemeralTurn({
+        promptText: renderBtwPrompt(question, inject),
+        history,
+        conversationKey,
+        replyMaxBytes: Number.POSITIVE_INFINITY,
+        purpose: 'btw',
+        signal: abort.signal,
+        onTextDelta: delta => {
+          if (runningBtw !== state || typeof delta !== 'string' || !delta) return;
+          const latest = Array.isArray(state.record.followUps) && state.record.followUps.length > 0
+            ? state.record.followUps[state.record.followUps.length - 1]
+            : state.record;
+          state.record = patchBtwLatest(state.record, { answer: (latest.answer || '') + delta, updatedAt: Date.now() });
+          memoryBtwRecords.set(state.record.id, state.record);
+          send({ type: 'turn', update: { kind: 'btw-delta', recordId: state.record.id, delta } });
+        },
+      });
+      if (runningBtw !== state) return;
+      runningBtw = null;
+      state.record = patchBtwLatest(state.record, { answer: replyText || '', status: 'complete', updatedAt: Date.now() });
+      memoryBtwRecords.set(state.record.id, state.record);
+      emitBtwRecord(state.record);
+      await writeBtwRecordDisk(dir, state.record);
+    } catch (err) {
+      if (runningBtw !== state) return;
+      runningBtw = null;
+      const isAbort = abort.signal.aborted;
+      state.record = patchBtwLatest(state.record, {
+        status: isAbort ? 'cancelled' : 'error',
+        ...(isAbort ? {} : { error: safeString(err?.message || 'Side question failed.', 400) }),
+        updatedAt: Date.now(),
+      });
+      memoryBtwRecords.set(state.record.id, state.record);
+      emitBtwRecord(state.record);
+      await writeBtwRecordDisk(dir, state.record);
+    }
+  }, 0);
+
+  return { status: 'started', record };
+}
+
+async function handleBtwCancel(args) {
+  if (!runningBtw) return { status: 'idle' };
+  const requestedId = typeof args?.recordId === 'string' && args.recordId.trim() ? args.recordId.trim() : undefined;
+  if (requestedId && runningBtw.record.id !== requestedId) return { status: 'idle' };
+  const state = runningBtw;
+  runningBtw = null;
+  state.record = patchBtwLatest(state.record, { status: 'cancelled', updatedAt: Date.now() });
+  memoryBtwRecords.set(state.record.id, state.record);
+  state.abort.abort();
+  emitBtwRecord(state.record);
+  await writeBtwRecordDisk(state.dir, state.record);
+  return { status: 'cancelled' };
+}
+
+function schedulePublishVibeWorkers(ctx) {
+  if (vibePushTimer) return;
+  vibePushTimer = setTimeout(() => {
+    vibePushTimer = null;
+    if (rootContext) void publishVibeWorkers(rootContext);
+  }, 300);
+  vibePushTimer.unref?.();
+}
 
 const SKILL_REFUSED = { status: 'refused', message: 'OMP could not load or start this skill. The draft was kept.' };
 const host = createReadStream(null, { fd: 3, autoClose: false });
@@ -225,8 +502,12 @@ async function publishAsyncJobs(ctx = rootContext) {
   if (!ctx || ctx.agent?.kind !== 'main' || typeof ctx.getAsyncJobSnapshot !== 'function') return;
   try {
     const result = await readAsyncJobRows(ctx);
-    if (result && rootContext === ctx && ctx.sessionManager?.getSessionId?.() === result.sessionId)
+    if (result && rootContext === ctx && ctx.sessionManager?.getSessionId?.() === result.sessionId) {
       send({ type: 'subagents', ...result });
+      activeBackgroundJobs = Array.isArray(result.children) && result.children.some(c =>
+        c.status === 'running' || c.status === 'queued' || c.status === 'pending');
+      scheduleBackgroundSync(ctx);
+    }
   } catch {}
 }
 function acceptPrompt(id, text) {
@@ -237,7 +518,10 @@ function acceptPrompt(id, text) {
   }
   send({ type: 'response', id, result: { status: 'admitted' } });
   if (pending && typeof pending.then === 'function') {
-    void pending.catch(() => send({ type: 'turn', update: { type: 'agent_end', agent: { kind: 'main' }, error: true } }));
+    void pending.catch(err => send({
+      type: 'turn',
+      update: { kind: 'result', status: 'error', settled: true, errorHint: sanitizeTurnError(err?.message || '') || 'OMP reply failed.' },
+    }));
   }
 }
 function sendSession(ctx, settled = false) {
@@ -402,8 +686,8 @@ async function handle(message) {
       const goalActions = ['enter', 'pause', 'resume', 'drop', 'edit'];
       const needsObjective = mode === 'goal' && (action === 'enter' || action === 'edit');
       const tokenBudget = Number.isSafeInteger(args.tokenBudget) && args.tokenBudget > 0 ? args.tokenBudget : undefined;
-      if (!['plan', 'goal'].includes(mode) ||
-          (mode === 'plan' ? !['enter', 'exit'].includes(action) : !goalActions.includes(action)) ||
+      if (!['plan', 'goal', 'vibe'].includes(mode) ||
+          (mode === 'plan' || mode === 'vibe' ? !['enter', 'exit'].includes(action) : !goalActions.includes(action)) ||
           (needsObjective && (typeof args.objective !== 'string' || !args.objective.trim())) ||
           typeof ctx.sessionModes?.set !== 'function' || typeof ctx.sessionModes.getState !== 'function' ||
           ((action === 'enter' || action === 'edit') && ctx.getPendingPlanReview?.())) throw new Error();
@@ -442,19 +726,92 @@ async function handle(message) {
           publishMode(afterRollback);
         } else {
           const currentMode = state?.plan?.status === 'active' ? 'plan' :
+            state?.vibe?.status === 'active' ? 'vibe' :
             (state?.goal?.status === 'active' || state?.goal?.status === 'paused') ? 'goal' : 'tools';
           const goalPayload = goalFromModeState(state);
-          result = { status: 'changed', mode: currentMode, objective: goalPayload?.objective, goal: goalPayload };
+          result = { status: 'changed', mode: currentMode, vibe: state?.vibe?.status === 'active', objective: goalPayload?.objective, goal: goalPayload };
           publishMode(state);
+          if (mode === 'vibe') void publishVibeWorkers(ctx);
         }
       }
     } else if (method === 'getMode') {
       const ctx = await rootContextOf();
       const state = await ctx.sessionModes?.getState?.();
       const currentMode = state?.plan?.status === 'active' ? 'plan' :
+        state?.vibe?.status === 'active' ? 'vibe' :
         (state?.goal?.status === 'active' || state?.goal?.status === 'paused') ? 'goal' : 'tools';
       const goalPayload = goalFromModeState(state);
-      result = { mode: currentMode, objective: goalPayload?.objective, goal: goalPayload };
+      result = { mode: currentMode, vibe: state?.vibe?.status === 'active', objective: goalPayload?.objective, goal: goalPayload };
+    } else if (method === 'listVibeWorkers') {
+      await rootContextOf();
+      const res = await execVibeTool('vibe_list', {});
+      const screens = res?.details?.screens;
+      if (!Array.isArray(screens)) result = { status: 'unavailable', workers: [] };
+      else result = { status: 'ready', workers: normalizeVibeWorkers(screens) };
+    } else if (method === 'readVibeWorker') {
+      await rootContextOf();
+      const workerId = typeof args.workerId === 'string' ? args.workerId.trim() : '';
+      if (!workerId || workerId.length > 128) result = { status: 'unavailable' };
+      else {
+        const res = await execVibeTool('vibe_list', {});
+        const workers = normalizeVibeWorkers(res?.details?.screens || []);
+        const worker = workers.find(w => w.id === workerId) || null;
+        if (!worker) result = { status: 'unavailable' };
+        else {
+          const agentRef = piRef?.pi?.AgentRegistry?.global?.()?.get?.(workerId);
+          const rawMessages = agentRef?.session?.messages || agentRef?.session?.state?.messages || [];
+          const entries = projectWorkerTranscript(rawMessages, 80);
+          result = { status: 'ready', worker, entries };
+        }
+      }
+    } else if (method === 'sendVibeWorker') {
+      const ctx = await rootContextOf();
+      const workerId = typeof args.workerId === 'string' ? args.workerId.trim() : '';
+      const message = sanitizeWorkerMessage(args.message);
+      if (!workerId || workerId.length > 128 || !message) {
+        result = { status: 'refused', message: 'Enter a message for this worker.' };
+      } else {
+        try {
+          const res = await execVibeTool('vibe_send', { session: workerId, message });
+          const outcome = res?.details?.send;
+          if (!outcome) {
+            result = { status: 'refused', message: 'Could not send message to this worker.' };
+          } else {
+            result = { status: 'sent', id: outcome.id || workerId, mode: outcome.mode || 'turn', ...(outcome.jobId ? { jobId: outcome.jobId } : {}) };
+            schedulePublishVibeWorkers(ctx);
+          }
+        } catch (err) {
+          result = { status: 'refused', message: safeString(err?.message || 'Could not message this worker.', 240) };
+        }
+      }
+    } else if (method === 'killVibeWorker') {
+      const ctx = await rootContextOf();
+      const workerId = typeof args.workerId === 'string' ? args.workerId.trim() : '';
+      if (!workerId || workerId.length > 128) result = { status: 'refused', message: 'Worker unavailable.' };
+      else {
+        try {
+          const res = await execVibeTool('vibe_kill', { session: workerId });
+          const outcome = res?.details?.killed;
+          if (!outcome) {
+            result = { status: 'refused', message: 'Could not terminate worker.' };
+          } else {
+            result = { status: 'killed', id: workerId, cancelledTurn: Boolean(outcome.cancelledTurn) };
+            void publishVibeWorkers(ctx);
+          }
+        } catch (err) {
+          result = { status: 'refused', message: safeString(err?.message || 'Could not terminate worker.', 240) };
+        }
+      }
+    } else if (method === 'btwAsk') {
+      await rootContextOf();
+      result = await handleBtwAsk(args);
+    } else if (method === 'btwCancel') {
+      await rootContextOf();
+      result = await handleBtwCancel(args);
+    } else if (method === 'btwHistory') {
+      await rootContextOf();
+      const records = await listInteractiveBtwRecords(getMainSession());
+      result = { status: 'ready', records };
     } else if (method === 'pendingPlan') {
       const ctx = await rootContextOf();
       result = { review: typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null };
@@ -535,21 +892,28 @@ function goalFromModeState(state) {
 function publishMode(state) {
   if (!state?.plan || !state?.goal) return;
   const mode = state.plan.status === 'active' ? 'plan' :
+    state.vibe?.status === 'active' ? 'vibe' :
     (state.goal.status === 'active' || state.goal.status === 'paused') ? 'goal' : 'tools';
   const goal = goalFromModeState(state);
-  send({ type: 'mode', mode, ...(goal?.objective ? { objective: goal.objective } : {}), goal });
+  send({ type: 'mode', mode, vibe: state.vibe?.status === 'active', ...(goal?.objective ? { objective: goal.objective } : {}), goal });
   send({ type: 'goal', goal });
 }
 
 export default function registerInteractiveBridge(pi) {
   piRef = pi;
   answerAskForm = installAskFormBridge(pi, send);
+  try {
+    pi?.pi?.AgentRegistry?.global?.()?.onChange?.(() => {
+      if (rootContext) schedulePublishVibeWorkers(rootContext);
+    });
+  } catch { /* ignore */ }
   pi.on('session_start', async (_event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
     rootContext = ctx;
     sendSession(ctx);
     publishMode(ctx.sessionModes?.getState?.());
     void publishAsyncJobs(ctx);
+    void publishVibeWorkers(ctx);
     const review = safeReview(ctx.getPendingPlanReview?.());
     if (review) {
       void recordReview(ctx, review).catch(() => {});
@@ -611,8 +975,20 @@ export default function registerInteractiveBridge(pi) {
         const end = agentEnds;
         setImmediate(() => { void publishQueueReady(ctx, end).catch(() => {}); });
       }
-      if (['agent_start', 'tool_execution_start', 'tool_execution_end', 'agent_end'].includes(name))
+      if (name === 'tool_execution_end' && event?.toolName === 'todo') {
+        const phases = extractTodoPhasesFromToolEnd({ ...event, type: name });
+        if (phases) send({ type: 'todo', phases, sessionId: ctx.sessionManager?.getSessionId?.() });
+      }
+      if (name === 'tool_execution_end' && typeof event?.toolName === 'string' && event.toolName.startsWith('vibe_') &&
+          Array.isArray(event?.result?.details?.screens)) {
+        const workers = normalizeVibeWorkers(event.result.details.screens);
+        send({ type: 'vibe_workers', workers, sessionId: ctx.sessionManager?.getSessionId?.() });
+      }
+      if (['agent_start', 'tool_execution_start', 'tool_execution_end', 'agent_end'].includes(name)) {
         void publishAsyncJobs(ctx);
+        if (name === 'agent_end') void publishVibeWorkers(ctx);
+        else schedulePublishVibeWorkers(ctx);
+      }
     });
   }
 }

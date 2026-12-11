@@ -1,6 +1,7 @@
 (() => {
   const builtins = [
     { text: '/plan', label: 'Plan', action: 'plan', description: 'Enter or exit planning mode' },
+    { text: '/vibe', label: 'Vibe', action: 'vibe', description: 'Enter or exit Vibe mode (persistent fast/good workers)' },
     { text: '/goal', label: 'Goal', action: 'goal', description: 'Set, pause, resume, or drop a goal for this chat' },
     { text: '/guided-goal', label: 'Guided goal', action: 'guided-goal', description: 'Interview in chat to set up a goal & budget' },
     { text: '/btw', label: 'Side chat (btw)', action: 'btw', description: 'Ask an off-thread side question in the right panel' },
@@ -39,7 +40,7 @@
           !name.split('/').some(part => part === '.' || part === '..')) return { action: 'skill', name, args };
       return { message: 'Enter a valid /skill:name. Use the command picker to see installed skills.' };
     }
-    const command = /^\/(plan|goal|model|effort|advisor|compact|mcp)(?=\s|$)/iu.exec(draft)?.[1]?.toLowerCase();
+    const command = /^\/(plan|vibe|goal|model|effort|advisor|compact|mcp)(?=\s|$)/iu.exec(draft)?.[1]?.toLowerCase();
     return { message: command === 'advisor' ? 'Choose /advisor on or /advisor off.' :
       command === 'mcp' ? 'Use /mcp to view server status.' :
       command ? `Use /${command} without arguments.` : unavailable };
@@ -104,7 +105,7 @@
       }
     } else {
       const glyph = svg('use');
-      glyph.setAttribute('href', `#i-${action === 'guided-goal' ? 'compass' : action === 'btw' ? 'chat' : action}`);
+      glyph.setAttribute('href', `#i-${action === 'guided-goal' ? 'compass' : action === 'btw' ? 'chat' : action === 'vibe' ? 'layers' : action}`);
       icon.append(glyph);
     }
     return icon;

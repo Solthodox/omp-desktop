@@ -529,8 +529,18 @@ function createWorkspace(initialTarget) {
     const file = scope?.sessionFile || scope?.path;
     if (!id || !file || !scope.cwd) return false;
     const journal = await readChosenJournal(file, selectedVersion);
-    return journal.status === 'ready' && journal.id === id && journal.cwd === scope.cwd &&
-      (!scope.identity || scope.identity === journal.identity);
+    if (journal.status !== 'ready' || journal.id !== id || journal.cwd !== scope.cwd) return false;
+    if (scope.identity && scope.identity !== journal.identity) {
+      // OMP's interactive session manager can atomically rewrite its active journal
+      // (e.g. mode/vibe/title slot persistence) while keeping the same session ID & path.
+      const active = connection?.surface === 'interactive' ? connection.currentSession : null;
+      if (active && active.sessionId === id && active.sessionFile === file) {
+        scope.identity = journal.identity;
+        return true;
+      }
+      return false;
+    }
+    return true;
   }
 
   async function writerHandle(writer) {
@@ -1801,10 +1811,26 @@ function createWorkspace(initialTarget) {
         writer.enterPlan(text) : stale()));
     ipcMain.handle('omp:set-interactive-mode', (event, owner, mode, action, objective, tokenBudget) =>
       withOwner(event, owner, writer => writer.surface === 'interactive' &&
-        ['plan', 'goal'].includes(mode) &&
-        (mode === 'plan' ? ['enter', 'exit'].includes(action) : ['enter', 'pause', 'resume', 'drop', 'edit'].includes(action)) &&
+        ['plan', 'goal', 'vibe'].includes(mode) &&
+        (mode === 'plan' || mode === 'vibe' ? ['enter', 'exit'].includes(action) : ['enter', 'pause', 'resume', 'drop', 'edit'].includes(action)) &&
         (mode !== 'goal' || !['enter', 'edit'].includes(action) || (typeof objective === 'string' && objective.trim())) ?
         writer.setMode(mode, action, objective, tokenBudget) : stale()));
+    ipcMain.handle('omp:vibe-list-workers', (event, owner) =>
+      withOwner(event, owner, writer => writer.surface === 'interactive' && typeof writer.listVibeWorkers === 'function' ?
+        writer.listVibeWorkers() : { status: 'unavailable', workers: [] }));
+    ipcMain.handle('omp:vibe-read-worker', (event, owner, workerId) =>
+      withOwner(event, owner, writer => writer.surface === 'interactive' && typeof writer.readVibeWorker === 'function' &&
+        typeof workerId === 'string' && workerId.trim() && workerId.length <= 128 ?
+        writer.readVibeWorker(workerId) : { status: 'unavailable' }));
+    ipcMain.handle('omp:vibe-send-worker', (event, owner, workerId, message) =>
+      withOwner(event, owner, writer => writer.surface === 'interactive' && typeof writer.sendVibeWorker === 'function' &&
+        typeof workerId === 'string' && workerId.trim() && workerId.length <= 128 &&
+        typeof message === 'string' && message.trim() && message.length <= 16000 ?
+        writer.sendVibeWorker(workerId, message) : { status: 'refused', message: 'Worker chat is unavailable.' }));
+    ipcMain.handle('omp:vibe-kill-worker', (event, owner, workerId) =>
+      withOwner(event, owner, writer => writer.surface === 'interactive' && typeof writer.killVibeWorker === 'function' &&
+        typeof workerId === 'string' && workerId.trim() && workerId.length <= 128 ?
+        writer.killVibeWorker(workerId) : { status: 'refused', message: 'Worker is unavailable.' }));
     ipcMain.handle('omp:start-guided-goal', (event, owner, roughObjective = '') =>
       withOwner(event, owner, writer => writer.surface === 'interactive' && typeof roughObjective === 'string' && roughObjective.length <= 2000 ?
         writer.startGuidedGoal(roughObjective) : stale()));

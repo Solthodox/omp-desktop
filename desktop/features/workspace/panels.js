@@ -1,4 +1,4 @@
-window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, sideChat, createDetail, save }) {
+window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, sideChat, createDetail, createVibeWorker, save }) {
   const tabs = document.getElementById('workspace-tablist');
   const add = document.getElementById('workspace-new-tab');
   const chooser = document.getElementById('workspace-chooser');
@@ -13,7 +13,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
     'side-chat': { label: 'Side chat', panel: document.getElementById('side-chat-panel'), view: sideChat },
     new: { label: 'New tab', panel: chooser },
   };
-  const id = ({ kind, key }) => kind === 'child' ? `child:${key}` : kind;
+  const id = ({ kind, key }) => (kind === 'child' || kind === 'vibe-worker') ? `${kind}:${key}` : kind;
   const items = [];
   let active, workspaceKey, lease, pending = false, serial = 0, queuedOpen, focusOnBind;
 
@@ -60,27 +60,32 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
   }
   function insert(descriptor, index = items.length) {
     const { kind, label: childLabel } = descriptor;
-    const child = kind === 'child';
-    const { label, panel, view } = child ? { label: childLabel, panel: document.createElement('section') } : tools[kind];
-    if (child) {
-      panel.id = `workspace-child-panel-${++serial}`;
+    const dynamic = kind === 'child' || kind === 'vibe-worker';
+    const { label, panel, view } = dynamic ? { label: childLabel, panel: document.createElement('section') } : tools[kind];
+    if (dynamic) {
+      panel.id = `workspace-${kind}-panel-${++serial}`;
       panel.setAttribute('role', 'tabpanel');
       panel.tabIndex = 0;
       rail.append(panel);
     }
     const group = document.createElement('div');
-    group.className = 'workspace-tab';
+    group.className = kind === 'vibe-worker' ? 'workspace-tab workspace-tab-vibe-worker' : 'workspace-tab';
     group.setAttribute('role', 'presentation');
     const tab = document.createElement('button');
     tab.type = 'button';
-    tab.id = child ? `tab-child-${serial}` : `tab-${kind}`;
+    tab.id = dynamic ? `tab-${kind}-${serial}` : `tab-${kind}`;
     tab.textContent = label;
     tab.title = label;
     tab.setAttribute('role', 'tab');
     tab.setAttribute('aria-controls', panel.id);
     panel.setAttribute('aria-labelledby', tab.id);
     group.append(tab);
-    const item = { descriptor, panel, view: child ? createDetail(descriptor.key, panel) : view, label, group, tab };
+    const createdView = kind === 'child'
+      ? createDetail(descriptor.key, panel)
+      : kind === 'vibe-worker'
+        ? createVibeWorker?.(descriptor.key, panel)
+        : view;
+    const item = { descriptor, panel, view: createdView, label, group, tab };
     if (kind !== 'new') {
       const close = document.createElement('button');
       close.type = 'button';
@@ -116,8 +121,8 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
     item.view?.hide?.();
     item.panel.hidden = true;
     item.group.remove();
-    if (item.descriptor.kind === 'child') {
-      item.view.dispose();
+    if (item.descriptor.kind === 'child' || item.descriptor.kind === 'vibe-worker') {
+      item.view?.dispose?.();
       item.panel.remove();
     }
   }
@@ -229,6 +234,18 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
     },
     removeChild(key) {
       const item = items.find(candidate => candidate.descriptor.kind === 'child' && candidate.descriptor.key === key);
+      if (item) void closeItem(item, false);
+    },
+    openVibeWorker({ id: workerId, cli }) {
+      if (typeof workerId !== 'string' || !workerId || workerId.length > 192) return;
+      const prefix = cli === 'good' ? '◆ ' : '⚡ ';
+      const label = `${prefix}${workerId}`.slice(0, 512);
+      const selectWorker = () => open({ kind: 'vibe-worker', key: workerId, label }, { replace: active?.descriptor.kind === 'new', explicit: true });
+      if (pending) queuedOpen = selectWorker;
+      else selectWorker();
+    },
+    removeVibeWorker(workerId) {
+      const item = items.find(candidate => candidate.descriptor.kind === 'vibe-worker' && candidate.descriptor.key === workerId);
       if (item) void closeItem(item, false);
     },
     focusTerminalTab() {

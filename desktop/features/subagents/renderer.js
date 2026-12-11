@@ -1,6 +1,7 @@
 window.createSubagentsView = function createSubagentsView({
   listChildren, readChild, steerChild, stopChild, onOpenChild = () => {},
   onRemoveChild = () => {}, onPlanOpen = () => {}, onSourceOpen = () => {},
+  onOpenVibeWorker = () => {}, onKillVibeWorker = () => {},
 }) {
   const status = document.getElementById('subagents-status');
   const list = document.getElementById('subagents-list');
@@ -11,7 +12,7 @@ window.createSubagentsView = function createSubagentsView({
   const floatList = document.getElementById('activity-list');
   const dismiss = float?.querySelector('.activity-dismiss');
   let scope, available = false, rosterReady = false, revision = 0, rows = [], historyRows = [],
-    unavailableReason, summary = {}, workspaceOpen = false, dismissed = false, narrowOpen = false,
+    vibeWorkers = [], unavailableReason, summary = {}, workspaceOpen = false, dismissed = false, narrowOpen = false,
     pushRevision = 0, listRequestSerial = 0;
   const details = new Map();
   const reads = new Map();
@@ -290,9 +291,85 @@ window.createSubagentsView = function createSubagentsView({
     if (typeof key !== 'string' || !key) return;
     onOpenChild({ key, label: displayName(row) || row.task || key });
   }
+  function paintVibeWorkerCard(worker, compactView) {
+    const cli = worker.cli === 'good' ? 'good' : 'fast';
+    const card = element('div', `vibe-worker-card vibe-worker-card-${cli} vibe-state-${worker.state}${compactView ? ' compact' : ''}`);
+    const head = element('div', 'vibe-worker-card-head');
+    const dot = element('span', `vibe-worker-dot vibe-state-${worker.state}`);
+    const badge = element('span', `vibe-tier-badge vibe-tier-${cli}`, cli === 'good' ? '◆ Good' : '⚡ Fast');
+    const name = element('strong', 'vibe-worker-card-name', worker.id);
+    const turns = worker.turns ? element('span', 'vibe-worker-card-turns', `${worker.turns}t`) : null;
+    head.append(dot, badge, name);
+    if (turns) head.append(turns);
+
+    const meta = element('div', 'vibe-worker-card-meta');
+    const statusText = worker.state === 'dead'
+      ? (worker.killed ? 'Killed' : 'Ended')
+      : worker.state === 'running'
+        ? (worker.currentTool ? `Running · ${worker.currentTool}` : 'Running…')
+        : worker.state === 'starting'
+          ? 'Starting…'
+          : 'Idle · Ready';
+    meta.textContent = worker.model ? `${statusText} · ${worker.model}` : statusText;
+
+    const previewText = worker.lastIntent || worker.currentToolArgs || worker.turnMessage || worker.outputTail?.at(-1) || '';
+    const preview = previewText ? element('div', 'vibe-worker-card-preview', previewText) : null;
+
+    const actions = element('div', 'vibe-worker-card-actions');
+    const chatBtn = element('button', 'vibe-worker-card-chat', 'Chat →');
+    chatBtn.type = 'button';
+    chatBtn.addEventListener('click', event => {
+      event.stopPropagation();
+      if (compactView) { narrowOpen = false; syncFloat(); }
+      onOpenVibeWorker(worker);
+    });
+    actions.append(chatBtn);
+    if (worker.state !== 'dead') {
+      const killBtn = element('button', 'vibe-worker-card-kill', 'Kill');
+      killBtn.type = 'button';
+      killBtn.title = `Terminate ${worker.id}`;
+      killBtn.addEventListener('click', event => {
+        event.stopPropagation();
+        onKillVibeWorker(worker);
+      });
+      actions.append(killBtn);
+    }
+
+    card.append(head, meta);
+    if (preview) card.append(preview);
+    card.append(actions);
+    card.addEventListener('click', () => {
+      if (compactView) { narrowOpen = false; syncFloat(); }
+      onOpenVibeWorker(worker);
+    });
+    return card;
+  }
+
   function paint() {
     list.replaceChildren(); floatList?.replaceChildren();
-    rows.forEach(row => {
+    const vibeIds = new Set(vibeWorkers.map(w => w.id));
+    if (vibeWorkers.length) {
+      const sectionHead = element('li', 'vibe-workers-section-head');
+      sectionHead.append(element('span', '', 'Vibe Workers'), element('span', 'vibe-workers-section-count', String(vibeWorkers.length)));
+      list.append(sectionHead);
+      if (floatList) {
+        const floatHead = element('li', 'vibe-workers-section-head');
+        floatHead.append(element('span', '', 'Vibe Workers'), element('span', 'vibe-workers-section-count', String(vibeWorkers.length)));
+        floatList.append(floatHead);
+      }
+      for (const worker of vibeWorkers) {
+        const li = element('li', 'vibe-worker-item');
+        li.append(paintVibeWorkerCard(worker, false));
+        list.append(li);
+        if (floatList) {
+          const fli = element('li', 'vibe-worker-item');
+          fli.append(paintVibeWorkerCard(worker, true));
+          floatList.append(fli);
+        }
+      }
+    }
+    const regularRows = rows.filter(row => !vibeIds.has(row.key) && !vibeIds.has(row.name));
+    regularRows.forEach(row => {
       const name = displayName(row);
       const task = row.name && row.name !== row.task ? element('span', '', row.task) : null;
       const color = `hsl(${agentHue(row)} 62% 46%)`;
@@ -318,11 +395,13 @@ window.createSubagentsView = function createSubagentsView({
         const line = element('li'); line.append(compactRow); floatList.append(line);
       }
     });
-    const active = rows.filter(row => !terminal.has(row.status)).length;
+    const activeVibe = vibeWorkers.filter(w => w.state === 'running' || w.state === 'starting').length;
+    const active = regularRows.filter(row => !terminal.has(row.status)).length + activeVibe;
     if (floatTrigger) floatTrigger.textContent = `Activity · ${active}`;
     paintSummary();
-    if (!rows.length) announce(available ? 'No background tasks for this chat.' :
+    if (!regularRows.length && !vibeWorkers.length) announce(available ? 'No background tasks for this chat.' :
       unavailableReason || 'Background tasks are unavailable.');
+    else if (vibeWorkers.length && !regularRows.length) announce(`${vibeWorkers.length} Vibe ${vibeWorkers.length === 1 ? 'worker' : 'workers'} (${activeVibe} running).`);
     else announce(`${active} running background ${active === 1 ? 'task' : 'tasks'}.`);
     for (const instance of details.values()) if (instance.shown) renderDetail(instance);
   }
@@ -414,6 +493,7 @@ window.createSubagentsView = function createSubagentsView({
       if (!sameParent) {
         rows = [];
         historyRows = [];
+        vibeWorkers = [];
         // The workspace-tab controller removes old-parent instances during bind.
       } else if (available && !sameScope) rows = rows.filter(row => terminal.has(row.status));
       for (const instance of details.values()) {
@@ -465,6 +545,10 @@ window.createSubagentsView = function createSubagentsView({
       rosterReady = available;
       pushRevision++;
       refreshDetailData(previous, rows);
+      paint();
+    },
+    updateVibeWorkers(workers) {
+      vibeWorkers = Array.isArray(workers) ? workers : [];
       paint();
     },
     updateSummary(nextSummary) {

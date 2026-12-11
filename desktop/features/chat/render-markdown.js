@@ -65,7 +65,7 @@
             const label = t.autolink ? t.text : entities(t.text);
             const link = links && (projectImage?.(href, label, alone) ||
               window.createSafeChatLink(href, label) || window.createProjectHtmlLink(href, label) ||
-              (t.type === 'link' && projectDirectory?.(href, label, t.raw)));
+              (t.type === 'link' && projectDirectory?.(href, label, t.raw, false, true)));
             if (link) {
               const caption = link.querySelector?.('.chat-link-label');
               if (caption && !t.autolink && t.tokens.some(token => token.type !== 'text')) {
