@@ -107,7 +107,8 @@ window.createSubagentsView = function createSubagentsView({
         button.append(svgIcon(iconId), element('span', 'activity-ref-label', item.label));
         button.addEventListener('click', () => {
           if (compact) { narrowOpen = false; syncFloat(); }
-          onSourceOpen(item.target);
+          if (typeof item.onOpen === 'function') item.onOpen();
+          else onSourceOpen(item.target);
         });
         floatSummary.append(button);
       }

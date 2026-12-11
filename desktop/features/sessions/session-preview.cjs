@@ -12,12 +12,11 @@ const { messageSnippet } = require('./session-search.cjs');
 const { WITHHELD } = require('../tools/tool-feed.cjs');
 
 const MiB = 1024 * 1024;
-const MAX_JOURNAL = 64 * MiB;
 const MAX_RECORD = 16 * MiB;
-const MAX_ENTRIES = 50_000;
-const MAX_BLOCKS = 100_000;
-const MAX_PICTURES = 256;
-const MEDIA_BUDGET = 32 * MiB;
+const MAX_ENTRIES = 250_000;
+const MAX_BLOCKS = 500_000;
+const MAX_PICTURES = 4096;
+const MEDIA_BUDGET = 512 * MiB;
 const BLOB = /^blob:sha256:([a-f0-9]{64})$/;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const changed = () => new CatalogError('The saved chat changed while it was being read. Refresh sessions and retry.');
@@ -27,21 +26,21 @@ const metadata = new Set(['model_usage', 'model_change', 'thinking_level_change'
   'custom', 'label', 'title_change', 'ttsr_injection', 'session_init', 'mode_change', 'credential_pin']);
 
 // Fixed-size positional reads: a growing live file cannot bypass the size observed by fstat.
-async function readBytes(file, size, check) {
+async function readBytes(file, size, check, startOffset = 0) {
   const bytes = Buffer.allocUnsafe(size);
   for (let offset = 0; offset < size;) {
     check();
-    const { bytesRead } = await file.read(bytes, offset, Math.min(MiB, size - offset), offset);
+    const { bytesRead } = await file.read(bytes, offset, Math.min(MiB, size - offset), startOffset + offset);
     if (!bytesRead) return null;
     offset += bytesRead;
   }
   return bytes;
 }
 
-function parse(bytes, start, end) {
-  if (end - start > MAX_RECORD) throw new CatalogError('One saved record exceeds the 16 MiB passive preview limit. No partial history was shown.');
+function parseBuffer(buf) {
+  if (buf.length > MAX_RECORD) throw new CatalogError('One saved record exceeds the 16 MiB passive preview limit. No partial history was shown.');
   try {
-    const text = decoder.decode(bytes.subarray(start, end));
+    const text = decoder.decode(buf);
     if (!text.trim()) return;
     const value = JSON.parse(text);
     if (!value || typeof value.type !== 'string') throw malformed();
@@ -49,37 +48,87 @@ function parse(bytes, start, end) {
   } catch { throw malformed(); }
 }
 
-// Index byte ranges, not provider payloads or expanded images from abandoned branches.
-// The last record may be late usage on an unrelated branch, or carry an explicit null leaf.
-async function activeBranch(bytes, row, check, checkpoint) {
+async function readRecord(file, start, end, check) {
+  const size = end - start;
+  if (size > MAX_RECORD) throw new CatalogError('One saved record exceeds the 16 MiB passive preview limit. No partial history was shown.');
+  const buf = await readBytes(file, size, check, start);
+  if (!buf) throw changed();
+  return parseBuffer(buf);
+}
+
+// Stream the journal in 1 MiB chunks, indexing only byte ranges so arbitrarily
+// large journals never need to be buffered in full in RAM.
+async function streamActiveBranch(file, fileSize, row, check, checkpoint) {
   const index = new Map();
-  let slot = false, header = false, leaf = null, self = null, nextYield = MiB;
-  for (let pos = 0; pos < bytes.length;) {
-    const start = pos, nl = bytes.indexOf(10, start), end = nl < 0 ? bytes.length : nl;
-    pos = end + 1;
-    if (pos >= nextYield) { await yieldToWindow(); check(); nextYield = pos + MiB; }
-    const entry = parse(bytes, start, end);
-    if (!entry) continue;
+  let slot = false, header = false, leaf = null, self = null;
+  const chunkBuf = Buffer.allocUnsafe(MiB);
+  let filePos = 0;
+  let lineStart = 0;
+  let carry = [];
+  let carryLen = 0;
+
+  function processLine(lineBuf, start, end) {
+    const entry = parseBuffer(lineBuf);
+    if (!entry) return;
     if (!header) {
-      if (!slot && entry.type === 'title' && entry.v === 1) { slot = true; continue; }
+      if (!slot && entry.type === 'title' && entry.v === 1) { slot = true; return; }
       if (entry.type !== 'session' || entry.version !== 3 || entry.id !== row.id || entry.cwd !== row.cwd || entry.origin === 'chrome') throw changed();
       header = true;
-      continue;
+      return;
     }
     const { id, parentId, activeLeafId } = entry;
     if (typeof id !== 'string' || !id || index.has(id) || entry.type === 'session' || entry.type === 'title' ||
         !(parentId === null || typeof parentId === 'string' && parentId) ||
         !(activeLeafId === undefined || activeLeafId === null || typeof activeLeafId === 'string' && activeLeafId)) throw malformed();
-    if (index.size >= MAX_ENTRIES) throw new CatalogError('This chat exceeds the passive preview limit of 50,000 saved entries.');
+    if (index.size >= MAX_ENTRIES) throw new CatalogError(`This chat exceeds the passive preview limit of ${MAX_ENTRIES.toLocaleString()} saved entries.`);
     index.set(id, { id, parentId, start, end, reset: entry.type === 'reset_boundary' });
     leaf = activeLeafId === undefined ? id : activeLeafId;
     if (leaf === id) self = id;
+  }
+
+  while (filePos < fileSize) {
+    await yieldToWindow();
+    check();
+    const toRead = Math.min(MiB, fileSize - filePos);
+    const { bytesRead } = await file.read(chunkBuf, 0, toRead, filePos);
+    if (!bytesRead) throw changed();
+    let segStart = 0;
+    while (segStart < bytesRead) {
+      const nl = chunkBuf.indexOf(10, segStart);
+      if (nl >= 0 && nl < bytesRead) {
+        const piece = chunkBuf.subarray(segStart, nl);
+        const lineEnd = filePos + nl;
+        if (carryLen > 0) {
+          if (carryLen + piece.length > MAX_RECORD) throw new CatalogError('One saved record exceeds the 16 MiB passive preview limit. No partial history was shown.');
+          carry.push(Buffer.from(piece));
+          const full = Buffer.concat(carry, carryLen + piece.length);
+          carry = [];
+          carryLen = 0;
+          processLine(full, lineStart, lineEnd);
+        } else {
+          processLine(piece, lineStart, lineEnd);
+        }
+        segStart = nl + 1;
+        lineStart = filePos + segStart;
+      } else {
+        const piece = chunkBuf.subarray(segStart, bytesRead);
+        if (carryLen + piece.length > MAX_RECORD) throw new CatalogError('One saved record exceeds the 16 MiB passive preview limit. No partial history was shown.');
+        carry.push(Buffer.from(piece));
+        carryLen += piece.length;
+        segStart = bytesRead;
+      }
+    }
+    filePos += bytesRead;
+  }
+  if (carryLen > 0) {
+    const full = Buffer.concat(carry, carryLen);
+    processLine(full, lineStart, fileSize);
   }
   if (!header) throw malformed();
   if (checkpoint) {
     const anchor = index.get(checkpoint.decisionId);
     if (!anchor) throw changed();
-    const entry = parse(bytes, anchor.start, anchor.end);
+    const entry = await readRecord(file, anchor.start, anchor.end, check);
     if (entry.type !== 'custom' || entry.customType !== 'omp-desktop.plan-review' ||
         entry.data?.kind !== 'decision' ||
         entry.data.recordId !== `omp-desktop-plan-review:${checkpoint.reviewId}:decision:execute`) throw changed();
@@ -100,6 +149,8 @@ async function activeBranch(bytes, row, check, checkpoint) {
 
 function blobReader(scope, request, check) {
   let directory, initialized = false, count = 0, remaining = MEDIA_BUDGET, limited = false, external = false;
+  let readSinceYield = 0;
+  const cache = new Map();
   async function openStore() {
     // A CLI --session-dir/PI_CODING_AGENT_SESSION_DIR changes journals, never blobs.
     const data = scope.flat ? await resolveScope({ ...request, sessionDir: '' }) : scope;
@@ -112,6 +163,11 @@ function blobReader(scope, request, check) {
       const hash = BLOB.exec(block.data)?.[1];
       if (!hash && block.data.startsWith('blob:')) return; // never resolve a path or URL
       if (hash) external = true;
+      if (hash && cache.has(hash)) {
+        const cached = cache.get(hash);
+        if (cached) block.data = cached;
+        return;
+      }
       if (++count > MAX_PICTURES) { limited = true; block.data = undefined; return; }
       if (!hash) {
         const size = Buffer.byteLength(block.data, 'base64');
@@ -126,17 +182,26 @@ function blobReader(scope, request, check) {
         if (!directory) return;
         file = await fs.open(path.join(fdPath(directory), hash), READ);
         const stat = await file.stat();
-        if (!stat.isFile() || !stat.size || stat.size > MAX_IMAGE_BYTES) return;
+        if (!stat.isFile() || !stat.size || stat.size > MAX_IMAGE_BYTES) { cache.set(hash, null); return; }
         if (stat.size > remaining) { limited = true; return; }
         remaining -= stat.size;
         const bytes = await readBytes(file, stat.size, check);
-        if (bytes && createHash('sha256').update(bytes).digest('hex') === hash) block.data = bytes.toString('base64');
+        readSinceYield += stat.size;
+        if (readSinceYield >= 4 * MiB) { readSinceYield = 0; await yieldToWindow(); check(); }
+        if (bytes && createHash('sha256').update(bytes).digest('hex') === hash) {
+          const b64 = bytes.toString('base64');
+          cache.set(hash, b64);
+          block.data = b64;
+        } else {
+          cache.set(hash, null);
+        }
       } catch (error) {
         if (!['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM', 'ENXIO'].includes(error.code)) throw error;
+        cache.set(hash, null);
       } finally { await file?.close(); }
     },
     get limited() { return limited; },
-    close: () => directory?.close(),
+    close: () => { cache.clear(); return directory?.close(); },
   };
 }
 
@@ -174,13 +239,13 @@ function recordContextUsage(saved, message) {
   }
 }
 
-async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan, savedContext) {
+async function projectBranch(file, branch, blobs, check, textOnly = false, plan, savedContext) {
   const projection = historyProjection({ textOnly });
   let blocks = 0, nextYield = MiB, work = 0;
   for (const { start, end, id } of branch) {
     work += end - start;
     if (work >= nextYield) { await yieldToWindow(); check(); nextYield = work + MiB; }
-    const entry = parse(bytes, start, end);
+    const entry = await readRecord(file, start, end, check);
     let message;
     switch (entry.type) {
       case 'message':
@@ -302,7 +367,7 @@ async function projectBranch(bytes, branch, blobs, check, textOnly = false, plan
       if (message.stopReason === 'aborted') projection.notice('The saved model request was interrupted.');
     }
   }
-  if (!textOnly && blobs.limited) projection.notice('Additional saved images exceed the passive preview limit of 256 PNGs or 32 MiB.');
+  if (!textOnly && blobs.limited) projection.notice(`Additional saved images exceed the passive preview limit of ${MAX_PICTURES.toLocaleString()} images or ${MEDIA_BUDGET / MiB} MiB.`);
   return projection.finish(false);
 }
 
@@ -312,12 +377,9 @@ async function readBranch(scope, row, check, project, checkpoint) {
     try {
       const before = await file.stat({ bigint: true });
       if (!before.isFile() || `${before.dev}:${before.ino}:${before.birthtimeNs}` !== row.identity) throw changed();
-      if (before.size > MAX_JOURNAL) throw new CatalogError('This chat exceeds the 64 MiB passive journal preview limit. No partial history was shown.');
       check();
-      const bytes = await readBytes(file, Number(before.size), check);
-      if (!bytes) throw changed();
-      const branch = await activeBranch(bytes, row, check, checkpoint);
-      const result = await project(bytes, branch);
+      const branch = await streamActiveBranch(file, Number(before.size), row, check, checkpoint);
+      const result = await project(file, branch);
       const after = await file.stat({ bigint: true });
       if (after.size !== before.size || after.ctimeNs !== before.ctimeNs) throw changed();
       return result;
@@ -328,15 +390,19 @@ async function readBranch(scope, row, check, project, checkpoint) {
 async function readSessionPreview(scope, request, row, check, checkpoint) {
   const blobs = blobReader(scope, request, check);
   try {
-    return await readBranch(scope, row, check, async (bytes, branch) => {
+    return await readBranch(scope, row, check, async (file, branch) => {
       const plan = {}, savedContext = {};
-      const history = await projectBranch(bytes, branch, blobs, check, false, plan, savedContext);
+      const history = await projectBranch(file, branch, blobs, check, false, plan, savedContext);
       if (checkpoint && !history.some(entry =>
         entry.planReceipt?.recordId === `omp-desktop-plan-review:${checkpoint.reviewId}:preview`)) throw changed();
-      function* newestFirst() {
-        for (let i = branch.length - 1; i >= 0; i--) yield parse(bytes, branch[i].start, branch[i].end);
+      // Read only the trailing entries needed to detect a failed latest assistant turn.
+      const tailEntries = [];
+      for (let i = branch.length - 1; i >= 0 && tailEntries.length < 32; i--) {
+        const rec = await readRecord(file, branch[i].start, branch[i].end, check);
+        tailEntries.push(rec);
+        if (rec?.type === 'message' && (rec.message?.role === 'user' || rec.message?.role === 'assistant')) break;
       }
-      const failedEntryId = latestFailedAssistant(newestFirst());
+      const failedEntryId = latestFailedAssistant(tailEntries);
       return { history, leafId: branch.at(-1)?.id ?? null, ...(failedEntryId && { failedEntryId }),
         ...((savedContext.model || savedContext.tokens !== undefined) && { contextAnchor: savedContext }),
         ...(plan.origin && { planOrigin: plan.origin }),
@@ -346,7 +412,7 @@ async function readSessionPreview(scope, request, row, check, checkpoint) {
 }
 
 async function searchSavedMessages(scope, row, query, check) {
-  const history = await readBranch(scope, row, check, (bytes, branch) => projectBranch(bytes, branch, null, check, true));
+  const history = await readBranch(scope, row, check, (file, branch) => projectBranch(file, branch, null, check, true));
   let work = 0;
   for (let i = history.length - 1; i >= 0; i--) {
     const message = history[i];

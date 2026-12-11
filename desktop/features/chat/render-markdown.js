@@ -117,6 +117,20 @@
           }
           case 'escape': parent.append(t.text); break;
           case 'br': case 'hr': element(parent, t.type); break;
+          case 'html': {
+            const imgMatch = /^\s*<img\b([^>]*?)\/?\s*>\s*$/iu.exec(t.raw || '');
+            if (imgMatch && projectImage) {
+              const attrs = imgMatch[1] || '';
+              const srcMatch = /\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/iu.exec(attrs);
+              const altMatch = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/iu.exec(attrs);
+              const src = srcMatch ? entities(srcMatch[1] ?? srcMatch[2] ?? '') : '';
+              const alt = altMatch ? entities(altMatch[1] ?? altMatch[2] ?? '') : '';
+              const rendered = src ? projectImage(src, alt || src, true) : null;
+              if (rendered) { parent.append(rendered); break; }
+            }
+            parent.append(t.raw);
+            break;
+          }
           case 'space': case 'def': break;
           default: parent.append(t.raw);
         }

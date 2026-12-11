@@ -14,6 +14,7 @@ const { fileMentions, validateMentionFiles, validateSkillMentions, FILE_ERROR } 
 const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/omp-metadata.cjs');
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
 const { advisorNotes } = require('./advisor-notes.cjs');
+const { normalizeBtwRecord, formatBtwWithFiles } = require('./btw-state.cjs');
 const { projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, compactError } = require('./composer-commands.cjs');
 const { authoredSkill, skillTurn } = require('../sessions/authored-skill.cjs');
 const { readSessionBranch } = require('../sessions/session-branch.cjs');
@@ -42,6 +43,59 @@ function requireModel(expected, actual) {
   if (!sameModel(expected, actual)) {
     throw new Error(`Saved model could not be verified. Expected: ${modelLabel(expected) ?? 'unverifiable'}; actual: ${
       modelLabel(actual) ?? 'unavailable'}. Repair the session model in the CLI before sending.`);
+  }
+}
+
+async function readJournalEntryStubs(file, expectedIdentity, sessionId, cwd) {
+  let handle, input;
+  try {
+    handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const before = await handle.stat({ bigint: true });
+    const identityOf = stat => `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+    if (!before.isFile() || before.size <= 0n || identityOf(before) !== expectedIdentity) return null;
+    input = handle.createReadStream({ start: 0, end: Number(before.size) - 1, autoClose: false, encoding: 'utf8' });
+    const lines = readline.createInterface({ input, crlfDelay: Infinity });
+    const entries = [];
+    let sawHeader = false, sawTitle = false, lastId = null;
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      const record = JSON.parse(line);
+      if (!sawHeader) {
+        if (!sawTitle && record.type === 'title' && record.v === 1) { sawTitle = true; continue; }
+        if (record.type !== 'session' || record.version !== 3 || record.id !== sessionId || record.cwd !== cwd) return null;
+        sawHeader = true;
+        continue;
+      }
+      if (!record || typeof record.id !== 'string' || !record.id) return null;
+      const stub = { id: record.id, parentId: record.parentId ?? null, type: record.type };
+      if (record.type === 'model_change') {
+        if (record.role !== undefined) stub.role = record.role;
+        if (record.model !== undefined) stub.model = record.model;
+      } else if (record.type === 'custom_message') {
+        if (record.customType !== undefined) stub.customType = record.customType;
+        if (record.attribution !== undefined) stub.attribution = record.attribution;
+      } else if (record.type === 'message' && record.message && typeof record.message === 'object') {
+        const m = record.message;
+        stub.message = {
+          role: m.role,
+          ...(m.provider !== undefined && { provider: m.provider }),
+          ...(m.model !== undefined && { model: m.model }),
+          ...(m.stopReason !== undefined && { stopReason: m.stopReason }),
+          ...(m.synthetic !== undefined && { synthetic: m.synthetic }),
+          ...(m.attribution !== undefined && { attribution: m.attribution }),
+        };
+      }
+      entries.push(stub);
+      lastId = record.id;
+    }
+    if (!sawHeader) return null;
+    const after = await handle.stat({ bigint: true });
+    if (!after.isFile() || after.size !== before.size || identityOf(after) !== expectedIdentity) return null;
+    return { entries, lastId };
+  } catch { return null; }
+  finally {
+    input?.destroy();
+    await handle?.close().catch(() => {});
   }
 }
 
@@ -200,7 +254,7 @@ class RpcConnection {
     if (frame.success !== true) {
       if (frame.success === false) {
         if ((type === 'get_messages_page' && ['stale_cursor', 'session_busy'].includes(frame.code)) ||
-            (type === 'get_entries' && params.since !== undefined && frame.code === 'unknown_since')) throw new SnapshotChanged();
+            (type === 'get_entries' && (frame.code === 'session_busy' || (params.since !== undefined && frame.code === 'unknown_since')))) throw new SnapshotChanged();
         if (type === 'compact') throw new CommandRejected(compactError(frame.error));
         throw new CommandRejected(frame.error === `Unknown command: ${type}` ?
           `This OMP CLI does not support ${type}.` : message);
@@ -323,6 +377,28 @@ class RpcConnection {
       ...(this.mode !== 'startup' && typeof effort === 'string' && { effort }) };
   }
 
+  async #readEntriesForSnapshot(journal, state) {
+    try {
+      return await this.#command('get_entries', {}, 'OMP could not report its saved active branch.');
+    } catch (error) {
+      if (!(error instanceof CommandRejected) || !journal?.path || !journal?.identity) throw error;
+      const disk = await readJournalEntryStubs(journal.path, journal.identity, journal.id, journal.cwd);
+      if (!disk?.lastId) throw error;
+      const probe = await this.#command('get_entries', { since: disk.lastId }, 'OMP could not report its saved active branch.');
+      if (!probe || (probe.leafId !== null && typeof probe.leafId !== 'string')) throw error;
+      const seen = new Set(disk.entries.map(e => e.id));
+      if (Array.isArray(probe.entries)) {
+        for (const extra of probe.entries) {
+          if (extra && typeof extra.id === 'string' && !seen.has(extra.id)) {
+            seen.add(extra.id);
+            disk.entries.push(extra);
+          }
+        }
+      }
+      return { entries: disk.entries, leafId: probe.leafId };
+    }
+  }
+
   async #snapshot(state) {
     // Stage everything locally. A stale page, lost leaf, notice, wrong model, or
     // closed child must never install a partial transcript from either session.
@@ -331,7 +407,7 @@ class RpcConnection {
       try {
         if (state.isSettled === false) throw new SnapshotChanged();
         const journal = await this.#journal(state);
-        const entries = await this.#command('get_entries', {}, 'OMP could not report its saved active branch.');
+        const entries = await this.#readEntriesForSnapshot(journal, state);
         let expected;
         try { expected = modelOf(expectedModel(entries)); }
         catch { /* Invalid or unprovable active branch; report expected/actual below. */ }
@@ -498,6 +574,19 @@ class RpcConnection {
       this.onTurn({ kind: 'subagents', children: this.subagents.list() });
       return;
     }
+    if (frame.type === 'btw_delta' && typeof frame.recordId === 'string' && typeof frame.delta === 'string') {
+      this.onTurn({ kind: 'btw-delta', recordId: frame.recordId, delta: frame.delta });
+      return;
+    }
+    if (frame.type === 'btw_record' && frame.record) {
+      const record = normalizeBtwRecord(frame.record, frame.inject);
+      if (record) this.onTurn({ kind: 'btw-record', record });
+      return;
+    }
+    if (frame.type === 'notice' && frame.source === 'btw-history' && typeof frame.message === 'string') {
+      this.onTurn({ kind: 'btw-notice', message: frame.message.slice(0, 400) });
+      return;
+    }
     if (frame.type === 'message_end' && frame.message?.role === 'custom' &&
         !PRIVATE_CHANNEL.test(frame.channel || frame.message.channel || '')) {
       const message = frame.message;
@@ -573,8 +662,23 @@ class RpcConnection {
   }
 
   turnFrame(frame) {
-    const turn = this.activeTurn;
-    if (!turn) return;
+    let turn = this.activeTurn;
+    if (!turn) {
+      if (frame.type !== 'agent_start' || !this.validated || this.stopping || this.closed) return;
+      turn = {
+        tickets: new Map(),
+        pendingAdmissions: 0,
+        invoked: true,
+        autonomous: true,
+        aborting: false,
+        phase: null,
+        quiescent: false,
+        streamedMessages: new Set(),
+        lastResult: { status: 'completed', invoked: true },
+      };
+      this.activeTurn = turn;
+      this.onTurn({ kind: 'turn-active' });
+    }
     if (frame.type === 'agent_start') this.#setTurnPhase(turn, 'working');
     if (frame.type === 'thinking_start' || frame.type === 'reasoning_start') {
       this.#setTurnPhase(turn, PRIVATE_CHANNEL.test(frame.channel || '') ? null : 'reasoning');
@@ -655,6 +759,13 @@ class RpcConnection {
     }
     if (frame.type === 'session_settled' && frame.id === undefined) {
       turn.quiescent = true;
+      if (turn.autonomous && turn.aborting) turn.lastResult = { status: 'aborted', invoked: true };
+      this.#settleTickets();
+      return;
+    }
+    if (turn.autonomous && !this.dailyWire && frame.type === 'agent_end') {
+      turn.quiescent = true;
+      if (turn.aborting) turn.lastResult = { status: 'aborted', invoked: true };
       this.#settleTickets();
       return;
     }
@@ -1306,6 +1417,63 @@ class RpcConnection {
     });
   }
 
+  async btwAsk({ question, recordId, files, inject = false } = {}) {
+    if (!supportsNativeDesktopFeatures(this.version)) {
+      return { status: 'unavailable', message: 'Side chat (/btw) requires OMP 19.4.7 or newer.' };
+    }
+    if (this.closed || this.stopping) {
+      return { status: 'unavailable', message: 'This chat is not connected.' };
+    }
+    const rawQuestion = typeof question === 'string' ? question.trim() : '';
+    const fileList = Array.isArray(files) ? files.filter(f => typeof f === 'string' && f.trim()) : [];
+    const formatted = formatBtwWithFiles(rawQuestion, fileList);
+    if (!formatted) return { status: 'error', message: 'Enter a side question first.' };
+    if (fileList.length && this.cwd) {
+      const mentions = fileMentions(formatted);
+      if (mentions.length) {
+        const checked = await validateMentionFiles(this.cwd, mentions);
+        if (checked.status !== 'ok') return { status: 'error', message: checked.message || FILE_ERROR };
+      }
+    }
+    try {
+      const payload = {
+        question: formatted,
+        ...(typeof recordId === 'string' && recordId.trim() ? { recordId: recordId.trim() } : {}),
+        ...(inject ? { inject: true } : {}),
+      };
+      const data = await this.#command('btw', payload, 'OMP could not start the side question.', undefined, 30000);
+      const record = normalizeBtwRecord(data?.record || data);
+      return record ? { status: 'started', record } : { status: 'started' };
+    } catch (error) {
+      return { status: 'error', message: error?.message || 'OMP could not start the side question.' };
+    }
+  }
+
+  async btwCancel(recordId) {
+    if (this.closed || this.stopping) return { status: 'idle' };
+    try {
+      const payload = typeof recordId === 'string' && recordId.trim() ? { recordId: recordId.trim() } : {};
+      await this.#command('btw_cancel', payload, 'Could not cancel the side question.', undefined, 10000);
+      return { status: 'cancelled' };
+    } catch (error) {
+      return { status: 'error', message: error?.message || 'Could not cancel the side question.' };
+    }
+  }
+
+  async btwHistory() {
+    if (!supportsNativeDesktopFeatures(this.version) || this.closed || this.stopping) {
+      return { status: 'ready', records: [] };
+    }
+    try {
+      const data = await this.#command('get_btw_history', {}, 'Could not load side chat history.', undefined, 15000);
+      const rawList = Array.isArray(data?.records) ? data.records : Array.isArray(data) ? data : [];
+      const records = rawList.map(item => normalizeBtwRecord(item)).filter(Boolean);
+      return { status: 'ready', records };
+    } catch {
+      return { status: 'ready', records: [] };
+    }
+  }
+
   listComposerMcp() {
     return this.#withComposerAction(async (verify, gate) => {
       await verify();
@@ -1510,6 +1678,9 @@ class RpcConnection {
     if (!turn) {
       turn = { tickets: new Map(), pendingAdmissions: 0, quiescent: false, aborting: false, streamedMessages: new Set() };
       this.activeTurn = turn;
+    } else if (turn.autonomous) {
+      turn.autonomous = false;
+      turn.lastResult = undefined;
     }
     const id = `desktop-${kind}-${++this.nextRequest}`;
     const ticket = { kind, result: null };

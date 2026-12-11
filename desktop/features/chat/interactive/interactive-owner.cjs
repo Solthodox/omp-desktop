@@ -470,6 +470,25 @@ function createInteractiveOwner({
     if (record(result) && result.status === 'admitted') projectUserMessage(text);
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the message.' };
   }
+  async function steer(text, images = []) {
+    await requireVerified();
+    if (Array.isArray(images) && images.length > 0) {
+      return { status: 'refused', message: 'Interactive steering currently supports text messages only.' };
+    }
+    if (composerBusy || typeof text !== 'string' || !text.trim() || text.length > 10000) {
+      return { status: 'refused', message: 'Enter a message to steer this turn.' };
+    }
+    const mentions = fileMentions(text);
+    if (mentions.length) {
+      const expected = sessionId;
+      await validateMentionFiles(cwd, mentions);
+      await requireVerified();
+      if (expected !== sessionId) return { status: 'refused', message: 'The selected chat changed.' };
+    }
+    const result = await request('steer', { text });
+    if (record(result) && result.status === 'admitted') projectUserMessage(text);
+    return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the steer message.' };
+  }
   async function enterPlan(text) {
     await requireVerified();
     if (pendingReview || reviewBusy) return { status: 'refused', message: 'Resolve the current plan review before starting another plan.' };
@@ -664,7 +683,7 @@ function createInteractiveOwner({
       await requireVerified();
       return activeTurn ? request('abortTurn') : { status: 'idle' };
     },
-    start, send, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
+    start, send, steer, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
     settingsRequest, listChildren, listComposerSkills, invokeComposerSkill, setComposerAdvisor,
     compactComposerContext, listComposerMcp,
     get settingsEnabled() {

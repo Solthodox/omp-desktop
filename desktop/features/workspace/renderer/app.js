@@ -68,6 +68,7 @@ let savedContext;
 let writerModel, writerProject;
 let openingEvents;
 let admitting = false;
+let pendingOptimisticUser = null;
 let accepting = false;
 let pendingSendTo;
 let owner;
@@ -165,6 +166,34 @@ const workspaceBrowserPanel = window.createWorkspaceBrowserPanel(window.ompDeskt
     if (connected && !turnBusy && !closingWriter) void closeWriter(false);
   },
 });
+const sideChatPanel = window.createSideChatPanel({
+  onAsk: async req => {
+    const current = connected ? owner : await openControlWriter(true);
+    if (current === undefined || current !== owner) {
+      return { status: 'error', message: 'Could not connect to this chat for Side chat.' };
+    }
+    return window.ompDesktop.btwAsk(current, req);
+  },
+  onCancel: recordId => (connected && owner !== undefined
+    ? window.ompDesktop.btwCancel(owner, recordId)
+    : Promise.resolve({ status: 'idle' })),
+  onLoadHistory: () => (connected && owner !== undefined
+    ? window.ompDesktop.btwHistory(owner)
+    : Promise.resolve({ status: 'ready', records: [] })),
+  onCompleteFiles: async query => {
+    const scope = connected && !identityBlocked ? { owner } : highlightedHandle ? { handle: highlightedHandle } : undefined;
+    if (!scope) return [];
+    const res = await window.ompDesktop.completeProjectFiles({ ...scope, query: String(query || '') });
+    return res?.status === 'ready' && Array.isArray(res.items) ? res.items : [];
+  },
+  onInjectToMain: text => {
+    if (typeof text !== 'string' || !text.trim() || promptText.disabled) return;
+    promptText.value = promptText.value.trim() ? `${promptText.value.trimEnd()}\n\n${text.trim()}` : text.trim();
+    promptText.dispatchEvent(new Event('input', { bubbles: true }));
+    promptText.focus();
+  },
+  onCopy: text => void window.ompDesktop.copyChatText?.(text),
+});
 const workspacePanels = window.createWorkspacePanels({
   git: gitView, files: filesView, subagents: {
     show: () => subagentsView.show(),
@@ -172,6 +201,7 @@ const workspacePanels = window.createWorkspacePanels({
   },
   terminal: workspaceShellPanel,
   browser: workspaceBrowserPanel,
+  sideChat: sideChatPanel,
   createDetail: (key, panel) => subagentsView.createDetail(key, panel),
   save: (lease, tabs, active) => void window.ompDesktop.saveWorkspaceTabs(lease, tabs, active).catch(() => {}),
 });
@@ -266,7 +296,61 @@ const modelOptions = window.createModelOptions({
 const imageComposer = window.createImageComposer({
   onChange: controls,
   enabled: () => !promptText.disabled,
+  onCopyImage: img => copyDomImageToClipboard(img),
+  onCopyText: text => void window.ompDesktop.copyChatText?.(text),
 });
+
+function parsePromptFromToolText(text) {
+  if (typeof text !== 'string' || !text.trim()) return '';
+  const patterns = [
+    /(?:^|\s)--prompt(?:=|\s+)(?:"([^"\n]{4,800})"|'([^'\n]{4,800})')/i,
+    /(?:"prompt"|'prompt'|\bprompt)\s*[:=]\s*(?:"([^"\n]{4,800})"|'([^'\n]{4,800})')/i,
+    /\bprompt\s*[:=]\s*([^\n]{4,600})/i,
+  ];
+  for (const re of patterns) {
+    const match = text.match(re);
+    const found = (match?.[1] || match?.[2] || '').trim();
+    if (found) return found;
+  }
+  return '';
+}
+
+function extractImageGenerationPrompt(relative, anchorEl) {
+  const shortName = typeof relative === 'string' && relative ? (relative.split('/').pop() || relative) : '';
+  const cards = [...toolCards.values()].reverse();
+  if (shortName) {
+    for (const card of cards) {
+      const u = card.update || {};
+      const blob = [u.primaryTarget, u.progress, u.resultText, card.item?.textContent].filter(Boolean).join('\n');
+      if (!blob.includes(shortName) && !blob.includes(relative)) continue;
+      if (u.name === 'generate_image' && u.primaryTarget) return u.primaryTarget.trim();
+      const parsed = parsePromptFromToolText(blob);
+      if (parsed) return parsed;
+    }
+  }
+  for (const card of cards) {
+    const u = card.update || {};
+    if (u.name === 'generate_image') {
+      const candidate = u.primaryTarget?.trim() || parsePromptFromToolText(u.resultText || '');
+      if (candidate) return candidate;
+    }
+  }
+  if (anchorEl instanceof Element) {
+    let row = anchorEl.closest('li');
+    while (row && row.parentElement === turns) {
+      const prev = row.previousElementSibling;
+      if (!prev) break;
+      if (prev.dataset?.role === 'user') {
+        const userText = prev.querySelector('.message-body')?.textContent?.trim();
+        if (userText) return userText.slice(0, 600);
+        break;
+      }
+      row = prev;
+    }
+  }
+  return '';
+}
+
 function collectGeneratedGallery(clickedEl) {
   const nodes = [...turns.querySelectorAll('img[data-generated-image="true"], .project-image-view img')];
   const gallery = nodes.map((img, idx) => ({
@@ -274,6 +358,7 @@ function collectGeneratedGallery(clickedEl) {
     name: img.alt || `Generated image ${idx + 1}`,
     width: img.naturalWidth || undefined,
     height: img.naturalHeight || undefined,
+    prompt: img.dataset.generationPrompt || '',
   }));
   const index = Math.max(0, nodes.indexOf(clickedEl));
   return { gallery, index };
@@ -281,10 +366,13 @@ function collectGeneratedGallery(clickedEl) {
 
 const activity = window.createConversationActivity({
   turns, onImage: (image, index, meta = {}) => {
+    const prompt = meta.element?.dataset?.generationPrompt ||
+      (meta.generated ? extractImageGenerationPrompt('', meta.element) : '');
+    if (prompt && meta.element) meta.element.dataset.generationPrompt = prompt;
     const item = {
       uri: `data:${image.mimeType};base64,${image.data}`,
       name: meta.generated ? `Generated image ${index + 1}` : `Seen image ${index + 1}`,
-      width: image.width, height: image.height,
+      width: image.width, height: image.height, prompt,
     };
     if (meta.generated && meta.element) {
       const { gallery, index: gIdx } = collectGeneratedGallery(meta.element);
@@ -739,7 +827,7 @@ function queueMutationBlocked() {
 }
 
 function canSteer() {
-  return connected && dailyWire && turnBusy && !compaction && !queueMutationBlocked();
+  return connected && (dailyWire || interactive) && turnBusy && !compaction && !queueMutationBlocked();
 }
 
 function canDrain() {
@@ -748,6 +836,14 @@ function canDrain() {
 }
 
 function tryDrain() {
+  if (queuedModeAction && !turnBusy && !busy && !compaction && !admitting && !aborting && !dialogWaiting) {
+    const next = queuedModeAction;
+    queuedModeAction = null;
+    queueMicrotask(() => {
+      void changeInteractiveMode(next.mode, next.objective, next.onChanged, next.options);
+    });
+    return;
+  }
   if (!canDrain()) return;
   queueMicrotask(() => {
     if (!canDrain()) return;
@@ -812,6 +908,44 @@ function showSummary() {
   chatModel.textContent = writerModel || (selected ? 'Verified when sending' : 'No model selected');
 }
 
+const advisorChip = document.getElementById('advisor-chip');
+const advisorChipLabel = document.getElementById('advisor-chip-label');
+const clearAdvisorChip = document.getElementById('clear-advisor-chip');
+let profileAdvisorEnabled = false;
+let advisorOverriddenForChat = false;
+let advisorState = { enabled: false, noModel: false };
+let queuedModeAction = null;
+
+async function refreshProfileAdvisor() {
+  if (!cliReady) return;
+  try {
+    const result = await window.ompDesktop.inspectWorkspace({ profile: currentProfile() });
+    if (result?.status === 'ready') {
+      profileAdvisorEnabled = Boolean(result.advisorEnabled);
+      if (!advisorOverriddenForChat) {
+        advisorState = { enabled: profileAdvisorEnabled, noModel: false };
+        renderAdvisorChip();
+      }
+    }
+  } catch { /* best-effort */ }
+}
+
+function renderAdvisorChip() {
+  if (!advisorChip) return;
+  advisorChip.hidden = !advisorState.enabled;
+  advisorChip.classList.toggle('is-warn', Boolean(advisorState.enabled && advisorState.noModel));
+  if (advisorChipLabel) {
+    advisorChipLabel.textContent = advisorState.noModel ? 'Advisor (no model)' : 'Advisor';
+  }
+  advisorChip.title = advisorState.noModel
+    ? 'Advisor is enabled, but no model is assigned to the Advisor role'
+    : 'Advisor is enabled for this chat';
+}
+
+clearAdvisorChip?.addEventListener('click', () => {
+  void runComposerCommand({ action: 'advisor', enabled: false });
+});
+
 function cliSupports(minVersion) {
   const parse = text => {
     const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(text || '').trim());
@@ -836,28 +970,33 @@ function controls() {
   chooseProject.disabled = cannotSwitch() || catalogBusy;
   chatMode.disabled = cannotSwitch();
   const reviewPending = !document.getElementById('plan-review-card').hidden;
-  const modeBlocked = !canChangeMode();
+  const modeBlocked = !canPrepareMode();
   for (const item of addMenu.querySelectorAll('[data-mode]')) item.disabled = modeBlocked;
   addTrigger.disabled = modeBlocked;
   if (modeBlocked) closeModesMenu();
-  document.getElementById('clear-active-mode').disabled = modeBlocked || activeMode === 'tools';
+  document.getElementById('clear-active-mode').disabled = modeBlocked || (activeMode === 'tools' && !queuedModeAction);
   const activeChip = document.getElementById('active-mode');
   const goalActiveOrPaused = activeMode === 'goal' || activeGoal?.status === 'active' || activeGoal?.status === 'paused';
   const showGuidedChip = guidedGoalInterviewActive && !goalActiveOrPaused && !pendingGoalDraft;
   const showGoalChip = goalActiveOrPaused || Boolean(pendingGoalDraft);
-  activeChip.hidden = activeMode === 'tools' && !showGoalChip && !showGuidedChip && !pendingPlanLabel;
-  activeChip.dataset.mode = showGuidedChip ? 'guided-goal' : showGoalChip ? 'goal' : activeMode;
+  const queuedLabel = queuedModeAction
+    ? (queuedModeAction.mode === 'plan' ? 'Plan (queued)'
+      : queuedModeAction.mode === 'guided-goal' ? 'Guided goal (queued)' : 'Goal (queued)')
+    : '';
+  activeChip.hidden = activeMode === 'tools' && !showGoalChip && !showGuidedChip && !pendingPlanLabel && !queuedLabel;
+  activeChip.dataset.mode = queuedModeAction?.mode || (showGuidedChip ? 'guided-goal' : showGoalChip ? 'goal' : activeMode);
   const goalLabel = pendingGoalDraft === 'edit' ? 'Edit goal'
     : pendingGoalDraft === 'enter' ? 'Goal'
     : showGuidedChip ? 'Guided goal'
     : goalActiveOrPaused ? (activeGoal?.status === 'paused' ? 'Goal · Paused' : 'Goal')
     : 'Plan mode';
-  document.getElementById('active-mode-label').textContent = pendingPlanLabel || goalLabel;
+  document.getElementById('active-mode-label').textContent = pendingPlanLabel || queuedLabel || goalLabel;
   document.getElementById('active-mode-icon').setAttribute('href',
-    showGuidedChip ? '#i-compass' : showGoalChip ? '#i-goal' : '#i-plan');
-  document.getElementById('clear-active-mode').disabled = (pendingGoalDraft || showGuidedChip) ? false : (modeBlocked || (activeMode === 'tools' && !goalActiveOrPaused));
+    (queuedModeAction?.mode === 'guided-goal' || showGuidedChip) ? '#i-compass'
+      : (queuedModeAction?.mode === 'goal' || showGoalChip) ? '#i-goal' : '#i-plan');
+  document.getElementById('clear-active-mode').disabled = (pendingGoalDraft || showGuidedChip || queuedModeAction) ? false : (modeBlocked || (activeMode === 'tools' && !goalActiveOrPaused));
   goalBudgetChip.hidden = !pendingGoalDraft;
-  goalBudgetChip.disabled = busy || turnBusy;
+  goalBudgetChip.disabled = busy;
   if (!pendingGoalDraft) closeGoalBudgetPopover();
   syncGoalBudgetUi();
   promptText.placeholder = pendingGoalDraft === 'edit' ? 'Edit your goal objective and press Enter…'
@@ -888,9 +1027,16 @@ function controls() {
   const commandScope = composerScope();
   const commandReady = Boolean(commandScope) && canOpenControls && !cannotSwitch() && !followUps.hasRows();
   const nativeCommands = commandReady && cliSupports('19.4.7');
+  const hasConversation = Boolean(turns.children.length > 0);
+  const btwAvailable = hasConversation && cliSupports('19.4.7');
+  sideChatPanel.setAvailable(btwAvailable);
+  workspacePanels.setSideChatAvailable(btwAvailable);
+  renderAdvisorChip();
   composerCommands.bind(commandScope, commandScope && JSON.stringify([
     draftScope(), draftKey, commandScope, document.getElementById('connection-session').textContent,
-  ]), { plan: !modeBlocked, goal: !modeBlocked, 'guided-goal': !modeBlocked, model: commandReady, effort: commandReady,
+  ]), { plan: !modeBlocked, goal: !modeBlocked, 'guided-goal': !modeBlocked,
+    btw: btwAvailable && Boolean(commandScope) && !busy && !compaction && !setupPurpose,
+    model: commandReady, effort: commandReady,
     advisor: nativeCommands, skill: nativeCommands, compact: nativeCommands, mcp: nativeCommands && connected });
   composerSkill.setDisabled(promptText.disabled);
   const hasInput = Boolean(composerSkill.name() || promptText.value.trim() || imageComposer.count() || imageComposer.busy());
@@ -1047,7 +1193,51 @@ async function libraryMutation(invoke, actionHandle) {
   }
 }
 
+const CUSTOM_WORKSPACES_KEY = 'omp-desktop:custom-workspaces';
+function loadCustomWorkspaces() {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(CUSTOM_WORKSPACES_KEY) || '[]');
+    return Array.isArray(raw) ? [...new Set(raw.filter(p => typeof p === 'string' && p.startsWith('/')))] : [];
+  } catch { return []; }
+}
+function saveCustomWorkspaces(list) {
+  try { window.localStorage.setItem(CUSTOM_WORKSPACES_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+}
+function renderCustomWorkspaces() {
+  const activeCwd = selected?.cwd || project;
+  for (const dir of loadCustomWorkspaces()) {
+    sessionNavigator.ensureWorkspace(dir, activeCwd, {
+      onRemove: target => {
+        saveCustomWorkspaces(loadCustomWorkspaces().filter(item => item !== target));
+        void loadSessions();
+      },
+    });
+  }
+}
+document.getElementById('add-workspace')?.addEventListener('click', async () => {
+  const picked = await window.ompDesktop.chooseProject();
+  if (picked?.status !== 'selected' || !picked.path) return;
+  const list = loadCustomWorkspaces();
+  if (!list.includes(picked.path)) {
+    list.unshift(picked.path);
+    saveCustomWorkspaces(list);
+  }
+  sessionNavigator.ensureWorkspace(picked.path, selected?.cwd || project, {
+    onRemove: target => {
+      saveCustomWorkspaces(loadCustomWorkspaces().filter(item => item !== target));
+      void loadSessions();
+    },
+  });
+});
+
 function setSelected(row, problem = '') {
+  if (row?.id !== selected?.id) {
+    advisorOverriddenForChat = false;
+    advisorState = { enabled: profileAdvisorEnabled, noModel: false };
+    queuedModeAction = null;
+    renderAdvisorChip();
+    sideChatPanel.reset();
+  }
   if (row?.id !== selected?.id || problem || row?.unavailableReason) savedContext = undefined;
   selected = row;
   selectionProblem = problem || row?.unavailableReason || '';
@@ -1114,6 +1304,7 @@ async function loadSessions(cursor) {
       identityStatus.textContent = selectionProblem;
     }
     sessionNavigator.showCount();
+    renderCustomWorkspaces();
   } catch {
     if (revision === catalogRevision) {
       nextCursor = undefined;
@@ -1177,6 +1368,7 @@ function clearConversation() {
   retryOffer = false;
   savedRetryEntry = undefined;
   highlightedHandle = pendingSendTo = undefined;
+  pendingOptimisticUser = null;
   chatFind.hide();
   sessionInfo.setPreview(undefined);
   installHistory([]);
@@ -1222,6 +1414,7 @@ function showCli(result) {
   }
   resetSelection();
   cliReady = result.status === 'ready';
+  if (cliReady) void refreshProfileAdvisor();
   details.hidden = !cliReady;
   scopeDetails.hidden = true;
   scopeStatus.className = '';
@@ -1558,6 +1751,39 @@ function unbindUnavailableChat() {
   setPanelScope({ handle: undefined });
 }
 
+function renderUserMessageBody(container, text) {
+  const source = typeof text === 'string' ? text : '';
+  const pattern = /(^|\s)\/skill:([^\s\p{C}/\\]+(?:\/[^\s\p{C}/\\]+)?)/giu;
+  let lastIndex = 0;
+  let match;
+  let found = false;
+  while ((match = pattern.exec(source))) {
+    found = true;
+    const prefix = match[1];
+    const name = match[2];
+    const start = match.index + prefix.length;
+    if (start > lastIndex) {
+      container.append(document.createTextNode(source.slice(lastIndex, start)));
+    }
+    const badge = document.createElement('span');
+    badge.className = 'user-skill-badge';
+    badge.title = `/skill:${name}`;
+    const label = name.replace(/[-_]+/gu, ' ').replace(/(^|[\s/])\p{L}/gu, letter => letter.toUpperCase());
+    badge.append(explorerIcon('skill'), document.createTextNode(label));
+    container.append(badge);
+    lastIndex = pattern.lastIndex;
+    // Consume one trailing space after the skill pill so spacing looks natural.
+    if (source[lastIndex] === ' ') lastIndex += 1;
+  }
+  if (!found) {
+    container.textContent = source;
+    return;
+  }
+  if (lastIndex < source.length) {
+    container.append(document.createTextNode(source.slice(lastIndex)));
+  }
+}
+
 function addTurnMessage(label, text = '') {
   const item = document.createElement('li');
   item.tabIndex = 0;
@@ -1567,7 +1793,8 @@ function addTurnMessage(label, text = '') {
   title.textContent = label;
   const content = document.createElement('div');
   content.className = 'message-body';
-  content.textContent = text;
+  if (label === 'You' && text) renderUserMessageBody(content, text);
+  else content.textContent = text;
   item.append(title, content);
   turns.append(item);
   return content;
@@ -1898,17 +2125,29 @@ function projectImagesForReply(content) {
       }
       if (!valid()) return;
       decoded.classList.toggle('pixel-preview', decoded.naturalWidth <= 32 && decoded.naturalHeight <= 32);
+      const genPrompt = extractImageGenerationPrompt(relative, region);
+      if (genPrompt) decoded.dataset.generationPrompt = genPrompt;
       picture = decoded;
       view.append(decoded);
       view.hidden = false;
       status.textContent = '';
+      const shortName = relative.split('/').pop() || relative;
+      publishActivitySummary({
+        results: recentActivity('results', [{
+          label: `Image · ${shortName}`,
+          target: region,
+          onOpen: () => void open(),
+        }]),
+      });
     }
     async function open() {
       if (!region.isConnected || !sameChat()) return;
       if (!picture) await load();
       if (picture) {
+        const prompt = picture.dataset.generationPrompt || extractImageGenerationPrompt(relative, region);
+        if (prompt) picture.dataset.generationPrompt = prompt;
         const item = { uri: picture.src, name: `Current project image: ${relative}`,
-          width: picture.naturalWidth, height: picture.naturalHeight };
+          width: picture.naturalWidth, height: picture.naturalHeight, prompt };
         const { gallery, index } = collectGeneratedGallery(picture);
         if (gallery.length > 1) imageComposer.showImage(item, { gallery, index });
         else imageComposer.showImage(item);
@@ -2143,9 +2382,34 @@ function putTool(update) {
   card.update = update;
   setToolState(card, update.state);
   activity.tool(update, card.item);
-  if (update.images?.length) {
-    const addImages = update.name === 'generate_image' ? activity.generated : activity.vision;
-    addImages.call(activity, update.images, `tool:${update.toolCallId}`);
+  if (update.images?.length && update.name === 'generate_image') {
+    activity.generated(update.images, `tool:${update.toolCallId}`);
+    {
+      const genPrompt = update.primaryTarget?.trim() || parsePromptFromToolText(update.resultText || '');
+      if (genPrompt) {
+        for (const img of turns.querySelectorAll('img[data-generated-image="true"]:not([data-generation-prompt])')) {
+          img.dataset.generationPrompt = genPrompt;
+        }
+      }
+      const imageResults = update.images
+        .filter(img => ['image/png', 'image/jpeg', 'image/webp'].includes(img?.mimeType) && typeof img.data === 'string')
+        .map((img, idx) => {
+          const item = {
+            uri: `data:${img.mimeType};base64,${img.data}`,
+            name: `Generated image ${idx + 1}`,
+            width: img.width,
+            height: img.height,
+            prompt: genPrompt,
+          };
+          const shortLabel = genPrompt ? `Image · ${genPrompt.slice(0, 72)}` : `Image · Generated image ${idx + 1}`;
+          return {
+            label: shortLabel,
+            target: card.item,
+            onOpen: () => imageComposer.showImage(item),
+          };
+        });
+      if (imageResults.length) publishActivitySummary({ results: recentActivity('results', imageResults) });
+    }
   }
   if (!['completed', 'denied', 'failed'].includes(update.state)) return;
   const withReference = (key, label) => recentActivity(key, [{ label, target: card.item }]);
@@ -2167,39 +2431,29 @@ function renderChildOutcomes(children) {
   activity.event(row);
 }
 
-function installHistory(history, match, leafId) {
-  const matched = match?.entryId && history.findLast(entry =>
-    entry.entryId === match.entryId && searchView.matches(entry.text, match.query));
+const HISTORY_CHUNK_SIZE = 40;
+let olderHistoryQueue = [];
+let olderHistoryBar = null;
+let loadingOlderChunk = false;
+
+function findChunkStart(entries, targetIndex) {
+  let idx = Math.max(0, targetIndex);
+  while (idx > 0 && entries[idx]?.role !== 'user' && entries[idx]?.role !== 'compaction') {
+    idx -= 1;
+  }
+  return idx;
+}
+
+function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset = 0) {
   let target, groupStart, groupEnd;
-  const savedChildren = new Map();
-  const mergeSavedChild = child => {
-    const prior = savedChildren.get(child.key);
-    if (!prior) { savedChildren.set(child.key, child); return; }
-    const keepTerminal = !['running', 'pending', 'started'].includes(prior.status) &&
-      ['running', 'pending', 'started'].includes(child.status);
-    savedChildren.set(child.key, { ...prior, ...child,
-      ...(keepTerminal && { status: prior.status }),
-      result: child.result || prior.result, durationMs: child.durationMs ?? prior.durationMs });
-  };
-  activeLeafId = leafId;
-  displayedEntryIds = history.filter(entry => entry.entryId).map(entry => entry.entryId);
-  clearChatImagePreviews();
-  promptRecall.setHistory(history.some(entry => entry.archived) ? history.filter(entry => !entry.archived) : history);
-  activity.reset();
-  turns.replaceChildren();
-  turnMessages.clear();
-  toolView.clear();
-  toolCards.clear();
-  if (activitySummary.sources?.length || activitySummary.results?.length)
-    publishActivitySummary({ sources: [], results: [] });
   function finishGroup() {
     if (!activity.current) return;
     if (!activity.current.body.childElementCount && !activity.current.lastAssistant) activity.discard();
     else activity.finish(Number.isFinite(groupStart) && Number.isFinite(groupEnd) && groupEnd >= groupStart ?
       groupEnd - groupStart : undefined, true);
   }
-  for (let index = 0; index < history.length; index++) {
-    const entry = history[index];
+  for (let index = 0; index < chunkEntries.length; index++) {
+    const entry = chunkEntries[index];
     if (entry.historyBoundary) {
       finishGroup();
       activity.reset();
@@ -2215,12 +2469,12 @@ function installHistory(history, match, leafId) {
     if (entry.role === 'user') finishGroup();
     if (entry.role === 'subagents') {
       renderChildOutcomes(entry.children);
-      if (!entry.archived) for (const child of entry.children || []) mergeSavedChild(child);
+      if (mergeSavedChild && !entry.archived) for (const child of entry.children || []) mergeSavedChild(child);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
       continue;
     }
     if (entry.role === 'tool') {
-      if (!entry.archived) for (const child of entry.children || []) mergeSavedChild(child);
+      if (mergeSavedChild && !entry.archived) for (const child of entry.children || []) mergeSavedChild(child);
       putTool(entry);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
       continue;
@@ -2243,7 +2497,6 @@ function installHistory(history, match, leafId) {
       attachMessageFooter(content.parentElement, entry.text, entry.at);
       groupStart = groupEnd = entry.at;
       activity.start(content.parentElement, { startedAt: entry.at });
-      activity.vision(entry.images, `user:${entry.entryId || index}`);
     } else if (advisor) {
       activity.event(content.parentElement);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
@@ -2271,6 +2524,105 @@ function installHistory(history, match, leafId) {
     if (entry === matched) target = content.parentElement;
   }
   finishGroup();
+  return target;
+}
+
+function updateOlderHistoryBar() {
+  if (olderHistoryBar) {
+    olderHistoryBar.remove();
+    olderHistoryBar = null;
+  }
+  if (!olderHistoryQueue.length) return;
+  const bar = document.createElement('div');
+  bar.className = 'older-history-bar';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = `Load earlier messages (${olderHistoryQueue.length} remaining)`;
+  btn.addEventListener('click', () => loadOlderHistoryChunk());
+  bar.append(btn);
+  turns.prepend(bar);
+  olderHistoryBar = bar;
+}
+
+function loadOlderHistoryChunk() {
+  if (loadingOlderChunk || !olderHistoryQueue.length) return;
+  loadingOlderChunk = true;
+  try {
+    const prevHeight = turnPreview.scrollHeight;
+    const prevTop = turnPreview.scrollTop;
+    const start = findChunkStart(olderHistoryQueue, olderHistoryQueue.length - HISTORY_CHUNK_SIZE);
+    const chunk = olderHistoryQueue.slice(start);
+    olderHistoryQueue = olderHistoryQueue.slice(0, start);
+    if (olderHistoryBar) {
+      olderHistoryBar.remove();
+      olderHistoryBar = null;
+    }
+    const existingNodes = Array.from(turns.childNodes);
+    turns.replaceChildren();
+    activity.reset();
+    renderHistoryChunk(chunk, undefined, undefined, start);
+    activity.reset();
+    for (const node of existingNodes) turns.append(node);
+    updateOlderHistoryBar();
+    const delta = turnPreview.scrollHeight - prevHeight;
+    if (delta > 0) turnPreview.scrollTop = prevTop + delta;
+  } finally {
+    loadingOlderChunk = false;
+  }
+}
+
+turnPreview.addEventListener('scroll', () => {
+  if (olderHistoryQueue.length && turnPreview.scrollTop < 120) {
+    loadOlderHistoryChunk();
+  }
+}, { passive: true });
+
+function installHistory(history, match, leafId) {
+  const matched = match?.entryId && history.findLast(entry =>
+    entry.entryId === match.entryId && searchView.matches(entry.text, match.query));
+  const savedChildren = new Map();
+  const mergeSavedChild = child => {
+    const prior = savedChildren.get(child.key);
+    if (!prior) { savedChildren.set(child.key, child); return; }
+    const keepTerminal = !['running', 'pending', 'started'].includes(prior.status) &&
+      ['running', 'pending', 'started'].includes(child.status);
+    savedChildren.set(child.key, { ...prior, ...child,
+      ...(keepTerminal && { status: prior.status }),
+      result: child.result || prior.result, durationMs: child.durationMs ?? prior.durationMs });
+  };
+  activeLeafId = leafId;
+  displayedEntryIds = history.filter(entry => entry.entryId).map(entry => entry.entryId);
+  clearChatImagePreviews();
+  promptRecall.setHistory(history.some(entry => entry.archived) ? history.filter(entry => !entry.archived) : history);
+  activity.reset();
+  olderHistoryQueue = [];
+  olderHistoryBar = null;
+  turns.replaceChildren();
+  turnMessages.clear();
+  toolView.clear();
+  toolCards.clear();
+  if (activitySummary.sources?.length || activitySummary.results?.length)
+    publishActivitySummary({ sources: [], results: [] });
+
+  let renderStart = 0;
+  if (history.length > HISTORY_CHUNK_SIZE) {
+    renderStart = findChunkStart(history, history.length - HISTORY_CHUNK_SIZE);
+    if (matched) {
+      const matchedIdx = history.indexOf(matched);
+      if (matchedIdx >= 0 && matchedIdx < renderStart) {
+        renderStart = findChunkStart(history, matchedIdx);
+      }
+    }
+  }
+  for (let i = 0; i < renderStart; i++) {
+    const entry = history[i];
+    if ((entry.role === 'subagents' || entry.role === 'tool') && !entry.archived) {
+      for (const child of entry.children || []) mergeSavedChild(child);
+    }
+  }
+  olderHistoryQueue = history.slice(0, renderStart);
+  const target = renderHistoryChunk(history.slice(renderStart), matched, mergeSavedChild, renderStart);
+  updateOlderHistoryBar();
   subagentsView.setHistory(selected?.id || document.getElementById('connection-session').textContent,
     [...savedChildren.values()]);
   followTail = !target;
@@ -2555,6 +2907,22 @@ function requestSettledHistory(current) {
 
 function applyTurn(update) {
   if (owner === undefined || update.generation !== owner) return;
+  if (update.kind === 'btw-delta') {
+    sideChatPanel.ingestDelta(update.recordId, update.delta);
+    return;
+  }
+  if (update.kind === 'btw-record') {
+    sideChatPanel.ingestRecord(update.record);
+    return;
+  }
+  if (update.kind === 'btw-notice') {
+    sideChatPanel.showNotice(update.message);
+    return;
+  }
+  if (update.kind === 'advisor') {
+    advisorState = { enabled: true, noModel: false };
+    renderAdvisorChip();
+  }
   if (update.kind === 'retry-available') {
     retryOffer = update.available;
     controls();
@@ -2611,11 +2979,25 @@ function applyTurn(update) {
       content.parentElement.firstElementChild.append(badge);
     }
     renderAttachments(content.parentElement, update, 'Sent PNG');
+    if (pendingOptimisticUser?.isConnected) {
+      pendingOptimisticUser.replaceWith(content.parentElement);
+      pendingOptimisticUser = null;
+    } else {
+      pendingOptimisticUser = null;
+    }
     activity.start(content.parentElement);
     activity.phase('waiting');
-    activity.vision(update.images, `user:${update.messageId}`);
+  } else if (update.kind === 'turn-active') {
+    turnBusy = true;
+    queueReady = false;
+    if (!activity.current || activity.current.finished) activity.start();
+    activity.phase('working');
   } else if (update.kind === 'phase') {
-    if (interactive) { turnBusy = true; queueReady = false; }
+    if (!turnBusy) {
+      turnBusy = true;
+      queueReady = false;
+      if (!activity.current || activity.current.finished) activity.start();
+    }
     activity.phase(update.phase);
   } else if (update.kind === 'advisor') {
     const content = addTurnMessage('Advisor', '');
@@ -2649,6 +3031,21 @@ function applyTurn(update) {
           renderAttachments(media, update, 'Generated PNG');
           content.parentElement.append(media);
           activity.generated(update.images, `assistant:${update.messageId}`);
+          const genPrompt = extractImageGenerationPrompt('', content.parentElement);
+          const imageResults = update.images
+            .filter(img => ['image/png', 'image/jpeg', 'image/webp'].includes(img?.mimeType) && typeof img.data === 'string')
+            .map((img, idx) => {
+              const item = {
+                uri: `data:${img.mimeType};base64,${img.data}`,
+                name: `Generated image ${idx + 1}`,
+                width: img.width,
+                height: img.height,
+                prompt: genPrompt,
+              };
+              const shortLabel = genPrompt ? `Image · ${genPrompt.slice(0, 72)}` : `Image · Generated image ${idx + 1}`;
+              return { label: shortLabel, target: media, onOpen: () => imageComposer.showImage(item) };
+            });
+          if (imageResults.length) publishActivitySummary({ results: recentActivity('results', imageResults) });
         }
       }
     }
@@ -2743,15 +3140,20 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
     return;
   }
   let optimistic;
-  if (!dailyWire && !skill) {
-    optimistic = addTurnMessage('You', text).parentElement;
-    attachMessageFooter(optimistic, text, Date.now());
+  const optimisticText = skill ? `/skill:${skill.name}${skill.args ? ` ${skill.args}` : ''}` : text;
+  if (optimisticText || images.length) {
+    optimistic = addTurnMessage('You', optimisticText).parentElement;
+    attachMessageFooter(optimistic, optimisticText, Date.now());
+    if (steer) {
+      const badge = explorerText('steered-label', 'Steered');
+      optimistic.firstElementChild?.append(badge);
+    }
     if (browserFullscreen) syncBrowserReplyPopup({ working: true, forceShow: true });
     if (images.length) imageComposer.renderSent(optimistic, images);
+    if (dailyWire) pendingOptimisticUser = optimistic;
   }
   if (!steer) {
     activity.start(optimistic);
-    if (!dailyWire && !skill) activity.vision(images, `draft:${current}`);
   }
   controls();
   let result;
@@ -2775,6 +3177,7 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
     savedRetryEntry = undefined;
     didAdmit?.();
   } else {
+    if (pendingOptimisticUser === optimistic) pendingOptimisticUser = null;
     optimistic?.remove();
     if (!steer) activity.discard();
     if (!steer) {
@@ -2950,7 +3353,6 @@ async function ensureInteractive(mode) {
   if (interactive) return true;
   let result = await window.ompDesktop.switchInteractive(owner);
   if (result.reason === 'unfiled') {
-    if (!window.confirm(`This new chat has no saved conversation to resume. Start a separate new ${mode === 'goal' ? 'Goal' : 'Plan'} chat? Your unsent draft will be kept.`)) return false;
     result = await window.ompDesktop.newPlanChat(owner);
   }
   if (result.status !== 'ready') {
@@ -2971,11 +3373,17 @@ async function ensureInteractive(mode) {
   if (result.pendingReview) planCard.render(result.pendingReview);
   return true;
 }
-function canChangeMode() {
+function canPrepareMode() {
+  const hardBusy = busy || Boolean(setupPurpose) || accepting || admitting || aborting || Boolean(compaction) ||
+    changingOptions || dialogWaiting || followUps.editing() || (connected && identityBlocked);
   return cliReady && cliSupports('19.4.7') && chatMode.value === 'tools' &&
     (connected || unfiledPreview || Boolean(highlightedHandle && highlightedHandle === selected?.handle && !catalogBusy)) &&
-    !cannotSwitch() && !followUps.hasRows() && !selectionProblem &&
+    !hardBusy && !selectionProblem &&
     document.getElementById('plan-review-card').hidden;
+}
+
+function canChangeMode() {
+  return canPrepareMode() && !turnBusy && !followUps.hasRows();
 }
 function applyGoalState(goal) {
   activeGoal = goal || null;
@@ -3006,7 +3414,23 @@ function openGoalDialog({ editing = false, goal = null, onChanged } = {}) {
 }
 
 async function changeInteractiveMode(mode, objective, onChanged, options = {}) {
-  if (!canChangeMode() || !['plan', 'goal', 'guided-goal'].includes(mode)) return;
+  if (!canPrepareMode() || !['plan', 'goal', 'guided-goal'].includes(mode)) return;
+  const explicitAction = options.goalAction;
+  const action = mode === 'goal'
+    ? (explicitAction || (activeMode === 'goal' ? 'drop' : 'enter'))
+    : (activeMode === mode ? 'exit' : 'enter');
+  if (mode === 'goal' && (action === 'enter' || action === 'edit') && !objective?.trim()) {
+    openGoalDialog({ editing: action === 'edit', goal: activeGoal, onChanged });
+    return;
+  }
+  if (turnBusy || followUps.hasRows()) {
+    queuedModeAction = { mode, objective, onChanged, options };
+    const label = mode === 'plan' ? 'Plan mode' : mode === 'guided-goal' ? 'Guided goal' : 'Goal mode';
+    turnStatus.className = '';
+    turnStatus.textContent = `Queued: ${label} will activate when this turn finishes.`;
+    controls();
+    return;
+  }
   if (mode === 'guided-goal') {
     busy = true;
     controls();
@@ -3035,14 +3459,6 @@ async function changeInteractiveMode(mode, objective, onChanged, options = {}) {
       controls();
     }
     if (started) promptText.focus();
-    return;
-  }
-  const explicitAction = options.goalAction;
-  const action = mode === 'goal'
-    ? (explicitAction || (activeMode === 'goal' ? 'drop' : 'enter'))
-    : (activeMode === mode ? 'exit' : 'enter');
-  if (mode === 'goal' && (action === 'enter' || action === 'edit') && !objective?.trim()) {
-    openGoalDialog({ editing: action === 'edit', goal: activeGoal, onChanged });
     return;
   }
   if (mode === 'plan') pendingPlanLabel = activeMode === mode ? 'Leaving Plan…' : 'Entering Plan…';
@@ -3221,6 +3637,13 @@ goalBudgetInline?.addEventListener('keydown', event => {
   }
 });
 document.getElementById('clear-active-mode').addEventListener('click', () => {
+  if (queuedModeAction) {
+    queuedModeAction = null;
+    turnStatus.textContent = '';
+    controls();
+    promptText.focus();
+    return;
+  }
   if (pendingGoalDraft) {
     pendingGoalDraft = null;
     goalBudgetInline.value = '';
@@ -3380,11 +3803,14 @@ async function compactContext(current, clearCommand, command) {
 
 async function runComposerCommand(command) {
   if (command.message) return composerStatus(command.message);
-  if (turnBusy || compaction || followUps.hasRows()) return composerStatus('Wait for the current chat work and queue to settle, then send the command again.');
-  const scope = composerScope();
-  if (!scope || cannotSwitch() || !document.getElementById('plan-review-card').hidden)
-    return composerStatus('Finish the current chat action before using a command.');
   const { action } = command;
+  const allowDuringTurn = action === 'btw' || action === 'plan' || action === 'goal' || action === 'guided-goal';
+  if ((!allowDuringTurn && (turnBusy || followUps.hasRows())) || compaction) {
+    return composerStatus('Wait for the current chat work and queue to settle, then send the command again.');
+  }
+  const scope = composerScope();
+  if (!scope || (!allowDuringTurn && cannotSwitch()) || busy || Boolean(setupPurpose) || !document.getElementById('plan-review-card').hidden)
+    return composerStatus('Finish the current chat action before using a command.');
   const text = composerSkill.text(), revision = chatDrafts.revision(), projectProfile = draftScope();
   const unchanged = () => revision === chatDrafts.revision() && text === composerSkill.text() && projectProfile === draftScope();
   const replaceText = value => {
@@ -3393,8 +3819,29 @@ async function runComposerCommand(command) {
     promptText.dispatchEvent(new Event('input', { bubbles: true }));
   };
   if (action === 'plan' || action === 'goal' || action === 'guided-goal') {
-    if (!canChangeMode()) return composerStatus('Plan and Goal require an idle configured-tools chat.');
+    if (!canPrepareMode()) return composerStatus('Plan and Goal require a configured-tools chat.');
     return changeInteractiveMode(action, command.objective, () => replaceText(''), { goalAction: command.goalAction });
+  }
+  if (action === 'btw') {
+    if (turns.children.length === 0) return composerStatus('Side chat (/btw) requires a chat with existing conversation.');
+    if (!cliSupports('19.4.7')) return composerStatus('This installed OMP version cannot run Side chat (/btw).');
+    // Picked from the / suggestion menu: prefill "/btw " so the user can type their prompt and hit Enter.
+    if (command.text === '/btw' && !command.question) {
+      replaceText('/btw ');
+      promptText.focus();
+      promptText.setSelectionRange(promptText.value.length, promptText.value.length);
+      return;
+    }
+    replaceText('');
+    composerStatus('', false);
+    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+    workspacePanels.openSideChat();
+    if (command.question) {
+      void sideChatPanel.askNewTopic(command.question);
+    } else {
+      sideChatPanel.focusInput();
+    }
+    return;
   }
   if (['skill', 'advisor', 'compact', 'mcp'].includes(action) && !cliSupports('19.4.7'))
     return composerStatus('This installed OMP version cannot verify that command.');
@@ -3430,6 +3877,12 @@ async function runComposerCommand(command) {
       const status = { enabled: 'Advisor enabled for this chat.', disabled: 'Advisor disabled for this chat.',
         'no-model': 'Advisor enabled, but no model is assigned to the Advisor role.' }[result.advisor];
       if (!status) return composerStatus('OMP did not confirm the Advisor change.');
+      advisorOverriddenForChat = true;
+      advisorState = {
+        enabled: result.advisor === 'enabled' || result.advisor === 'no-model',
+        noModel: result.advisor === 'no-model',
+      };
+      renderAdvisorChip();
       replaceText('');
       composerStatus(status, false);
     }

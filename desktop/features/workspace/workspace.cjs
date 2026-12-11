@@ -47,12 +47,17 @@ async function inspectWorkspace(executable, selection, { env = process.env, run 
       const item = settings[key];
       return item && !item.redacted && typeof item.value === 'string' ? item.value : null;
     };
+    const safeBool = (key) => {
+      const item = settings[key];
+      return item && !item.redacted && typeof item.value === 'boolean' ? item.value : false;
+    };
     return {
       status: 'ready', cwd, agentDir,
       profile: selection.profile?.mode === 'named' ? selection.profile.name :
         selection.profile?.mode === 'default' ? 'default' : 'inherited from CLI environment',
       composerShape: safeSetting('composer.shape'),
       darkTheme: safeSetting('theme.dark'),
+      advisorEnabled: safeBool('advisor.enabled'),
     };
   } catch (error) {
     if (error.message === 'Locate an installed OMP CLI first.' ||

@@ -123,6 +123,8 @@
         button.className = 'tool-card-image';
         button.setAttribute('aria-label', 'Open tool result image');
         const img = document.createElement('img');
+        img.loading = 'lazy';
+        img.decoding = 'async';
         img.alt = 'Tool result image';
         img.src = `data:${image.mimeType};base64,${image.data}`;
         button.append(img);

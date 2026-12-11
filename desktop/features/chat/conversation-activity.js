@@ -51,6 +51,8 @@
         button.className = 'activity-image';
         button.setAttribute('aria-label', `Open ${labelText.toLowerCase()} image ${index + 1}`);
         const thumbnail = document.createElement('img');
+        thumbnail.loading = 'lazy';
+        thumbnail.decoding = 'async';
         thumbnail.src = `data:${image.mimeType};base64,${image.data}`;
         thumbnail.alt = '';
         if (labelText === 'Generated') {
