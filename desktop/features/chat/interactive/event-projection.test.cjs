@@ -110,3 +110,41 @@ test('projects only the Advisor custom-message details, not its raw steering wra
     details: { notes: [{ note: 'PRIVATE_REASONING_SENTINEL' }] },
   } }), null);
 });
+
+test('projects assistant stopReason=error and errorMessage through agent_end even when isError is omitted', () => {
+  const project = createEventProjector(), agent = { kind: 'main' };
+  project({ type: 'agent_start', agent });
+  const endPhase = project({ type: 'message_end', agent, message: {
+    role: 'assistant', content: [], stopReason: 'error',
+    errorMessage: 'Codex error event: This content was flagged for possible cybersecurity risk. (code=cyber_policy)',
+  } });
+  assert.deepEqual(endPhase, { kind: 'phase', phase: null });
+  const result = project({ type: 'agent_end', agent, messages: [] });
+  assert.equal(result.kind, 'result');
+  assert.equal(result.status, 'error');
+  assert.equal(result.settled, true);
+  assert.match(result.errorHint, /cyber_policy/);
+});
+
+test('extracts trailing assistant error from agent_end.messages and redacts credentials', () => {
+  const project = createEventProjector(), agent = { kind: 'main' };
+  project({ type: 'agent_start', agent });
+  const result = project({ type: 'agent_end', agent, messages: [
+    { role: 'user', content: 'audit' },
+    { role: 'assistant', content: [], stopReason: 'error',
+      errorMessage: 'Request failed with Bearer SECRET_TOKEN_123 and api_key=MY_SECRET_KEY at https://user:pass@api.example.com' },
+  ] });
+  assert.equal(result.kind, 'result');
+  assert.equal(result.status, 'error');
+  assert.doesNotMatch(result.errorHint, /SECRET_TOKEN_123|MY_SECRET_KEY|user:pass/);
+  assert.match(result.errorHint, /\[redacted\]/);
+});
+
+test('projects assistant stopReason=aborted as interrupted', () => {
+  const project = createEventProjector(), agent = { kind: 'main' };
+  project({ type: 'agent_start', agent });
+  project({ type: 'message_end', agent, message: { role: 'assistant', content: [], stopReason: 'aborted' } });
+  const result = project({ type: 'agent_end', agent });
+  assert.equal(result.kind, 'result');
+  assert.equal(result.status, 'interrupted');
+});

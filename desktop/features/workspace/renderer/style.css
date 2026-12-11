@@ -968,3 +968,301 @@ dialog > * + * { margin-top: .8rem; }
   #sessions [data-session-group]::before, #chat-state::before { background-color: CanvasText; }
   .composer-surface:has(textarea:focus-visible), .rail [aria-current="true"], .panel-tabs [aria-selected="true"] { outline: 2px solid Highlight; }
 }
+
+/* ── Vibe Mode chip & distinct Vibe Workers cards ─────────────────────────── */
+#active-mode[data-mode="vibe"] {
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.24), rgba(20, 184, 166, 0.18));
+  border-color: rgba(168, 85, 247, 0.58);
+  color: #f3e8ff;
+}
+
+.workspace-tab-vibe-worker > button[role="tab"] {
+  border-bottom: 2px solid rgba(168, 85, 247, 0.65);
+  color: #e9d5ff;
+}
+
+.vibe-workers-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #d8b4fe;
+}
+
+.vibe-workers-section-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(168, 85, 247, 0.22);
+  color: #f3e8ff;
+  font-size: 10.5px;
+}
+
+.vibe-worker-item {
+  list-style: none;
+  margin-bottom: 6px;
+}
+
+.vibe-worker-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(168, 85, 247, 0.34);
+  background: linear-gradient(155deg, rgba(168, 85, 247, 0.12), rgba(15, 23, 42, 0.45));
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 120ms ease;
+}
+
+.vibe-worker-card.vibe-worker-card-fast {
+  border-color: rgba(20, 184, 166, 0.38);
+  background: linear-gradient(155deg, rgba(20, 184, 166, 0.11), rgba(15, 23, 42, 0.45));
+}
+
+.vibe-worker-card:hover {
+  border-color: rgba(192, 132, 252, 0.72);
+  transform: translateY(-1px);
+}
+
+.vibe-worker-card.vibe-worker-card-fast:hover {
+  border-color: rgba(45, 212, 191, 0.72);
+}
+
+.vibe-worker-card.vibe-state-dead {
+  opacity: 0.65;
+}
+
+.vibe-worker-card.compact {
+  padding: 7px 8px;
+  gap: 4px;
+}
+
+.vibe-worker-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.vibe-worker-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  background: #94a3b8;
+}
+
+.vibe-worker-dot.vibe-state-running,
+.vibe-worker-dot.vibe-state-starting {
+  background: #c084fc;
+  box-shadow: 0 0 0 3px rgba(192, 132, 252, 0.28);
+  animation: vibe-pulse 1.5s ease-in-out infinite;
+}
+
+.vibe-worker-dot.vibe-state-idle {
+  background: #4ade80;
+}
+
+.vibe-worker-dot.vibe-state-dead {
+  background: #f87171;
+}
+
+@keyframes vibe-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.85); }
+}
+
+.vibe-worker-card-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink, #f4f4f5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+}
+
+.vibe-worker-card-turns {
+  font-size: 10.5px;
+  color: var(--muted, #a1a1aa);
+  font-family: var(--mono, monospace);
+}
+
+.vibe-worker-card-meta {
+  font-size: 11px;
+  color: var(--muted, #a1a1aa);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vibe-worker-card-preview {
+  font-size: 11.5px;
+  color: #e2e8f0;
+  font-family: var(--mono, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.88;
+}
+
+.vibe-worker-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.vibe-worker-card-chat {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(168, 85, 247, 0.45);
+  background: rgba(168, 85, 247, 0.18);
+  color: #f3e8ff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.vibe-worker-card-fast .vibe-worker-card-chat {
+  border-color: rgba(20, 184, 166, 0.45);
+  background: rgba(20, 184, 166, 0.16);
+  color: #ccfbf1;
+}
+
+.vibe-worker-card-chat:hover {
+  filter: brightness(1.18);
+}
+
+.vibe-worker-card-kill {
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  background: transparent;
+  color: #fca5a5;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.vibe-worker-card-kill:hover {
+  background: rgba(239, 68, 68, 0.2);
+}
+
+/* ── Codex/OpenCode-style smooth long-chat scrolling ──────────────────────── */
+#turns {
+  overflow-anchor: auto;
+}
+
+#turns[data-prepending="true"] {
+  overflow-anchor: none;
+}
+
+#turns > li {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
+.older-history-sentinel {
+  list-style: none;
+  text-align: center;
+  padding: 10px 12px;
+  font-size: 11.5px;
+  color: var(--muted, #a1a1aa);
+  opacity: 0.78;
+  content-visibility: visible !important;
+  contain-intrinsic-size: auto 32px !important;
+}
+
+.project-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #93c5fd;
+  text-decoration: underline;
+  text-decoration-color: rgba(147, 197, 253, 0.45);
+  text-underline-offset: 2px;
+}
+
+.project-file-link:hover {
+  color: #bfdbfe;
+  text-decoration-color: #bfdbfe;
+}
+
+.project-file-link .icon {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  opacity: 0.85;
+}
+
+.turn-error-card {
+  margin: 8px 0;
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(248, 113, 113, 0.32);
+  background: rgba(248, 113, 113, 0.08);
+  color: #fecaca;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.turn-error-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.turn-error-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #f87171;
+}
+
+.turn-error-body {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #fca5a5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.irc-message-card {
+  margin: 6px 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.1));
+  border-left: 2.5px solid rgba(147, 197, 253, 0.55);
+  background: rgba(255, 255, 255, 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.irc-message-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.irc-message-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #93c5fd;
+}
+
+.irc-message-body {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--secondary, #d4d4d8);
+}

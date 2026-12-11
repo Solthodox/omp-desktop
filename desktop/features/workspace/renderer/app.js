@@ -30,7 +30,7 @@ const turnStatus = document.getElementById('turn-status');
 const retryReply = document.getElementById('retry-reply');
 let retryOffer = false, savedRetryEntry;
 const jumpReply = document.getElementById('jump-reply');
-let followTail = true;
+let timelineScroller;
 const turnMessages = new Map();
 const toolCards = new Map();
 let turnBusy = false;
@@ -152,6 +152,41 @@ const subagentsView = window.createSubagentsView({
     workspacePanels.openChild(child);
   },
   onRemoveChild: key => workspacePanels.removeChild(key),
+  onOpenVibeWorker: worker => {
+    if (!worker?.id) return;
+    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+    workspacePanels.openVibeWorker(worker);
+  },
+  onKillVibeWorker: async worker => {
+    if (!worker?.id || !connected || !interactive) return;
+    const res = await window.ompDesktop.killVibeWorker(owner, worker.id).catch(() => null);
+    if (res?.status === 'killed') {
+      const list = await window.ompDesktop.listVibeWorkers(owner).catch(() => null);
+      if (list?.status === 'ready') {
+        subagentsView.updateVibeWorkers(list.workers);
+        vibeWorkerPanels.updateWorkers(list.workers);
+      }
+    }
+  },
+});
+const todoCard = window.createTodoCard();
+const vibeWorkerPanels = window.createVibeWorkerPanels({
+  readWorker: workerId => (connected && interactive && owner !== undefined
+    ? window.ompDesktop.readVibeWorker(owner, workerId)
+    : Promise.resolve({ status: 'unavailable' })),
+  sendWorker: (workerId, message) => (connected && interactive && owner !== undefined
+    ? window.ompDesktop.sendVibeWorker(owner, workerId, message)
+    : Promise.resolve({ status: 'refused', message: 'Connect to this interactive Vibe chat first.' })),
+  killWorker: workerId => (connected && interactive && owner !== undefined
+    ? window.ompDesktop.killVibeWorker(owner, workerId)
+    : Promise.resolve({ status: 'refused', message: 'Worker is unavailable.' })),
+  renderMarkdown: text => window.renderMarkdown(text),
+  onWorkerUpdated: worker => {
+    if (!worker?.id) return;
+    void window.ompDesktop.listVibeWorkers(owner).then(res => {
+      if (res?.status === 'ready') subagentsView.updateVibeWorkers(res.workers);
+    }).catch(() => {});
+  },
 });
 const workspaceShellPanel = window.createWorkspaceShellPanel(window.ompDesktop, {
   refresh: () => void bindWorkspaceTabs(),
@@ -203,6 +238,7 @@ const workspacePanels = window.createWorkspacePanels({
   browser: workspaceBrowserPanel,
   sideChat: sideChatPanel,
   createDetail: (key, panel) => subagentsView.createDetail(key, panel),
+  createVibeWorker: (key, panel) => vibeWorkerPanels.createPanel(key, panel),
   save: (lease, tabs, active) => void window.ompDesktop.saveWorkspaceTabs(lease, tabs, active).catch(() => {}),
 });
 let workspaceScope, workspaceBinding = 0;
@@ -981,6 +1017,7 @@ function controls() {
   const showGoalChip = goalActiveOrPaused || Boolean(pendingGoalDraft);
   const queuedLabel = queuedModeAction
     ? (queuedModeAction.mode === 'plan' ? 'Plan (queued)'
+      : queuedModeAction.mode === 'vibe' ? 'Vibe (queued)'
       : queuedModeAction.mode === 'guided-goal' ? 'Guided goal (queued)' : 'Goal (queued)')
     : '';
   activeChip.hidden = activeMode === 'tools' && !showGoalChip && !showGuidedChip && !pendingPlanLabel && !queuedLabel;
@@ -989,10 +1026,12 @@ function controls() {
     : pendingGoalDraft === 'enter' ? 'Goal'
     : showGuidedChip ? 'Guided goal'
     : goalActiveOrPaused ? (activeGoal?.status === 'paused' ? 'Goal · Paused' : 'Goal')
+    : activeMode === 'vibe' ? 'Vibe'
     : 'Plan mode';
   document.getElementById('active-mode-label').textContent = pendingPlanLabel || queuedLabel || goalLabel;
   document.getElementById('active-mode-icon').setAttribute('href',
     (queuedModeAction?.mode === 'guided-goal' || showGuidedChip) ? '#i-compass'
+      : (queuedModeAction?.mode === 'vibe' || activeMode === 'vibe') ? '#i-layers'
       : (queuedModeAction?.mode === 'goal' || showGoalChip) ? '#i-goal' : '#i-plan');
   document.getElementById('clear-active-mode').disabled = (pendingGoalDraft || showGuidedChip || queuedModeAction) ? false : (modeBlocked || (activeMode === 'tools' && !goalActiveOrPaused));
   goalBudgetChip.hidden = !pendingGoalDraft;
@@ -1003,8 +1042,11 @@ function controls() {
     : pendingGoalDraft === 'enter' ? 'Describe your goal objective and press Enter…'
     : showGuidedChip ? 'Answer OMP’s guided goal interview…'
     : activeMode === 'plan' ? 'Message in Plan mode…'
+    : activeMode === 'vibe' ? 'Direct Vibe workers…'
     : goalActiveOrPaused ? `Message for goal: ${activeGoalObjective || '…'}` : 'Message…';
-  activeChip.title = showGuidedChip ? 'Guided Goal interview in progress' : showGoalChip ? (activeGoalObjective || 'Goal mode') : '';
+  activeChip.title = showGuidedChip ? 'Guided Goal interview in progress'
+    : activeMode === 'vibe' ? 'Vibe mode (persistent fast/good workers)'
+    : showGoalChip ? (activeGoalObjective || 'Goal mode') : '';
   goalCard.setBusy(busy || turnBusy || Boolean(compaction));
   document.getElementById('open-interactive-omp').disabled = !connected || busy ||
     (!interactive && cannotSwitch()) || chatMode.value !== 'tools';
@@ -1018,7 +1060,7 @@ function controls() {
   const canOpenControls = !busy && !accepting && !admitting && !turnBusy && !compaction && !identityBlocked &&
     !selectionProblem && !dialogWaiting && !reviewPending;
   modelOptions.enable((connected || savedPreview) && canOpenControls);
-  const inFlightQueue = connected && (Boolean(compaction) || dailyWire && turnBusy);
+  const inFlightQueue = connected && (Boolean(compaction) || (dailyWire || interactive) && turnBusy);
   chatDrafts.setEditorDisabled((!connected && !preview) || (!pendingPlanLabel && queueMutationBlocked()) ||
     turnBusy && !inFlightQueue, searchDialog.open || document.getElementById('prompt-history-dialog').open);
   document.getElementById('prompt-history').disabled = promptText.disabled || !draftKey;
@@ -1034,7 +1076,7 @@ function controls() {
   renderAdvisorChip();
   composerCommands.bind(commandScope, commandScope && JSON.stringify([
     draftScope(), draftKey, commandScope, document.getElementById('connection-session').textContent,
-  ]), { plan: !modeBlocked, goal: !modeBlocked, 'guided-goal': !modeBlocked,
+  ]), { plan: !modeBlocked, vibe: !modeBlocked, goal: !modeBlocked, 'guided-goal': !modeBlocked,
     btw: btwAvailable && Boolean(commandScope) && !busy && !compaction && !setupPurpose,
     model: commandReady, effort: commandReady,
     advisor: nativeCommands, skill: nativeCommands, compact: nativeCommands, mcp: nativeCommands && connected });
@@ -1369,6 +1411,7 @@ function clearConversation() {
   savedRetryEntry = undefined;
   highlightedHandle = pendingSendTo = undefined;
   pendingOptimisticUser = null;
+  todoCard.clear();
   chatFind.hide();
   sessionInfo.setPreview(undefined);
   installHistory([]);
@@ -1798,6 +1841,31 @@ function addTurnMessage(label, text = '') {
   item.append(title, content);
   turns.append(item);
   return content;
+}
+
+function appendTurnErrorCard(message, { at } = {}) {
+  const text = typeof message === 'string' ? message.trim() : '';
+  if (!text) return null;
+  const last = turns.lastElementChild;
+  if (last?.classList.contains('turn-error-card') && last.dataset.errorText === text) return last;
+  const item = document.createElement('li');
+  item.className = 'turn-error-card';
+  item.dataset.role = 'error';
+  item.dataset.errorText = text;
+  item.setAttribute('role', 'alert');
+  if (Number.isFinite(at)) item.dataset.at = String(at);
+  const head = document.createElement('div');
+  head.className = 'turn-error-head';
+  const badge = document.createElement('span');
+  badge.className = 'turn-error-badge';
+  badge.textContent = 'Error';
+  head.append(badge);
+  const body = document.createElement('div');
+  body.className = 'turn-error-body';
+  body.textContent = text;
+  item.append(head, body);
+  turns.append(item);
+  return item;
 }
 
 function appendContextDivider(text, entry) {
@@ -2252,13 +2320,15 @@ function projectDirectoriesForReply(content) {
       node.replaceWith(link);
     }
   }
-  return (destination, label, fallback = label, code = false) => {
+  return (destination, label, fallback = label, code = false, explicitLink = false) => {
     if (typeof destination !== 'string' || !destination || destination.length > 4096 ||
-        /[\u0000-\u001f\u007f?#]|%2f|%5c/iu.test(destination)) return null;
+        /[\u0000-\u001f\u007f?]|%2f|%5c/iu.test(destination)) return null;
+    const stripped = destination.replace(/#[^#]*$/u, '').replace(/:\d+(?::\d+)?$/u, '');
+    if (!stripped) return null;
     let candidate;
-    try { candidate = decodeURIComponent(destination).replaceAll('\\', '/').replace(/\/+$/u, ''); }
+    try { candidate = decodeURIComponent(stripped).replaceAll('\\', '/').replace(/\/+$/u, ''); }
     catch { return null; }
-    if (/[\u0000-\u001f\u007f]/u.test(candidate) || /^[a-z][a-z\d+.-]*:/iu.test(candidate) && !/^[A-Za-z]:\//u.test(candidate)) return null;
+    if (/[\u0000-\u001f\u007f#]/u.test(candidate) || /^[a-z][a-z\d+.-]*:/iu.test(candidate) && !/^[A-Za-z]:\//u.test(candidate)) return null;
     let relative;
     const absolute = candidate.startsWith('/') || /^[A-Za-z]:\//u.test(candidate);
     if (absolute) {
@@ -2277,6 +2347,28 @@ function projectDirectoriesForReply(content) {
         /\.(?:html?)$/iu.test(relative)) return null;
     if (!mentions.has(relative) && mentions.size >= 64) return null;
     if (!mentions.size) queueMicrotask(() => { void resolveMentions().catch(() => {}); });
+    if (explicitLink) {
+      const link = document.createElement('a');
+      link.href = '#';
+      link.className = 'project-file-link';
+      link.title = `Open ${relative} in Files`;
+      const caption = document.createElement('span');
+      caption.className = 'chat-link-label';
+      caption.textContent = label || relative;
+      link.append(explorerIcon('file'), caption);
+      link.addEventListener('click', event => {
+        event.preventDefault();
+        if (!current()) return;
+        if (workspaceToggle.getAttribute('aria-expanded') !== 'true') workspaceToggle.click();
+        workspacePanels.selectFiles();
+        const slash = relative.lastIndexOf('/');
+        filesView.openDirectory(slash >= 0 ? relative.slice(0, slash) : '');
+        filesView.preview(relative);
+      });
+      if (!mentions.has(relative)) mentions.set(relative, []);
+      mentions.get(relative).push({ node: link, label });
+      return link;
+    }
     const node = code ? document.createElement('code') : document.createTextNode(fallback);
     if (code) node.textContent = fallback;
     if (!mentions.has(relative)) mentions.set(relative, []);
@@ -2431,9 +2523,8 @@ function renderChildOutcomes(children) {
   activity.event(row);
 }
 
-const HISTORY_CHUNK_SIZE = 40;
+const HISTORY_CHUNK_SIZE = 50;
 let olderHistoryQueue = [];
-let olderHistoryBar = null;
 let loadingOlderChunk = false;
 
 function findChunkStart(entries, targetIndex) {
@@ -2479,6 +2570,33 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
       continue;
     }
+    if (entry.role === 'error') {
+      finishGroup();
+      const card = appendTurnErrorCard(entry.text, { at: entry.at });
+      if (entry === matched && card) target = card;
+      continue;
+    }
+    if (entry.role === 'irc') {
+      const item = document.createElement('li');
+      item.className = 'irc-message-card';
+      item.dataset.role = 'irc';
+      if (Number.isFinite(entry.at)) item.dataset.at = String(entry.at);
+      const head = document.createElement('div');
+      head.className = 'irc-message-head';
+      const badge = document.createElement('span');
+      badge.className = 'irc-message-badge';
+      badge.textContent = entry.from ? `From ${entry.from}` : 'Agent message';
+      head.append(badge);
+      const body = document.createElement('div');
+      body.className = 'message-body irc-message-body';
+      window.renderMessageText(body, entry.text, projectImagesForReply(body), projectDirectoriesForReply(body));
+      item.append(head, body);
+      turns.append(item);
+      activity.event(item);
+      if (Number.isFinite(entry.at)) groupEnd = entry.at;
+      if (entry === matched) target = item;
+      continue;
+    }
     const advisor = entry.role === 'advisor';
     const label = entry.planReceipt?.kind === 'preview' ? 'Plan review' :
       entry.planReceipt?.kind === 'decision' ? 'You' :
@@ -2492,6 +2610,9 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
     if (advisor) renderAdvisorNotes(content, entry.notes);
     if (Number.isFinite(entry.at)) content.parentElement.dataset.at = String(entry.at);
     if (assistant) finishAssistantMessage(content, entry.text, entry.at);
+    else if (entry.role === 'notice' && !entry.planReceipt && entry.text) {
+      window.renderMessageText(content, entry.text, projectImagesForReply(content), projectDirectoriesForReply(content));
+    }
     renderAttachments(content.parentElement, entry, 'Saved image');
     if (entry.role === 'user') {
       attachMessageFooter(content.parentElement, entry.text, entry.at);
@@ -2527,55 +2648,32 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
   return target;
 }
 
-function updateOlderHistoryBar() {
-  if (olderHistoryBar) {
-    olderHistoryBar.remove();
-    olderHistoryBar = null;
-  }
-  if (!olderHistoryQueue.length) return;
-  const bar = document.createElement('div');
-  bar.className = 'older-history-bar';
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.textContent = `Load earlier messages (${olderHistoryQueue.length} remaining)`;
-  btn.addEventListener('click', () => loadOlderHistoryChunk());
-  bar.append(btn);
-  turns.prepend(bar);
-  olderHistoryBar = bar;
-}
-
 function loadOlderHistoryChunk() {
-  if (loadingOlderChunk || !olderHistoryQueue.length) return;
+  if (loadingOlderChunk || !olderHistoryQueue.length) return false;
   loadingOlderChunk = true;
   try {
-    const prevHeight = turnPreview.scrollHeight;
-    const prevTop = turnPreview.scrollTop;
     const start = findChunkStart(olderHistoryQueue, olderHistoryQueue.length - HISTORY_CHUNK_SIZE);
     const chunk = olderHistoryQueue.slice(start);
     olderHistoryQueue = olderHistoryQueue.slice(0, start);
-    if (olderHistoryBar) {
-      olderHistoryBar.remove();
-      olderHistoryBar = null;
-    }
-    const existingNodes = Array.from(turns.childNodes);
-    turns.replaceChildren();
+    const tailMark = turns.lastChild;
+    const savedActivity = activity.current;
     activity.reset();
     renderHistoryChunk(chunk, undefined, undefined, start);
     activity.reset();
-    for (const node of existingNodes) turns.append(node);
-    updateOlderHistoryBar();
-    const delta = turnPreview.scrollHeight - prevHeight;
-    if (delta > 0) turnPreview.scrollTop = prevTop + delta;
+    const fragment = document.createDocumentFragment();
+    let node = tailMark ? tailMark.nextSibling : turns.firstChild;
+    while (node) {
+      const next = node.nextSibling;
+      fragment.append(node);
+      node = next;
+    }
+    timelineScroller.prependNodes(fragment);
+    if (savedActivity) { /* existing activity group remains untouched in DOM */ }
+    return true;
   } finally {
     loadingOlderChunk = false;
   }
 }
-
-turnPreview.addEventListener('scroll', () => {
-  if (olderHistoryQueue.length && turnPreview.scrollTop < 120) {
-    loadOlderHistoryChunk();
-  }
-}, { passive: true });
 
 function installHistory(history, match, leafId) {
   const matched = match?.entryId && history.findLast(entry =>
@@ -2596,7 +2694,6 @@ function installHistory(history, match, leafId) {
   promptRecall.setHistory(history.some(entry => entry.archived) ? history.filter(entry => !entry.archived) : history);
   activity.reset();
   olderHistoryQueue = [];
-  olderHistoryBar = null;
   turns.replaceChildren();
   turnMessages.clear();
   toolView.clear();
@@ -2620,12 +2717,25 @@ function installHistory(history, match, leafId) {
       for (const child of entry.children || []) mergeSavedChild(child);
     }
   }
+  let latestTodoPhases = null;
+  let latestVibeWorkers = null;
+  for (const entry of history) {
+    if (Array.isArray(entry.todoPhases)) latestTodoPhases = entry.todoPhases;
+    if (Array.isArray(entry.vibeWorkers)) latestVibeWorkers = entry.vibeWorkers;
+  }
+  todoCard.update(latestTodoPhases || []);
+  const lastHistoryEntry = history[history.length - 1];
+  if (lastHistoryEntry?.role === 'error' && latestTodoPhases?.length) {
+    todoCard.setPaused(true, 'Stopped on error');
+  }
+  if (latestVibeWorkers && !interactive) {
+    subagentsView.updateVibeWorkers(latestVibeWorkers.map(w => ({ ...w, state: 'dead' })));
+  }
   olderHistoryQueue = history.slice(0, renderStart);
   const target = renderHistoryChunk(history.slice(renderStart), matched, mergeSavedChild, renderStart);
-  updateOlderHistoryBar();
   subagentsView.setHistory(selected?.id || document.getElementById('connection-session').textContent,
     [...savedChildren.values()]);
-  followTail = !target;
+  timelineScroller.mount({ stickToBottom: !target, target });
   return target;
 }
 
@@ -2818,25 +2928,15 @@ acceptContinuation.addEventListener('click', async () => {
   }
 });
 
-function atConversationEnd() {
-  return turns.scrollHeight - turns.clientHeight - turns.scrollTop <= 4;
-}
-function updateJump() { jumpReply.hidden = atConversationEnd(); }
-function followConversation() {
-  if (followTail) turns.scrollTop = turns.scrollHeight;
-  updateJump();
-}
-turns.addEventListener('scroll', () => {
-  followTail = atConversationEnd();
-  updateJump();
-}, { passive: true });
-new ResizeObserver(followConversation).observe(turns);
-new MutationObserver(followConversation).observe(turns, { childList: true, subtree: true, characterData: true });
-jumpReply.addEventListener('click', () => {
-  followTail = true;
-  followConversation();
-  (promptText.disabled ? turns : promptText).focus({ preventScroll: true });
+timelineScroller = window.createTimelineScroller({
+  scroller: turns,
+  jumpButton: jumpReply,
+  hasOlder: () => olderHistoryQueue.length > 0,
+  onLoadOlder: () => loadOlderHistoryChunk(),
+  onJumpFocus: () => (promptText.disabled ? turns : promptText).focus({ preventScroll: true }),
 });
+function atConversationEnd() { return timelineScroller.atEnd(); }
+function followConversation() { timelineScroller.follow(); }
 
 async function openControlWriter(allowDraft = false) {
   if (connected) return owner;
@@ -2919,6 +3019,15 @@ function applyTurn(update) {
     sideChatPanel.showNotice(update.message);
     return;
   }
+  if (update.kind === 'vibe-workers') {
+    subagentsView.updateVibeWorkers(update.workers);
+    vibeWorkerPanels.updateWorkers(update.workers);
+    return;
+  }
+  if (update.kind === 'todo') {
+    todoCard.update(update.phases);
+    return;
+  }
   if (update.kind === 'advisor') {
     advisorState = { enabled: true, noModel: false };
     renderAdvisorChip();
@@ -2971,6 +3080,7 @@ function applyTurn(update) {
     const refreshed = selected && !accepting ? loadSessions() : Promise.resolve();
     if (settlingHistory) void refreshed.finally(() => finishSettledHistory(current, epoch));
   } else if (update.kind === 'user') {
+    todoCard.setPaused(false);
     beginSettlementEpoch();
     const content = addTurnMessage('You', update.text);
     attachMessageFooter(content.parentElement, update.text, Date.now());
@@ -2988,6 +3098,7 @@ function applyTurn(update) {
     activity.start(content.parentElement);
     activity.phase('waiting');
   } else if (update.kind === 'turn-active') {
+    todoCard.setPaused(false);
     turnBusy = true;
     queueReady = false;
     if (!activity.current || activity.current.finished) activity.start();
@@ -3055,14 +3166,34 @@ function applyTurn(update) {
     if (update.status !== 'completed') followUps.pause();
     turnBusy = !update.settled;
     turnStatus.className = update.status === 'completed' ? '' : 'error';
-    turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
-    if (update.settled) activity.finish();
+    const errText = update.status === 'error' ? (update.errorHint || 'OMP reply failed.') : '';
+    turnStatus.textContent = errText;
+    if (update.status === 'error' && errText) {
+      appendTurnErrorCard(errText);
+      todoCard.setPaused(true, 'Stopped on error');
+    } else if (update.status === 'interrupted' || update.status === 'aborted') {
+      todoCard.setPaused(true, 'Interrupted');
+    }
+    if (update.settled) {
+      activity.finish();
+      if (interactive) void window.ompDesktop.listVibeWorkers?.(owner).then(res => {
+        if (res?.status === 'ready') subagentsView.updateVibeWorkers(res.workers);
+      }).catch(() => {});
+    }
     if (update.settled && update.status === 'completed') requestSettledHistory(owner);
   } else if (update.kind === 'settled') {
     sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
     turnBusy = false;
-    turnStatus.textContent = update.status === 'error' ? update.errorHint || 'OMP reply failed.' : '';
+    const errText = update.status === 'error' ? (update.errorHint || 'OMP reply failed.') : '';
+    turnStatus.className = update.status === 'completed' ? '' : 'error';
+    turnStatus.textContent = errText;
+    if (update.status === 'error' && errText) {
+      appendTurnErrorCard(errText);
+      todoCard.setPaused(true, 'Stopped on error');
+    } else if (update.status === 'interrupted' || update.status === 'aborted') {
+      todoCard.setPaused(true, 'Interrupted');
+    }
     activity.finish();
     if (update.status === 'completed') requestSettledHistory(owner);
   } else if (update.kind === 'error') {
@@ -3073,6 +3204,8 @@ function applyTurn(update) {
     turnBusy = false;
     turnStatus.className = 'error';
     turnStatus.textContent = update.message;
+    if (update.message) appendTurnErrorCard(update.message);
+    todoCard.setPaused(true, 'Stopped on error');
     activity.finish();
   }
   controls();
@@ -3150,7 +3283,7 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
     }
     if (browserFullscreen) syncBrowserReplyPopup({ working: true, forceShow: true });
     if (images.length) imageComposer.renderSent(optimistic, images);
-    if (dailyWire) pendingOptimisticUser = optimistic;
+    pendingOptimisticUser = optimistic;
   }
   if (!steer) {
     activity.start(optimistic);
@@ -3363,8 +3496,9 @@ async function ensureInteractive(mode) {
   owner = result.generation;
   modelOptions.session(owner, result.model, result.effort);
   interactive = true;
+  dailyWire = false;
   writerMode = 'tools';
-  activeMode = ['plan', 'goal'].includes(result.activeMode) ? result.activeMode : 'tools';
+  activeMode = ['plan', 'goal', 'vibe'].includes(result.activeMode) ? result.activeMode : 'tools';
   activeGoalObjective = activeMode === 'goal' ? result.activeObjective || '' : '';
   planRequested = activeMode === 'plan';
   writerProject = result.cwd;
@@ -3414,7 +3548,7 @@ function openGoalDialog({ editing = false, goal = null, onChanged } = {}) {
 }
 
 async function changeInteractiveMode(mode, objective, onChanged, options = {}) {
-  if (!canPrepareMode() || !['plan', 'goal', 'guided-goal'].includes(mode)) return;
+  if (!canPrepareMode() || !['plan', 'vibe', 'goal', 'guided-goal'].includes(mode)) return;
   const explicitAction = options.goalAction;
   const action = mode === 'goal'
     ? (explicitAction || (activeMode === 'goal' ? 'drop' : 'enter'))
@@ -3425,7 +3559,9 @@ async function changeInteractiveMode(mode, objective, onChanged, options = {}) {
   }
   if (turnBusy || followUps.hasRows()) {
     queuedModeAction = { mode, objective, onChanged, options };
-    const label = mode === 'plan' ? 'Plan mode' : mode === 'guided-goal' ? 'Guided goal' : 'Goal mode';
+    const label = mode === 'plan' ? 'Plan mode'
+      : mode === 'vibe' ? 'Vibe mode'
+      : mode === 'guided-goal' ? 'Guided goal' : 'Goal mode';
     turnStatus.className = '';
     turnStatus.textContent = `Queued: ${label} will activate when this turn finishes.`;
     controls();
@@ -3462,6 +3598,7 @@ async function changeInteractiveMode(mode, objective, onChanged, options = {}) {
     return;
   }
   if (mode === 'plan') pendingPlanLabel = activeMode === mode ? 'Leaving Plan…' : 'Entering Plan…';
+  else if (mode === 'vibe') pendingPlanLabel = activeMode === mode ? 'Leaving Vibe…' : 'Entering Vibe…';
   busy = true;
   controls();
   let changed = false;
@@ -3483,12 +3620,20 @@ async function changeInteractiveMode(mode, objective, onChanged, options = {}) {
       goalCard.update(activeGoal);
     }
     planRequested = activeMode === 'plan';
+    if (mode === 'vibe') {
+      void window.ompDesktop.listVibeWorkers(current).then(res => {
+        if (current === owner && res?.status === 'ready') {
+          subagentsView.updateVibeWorkers(res.workers);
+          vibeWorkerPanels.updateWorkers(res.workers);
+        }
+      }).catch(() => {});
+    }
     turnStatus.textContent = '';
     changed = true;
     onChanged?.();
   } catch {
     turnStatus.className = 'error';
-    turnStatus.textContent = `Could not confirm ${mode === 'plan' ? 'Plan' : 'Goal'} mode. Your draft was kept.`;
+    turnStatus.textContent = `Could not confirm ${mode === 'plan' ? 'Plan' : mode === 'vibe' ? 'Vibe' : 'Goal'} mode. Your draft was kept.`;
   } finally {
     pendingPlanLabel = '';
     busy = false;
@@ -3664,8 +3809,17 @@ document.getElementById('clear-active-mode').addEventListener('click', () => {
   }
 });
 window.ompDesktop.onInteractiveMode(update => {
-  if (update.generation !== owner || !['tools', 'plan', 'goal'].includes(update.mode)) return;
+  if (update.generation !== owner || !['tools', 'plan', 'goal', 'vibe'].includes(update.mode)) return;
   activeMode = update.mode;
+  if (activeMode === 'vibe') {
+    const current = owner;
+    void window.ompDesktop.listVibeWorkers(current).then(res => {
+      if (current === owner && res?.status === 'ready') {
+        subagentsView.updateVibeWorkers(res.workers);
+        vibeWorkerPanels.updateWorkers(res.workers);
+      }
+    }).catch(() => {});
+  }
   if (activeMode === 'goal') guidedGoalInterviewActive = false;
   activeGoalObjective = activeMode === 'goal' ? update.objective || '' : '';
   if (update.goal !== undefined) {
@@ -3804,7 +3958,7 @@ async function compactContext(current, clearCommand, command) {
 async function runComposerCommand(command) {
   if (command.message) return composerStatus(command.message);
   const { action } = command;
-  const allowDuringTurn = action === 'btw' || action === 'plan' || action === 'goal' || action === 'guided-goal';
+  const allowDuringTurn = action === 'btw' || action === 'plan' || action === 'vibe' || action === 'goal' || action === 'guided-goal';
   if ((!allowDuringTurn && (turnBusy || followUps.hasRows())) || compaction) {
     return composerStatus('Wait for the current chat work and queue to settle, then send the command again.');
   }
@@ -3818,8 +3972,8 @@ async function runComposerCommand(command) {
     promptText.value = value;
     promptText.dispatchEvent(new Event('input', { bubbles: true }));
   };
-  if (action === 'plan' || action === 'goal' || action === 'guided-goal') {
-    if (!canPrepareMode()) return composerStatus('Plan and Goal require a configured-tools chat.');
+  if (action === 'plan' || action === 'vibe' || action === 'goal' || action === 'guided-goal') {
+    if (!canPrepareMode()) return composerStatus('Plan, Vibe, and Goal require a configured-tools chat.');
     return changeInteractiveMode(action, command.objective, () => replaceText(''), { goalAction: command.goalAction });
   }
   if (action === 'btw') {

@@ -82,8 +82,12 @@ function inspect(file) {
     assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'interactive', 'pty-broker.py')).isFile(),
       'the fixed Python PTY broker must ship outside ASAR');
     const unpackedInteractive = fs.readdirSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'interactive')).sort();
-    assert.deepEqual(unpackedInteractive, ['ask-form-bridge.mjs', 'async-jobs.cjs', 'bridge.mjs', 'event-projection.cjs', 'pty-broker.py', 'sideband-frames.cjs'],
+    assert.deepEqual(unpackedInteractive, ['ask-form-bridge.mjs', 'async-jobs.cjs', 'bridge.mjs', 'event-projection.cjs', 'pty-broker.py', 'sideband-frames.cjs', 'vibe-state.cjs'],
       'only fixed interactive OMP entrypoints may be unpacked');
+    assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'todo-state.cjs')).isFile(),
+      'the installed interactive extension must resolve todo-state.cjs outside ASAR');
+    assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'error-text.cjs')).isFile(),
+      'the installed interactive extension must resolve error-text.cjs outside ASAR');
     for (const helper of ['settings-bridge.mjs', 'live-settings-bridge.mjs']) {
       assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'settings', helper)).isFile(),
         `the installed settings adapter must open ${helper} outside ASAR`);

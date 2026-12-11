@@ -130,3 +130,28 @@ test('projects only persisted task jobs from async-result notices as compact chi
   }]);
   assert.doesNotMatch(JSON.stringify(rows), /RAW_RESULT_SENTINEL|Do not show/);
 });
+
+test('projects saved assistant stopReason=error messages as sanitized error rows', () => {
+  const rows = projectMessages([
+    { role: 'user', content: [{ type: 'text', text: 'Do a security audit' }] },
+    { role: 'assistant', content: [], stopReason: 'error',
+      errorMessage: 'Codex error event: flagged (code=cyber_policy) Bearer SECRET_ABC' },
+  ]);
+  assert.deepEqual(rows.map(row => row.role), ['user', 'error']);
+  assert.match(rows[1].text, /cyber_policy/);
+  assert.doesNotMatch(rows[1].text, /SECRET_ABC/);
+});
+
+test('projects irc:incoming custom messages cleanly without <irc> envelope or routing boilerplate', () => {
+  const rows = projectMessages([
+    {
+      role: 'custom',
+      customType: 'irc:incoming',
+      display: true,
+      attribution: 'agent',
+      content: '<irc>\nIncoming IRC message from agent `settlement-review`:\n\nClean finding body.\n\nIf response expected, reply via `write`.\n</irc>',
+      details: { from: 'settlement-review', message: 'Clean finding body.' },
+    },
+  ]);
+  assert.deepEqual(rows, [{ role: 'irc', from: 'settlement-review', text: 'Clean finding body.' }]);
+});

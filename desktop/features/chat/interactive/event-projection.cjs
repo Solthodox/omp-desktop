@@ -1,6 +1,7 @@
 const { createToolFeed, projectChildren } = require('../../tools/tool-feed.cjs');
 const { advisorNotes } = require('../advisor-notes.cjs');
 const { authoredSkill } = require('../../sessions/authored-skill.cjs');
+const { sanitizeTurnError } = require('../error-text.cjs');
 
 const LIMIT = 200000;
 const PRIVATE = /^(?:thinking|reasoning|analysis|environment|system|developer)$/i;
@@ -10,8 +11,23 @@ function visibleText(content) {
   return content.filter(part => part?.type === 'text' && typeof part.text === 'string' &&
     !PRIVATE.test(part.channel || '')).map(part => part.text).join('').slice(0, LIMIT);
 }
+function trailingAssistantOutcome(messages) {
+  if (!Array.isArray(messages)) return null;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg?.role !== 'assistant') continue;
+    if (msg.stopReason === 'error') {
+      return { status: 'error', error: sanitizeTurnError(msg.errorMessage) || '' };
+    }
+    if (msg.stopReason === 'aborted') {
+      return { status: 'interrupted', error: '' };
+    }
+    return null;
+  }
+  return null;
+}
 function createEventProjector() {
-  let nextMessage = 0, activeMessageId, phase;
+  let nextMessage = 0, activeMessageId, phase, lastTurnError = null, lastTurnAborted = false;
   const tools = createToolFeed();
   const setPhase = value => {
     if (phase === value) return null;
@@ -22,7 +38,11 @@ function createEventProjector() {
     if (!event || typeof event !== 'object' || typeof event.type !== 'string' || event.agent?.kind !== 'main') return null;
     const privateChannel = [event.channel, event.message?.channel, event.assistantMessageEvent?.channel]
       .some(channel => PRIVATE.test(channel || ''));
-    if (event.type === 'agent_start') return setPhase('working');
+    if (event.type === 'agent_start') {
+      lastTurnError = null;
+      lastTurnAborted = false;
+      return setPhase('working');
+    }
     if (event.type === 'thinking_start' || event.type === 'reasoning_start')
       return setPhase(privateChannel ? null : 'reasoning');
     if (event.type === 'thinking_end' || event.type === 'reasoning_end') return setPhase('working');
@@ -52,6 +72,11 @@ function createEventProjector() {
     }
     if (event.type === 'message_update') {
       const update = event.assistantMessageEvent;
+      if (update?.type === 'error') {
+        const msg = sanitizeTurnError(update.error?.errorMessage || update.error?.message || update.reason || '');
+        if (msg) lastTurnError = msg;
+        return setPhase(null);
+      }
       if (update?.type === 'thinking_start' || update?.type === 'reasoning_start')
         return setPhase(privateChannel ? null : 'reasoning');
       if (update?.type === 'thinking_end' || update?.type === 'reasoning_end') return setPhase('working');
@@ -82,6 +107,16 @@ function createEventProjector() {
       if (message?.role !== 'assistant') return cards.length ? cards : null;
       const messageId = message.id || activeMessageId || `interactive-message-${++nextMessage}`;
       activeMessageId = undefined;
+      if (message.stopReason === 'error') {
+        lastTurnError = sanitizeTurnError(message.errorMessage) || lastTurnError || 'OMP reply failed.';
+        const state = setPhase(null);
+        if (!cards.length) return state;
+        if (state) cards.push(state);
+        return cards;
+      }
+      if (message.stopReason === 'aborted') {
+        lastTurnAborted = true;
+      }
       const text = privateChannel ? '' : visibleText(message.content ?? message.text);
       if (text) {
         phase = 'responding';
@@ -95,10 +130,22 @@ function createEventProjector() {
       return cards;
     }
     if (event.type === 'agent_end') {
-      const status = event.isError || event.error ? 'error' : event.aborted ? 'interrupted' : 'completed';
+      const trailing = trailingAssistantOutcome(event.messages);
+      const explicitError = sanitizeTurnError(typeof event.error === 'string' ? event.error : event.error?.message || '');
+      const errorText = lastTurnError || trailing?.error || explicitError;
+      const status = (event.isError || event.error || lastTurnError || trailing?.status === 'error') ? 'error'
+        : (event.aborted || lastTurnAborted || trailing?.status === 'interrupted') ? 'interrupted'
+          : 'completed';
       const updates = tools.interrupt().map(card => ({ kind: 'tool', ...card }));
-      const result = { kind: 'result', status, settled: true, ...(status === 'error' ? { errorHint: 'OMP reply failed.' } : {}) };
+      const result = {
+        kind: 'result',
+        status,
+        settled: true,
+        ...(status === 'error' ? { errorHint: errorText || 'OMP reply failed.' } : {}),
+      };
       phase = undefined;
+      lastTurnError = null;
+      lastTurnAborted = false;
       return updates.length ? [...updates, result] : result;
     }
     return null;

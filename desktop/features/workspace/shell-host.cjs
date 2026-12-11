@@ -13,7 +13,7 @@ const unavailable = (message = noWorkspace) => ({ status: 'unavailable', state: 
 const unsafeKernel = 'Workspace terminals need Linux pidfds and Python pidfd support to close shell jobs safely.';
 const tools = new Set(['new', 'git', 'files', 'subagents', 'terminal', 'browser', 'side-chat']);
 const isLive = shell => shell?.state === 'starting' || shell?.state === 'running';
-const descriptorId = ({ kind, key }) => kind === 'child' ? `child:${key}` : kind;
+const descriptorId = ({ kind, key }) => (kind === 'child' || kind === 'vibe-worker') ? `${kind}:${key}` : kind;
 
 function normalizeTabs(tabs, active) {
   if (!Array.isArray(tabs) || !tabs.length || tabs.length > 32) return;
@@ -21,7 +21,7 @@ function normalizeTabs(tabs, active) {
   for (const tab of tabs) {
     if (!tab || typeof tab !== 'object') return;
     const keys = Object.keys(tab), { kind } = tab;
-    if (kind === 'child') {
+    if (kind === 'child' || kind === 'vibe-worker') {
       if (keys.length !== 3 || typeof tab.key !== 'string' || !tab.key.length || tab.key.length > 192 ||
           typeof tab.label !== 'string' || !tab.label.length || tab.label.length > 512) return;
       normalized.push({ kind, key: tab.key, label: tab.label });

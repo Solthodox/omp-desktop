@@ -15,6 +15,7 @@ const { readChosenJournal, newSessionDirectory } = require('../sessions/catalog/
 const { expectedModel, historyPager } = require('../sessions/session-history.cjs');
 const { advisorNotes } = require('./advisor-notes.cjs');
 const { normalizeBtwRecord, formatBtwWithFiles } = require('./btw-state.cjs');
+const { extractTodoPhasesFromToolEnd } = require('./todo-state.cjs');
 const { projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, compactError } = require('./composer-commands.cjs');
 const { authoredSkill, skillTurn } = require('../sessions/authored-skill.cjs');
 const { readSessionBranch } = require('../sessions/session-branch.cjs');
@@ -637,6 +638,10 @@ class RpcConnection {
     }
     // Subagent lifecycle is routed above as subagent_*; tool execution frames
     // on this writer's RPC stream belong to its root agent.
+    if (frame.type === 'tool_execution_end' && frame.toolName === 'todo') {
+      const phases = extractTodoPhasesFromToolEnd(frame);
+      if (phases) this.onTurn({ kind: 'todo', phases });
+    }
     if (frame.type === 'tool_execution_end' && frame.toolName === 'task' &&
         Array.isArray(frame.result?.details?.results) &&
         (frame.result.details.results.length > 0 || frame.result.details.async === true)) {

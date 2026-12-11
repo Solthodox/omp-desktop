@@ -21,6 +21,8 @@
   <link rel="stylesheet" href="../../tools/rpc-ask.css">
   <link rel="stylesheet" href="../../browser/browser-panel.css">
   <link rel="stylesheet" href="../../chat/side-chat-panel.css">
+  <link rel="stylesheet" href="../../chat/vibe-worker-panel.css">
+  <link rel="stylesheet" href="../../chat/todo-card.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/vendor/marked.umd.js"></script>
   <script defer src="../../chat/render-markdown.js"></script>
@@ -49,6 +51,9 @@
   <script defer src="../shell-panel.js"></script>
   <script defer src="../../browser/browser-panel.js"></script>
   <script defer src="../../chat/side-chat-panel.js"></script>
+  <script defer src="../../chat/vibe-worker-panel.js"></script>
+  <script defer src="../../chat/todo-card.js"></script>
+  <script defer src="../../chat/timeline-scroller.js"></script>
   <script defer src="../../tools/rpc-ask.js"></script>
   <script defer src="./composer-commands.js"></script>
   <script defer src="./app.js"></script>
@@ -374,6 +379,16 @@
             <p id="queue-status" class="scope-note" role="status"></p>
             <button id="resume-queue" type="button" hidden>Resume queue</button>
           </section>
+          <section id="todo-card" class="todo-card" aria-label="Task list" hidden>
+            <button id="todo-card-toggle" class="todo-card-header" type="button" aria-expanded="true">
+              <span class="todo-card-header-left">
+                <span>TODO</span>
+                <span id="todo-card-summary" class="todo-card-summary">0/0</span>
+              </span>
+              <span class="todo-card-chevron" aria-hidden="true">▾</span>
+            </button>
+            <div id="todo-card-body" class="todo-card-body"></div>
+          </section>
           <section id="goal-card" class="goal-card" aria-label="Active goal" hidden>
             <div class="goal-card-head">
               <svg class="icon goal-card-icon" aria-hidden="true"><use href="#i-goal"/></svg>
@@ -406,6 +421,7 @@
               <button id="composer-plus" class="icon-button" type="button" aria-label="Modes" title="Modes" aria-haspopup="menu" aria-controls="add-menu" aria-expanded="false" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
               <div id="add-menu" class="add-menu" popover="manual" role="menu" hidden>
                 <button type="button" role="menuitem" data-mode="plan"><svg class="icon" aria-hidden="true"><use href="#i-plan"/></svg><span>Plan</span></button>
+                <button type="button" role="menuitem" data-mode="vibe"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg><span>Vibe</span></button>
                 <button type="button" role="menuitem" data-mode="goal"><svg class="icon" aria-hidden="true"><use href="#i-goal"/></svg><span>Goal</span></button>
                 <button type="button" role="menuitem" data-mode="guided-goal"><svg class="icon" aria-hidden="true"><use href="#i-compass"/></svg><span>Guided goal</span></button>
               </div>

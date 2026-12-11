@@ -1,6 +1,9 @@
 const { savedImage } = require('../attachments/image-input.cjs');
 const { createToolFeed, displayText, validToolCall, projectChildren } = require('../tools/tool-feed.cjs');
 const { advisorNotes } = require('../chat/advisor-notes.cjs');
+const { normalizeTodoPhases } = require('../chat/todo-state.cjs');
+const { normalizeVibeWorkers } = require('../chat/interactive/vibe-state.cjs');
+const { sanitizeTurnError } = require('../chat/error-text.cjs');
 const { authoredSkill } = require('./authored-skill.cjs');
 
 function invalidModel() {
@@ -74,7 +77,15 @@ function historyProjection({ textOnly = false } = {}) {
         if (textOnly && message.role !== 'user' && message.role !== 'assistant') continue;
         if (!textOnly && message.role === 'toolResult') {
           const card = tools.result(message);
-          if (card) put(card, recordedAt);
+          if (card) {
+            if (message.toolName === 'todo' && Array.isArray(message.details?.phases) && !message.details?.uncommitted) {
+              card.todoPhases = normalizeTodoPhases(message.details.phases);
+            }
+            if (typeof message.toolName === 'string' && message.toolName.startsWith('vibe_') && Array.isArray(message.details?.screens)) {
+              card.vibeWorkers = normalizeVibeWorkers(message.details.screens);
+            }
+            put(card, recordedAt);
+          }
           continue;
         }
         const custom = !textOnly && message.role === 'custom' && message.display === true && message.customType !== 'skill-prompt';
@@ -90,6 +101,22 @@ function historyProjection({ textOnly = false } = {}) {
           const children = projectChildren(message.details);
           if (children?.length) rows.push({ role: 'subagents', children,
             ...(recordedAt !== undefined && { at: recordedAt }) });
+          continue;
+        }
+        if (custom && typeof message.customType === 'string' && message.customType.startsWith('irc:')) {
+          const from = typeof message.details?.from === 'string' ? displayText(message.details.from.slice(0, 120)).trim() : '';
+          let body = typeof message.details?.message === 'string' ? displayText(message.details.message).trim() : '';
+          if (!body && typeof message.content === 'string') {
+            body = displayText(message.content)
+              .replace(/^<irc>\s*/i, '')
+              .replace(/\s*<\/irc>\s*$/i, '')
+              .replace(/^Incoming IRC message from agent `[^`]+`[^\n]*:\s*/i, '')
+              .replace(/\n+(?:Sent while waiting\/working\.|If response expected, reply via `write`)[\s\S]*$/i, '')
+              .trim();
+          }
+          if (body) {
+            rows.push({ role: 'irc', from, text: body, ...(recordedAt !== undefined && { at: recordedAt }) });
+          }
           continue;
         }
         const role = custom ? 'notice' : message.role;
@@ -127,6 +154,10 @@ function historyProjection({ textOnly = false } = {}) {
           }
         }
         flush();
+        if (!textOnly && message.role === 'assistant' && message.stopReason === 'error') {
+          const errText = sanitizeTurnError(message.errorMessage) || 'OMP reply failed.';
+          rows.push({ role: 'error', text: errText, ...(recordedAt !== undefined && { at: recordedAt }) });
+        }
       }
     },
     finish(settled = true) {
