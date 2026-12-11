@@ -192,6 +192,10 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 .rail-heading { min-height: 2.15rem; margin: 0 .15rem .85rem; }
 .rail-heading h2 { letter-spacing: -.025em; }
 .section-label { color: var(--muted); font-size: .81rem; font-weight: 590; margin: 1.6rem .35rem .45rem; }
+.section-label-row { display: flex; align-items: center; justify-content: space-between; margin: 1.6rem .35rem .45rem; }
+.section-label-row .section-label { margin: 0; }
+.section-label-action { width: 1.55rem; height: 1.55rem; padding: 0; border-radius: 6px; color: var(--muted); }
+.section-label-action:hover:not(:disabled) { color: var(--ink); background: var(--surface); }
 .rail ul, #turns { list-style: none; padding: 0; }
 #sessions-rail {
   border-right: 1px solid var(--line);
@@ -441,6 +445,24 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 #jump-reply { position: absolute; inset: auto auto .65rem 50%; translate: -50% 0; border-radius: 50%; background: var(--surface); z-index: 1; }
 #stop-prompt { background: var(--ink); color: var(--rail); border-radius: 50%; }
 #new-chat-folder { overflow-wrap: anywhere; }
+.older-history-bar {
+  display: flex;
+  justify-content: center;
+  padding: .35rem 0 .85rem;
+}
+.older-history-bar button {
+  font-size: .78rem;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: .32rem .85rem;
+  cursor: pointer;
+}
+.older-history-bar button:hover {
+  color: var(--ink);
+  border-color: var(--muted);
+}
 #turns {
   min-height: 0;
   padding: 1.35rem max(clamp(.75rem, 2.2cqi, 1.5rem), calc((100% - var(--measure)) / 2)) 1.1rem;
@@ -509,8 +531,32 @@ label { display: block; font-size: .9rem; font-weight: 550; }
   .message-footer { opacity: 1; pointer-events: auto; }
 }
 #turns li[data-role="user"] > .message-footer {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  margin-top: 0;
+  padding-top: .22rem;
   justify-content: flex-end;
-  margin-top: .3rem;
+  white-space: nowrap;
+}
+.user-skill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: .28rem;
+  padding: .08rem .5rem .08rem .42rem;
+  margin-right: .42rem;
+  border-radius: 999px;
+  font-size: .84rem;
+  font-weight: 560;
+  line-height: 1.35;
+  vertical-align: baseline;
+  color: #c7d2fe;
+  background: rgba(99, 102, 241, 0.2);
+  border: 1px solid rgba(99, 102, 241, 0.42);
+}
+.user-skill-badge .icon {
+  width: .84rem;
+  height: .84rem;
 }
 .message-time {
   color: var(--muted);
@@ -776,6 +822,66 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 dialog { max-width: min(90vw, 30rem); max-height: 90dvh; padding: 1.25rem; border: 1px solid var(--edge); border-radius: .9rem; background: var(--surface); color: var(--ink); }
 dialog::backdrop { background: #000a; }
 dialog > * + * { margin-top: .8rem; }
+.image-dialog-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  font-size: .78rem;
+  padding: .24rem .6rem;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  cursor: pointer;
+}
+.image-dialog-copy:hover { background: var(--hover); }
+.image-prompt-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: .55rem;
+  margin-top: .65rem;
+  padding: .55rem .75rem;
+  border-radius: .65rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  max-width: min(88vw, 56rem);
+}
+.image-prompt-bar[hidden] { display: none; }
+.image-prompt-tag {
+  flex: none;
+  font-size: .72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: #c7d2fe;
+  background: rgba(99, 102, 241, 0.18);
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  border-radius: 999px;
+  padding: .1rem .45rem;
+  margin-top: .1rem;
+}
+.image-prompt-text {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: .82rem;
+  line-height: 1.45;
+  color: var(--ink);
+  max-height: 5.5rem;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.image-prompt-copy {
+  flex: none;
+  font-size: .74rem;
+  padding: .2rem .5rem;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.image-prompt-copy:hover { color: var(--ink); background: var(--hover); }
 #image-dialog {
   max-width: min(94vw, 68rem);
   padding: 1rem 1.15rem 1.25rem;

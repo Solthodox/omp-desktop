@@ -369,6 +369,18 @@ async function handle(message) {
           !ctx.isIdle?.() || ctx.getPendingPlanReview?.()) throw new Error();
       acceptPrompt(id, args.text);
       return;
+    } else if (method === 'steer') {
+      const ctx = await rootContextOf();
+      if (composerBusy || typeof args.text !== 'string' || !args.text.trim() || typeof piRef.sendUserMessage !== 'function' ||
+          ctx.getPendingPlanReview?.()) throw new Error();
+      const pending = piRef.sendUserMessage(args.text, { deliverAs: 'steer' });
+      if (pending === false) {
+        send({ type: 'response', id, result: { status: 'refused' } });
+        return;
+      }
+      send({ type: 'response', id, result: { status: 'admitted' } });
+      Promise.resolve(pending).catch(() => {});
+      return;
     } else if (method === 'enterPlan') {
       const ctx = await rootContextOf();
       if (typeof args.text !== 'string' || !args.text.trim() || typeof ctx.sessionModes?.set !== 'function' ||

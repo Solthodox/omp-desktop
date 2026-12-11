@@ -3,6 +3,7 @@
     { text: '/plan', label: 'Plan', action: 'plan', description: 'Enter or exit planning mode' },
     { text: '/goal', label: 'Goal', action: 'goal', description: 'Set, pause, resume, or drop a goal for this chat' },
     { text: '/guided-goal', label: 'Guided goal', action: 'guided-goal', description: 'Interview in chat to set up a goal & budget' },
+    { text: '/btw', label: 'Side chat (btw)', action: 'btw', description: 'Ask an off-thread side question in the right panel' },
     { text: '/model', label: 'Model', action: 'model', description: 'Choose this chat’s model' },
     { text: '/effort', label: 'Effort', action: 'effort', description: 'Choose this model’s reasoning effort' },
     { text: '/advisor on', label: 'Advisor on', action: 'advisor', enabled: true, description: 'Enable Advisor for this chat' },
@@ -22,6 +23,8 @@
     if (builtin) return builtin;
     const guidedMatch = /^\/guided-goal(?:\s+([\s\S]*))?$/iu.exec(draft);
     if (guidedMatch) return { action: 'guided-goal', objective: (guidedMatch[1] || '').trim() };
+    const btwMatch = /^\/btw(?:\s+([\s\S]*))?$/iu.exec(draft);
+    if (btwMatch) return { action: 'btw', question: (btwMatch[1] || '').trim() };
     const goalSub = /^\/goal\s+(pause|resume|drop|set)(?:\s+([\s\S]*))?$/iu.exec(draft);
     if (goalSub) {
       const sub = goalSub[1].toLowerCase();
@@ -44,7 +47,7 @@
 
   function queryFor(text, caret) {
     const draft = text.trimStart();
-    if (/^\/skill:\S+\s/iu.test(draft)) return; // The rest is an explicit invocation's arguments.
+    if (/^\/(?:skill:\S+|btw)\s/iu.test(draft)) return; // The rest is an explicit invocation's arguments.
     if (caret === text.length && draft.startsWith('/') && !/[\r\n]/u.test(draft)) {
       const skillsOnly = lower(draft).startsWith(skillPrefix);
       if (skillsOnly || !draft.includes('/', 1))
@@ -101,7 +104,7 @@
       }
     } else {
       const glyph = svg('use');
-      glyph.setAttribute('href', `#i-${action === 'guided-goal' ? 'compass' : action}`);
+      glyph.setAttribute('href', `#i-${action === 'guided-goal' ? 'compass' : action === 'btw' ? 'chat' : action}`);
       icon.append(glyph);
     }
     return icon;
@@ -253,7 +256,10 @@
         }
         list.append(block);
       }
-      if (!query.skillsOnly) group('Commands', matching(builtins, query.query));
+      if (!query.skillsOnly) {
+        const visibleBuiltins = builtins.filter(row => row.action !== 'btw' || allowed.btw);
+        group('Commands', matching(visibleBuiltins, query.query));
+      }
       if (query.query !== 'advisor' || query.skillsOnly) group('Skills', matching(skills, query.query));
       const status = discovery === 'failed' ? 'Could not load skills. Reopen the command picker to retry.' :
         discovery === 'loading' && query.query !== 'advisor' ? 'Loading skills…' :

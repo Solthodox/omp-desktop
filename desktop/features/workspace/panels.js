@@ -1,4 +1,4 @@
-window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, createDetail, save }) {
+window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, sideChat, createDetail, save }) {
   const tabs = document.getElementById('workspace-tablist');
   const add = document.getElementById('workspace-new-tab');
   const chooser = document.getElementById('workspace-chooser');
@@ -10,6 +10,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
     subagents: { label: 'Subagents', panel: document.getElementById('subagents-panel'), view: subagents },
     terminal: { label: 'Terminal', panel: document.getElementById('terminal-panel'), view: terminal },
     browser: { label: 'Browser', panel: document.getElementById('browser-panel'), view: browser },
+    'side-chat': { label: 'Side chat', panel: document.getElementById('side-chat-panel'), view: sideChat },
     new: { label: 'New tab', panel: chooser },
   };
   const id = ({ kind, key }) => kind === 'child' ? `child:${key}` : kind;
@@ -203,6 +204,22 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       };
       if (pending) queuedOpen = selectBrowser;
       else selectBrowser();
+    },
+    openSideChat() {
+      const selectSideChat = () => open({ kind: 'side-chat' }, { replace: active?.descriptor.kind === 'new', explicit: true });
+      if (pending) queuedOpen = selectSideChat;
+      else selectSideChat();
+    },
+    setSideChatAvailable(available) {
+      const btn = chooser.querySelector('[data-workspace-tool="side-chat"]');
+      if (btn) {
+        btn.disabled = !available;
+        btn.hidden = !available;
+      }
+      if (!available) {
+        const existing = items.find(candidate => candidate.descriptor.kind === 'side-chat');
+        if (existing) void closeItem(existing, false);
+      }
     },
     openChild({ key, label }) {
       if (typeof key !== 'string' || !key || key.length > 192 || typeof label !== 'string' || !label) return;

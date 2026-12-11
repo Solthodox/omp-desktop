@@ -65,7 +65,17 @@ let explicitQuit = false;
 const busyChatViews = new Set();
 const allWorkspaceViews = new Set();
 const viewChatMeta = new WeakMap();
+const activeStatsChildren = new Set();
 let lastReplyView = null;
+
+function stopAllStatsServers() {
+  for (const child of activeStatsChildren) {
+    try {
+      if (!child.killed && child.exitCode === null) child.kill('SIGTERM');
+    } catch { /* ignore */ }
+  }
+  activeStatsChildren.clear();
+}
 
 if (process.env.OMP_DESKTOP_UI_TEST !== '1' && process.env.OMP_DESKTOP_NO_TRAY !== '1') {
   if (!app.requestSingleInstanceLock()) {
@@ -169,7 +179,9 @@ function createWorkspace(initialTarget) {
   }
   function stopStatsServer() {
     if (!statsServer) return;
-    try { statsServer.child?.kill('SIGTERM'); } catch {}
+    const child = statsServer.child;
+    if (child) activeStatsChildren.delete(child);
+    try { child?.kill('SIGTERM'); } catch {}
     statsServer = null;
     broadcastStatsState();
   }
@@ -1314,8 +1326,10 @@ function createWorkspace(initialTarget) {
           env,
           stdio: ['ignore', 'ignore', 'ignore'],
         });
+        activeStatsChildren.add(child);
         statsServer = { key, url, port, child };
         child.once('exit', () => {
+          activeStatsChildren.delete(child);
           if (statsServer?.child === child) {
             statsServer = null;
             broadcastStatsState();
@@ -1596,24 +1610,33 @@ function createWorkspace(initialTarget) {
       const unavailable = { status: 'unavailable', message: 'Image is no longer available.' };
       if (extra.length || !request || typeof request !== 'object' ||
           Object.keys(request).some(key => !['handle', 'relative', 'data', 'sourceData'].includes(key)) ||
-          !['handle', 'relative', 'data'].every(key => Object.hasOwn(request, key)) ||
-          typeof request.handle !== 'string' || request.handle !== panels.handle ||
-          typeof request.relative !== 'string' || typeof request.data !== 'string' ||
-          request.data.length > Math.ceil(8 * 1024 * 1024 / 3) * 4 ||
-          ('sourceData' in request && (typeof request.sourceData !== 'string' ||
-            request.sourceData.length > Math.ceil(8 * 1024 * 1024 / 3) * 4))) return unavailable;
-      const owner = generation;
-      const source = await previewChatImage({ handle: request.handle, relative: request.relative });
-      trusted(event);
-      if (owner !== generation || panels.handle !== request.handle || source.status !== 'ready' ||
-          (source.mimeType === 'image/png' ? source.data !== request.data : source.data !== request.sourceData)) return unavailable;
+          typeof request.data !== 'string' ||
+          request.data.length > Math.ceil(8 * 1024 * 1024 / 3) * 4) return unavailable;
+      const isProjectImage = Object.hasOwn(request, 'handle') || Object.hasOwn(request, 'relative');
+      if (isProjectImage) {
+        if (!['handle', 'relative', 'data'].every(key => Object.hasOwn(request, key)) ||
+            typeof request.handle !== 'string' || request.handle !== panels.handle ||
+            typeof request.relative !== 'string' ||
+            ('sourceData' in request && (typeof request.sourceData !== 'string' ||
+              request.sourceData.length > Math.ceil(8 * 1024 * 1024 / 3) * 4))) return unavailable;
+        const owner = generation;
+        const source = await previewChatImage({ handle: request.handle, relative: request.relative });
+        trusted(event);
+        if (owner !== generation || panels.handle !== request.handle || source.status !== 'ready' ||
+            (source.mimeType === 'image/png' ? source.data !== request.data : source.data !== request.sourceData)) return unavailable;
+      }
       try {
         validatePngImages([{ type: 'image', mimeType: 'image/png', data: request.data }]);
-        const image = nativeImage.createFromBuffer(Buffer.from(request.data, 'base64'));
+        const buffer = Buffer.from(request.data, 'base64');
+        const image = nativeImage.createFromBuffer(buffer);
         if (image.isEmpty() || image.getSize().width * image.getSize().height > 16 * 1024 * 1024) return unavailable;
-        await clipboard.write([new ClipboardItem({
-          'image/png': new Blob([Buffer.from(request.data, 'base64')], { type: 'image/png' }),
-        })]);
+        if (typeof clipboard.write === 'function' && typeof ClipboardItem === 'function') {
+          try {
+            await clipboard.write([new ClipboardItem({ 'image/png': new Blob([buffer], { type: 'image/png' }) })]);
+            return { status: 'done' };
+          } catch { /* fall through to writeImage */ }
+        }
+        clipboard.writeImage(image);
         return { status: 'done' };
       } catch { return unavailable; }
     });
@@ -1871,6 +1894,26 @@ function createWorkspace(initialTarget) {
       withChatWriter(event, owner, writer => extra.length ? stale() : writer.compactComposerContext()));
     ipcMain.handle('omp:list-composer-mcp', (event, owner, ...extra) =>
       withChatWriter(event, owner, writer => extra.length ? stale() : writer.listComposerMcp()));
+    ipcMain.handle('omp:btw-ask', (event, owner, request, ...extra) =>
+      withChatWriter(event, owner, writer => {
+        if (extra.length || !request || typeof request !== 'object') return stale();
+        if (typeof writer.btwAsk !== 'function') {
+          return { status: 'unavailable', message: 'Side chat (/btw) is unavailable while this chat is in interactive mode.' };
+        }
+        return writer.btwAsk(request);
+      }));
+    ipcMain.handle('omp:btw-cancel', (event, owner, recordId, ...extra) =>
+      withChatWriter(event, owner, writer => {
+        if (extra.length) return stale();
+        if (typeof writer.btwCancel !== 'function') return { status: 'idle' };
+        return writer.btwCancel(recordId);
+      }));
+    ipcMain.handle('omp:btw-history', (event, owner, ...extra) =>
+      withChatWriter(event, owner, writer => {
+        if (extra.length) return stale();
+        if (typeof writer.btwHistory !== 'function') return { status: 'ready', records: [] };
+        return writer.btwHistory();
+      }));
     ipcMain.handle('omp:prompt', (event, owner, message, images) =>
       connection?.surface === 'interactive' ? withOwner(event, owner, writer =>
         Array.isArray(images) && images.length === 0 && typeof message === 'string' && message.length <= 10000 ?
@@ -2113,17 +2156,30 @@ app.on('before-quit', event => {
   explicitQuit = true;
   mascotHost?.destroy();
   trayHost?.destroy();
+  stopAllStatsServers();
   closeGeneratedHtmlBrowsers();
   if (drained) return;
   event.preventDefault();
   if (!quitting) {
+    if (foregroundWindow && !foregroundWindow.isDestroyed()) {
+      try { foregroundWindow.destroy(); } catch { /* ignore */ }
+    }
     workspaceShells?.shutdown();
     workspaceBrowsers?.shutdown();
     void browserBridge?.close();
     management?.abort();
-    quitting = Promise.allSettled([chatWindows.shutdown(), management?.finished]).then(() => {
+    const drainWork = Promise.allSettled([chatWindows.shutdown(), management?.finished]);
+    const deadline = new Promise(resolve => {
+      const t = setTimeout(resolve, 2500);
+      t.unref?.();
+    });
+    quitting = Promise.race([drainWork, deadline]).then(() => {
+      stopAllStatsServers();
+      if (foregroundWindow && !foregroundWindow.isDestroyed()) {
+        try { foregroundWindow.destroy(); } catch { /* ignore */ }
+      }
       drained = true;
-      app.quit();
+      app.exit(0);
     });
   }
 });

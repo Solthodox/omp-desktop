@@ -1,7 +1,7 @@
 const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 
-const MAX_JOURNAL = 64 * 1024 * 1024;
+const MAX_JOURNAL = 512 * 1024 * 1024;
 const READ = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
 const changed = () => new Error('The saved chat changed while verifying its branch. Refresh sessions.');
 

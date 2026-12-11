@@ -1,4 +1,4 @@
-window.createImageComposer = function createImageComposer({ onChange, enabled }) {
+window.createImageComposer = function createImageComposer({ onChange, enabled, onCopyImage, onCopyText }) {
   const picker = document.getElementById('png-picker');
   const attach = document.getElementById('attach-png');
   const chips = document.getElementById('draft-images');
@@ -11,9 +11,14 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
   const prevBtn = document.getElementById('image-prev');
   const nextBtn = document.getElementById('image-next');
   const counter = document.getElementById('image-counter');
+  const copyBtn = document.getElementById('image-copy');
+  const promptBar = document.getElementById('image-prompt-bar');
+  const promptTextEl = document.getElementById('image-prompt-text');
+  const promptCopyBtn = document.getElementById('image-prompt-copy');
   const images = [];
   let gallery = [];
   let galleryIndex = -1;
+  let currentLightboxImage = null;
   let revision = 0;
   let loading = 0;
   const maxImages = 16;
@@ -23,6 +28,7 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
     ` · ${image.width} × ${image.height}` : '';
 
   function paintLightbox(image) {
+    currentLightboxImage = image;
     full.src = image.uri;
     full.alt = image.name || 'Image preview';
     fullLabel.textContent = (image.name || 'Image') + dimensions(image);
@@ -34,7 +40,42 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
       counter.hidden = !hasNav;
       counter.textContent = hasNav ? `${galleryIndex + 1} / ${gallery.length}` : '';
     }
+    if (promptBar && promptTextEl) {
+      const p = typeof image.prompt === 'string' ? image.prompt.trim() : '';
+      promptBar.hidden = !p;
+      promptTextEl.textContent = p;
+    }
   }
+
+  async function triggerCopyCurrentImage() {
+    if (!full.src || typeof onCopyImage !== 'function') return;
+    await onCopyImage(full);
+    if (copyBtn) {
+      const span = copyBtn.querySelector('span');
+      if (span) {
+        span.textContent = 'Copied';
+        setTimeout(() => { span.textContent = 'Copy'; }, 1200);
+      }
+    }
+  }
+
+  copyBtn?.addEventListener('click', () => { void triggerCopyCurrentImage(); });
+  promptCopyBtn?.addEventListener('click', () => {
+    const p = currentLightboxImage?.prompt?.trim();
+    if (!p) return;
+    onCopyText?.(p);
+    promptCopyBtn.textContent = 'Copied';
+    setTimeout(() => { promptCopyBtn.textContent = 'Copy prompt'; }, 1200);
+  });
+  dialog.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'c') {
+      const sel = window.getSelection?.()?.toString();
+      if (!sel) {
+        event.preventDefault();
+        void triggerCopyCurrentImage();
+      }
+    }
+  });
 
   function stepGallery(delta) {
     if (gallery.length < 2) return;
@@ -62,6 +103,8 @@ window.createImageComposer = function createImageComposer({ onChange, enabled })
     view.type = 'button';
     view.setAttribute('aria-label', `Open image ${number}: ${image.name} at full size`);
     const picture = document.createElement('img');
+    picture.loading = 'lazy';
+    picture.decoding = 'async';
     picture.src = image.uri;
     picture.alt = image.name + dimensions(image);
     if (image.width <= 32 && image.height <= 32) picture.classList.add('pixel-preview');

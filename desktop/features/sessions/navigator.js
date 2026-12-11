@@ -205,8 +205,46 @@ window.createSessionNavigator = function ({
     }
   }
 
+  function ensureWorkspace(cwd, activeProject, { onRemove } = {}) {
+    if (typeof cwd !== 'string' || !cwd.trim()) return;
+    const clean = cwd.trim();
+    if (groups.has(clean)) return;
+    const item = document.createElement('li');
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.dataset.sessionGroup = clean;
+    labelProject(toggle, clean);
+    const list = document.createElement('ul');
+    const emptyNote = document.createElement('li');
+    emptyNote.className = 'pinned-note';
+    emptyNote.textContent = 'No saved chats yet. Click + to start one.';
+    list.append(emptyNote);
+    list.id = `session-group-${groups.size}`;
+    toggle.setAttribute('aria-controls', list.id);
+    list.hidden = !(expandedGroups.get(clean) ?? (clean === activeProject));
+    toggle.setAttribute('aria-expanded', String(!list.hidden));
+    toggle.addEventListener('click', () => {
+      list.hidden = !list.hidden;
+      expandedGroups.set(clean, !list.hidden);
+      toggle.setAttribute('aria-expanded', String(!list.hidden));
+    });
+    groups.set(clean, list);
+    const line = document.createElement('div');
+    line.className = 'session-line';
+    const actions = document.createElement('div');
+    actions.className = 'row-hover-actions';
+    actions.append(makeHoverButton('plus', `New chat in ${clean}`, 'row-action-new', () => onNewChatInFolder?.(clean)));
+    if (onRemove) {
+      actions.append(makeHoverButton('trash', `Remove ${clean} from sidebar`, 'row-action-danger', () => onRemove(clean)));
+    }
+    line.append(toggle, actions);
+    item.append(line, list);
+    rows.prepend(item);
+  }
+
   return {
     addRow,
+    ensureWorkspace,
     requestTitle,
     clearRows,
     setPinsAvailable(available) { pinsAvailable = available; },

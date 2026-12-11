@@ -165,7 +165,7 @@ test('incomplete, oversized, cyclic, replaced and expired selections fail explic
   for (const [change, diagnostic] of [
     [() => fs.appendFileSync(file, '{"private":"UNPUBLISHED"'), /invalid|incomplete/],
     [() => append(file, message('cycle', 'cycle', 'user', 'UNPUBLISHED')), /invalid|incomplete/],
-    [() => fs.truncateSync(file, 65 * 1024 * 1024), /64 MiB/],
+    [() => fs.truncateSync(file, 17 * 1024 * 1024), /16 MiB/],
   ]) {
     change();
     const result = await catalog.preview(handle);
