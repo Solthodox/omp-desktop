@@ -27,6 +27,7 @@
   <script defer src="../../chat/vendor/marked.umd.js"></script>
   <script defer src="../../chat/render-markdown.js"></script>
   <script defer src="../../chat/message-text.js"></script>
+  <script defer src="../../attachments/file-attachments.js"></script>
   <script defer src="../../attachments/image-attachments.js"></script>
   <script defer src="../../attachments/restore-image.js"></script>
   <script defer src="../../models/model-options.js"></script>
@@ -407,6 +408,10 @@
             <p id="goal-card-objective" class="goal-card-objective" title="Click to expand or collapse"></p>
           </section>
           <div class="composer-surface">
+            <div class="composer-drop-overlay" aria-hidden="true">
+              <svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg>
+              <span>Drop files to attach</span>
+            </div>
             <label class="visually-hidden" for="prompt-text">Message</label>
             <div class="composer-input-wrap">
               <textarea id="prompt-text" rows="2" maxlength="10000" placeholder="Message…" aria-controls="file-mention-results mode-suggestions" disabled></textarea>
@@ -415,8 +420,8 @@
               </div>
               <div id="mode-suggestions" class="mode-suggestions" popover="manual" role="listbox" aria-label="Composer commands" hidden></div>
             </div>
-            <input id="png-picker" type="file" accept="image/png" multiple hidden>
-            <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
+            <input id="png-picker" type="file" multiple hidden>
+            <div id="draft-images" class="image-gallery" role="list" aria-label="Pending attachments"></div>
             <div class="composer-actions">
               <button id="composer-plus" class="icon-button" type="button" aria-label="Modes" title="Modes" aria-haspopup="menu" aria-controls="add-menu" aria-expanded="false" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
               <div id="add-menu" class="add-menu" popover="manual" role="menu" hidden>
@@ -425,7 +430,7 @@
                 <button type="button" role="menuitem" data-mode="goal"><svg class="icon" aria-hidden="true"><use href="#i-goal"/></svg><span>Goal</span></button>
                 <button type="button" role="menuitem" data-mode="guided-goal"><svg class="icon" aria-hidden="true"><use href="#i-compass"/></svg><span>Guided goal</span></button>
               </div>
-              <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG image" title="Attach PNG image" disabled><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
+              <button id="attach-png" class="icon-button" type="button" aria-label="Attach files or images" title="Attach files or images" disabled><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
               <button id="prompt-history" type="button" hidden aria-hidden="true" style="display:none" disabled></button>
               <button id="restore-previous-draft" type="button" hidden>Restore previous draft</button>
               <span id="active-mode" class="active-mode" hidden><svg class="icon" aria-hidden="true"><use id="active-mode-icon" href="#i-plan"/></svg><span id="active-mode-label"></span><button id="clear-active-mode" type="button" aria-label="Exit active mode">×</button></span>

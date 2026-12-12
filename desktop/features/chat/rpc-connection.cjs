@@ -1057,7 +1057,7 @@ class RpcConnection {
   #optionGate(locked = false) {
     this.#assertOpen();
     if (!this.validated || this.mode === 'startup') throw new Error('Connect to a live chat to choose its model or effort.');
-    if (this.activeTurn || this.dialogWaiting) throw new Error('Wait for this reply or OMP dialog to settle.');
+    if (this.dialogWaiting) throw new Error('Wait for this OMP dialog to settle.');
     if (this.proposed || this.verifiedRevision !== this.revision || (this.checking && !locked)) {
       throw new Error('Wait for the OMP writer and its selection to be verified.');
     }
@@ -1083,7 +1083,7 @@ class RpcConnection {
         (state.sessionId !== this.sessionId || state.sessionFile !== this.sessionFile))) {
       this.#blockOptions('The OMP writer or its model no longer matches this chat. Reconnect before sending.');
     }
-    if (state.isSettled !== true) throw new Error('OMP could not confirm that this chat is idle. Retry after it settles.');
+    if (!this.activeTurn && state.isSettled !== true) throw new Error('OMP could not confirm that this chat is idle. Retry after it settles.');
     if (state.effort === undefined || state.effectiveEffort === undefined) throw new Error('OMP reported an unrecognized effort.');
   }
 
@@ -1436,8 +1436,11 @@ class RpcConnection {
     if (fileList.length && this.cwd) {
       const mentions = fileMentions(formatted);
       if (mentions.length) {
-        const checked = await validateMentionFiles(this.cwd, mentions);
-        if (checked.status !== 'ok') return { status: 'error', message: checked.message || FILE_ERROR };
+        try {
+          await validateMentionFiles(this.cwd, mentions);
+        } catch (error) {
+          return { status: 'error', message: error?.message || FILE_ERROR };
+        }
       }
     }
     try {

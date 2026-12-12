@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { inspectProjectFiles } = require('./project-files.cjs');
+const { inspectProjectFiles, resolveProjectEntryPath } = require('./project-files.cjs');
 
 async function fixture(fn) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'omp files panel '));
@@ -112,4 +112,32 @@ test('empty directory, lost directory and permission denial remain distinct from
       assert.ok(!('entries' in result));
     }
   });
+});
+
+test('resolveProjectEntryPath resolves verified project files/dirs and refuses traversal or symlinks', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'omp-reveal-')));
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'omp-reveal-out-')));
+  try {
+    fs.mkdirSync(path.join(root, 'docs'));
+    fs.writeFileSync(path.join(root, 'docs', 'guide.md'), '# hi');
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'nope');
+    fs.symlinkSync(path.join(outside, 'secret.txt'), path.join(root, 'link.txt'));
+
+    const fileRes = await resolveProjectEntryPath({ cwd: root, relative: 'docs/guide.md' });
+    assert.deepEqual(fileRes, { status: 'ready', fullPath: path.join(root, 'docs', 'guide.md') });
+
+    const absRes = await resolveProjectEntryPath({ cwd: root, relative: path.join(root, 'docs', 'guide.md') });
+    assert.deepEqual(absRes, { status: 'ready', fullPath: path.join(root, 'docs', 'guide.md') });
+
+    const dirRes = await resolveProjectEntryPath({ cwd: root, relative: 'docs' });
+    assert.deepEqual(dirRes, { status: 'ready', fullPath: path.join(root, 'docs') });
+
+    assert.equal((await resolveProjectEntryPath({ cwd: root, relative: '../secret.txt' })).status, 'error');
+    assert.equal((await resolveProjectEntryPath({ cwd: root, relative: path.join(outside, 'secret.txt') })).status, 'error');
+    assert.equal((await resolveProjectEntryPath({ cwd: root, relative: 'link.txt' })).status, 'error');
+    assert.equal((await resolveProjectEntryPath({ cwd: root, relative: 'missing.txt' })).status, 'error');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
 });

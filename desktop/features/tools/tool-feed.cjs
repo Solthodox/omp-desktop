@@ -15,12 +15,37 @@ const INPUTS = new Map(Object.entries({
   bash: ['command'], grep: ['pattern', 'path'], glob: ['path'],
 }));
 const CREDENTIAL_TOOL = /(?:^|[_.-])(?:secrets?|credentials?|passwords?|tokens?|auth)(?:$|[_.-])/i;
-const CREDENTIAL_FILE = /(?:^|[\s/\\:'"=])(?:\.env(?:\.[\w.-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.ssh|\.aws|\.gnupg|\.kube|\.docker[/\\]config\.json|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?|(?:auth|credentials?|secrets?|tokens?)(?:\.(?:json|ya?ml|toml|ini|db|sqlite))?)(?=$|[\s/\\:,;#?'"|&])|\.(?:pem|p12|pfx|key)(?=$|[\s:,;#?'"|&])/i;
-const CREDENTIAL_TEXT = /-----BEGIN [^\r\n-]*PRIVATE KEY-----|(?:authorization|password|passwd|secret|cookie|credential|api[-_]?key|private[-_]?key|access[-_]?key|token)[\w-]{0,40}["']?\s*[:=]|\b(?:bearer|basic) +[\w+/=-]+|:\/\/[^/\s@]+@/i;
+const CREDENTIAL_FILE = /(?:^|[\s/\\:'"=])(?:\.env(?:\.[\w.-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.ssh|\.aws|\.gnupg|\.kube|\.docker[/\\]config\.json|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?|(?:auth|credentials?|secrets?|tokens?)\.(?:json|ya?ml|toml|ini|db|sqlite|env|conf|cfg))(?=$|[\s/\\:,;#?'"|&])|\.(?:pem|p12|pfx|key)(?=$|[\s:,;#?'"|&])/i;
+const CREDENTIAL_ALWAYS = /-----BEGIN [^\r\n-]*PRIVATE KEY-----|\bauthorization["']?\s*:(?!:)|\b(?:bearer|basic) +[A-Za-z0-9+/_.-]{4,}=*|:\/\/[^/\s@:]+:[^/\s@]+@|\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/i;
+const CREDENTIAL_ASSIGNMENT = /\b(?:(?:access|refresh|id|auth|api|bearer|oauth|session|client|csrf|gh|github|npm|slack|discord|openai|anthropic|deepseek)[-_]?)?(?:token|api[-_]?key|private[-_]?key|access[-_]?key|secret[-_]?key|client[-_]?secret|secret|password|passwd|cookie|credential)["']?\s*(?:(?<!:):(?!:)|=(?![=>]))\s*([^\r\n,;\])}>]+)/gi;
+const NON_SECRET_VALUE = /^(?:true|false|null|undefined|none|nil|nan|[+-]?(?:\d+(?:[._]\d+)*|0x[0-9a-f]{1,8})|0x[0-9a-f]{40}|(?:string|number|boolean|bool|int\d*|uint\d*|bytes\d*|address|unknown|any|void|never|object|symbol|bigint|ierc\d+|erc\d+|msg\.sender|address\s*\(\s*0\s*\))(?:\s*(?:\[\]|\?|\|\s*(?:null|undefined)))?)$/i;
 const NON_DISPLAY = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
 
+function isNonSecretValue(raw) {
+  let text = String(raw || '').trim();
+  if (!text || text === '{' || text === '[' || text === '{}' || text === '[]') return true;
+  if ((text.startsWith('"') && text.endsWith('"')) ||
+      (text.startsWith("'") && text.endsWith("'")) ||
+      (text.startsWith('`') && text.endsWith('`'))) {
+    text = text.slice(1, -1).trim();
+    if (!text) return true;
+  }
+  return NON_SECRET_VALUE.test(text);
+}
+
+function hasCredentialText(value) {
+  if (typeof value !== 'string' || !value) return false;
+  if (CREDENTIAL_ALWAYS.test(value)) return true;
+  CREDENTIAL_ASSIGNMENT.lastIndex = 0;
+  let match;
+  while ((match = CREDENTIAL_ASSIGNMENT.exec(value)) !== null) {
+    if (!isNonSecretValue(match[1])) return true;
+  }
+  return false;
+}
+
 function validKey(value, max) {
-  return typeof value === 'string' && value.length > 0 && value.length <= max && !/\p{C}/u.test(value) && !CREDENTIAL_TEXT.test(value);
+  return typeof value === 'string' && value.length > 0 && value.length <= max && !/\p{C}/u.test(value) && !hasCredentialText(value);
 }
 
 function validToolCall(block) {
@@ -30,7 +55,7 @@ function validToolCall(block) {
 function displayText(value) {
   if (typeof value !== 'string') return '';
   const clean = stripVTControlCharacters(value).replace(NON_DISPLAY, '');
-  return CREDENTIAL_TEXT.test(clean) ? WITHHELD : clean;
+  return hasCredentialText(clean) ? WITHHELD : clean;
 }
 
 function boundedText(value, max) {
@@ -89,7 +114,7 @@ function sensitiveField(key, value) {
   // A long write body only contributes its bounded prefix to the preview.
   if (value.length > LIMIT && key !== 'content') return true;
   const displayed = value.slice(0, LIMIT + 1);
-  return CREDENTIAL_FILE.test(displayed) || CREDENTIAL_TEXT.test(displayed);
+  return CREDENTIAL_FILE.test(displayed) || hasCredentialText(displayed);
 }
 
 function* argumentLines(name, args) {

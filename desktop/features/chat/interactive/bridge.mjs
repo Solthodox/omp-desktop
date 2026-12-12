@@ -589,7 +589,7 @@ async function handle(message) {
     } else if (method === 'setChatOption') {
       let ctx = await rootContextOf();
       const choice = chatOptions.optionChoice(args.choice);
-      if (!ctx.isIdle?.() || ctx.getPendingPlanReview?.()) throw new Error('Wait for the current OMP work to settle.');
+      if (ctx.getPendingPlanReview?.()) throw new Error('Resolve the current plan review before changing model options.');
       const before = await currentChatOptions(ctx);
       if (Object.hasOwn(choice, 'id')) {
         const offered = await currentChatOptions(ctx, `${choice.provider}/${choice.id}`);

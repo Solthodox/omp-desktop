@@ -21,7 +21,7 @@ const { inspectGit } = require('./features/git/git-panel.cjs');
 const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
 const { MAX_LOGICAL } = require('./features/chat/rpc-frame.cjs');
 const { externalUrl, siteFavicon, faviconBytes } = require('./features/chat/external-links.cjs');
-const { inspectProjectFiles } = require('./features/files/project-files.cjs');
+const { inspectProjectFiles, resolveProjectEntryPath } = require('./features/files/project-files.cjs');
 const { openGeneratedHtmlFromSelection } = require('./features/files/open-generated-html.cjs');
 const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
 const { SKILLS_UNAVAILABLE } = require('./features/chat/composer-commands.cjs');
@@ -1606,6 +1606,22 @@ function createWorkspace(initialTarget) {
       trusted(event);
       return panels.inspect(panelRequest(selection), { relative: selection?.relative, action: selection?.action }, inspectProjectFiles);
     });
+    ipcMain.handle('omp:reveal-project-file', async (event, request, ...extra) => {
+      trusted(event);
+      if (extra.length || !request || typeof request !== 'object' ||
+          typeof request.relative !== 'string' || !request.relative.trim()) return { status: 'unavailable' };
+      const owner = generation;
+      let resolved;
+      if (typeof request.handle === 'string' && request.handle) {
+        resolved = await panels.inspect(panelRequest({ handle: request.handle }), { relative: request.relative }, resolveProjectEntryPath);
+      } else if (project) {
+        resolved = await resolveProjectEntryPath({ cwd: project, relative: request.relative });
+      }
+      trusted(event);
+      if (owner !== generation || resolved?.status !== 'ready' || !resolved.fullPath) return { status: 'unavailable' };
+      shell.showItemInFolder(resolved.fullPath);
+      return { status: 'done' };
+    });
     ipcMain.handle('omp:preview-chat-image', async (event, request, ...extra) => {
       trusted(event);
       if (extra.length || !request || Object.keys(request).length !== 2 ||
@@ -2087,12 +2103,25 @@ function createWorkspace(initialTarget) {
         } else if (kind === 'project-html' && typeof payload.path === 'string') {
           template.push(
             { label: 'Open in embedded browser', click: () => choose('open-embedded') },
+            { label: 'Open in file explorer', click: () => choose('reveal-in-explorer') },
+            { type: 'separator' },
+            { label: 'Copy path', click: () => { clipboard.writeText(payload.path); choose('copied'); } },
+          );
+        } else if (kind === 'project-file' && typeof payload.path === 'string') {
+          template.push(
+            { label: 'Open in Files panel', click: () => choose('open-files') },
+            { label: 'Open in file explorer', click: () => choose('reveal-in-explorer') },
+            { type: 'separator' },
             { label: 'Copy path', click: () => { clipboard.writeText(payload.path); choose('copied'); } },
           );
         } else if (kind === 'image') {
           template.push(
             { label: 'Copy image', click: () => choose('copy-image') },
             { label: 'Open full size', click: () => choose('open-image') },
+            ...(payload.canReveal ? [
+              { type: 'separator' },
+              { label: 'Open in file explorer', click: () => choose('reveal-in-explorer') },
+            ] : []),
           );
         } else if (kind === 'editable') {
           if (payload.hasSelection) {
