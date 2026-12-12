@@ -1,6 +1,10 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
+  getPathForFile: file => {
+    try { return typeof webUtils?.getPathForFile === 'function' ? (webUtils.getPathForFile(file) || '') : ''; }
+    catch { return ''; }
+  },
   workspaceTabState: scope => ipcRenderer.invoke('omp:workspace-tab-state', scope),
   saveWorkspaceTabs: (lease, tabs, active) => ipcRenderer.invoke('omp:save-workspace-tabs', lease, tabs, active),
   openWorkspaceTerminal: lease => ipcRenderer.invoke('omp:open-workspace-terminal', lease),
@@ -51,6 +55,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   btwCancel: (owner, recordId) => ipcRenderer.invoke('omp:btw-cancel', owner, recordId),
   btwHistory: owner => ipcRenderer.invoke('omp:btw-history', owner),
   previewChatImage: request => ipcRenderer.invoke('omp:preview-chat-image', request),
+  revealProjectFile: request => ipcRenderer.invoke('omp:reveal-project-file', request),
   copyChatImage: request => ipcRenderer.invoke('omp:copy-chat-image', request),
   routeChat: request => ipcRenderer.invoke('omp:route-chat', request),
   returnWorkspace: () => ipcRenderer.invoke('omp:return-workspace'),

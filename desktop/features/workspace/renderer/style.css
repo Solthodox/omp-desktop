@@ -714,8 +714,47 @@ label { display: block; font-size: .9rem; font-weight: 550; }
   border-radius: 1.2rem;
   background: #2b2b2d;
   box-shadow: 0 4px 16px #0003;
+  position: relative;
+  transition: border-color .16s ease, box-shadow .16s ease, background-color .16s ease;
 }
 .composer-surface:has(textarea:focus-visible) { border-color: var(--accent); }
+.composer-surface.drop-active {
+  border-color: var(--accent);
+  border-style: dashed;
+  background: color-mix(in srgb, var(--accent) 10%, #2b2b2d);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent), 0 8px 24px #0005;
+}
+.composer-drop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .55rem;
+  border-radius: inherit;
+  background: color-mix(in srgb, #1c1d21 76%, transparent);
+  backdrop-filter: blur(2px);
+  color: var(--ink);
+  font-size: .9rem;
+  font-weight: 560;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(.985);
+  transition: opacity .15s ease, transform .15s ease;
+}
+.composer-surface.drop-active .composer-drop-overlay {
+  opacity: 1;
+  transform: scale(1);
+}
+.composer-surface.drop-active .composer-drop-overlay .icon {
+  color: var(--accent);
+  animation: composer-drop-bob 1.1s ease-in-out infinite;
+}
+@keyframes composer-drop-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3px); }
+}
 .composer-input-wrap textarea {
   padding: var(--prompt-pad-block) var(--prompt-pad-inline);
   display: block;
@@ -813,11 +852,69 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 #image-status:empty, #turn-status:empty { margin: 0; }
 #image-status:not(.error, .ready), #turn-status:not(.error, .ready) { color: var(--muted); }
 
-.image-gallery { display: flex; flex-wrap: wrap; gap: .6rem; }
+.image-gallery { display: flex; flex-wrap: wrap; gap: .6rem; align-items: stretch; }
 .image-gallery:not(:empty) { margin: .6rem 0; }
 .image-tile { display: grid; gap: .3rem; max-width: 10rem; padding: .4rem; border: 1px solid var(--edge); border-radius: .55rem; color: var(--secondary); font-size: .85rem; overflow-wrap: anywhere; }
 .image-tile button { padding: .25rem; }
 .image-tile img { display: block; width: 7rem; max-width: 100%; height: 5rem; object-fit: contain; background: var(--checks); }
+.file-gallery { display: flex; flex-wrap: wrap; gap: .45rem; margin-top: .5rem; }
+.file-tile {
+  display: inline-flex;
+  align-items: center;
+  gap: .55rem;
+  max-width: 15.5rem;
+  padding: .42rem .55rem;
+  border: 1px solid var(--edge);
+  border-radius: .6rem;
+  background: color-mix(in srgb, var(--surface) 84%, var(--canvas));
+  color: var(--ink);
+  font-size: .82rem;
+}
+.file-tile-icon {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 2.3rem;
+  height: 2.3rem;
+  border-radius: .48rem;
+  background: #ffffff10;
+  color: #b8c0cc;
+}
+.file-tile-icon svg { width: 1.15rem; height: 1.15rem; margin-top: -.25rem; }
+.file-tile-badge {
+  position: absolute;
+  bottom: .12rem;
+  font-size: .52rem;
+  font-weight: 700;
+  letter-spacing: .03em;
+  line-height: 1;
+}
+.file-cat-pdf { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+.file-cat-code { background: rgba(59, 130, 246, 0.16); color: #60a5fa; }
+.file-cat-video { background: rgba(168, 85, 247, 0.16); color: #c084fc; }
+.file-cat-audio { background: rgba(20, 184, 166, 0.16); color: #2dd4bf; }
+.file-cat-data { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+.file-cat-doc { background: rgba(99, 102, 241, 0.16); color: #a5b4fc; }
+.file-cat-archive { background: rgba(249, 115, 22, 0.16); color: #fb923c; }
+.file-cat-spreadsheet { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
+.file-tile-meta { display: grid; gap: .08rem; min-width: 0; }
+.file-tile-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 520; }
+.file-tile-size { font-size: .72rem; color: var(--muted); }
+.file-tile-remove {
+  flex: none;
+  min-width: 1.4rem;
+  min-height: 1.4rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.file-tile-remove:hover { background: var(--hover); color: var(--ink); }
 .pixel-preview { image-rendering: pixelated; }
 dialog { max-width: min(90vw, 30rem); max-height: 90dvh; padding: 1.25rem; border: 1px solid var(--edge); border-radius: .9rem; background: var(--surface); color: var(--ink); }
 dialog::backdrop { background: #000a; }

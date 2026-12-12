@@ -292,9 +292,16 @@ const sessionNavigator = window.createSessionNavigator({
     else if (['rename', 'archive', 'delete'].includes(action)) void manageSessions(action, scope, row);
   },
 });
-window.ompDesktop.onChatActivityState?.(state => sessionNavigator.setActivityState(state));
+let latestBusyIds = new Set();
+window.ompDesktop.onChatActivityState?.(state => {
+  latestBusyIds = new Set(Array.isArray(state?.busyIds) ? state.busyIds : []);
+  sessionNavigator.setActivityState(state);
+});
 window.ompDesktop.onRetainedWorkspaces(() => {
   returnToOtherChat.hidden = true;
+  if (cliReady && project && !catalogBusy && !busy) {
+    void refreshSessions({ checkSelection: false });
+  }
 });
 returnToOtherChat.addEventListener('click', async () => {
   returnToOtherChat.disabled = true;
@@ -1059,7 +1066,9 @@ function controls() {
   const savedPreview = preview && Boolean(highlightedHandle);
   const canOpenControls = !busy && !accepting && !admitting && !turnBusy && !compaction && !identityBlocked &&
     !selectionProblem && !dialogWaiting && !reviewPending;
-  modelOptions.enable((connected || savedPreview) && canOpenControls);
+  const canChangeModel = !busy && !accepting && !admitting && !compaction && !identityBlocked &&
+    !selectionProblem && !dialogWaiting && !reviewPending;
+  modelOptions.enable((connected || savedPreview) && canChangeModel);
   const inFlightQueue = connected && (Boolean(compaction) || (dailyWire || interactive) && turnBusy);
   chatDrafts.setEditorDisabled((!connected && !preview) || (!pendingPlanLabel && queueMutationBlocked()) ||
     turnBusy && !inFlightQueue, searchDialog.open || document.getElementById('prompt-history-dialog').open);
@@ -1312,6 +1321,8 @@ async function loadSessions(cursor) {
   sessionNavigator.setStatus('Reading saved session metadata…');
   try {
     let match;
+    const seenIds = new Set();
+    let pages = 0;
     do {
       const result = await window.ompDesktop.listSessions({ profile: currentProfile(), cursor });
       if (revision !== catalogRevision) return;
@@ -1324,14 +1335,20 @@ async function loadSessions(cursor) {
       }
       sessionNavigator.setPinsAvailable(result.pinsAvailable);
       for (const row of result.sessions) {
+        seenIds.add(row.id);
         sessionNavigator.addRow(row, selected?.cwd || project);
         // Never adopt a same-ID replacement for a catalog selection. Only a
         // newly materialized OMP identity lacks a previously pinned handle.
         if (target && (target.handle ? target.handle === row.handle :
           !row.unavailableReason && row.id === target.id && row.cwd === target.cwd)) match = row;
       }
+      pages++;
       cursor = nextCursor = result.nextCursor;
-    } while (refresh && target?.id && target === selected && !match && cursor);
+      const missingBusy = latestBusyIds.size > 0 && [...latestBusyIds].some(id => !seenIds.has(id));
+      if (!refresh || !cursor) break;
+      const needTarget = Boolean(target?.id && target === selected && !match);
+      if (!needTarget && !(missingBusy && pages < 4)) break;
+    } while (true);
     if (match && target === selected) {
       const hadProblem = Boolean(selectionProblem);
       setSelected(match);
@@ -1795,7 +1812,11 @@ function unbindUnavailableChat() {
 }
 
 function renderUserMessageBody(container, text) {
-  const source = typeof text === 'string' ? text : '';
+  const raw = typeof text === 'string' ? text : '';
+  const extracted = typeof window.extractAttachedFilesFromText === 'function'
+    ? window.extractAttachedFilesFromText(raw)
+    : { text: raw, files: [] };
+  const source = extracted.text;
   const pattern = /(^|\s)\/skill:([^\s\p{C}/\\]+(?:\/[^\s\p{C}/\\]+)?)/giu;
   let lastIndex = 0;
   let match;
@@ -1819,11 +1840,12 @@ function renderUserMessageBody(container, text) {
     if (source[lastIndex] === ' ') lastIndex += 1;
   }
   if (!found) {
-    container.textContent = source;
-    return;
-  }
-  if (lastIndex < source.length) {
+    if (source) container.textContent = source;
+  } else if (lastIndex < source.length) {
     container.append(document.createTextNode(source.slice(lastIndex)));
+  }
+  if (extracted.files.length) {
+    imageComposer.renderSentFiles(container, extracted.files);
   }
 }
 
@@ -2040,19 +2062,40 @@ document.addEventListener('contextmenu', async event => {
     event.preventDefault();
     const res = await window.ompDesktop.showContextMenu({ kind: 'project-html', path: htmlLink.dataset.projectHtmlUrl });
     if (res?.action === 'open-embedded') htmlLink.click();
+    else if (res?.action === 'reveal-in-explorer') {
+      const handle = connected ? writerPanelHandle : highlightedHandle || selected?.handle;
+      void window.ompDesktop.revealProjectFile?.({ ...(handle && { handle }), relative: htmlLink.dataset.projectHtmlUrl });
+    }
+    return;
+  }
+
+  const projectFileLink = target.closest('a.project-file-link[data-project-relative], a.project-directory-link[data-project-relative], a.project-image-link[data-project-relative]');
+  if (projectFileLink) {
+    event.preventDefault();
+    const relative = projectFileLink.dataset.projectRelative;
+    const handle = projectFileLink.dataset.projectHandle || (connected ? writerPanelHandle : highlightedHandle || selected?.handle);
+    const res = await window.ompDesktop.showContextMenu({ kind: 'project-file', path: relative });
+    if (res?.action === 'open-files') projectFileLink.click();
+    else if (res?.action === 'reveal-in-explorer') {
+      void window.ompDesktop.revealProjectFile?.({ ...(handle && { handle }), relative });
+    }
     return;
   }
 
   const img = target.closest('#turns img, #image-full');
   if (img instanceof HTMLImageElement) {
     event.preventDefault();
-    const res = await window.ompDesktop.showContextMenu({ kind: 'image' });
+    const relative = img.dataset.projectRelative;
+    const handle = img.dataset.projectHandle || (connected ? writerPanelHandle : highlightedHandle || selected?.handle);
+    const res = await window.ompDesktop.showContextMenu({ kind: 'image', canReveal: Boolean(relative) });
     if (res?.action === 'copy-image') {
       void copyDomImageToClipboard(img);
     } else if (res?.action === 'open-image' && img.id !== 'image-full') {
       const btn = img.closest('button');
       if (btn) btn.click();
       else imageComposer.showImage({ uri: img.src, name: img.alt || 'Image', width: img.naturalWidth, height: img.naturalHeight });
+    } else if (res?.action === 'reveal-in-explorer' && relative) {
+      void window.ompDesktop.revealProjectFile?.({ ...(handle && { handle }), relative });
     }
     return;
   }
@@ -2097,7 +2140,7 @@ document.addEventListener('keydown', event => {
     closeImageContextMenu();
   }
 }, { capture: true });
-function openImageContextMenu(event, copy) {
+function openImageContextMenu(event, copy, reveal) {
   closeImageContextMenu();
   const menu = document.createElement('div');
   menu.className = 'image-context-menu';
@@ -2108,6 +2151,14 @@ function openImageContextMenu(event, copy) {
   action.textContent = 'Copy image';
   action.addEventListener('click', () => { closeImageContextMenu(); void copy(); });
   menu.append(action);
+  if (typeof reveal === 'function') {
+    const revealBtn = document.createElement('button');
+    revealBtn.type = 'button';
+    revealBtn.setAttribute('role', 'menuitem');
+    revealBtn.textContent = 'Open in file explorer';
+    revealBtn.addEventListener('click', () => { closeImageContextMenu(); void reveal(); });
+    menu.append(revealBtn);
+  }
   document.body.append(menu);
   menu.style.left = `${Math.max(8, Math.min(event.clientX, innerWidth - menu.offsetWidth - 8))}px`;
   menu.style.top = `${Math.max(8, Math.min(event.clientY, innerHeight - menu.offsetHeight - 8))}px`;
@@ -2193,6 +2244,8 @@ function projectImagesForReply(content) {
       }
       if (!valid()) return;
       decoded.classList.toggle('pixel-preview', decoded.naturalWidth <= 32 && decoded.naturalHeight <= 32);
+      decoded.dataset.projectRelative = relative;
+      if (handle) decoded.dataset.projectHandle = handle;
       const genPrompt = extractImageGenerationPrompt(relative, region);
       if (genPrompt) decoded.dataset.generationPrompt = genPrompt;
       picture = decoded;
@@ -2258,6 +2311,9 @@ function projectImagesForReply(content) {
         if (request !== serial || generation !== imagePreviewGeneration || !region.isConnected ||
             picture !== selectedPicture || !sameChat() || handle !== currentHandle()) return;
         status.textContent = result.status === 'done' ? 'Image copied.' : 'Image is no longer available.';
+      }, async () => {
+        if (!handle || !sameChat() || !region.isConnected) return;
+        await window.ompDesktop.revealProjectFile?.({ handle, relative });
       });
     });
     retry.addEventListener('click', () => { void load(); });
@@ -2283,6 +2339,9 @@ function projectImagesForReply(content) {
     const link = document.createElement('a');
     link.href = '#';
     link.className = 'project-image-link';
+    link.dataset.projectRelative = path;
+    const h = currentHandle();
+    if (h) link.dataset.projectHandle = h;
     link.textContent = label || path;
     link.title = path;
     link.addEventListener('click', event => { event.preventDefault(); void open(); });
@@ -2308,6 +2367,8 @@ function projectDirectoriesForReply(content) {
       const link = document.createElement('a');
       link.href = '#';
       link.className = 'project-directory-link';
+      link.dataset.projectRelative = relative;
+      link.dataset.projectHandle = handle;
       link.title = `Open ${relative} in Files`;
       link.append(explorerIcon('folder'), label);
       link.addEventListener('click', event => {
@@ -2351,6 +2412,8 @@ function projectDirectoriesForReply(content) {
       const link = document.createElement('a');
       link.href = '#';
       link.className = 'project-file-link';
+      link.dataset.projectRelative = relative;
+      link.dataset.projectHandle = handle;
       link.title = `Open ${relative} in Files`;
       const caption = document.createElement('span');
       caption.className = 'chat-link-label';
@@ -3252,9 +3315,12 @@ function submitDraft(current, skill) {
   return submitSnapshot(current, admission.snapshot, { didAdmit: admission.commit, skill });
 }
 
-async function submitSnapshot(current, { text, images }, { row, steer = false, didAdmit, skill } = {}) {
+async function submitSnapshot(current, { text, images, files = [] }, { row, steer = false, didAdmit, skill } = {}) {
   if (!connected || current !== owner || identityBlocked || selectionProblem || dialogWaiting || admitting ||
       compaction || (steer ? !canSteer() : turnBusy)) return;
+  const activeCwd = selected?.cwd || writerProject || project || '';
+  const submittedText = files.length && typeof window.formatAttachedFilesPrompt === 'function'
+    ? window.formatAttachedFilesPrompt(text, files, activeCwd) : text;
   const key = draftKey, wasReady = queueReady;
   pendingSendTo = undefined;
   admitting = true;
@@ -3274,15 +3340,16 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
   }
   let optimistic;
   const optimisticText = skill ? `/skill:${skill.name}${skill.args ? ` ${skill.args}` : ''}` : text;
-  if (optimisticText || images.length) {
+  if (optimisticText || images.length || files.length) {
     optimistic = addTurnMessage('You', optimisticText).parentElement;
-    attachMessageFooter(optimistic, optimisticText, Date.now());
+    attachMessageFooter(optimistic, submittedText || optimisticText, Date.now());
     if (steer) {
       const badge = explorerText('steered-label', 'Steered');
       optimistic.firstElementChild?.append(badge);
     }
     if (browserFullscreen) syncBrowserReplyPopup({ working: true, forceShow: true });
     if (images.length) imageComposer.renderSent(optimistic, images);
+    if (files.length) imageComposer.renderSentFiles(optimistic.querySelector('.message-body') || optimistic, files);
     pendingOptimisticUser = optimistic;
   }
   if (!steer) {
@@ -3293,11 +3360,14 @@ async function submitSnapshot(current, { text, images }, { row, steer = false, d
   const uncertain = { status: 'uncertain', message: 'OMP did not confirm admission. Check the chat before sending again.' };
   try {
     const payload = imageComposer.payload(images);
-    if (skill) result = await window.ompDesktop.invokeComposerSkill(current, skill.name, skill.args, payload);
-    else {
+    if (skill) {
+      const skillArgs = files.length && typeof window.formatAttachedFilesPrompt === 'function'
+        ? window.formatAttachedFilesPrompt(skill.args || '', files, activeCwd) : skill.args;
+      result = await window.ompDesktop.invokeComposerSkill(current, skill.name, skillArgs, payload);
+    } else {
       const invoke = steer ? window.ompDesktop.steer :
         planRequested && !interactive ? window.ompDesktop.startPlan : window.ompDesktop.prompt;
-      result = await invoke(current, text, payload);
+      result = await invoke(current, submittedText, payload);
     }
   } catch { result = uncertain; }
   if (current !== owner || key !== draftKey) {
@@ -4191,6 +4261,7 @@ async function openPreview(row, match) {
       const preview = await window.ompDesktop.previewSession(row.handle);
       if (!current()) return;
       if (preview.status === 'ready') {
+        turnPreview.hidden = false;
         savedContext = preview.context;
         savedPreviewCost = preview.savedCost;
         if (preview.savedModel) {

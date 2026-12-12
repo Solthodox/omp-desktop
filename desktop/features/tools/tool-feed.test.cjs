@@ -389,3 +389,54 @@ test('tool view links only safe-helper targets and result snippets while preserv
   assert.deepEqual(outcome.children.map(node => node.textContent), ['NumericLabels', 'done', '· 4.6s']);
   assert.equal(item.descendants().find(node => node.className === 'tool-child-running').textContent, '2 still running');
 });
+
+test('sensitive preview filter allows normal code, token counts, auth/token paths and ssh URLs while withholding real secrets', () => {
+  const { displayText } = require('./tool-feed.cjs');
+  const safeSamples = [
+    'tokens: 1234, totalTokens: 500, input_tokens: 100, max_tokens = 4096',
+    'address token = msg.sender;',
+    'if (token == address(0)) revert();',
+    'tokenAddress: 0x1234567890abcdef1234567890abcdef12345678',
+    'tokenAmount: uint256',
+    'interface Opts { password: string; secret: boolean; token: null; cookieBanner: false; }',
+    'const empty = { token: "", secret: [] };',
+    'git remote add origin ssh://git@github.com/org/repo.git',
+  ];
+  for (const sample of safeSamples) {
+    assert.equal(displayText(sample), sample, `expected safe text not to be withheld: ${sample}`);
+  }
+
+  for (const [toolName, args] of [
+    ['read', { path: 'src/auth/login.ts' }],
+    ['read', { path: 'contracts/tokens/ERC20.sol' }],
+    ['bash', { command: 'grep -rn token src/' }],
+  ]) {
+    const feed = createToolFeed();
+    const [card] = feed.accept(start('safe-call', toolName, args));
+    assert.notEqual(card.argumentsText, 'Sensitive preview withheld.', `expected ${toolName} ${JSON.stringify(args)} not to be withheld`);
+  }
+
+  const secretSamples = [
+    'Authorization:',
+    'Authorization: Bearer secret-value',
+    'Authorization: Basic dXNlcjpwYXNz',
+    'token=PRIVATE_SENTINEL',
+    'token=secret',
+    '{"apiKey":"PRIVATE"}',
+    'password="hunter2"',
+    'secret=abc',
+    'access_token: ghp_1234567890abcdef1234567890',
+    '-----BEGIN OPENSSH PRIVATE KEY-----',
+    'https://user:pass@example.com/repo',
+    'sk-proj-1234567890abcdef1234567890',
+  ];
+  for (const secret of secretSamples) {
+    assert.equal(displayText(secret), 'Sensitive preview withheld.', `expected secret to be withheld: ${secret}`);
+  }
+
+  for (const filePath of ['.env', '.env.local', '/home/user/.ssh/id_ed25519:1', 'service-identity.pem', 'config/credentials.json', 'auth.json']) {
+    const feed = createToolFeed();
+    const [card] = feed.accept(start('secret-file', 'read', { path: filePath }));
+    assert.equal(card.argumentsText, 'Sensitive preview withheld.', `expected ${filePath} to be withheld`);
+  }
+});

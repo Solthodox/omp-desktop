@@ -92,8 +92,19 @@ function formatBtwWithFiles(question, files) {
     ? [...new Set(files.map(f => (typeof f === 'string' ? f.trim() : '')).filter(Boolean))].slice(0, 16)
     : [];
   if (!list.length) return text;
-  const refs = list.map(file => (file.startsWith('@') ? file : `@${file}`)).join(' ');
-  return text ? `${refs}\n\n${text}` : refs;
+  const projectRefs = [];
+  const externalRefs = [];
+  for (const file of list) {
+    if (file.startsWith('/') || /^[A-Za-z]:[\\/]/.test(file)) {
+      externalRefs.push(`[Attached file: ${file}]`);
+    } else if (file.startsWith('@')) {
+      projectRefs.push(file);
+    } else {
+      projectRefs.push(/\s/.test(file) ? `@"${file}"` : `@${file}`);
+    }
+  }
+  const header = [...externalRefs, ...(projectRefs.length ? [projectRefs.join(' ')] : [])].join('\n');
+  return text ? `${header}\n\n${text}` : header;
 }
 
 module.exports = {

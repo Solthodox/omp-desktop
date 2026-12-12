@@ -374,3 +374,30 @@
 .advisor-chip-close:hover {
   opacity: 1;
 }
+
+.side-chat-file-badge {
+  display: inline-block;
+  padding: 0.08rem 0.3rem;
+  border-radius: 0.3rem;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.2;
+}
+
+.side-chat-browse-btn {
+  font-weight: 600;
+  color: var(--accent);
+  border-bottom: 1px solid var(--line);
+}
+
+#side-chat-panel.drop-active {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.workspace-spinner {
+  margin-left: auto;
+  flex: none;
+}

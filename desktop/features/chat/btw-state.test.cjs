@@ -62,4 +62,8 @@ test('formatBtwWithFiles prefixes unique @file references cleanly', () => {
     formatBtwWithFiles('Explain this', ['src/a.js', '@src/b.js', 'src/a.js']),
     '@src/a.js @src/b.js\n\nExplain this',
   );
+  assert.equal(
+    formatBtwWithFiles('Explain this', ['/home/user/Downloads/spec.pdf', 'src/a.js']),
+    '[Attached file: /home/user/Downloads/spec.pdf]\n@src/a.js\n\nExplain this',
+  );
 });

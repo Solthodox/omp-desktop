@@ -61,19 +61,26 @@ window.createSideChatPanel = function createSideChatPanel({
     for (const file of attachedFiles) {
       const chip = document.createElement('span');
       chip.className = 'side-chat-file-chip';
+      const displayName = file.split(/[\\/]/).pop() || file;
+      const meta = typeof window.classifyAttachmentFile === 'function'
+        ? window.classifyAttachmentFile(displayName)
+        : { category: 'file', badge: 'FILE' };
+      const badge = document.createElement('span');
+      badge.className = `side-chat-file-badge file-cat-${meta.category}`;
+      badge.textContent = meta.badge;
       const label = document.createElement('span');
-      label.textContent = `@${file}`;
+      label.textContent = file.startsWith('/') || /^[A-Za-z]:[\\/]/.test(file) ? displayName : `@${file}`;
       label.title = file;
       const remove = document.createElement('button');
       remove.type = 'button';
       remove.textContent = '×';
-      remove.setAttribute('aria-label', `Remove ${file}`);
+      remove.setAttribute('aria-label', `Remove ${displayName}`);
       remove.addEventListener('click', () => {
         attachedFiles = attachedFiles.filter(item => item !== file);
         renderAttachedFiles();
         syncControls();
       });
-      chip.append(label, remove);
+      chip.append(badge, label, remove);
       filesEl.append(chip);
     }
   }
@@ -185,6 +192,69 @@ window.createSideChatPanel = function createSideChatPanel({
     fileMenuEl.replaceChildren();
   }
 
+  const sideFilePicker = document.createElement('input');
+  sideFilePicker.type = 'file';
+  sideFilePicker.multiple = true;
+  sideFilePicker.hidden = true;
+  filesEl.parentElement?.append(sideFilePicker);
+
+  function addLocalFiles(fileList) {
+    if (!available || isRunning() || !fileList?.length) return;
+    let added = false;
+    for (const file of fileList) {
+      const localPath = typeof window.ompDesktop?.getPathForFile === 'function'
+        ? window.ompDesktop.getPathForFile(file) : (typeof file.path === 'string' ? file.path : '');
+      const ref = localPath || file.name;
+      if (ref && !attachedFiles.includes(ref) && attachedFiles.length < 16) {
+        attachedFiles.push(ref);
+        added = true;
+      }
+    }
+    if (added) {
+      renderAttachedFiles();
+      syncControls();
+      inputEl.focus();
+    }
+  }
+
+  sideFilePicker.addEventListener('change', () => {
+    addLocalFiles([...sideFilePicker.files]);
+    sideFilePicker.value = '';
+  });
+
+  const sidePanelEl = filesEl.closest('#side-chat-panel') || filesEl.parentElement;
+  if (sidePanelEl) {
+    let sideDragDepth = 0;
+    const hasFiles = event => Boolean(event.dataTransfer?.types && [...event.dataTransfer.types].includes('Files'));
+    const resetSideDrag = () => { sideDragDepth = 0; sidePanelEl.classList.remove('drop-active'); };
+    sidePanelEl.addEventListener('dragenter', event => {
+      if (!hasFiles(event) || !available || isRunning()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      sideDragDepth++;
+      sidePanelEl.classList.add('drop-active');
+    });
+    sidePanelEl.addEventListener('dragover', event => {
+      if (!hasFiles(event) || !available || isRunning()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      sidePanelEl.classList.add('drop-active');
+    });
+    sidePanelEl.addEventListener('dragleave', event => {
+      if (!hasFiles(event)) return;
+      sideDragDepth = Math.max(0, sideDragDepth - 1);
+      if (sideDragDepth === 0) sidePanelEl.classList.remove('drop-active');
+    });
+    sidePanelEl.addEventListener('drop', event => {
+      if (!event.dataTransfer?.files?.length) { resetSideDrag(); return; }
+      event.preventDefault();
+      event.stopPropagation();
+      resetSideDrag();
+      addLocalFiles([...event.dataTransfer.files]);
+    });
+  }
+
   async function openFileMenu(query = '') {
     if (!available || isRunning()) return;
     const seq = ++fileQuerySeq;
@@ -199,6 +269,17 @@ window.createSideChatPanel = function createSideChatPanel({
     const items = await onCompleteFiles?.(query);
     if (seq !== fileQuerySeq || !filePickerOpen) return;
     fileMenuEl.replaceChildren();
+    if (!query) {
+      const browseBtn = document.createElement('button');
+      browseBtn.type = 'button';
+      browseBtn.className = 'side-chat-browse-btn';
+      browseBtn.textContent = 'Browse computer…';
+      browseBtn.addEventListener('click', () => {
+        closeFileMenu();
+        sideFilePicker.click();
+      });
+      fileMenuEl.append(browseBtn);
+    }
     if (!Array.isArray(items) || items.length === 0) {
       const none = document.createElement('button');
       none.type = 'button';
@@ -208,7 +289,7 @@ window.createSideChatPanel = function createSideChatPanel({
       return;
     }
     for (const entry of items.slice(0, 12)) {
-      const filePath = typeof entry === 'string' ? entry : entry?.path || entry?.relativePath || '';
+      const filePath = typeof entry === 'string' ? entry : entry?.relative || entry?.path || entry?.relativePath || '';
       if (!filePath) continue;
       const btn = document.createElement('button');
       btn.type = 'button';
