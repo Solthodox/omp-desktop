@@ -229,6 +229,22 @@ const sideChatPanel = window.createSideChatPanel({
   },
   onCopy: text => void window.ompDesktop.copyChatText?.(text),
 });
+const auditPanel = window.createAuditPanel ? window.createAuditPanel({
+  panel: document.getElementById('audit-panel'),
+  getProfile: () => currentProfile(),
+  onSwitchSecurity: () => void switchToProfile('named', 'security', { setupSecurity: true }),
+  onOpenProviders: () => openSettings('general'),
+  onRunPrompt: text => {
+    if (typeof text !== 'string' || !text.trim() || promptText.disabled) return;
+    promptText.value = promptText.value.trim() ? `${promptText.value.trimEnd()}\n\n${text.trim()}` : text.trim();
+    promptText.dispatchEvent(new Event('input', { bubbles: true }));
+    promptText.focus();
+  },
+  onOpenFile: () => {
+    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+    workspacePanels.selectFiles();
+  },
+}) : { show() {}, hide() {}, refresh() {} };
 const workspacePanels = window.createWorkspacePanels({
   git: gitView, files: filesView, subagents: {
     show: () => subagentsView.show(),
@@ -237,6 +253,7 @@ const workspacePanels = window.createWorkspacePanels({
   terminal: workspaceShellPanel,
   browser: workspaceBrowserPanel,
   sideChat: sideChatPanel,
+  audit: auditPanel,
   createDetail: (key, panel) => subagentsView.createDetail(key, panel),
   createVibeWorker: (key, panel) => vibeWorkerPanels.createPanel(key, panel),
   save: (lease, tabs, active) => void window.ompDesktop.saveWorkspaceTabs(lease, tabs, active).catch(() => {}),
@@ -730,6 +747,107 @@ const profileLabel = document.getElementById('profile-label');
 const profilePopoverName = document.getElementById('profile-popover-name');
 const profilePopoverSub = document.getElementById('profile-popover-sub');
 const profileDisconnectBtn = document.getElementById('profile-disconnect-btn');
+const profileSwitcherList = document.getElementById('profile-switcher-list');
+
+async function switchToProfile(targetMode, targetName = '', { setupSecurity = false } = {}) {
+  profilePopover?.hidePopover?.();
+  if (busy) return;
+  const cur = currentProfile();
+  const sameProfile = (targetMode === 'default' && cur.mode !== 'named')
+    || (targetMode === 'named' && cur.mode === 'named' && cur.name === targetName);
+
+  if (setupSecurity && targetMode === 'named' && targetName === 'security') {
+    const setupRes = await window.ompDesktop.setupSecurityProfile?.();
+    if (!setupRes?.ok) {
+      managementStatus.textContent = setupRes?.message || 'Could not set up the security profile.';
+      return;
+    }
+  }
+
+  if (sameProfile) {
+    if (targetMode === 'named' && targetName === 'security') {
+      if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+      workspacePanels.openAudit();
+    }
+    auditPanel.refresh();
+    return;
+  }
+
+  busy = true;
+  controls();
+  try {
+    if (hasDraft() && !await confirmDiscard()) return;
+    if (connected && !await closeWriter(true)) return;
+    profileMode.value = targetMode;
+    profileName.value = targetMode === 'named' ? targetName : '';
+    profileNameField.hidden = targetMode !== 'named';
+    rememberScope();
+    changedScope();
+    updateProfileFooter();
+    if (targetMode === 'named' && targetName === 'security') {
+      if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+      workspacePanels.openAudit();
+    } else {
+      auditPanel.refresh();
+    }
+  } finally {
+    busy = false;
+    controls();
+  }
+}
+
+async function renderProfileSwitcher() {
+  if (!profileSwitcherList) return;
+  const res = await window.ompDesktop.listProfiles?.().catch(() => null);
+  const cur = currentProfile();
+  profileSwitcherList.textContent = '';
+
+  const addItem = ({ label, badge, badgeClass, active, onClick }) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('role', 'menuitemradio');
+    btn.setAttribute('aria-checked', String(Boolean(active)));
+    btn.className = `profile-switcher-item${active ? ' is-active' : ''}`;
+    const check = document.createElement('span');
+    check.textContent = active ? '✓' : '·';
+    check.setAttribute('aria-hidden', 'true');
+    const nameSpan = document.createElement('span');
+    nameSpan.textContent = label;
+    btn.append(check, nameSpan);
+    if (badge) {
+      const b = document.createElement('span');
+      b.className = `profile-switcher-badge${badgeClass ? ` ${badgeClass}` : ''}`;
+      b.textContent = badge;
+      btn.append(b);
+    }
+    btn.addEventListener('click', onClick);
+    profileSwitcherList.append(btn);
+  };
+
+  addItem({
+    label: 'Default profile',
+    active: cur.mode !== 'named',
+    onClick: () => void switchToProfile('default'),
+  });
+
+  const sec = res?.security;
+  const secActive = cur.mode === 'named' && cur.name === 'security';
+  addItem({
+    label: 'security',
+    badge: sec?.installed ? 'Web3 Audit' : (sec?.conflict ? 'Conflict' : 'Set up'),
+    badgeClass: 'is-security',
+    active: secActive,
+    onClick: () => void switchToProfile('named', 'security', { setupSecurity: !sec?.installed }),
+  });
+
+  for (const p of (res?.profiles || [])) {
+    addItem({
+      label: p.name,
+      active: cur.mode === 'named' && cur.name === p.name,
+      onClick: () => void switchToProfile('named', p.name),
+    });
+  }
+}
 
 function updateProfileFooter() {
   const mode = profileMode.value;
@@ -745,7 +863,10 @@ function updateProfileFooter() {
 }
 
 profilePopover?.addEventListener('beforetoggle', event => {
-  if (event.newState === 'open') updateProfileFooter();
+  if (event.newState === 'open') {
+    updateProfileFooter();
+    void renderProfileSwitcher();
+  }
 });
 document.getElementById('profile-settings-btn').addEventListener('click', event => openSettings('general', event.currentTarget));
 document.getElementById('profile-models-btn').addEventListener('click', event => openSettings('models', event.currentTarget));

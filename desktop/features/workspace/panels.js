@@ -1,4 +1,4 @@
-window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, sideChat, createDetail, createVibeWorker, save }) {
+window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, sideChat, audit, createDetail, createVibeWorker, save }) {
   const tabs = document.getElementById('workspace-tablist');
   const add = document.getElementById('workspace-new-tab');
   const chooser = document.getElementById('workspace-chooser');
@@ -11,6 +11,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
     terminal: { label: 'Terminal', panel: document.getElementById('terminal-panel'), view: terminal },
     browser: { label: 'Browser', panel: document.getElementById('browser-panel'), view: browser },
     'side-chat': { label: 'Side chat', panel: document.getElementById('side-chat-panel'), view: sideChat },
+    audit: { label: 'Audit', panel: document.getElementById('audit-panel'), view: audit },
     new: { label: 'New tab', panel: chooser },
   };
   const id = ({ kind, key }) => (kind === 'child' || kind === 'vibe-worker') ? `${kind}:${key}` : kind;
@@ -214,6 +215,11 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       const selectSideChat = () => open({ kind: 'side-chat' }, { replace: active?.descriptor.kind === 'new', explicit: true });
       if (pending) queuedOpen = selectSideChat;
       else selectSideChat();
+    },
+    openAudit() {
+      const selectAudit = () => open({ kind: 'audit' }, { replace: active?.descriptor.kind === 'new', explicit: true });
+      if (pending) queuedOpen = selectAudit;
+      else selectAudit();
     },
     setSideChatAvailable(available) {
       const btn = chooser.querySelector('[data-workspace-tool="side-chat"]');

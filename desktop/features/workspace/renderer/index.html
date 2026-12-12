@@ -23,6 +23,7 @@
   <link rel="stylesheet" href="../../chat/side-chat-panel.css">
   <link rel="stylesheet" href="../../chat/vibe-worker-panel.css">
   <link rel="stylesheet" href="../../chat/todo-card.css">
+  <link rel="stylesheet" href="../../audit/audit-panel.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/vendor/marked.umd.js"></script>
   <script defer src="../../chat/render-markdown.js"></script>
@@ -54,6 +55,7 @@
   <script defer src="../../chat/side-chat-panel.js"></script>
   <script defer src="../../chat/vibe-worker-panel.js"></script>
   <script defer src="../../chat/todo-card.js"></script>
+  <script defer src="../../audit/audit-panel.js"></script>
   <script defer src="../../chat/timeline-scroller.js"></script>
   <script defer src="../../tools/rpc-ask.js"></script>
   <script defer src="./composer-commands.js"></script>
@@ -254,6 +256,11 @@
               <strong id="profile-popover-name">OMP Profile</strong>
               <small id="profile-popover-sub">Detecting CLI…</small>
             </div>
+          </div>
+          <div class="profile-popover-divider"></div>
+          <div id="profile-switcher-section" class="profile-switcher-section" role="group" aria-label="Switch OMP profile">
+            <div class="profile-switcher-heading">Switch profile</div>
+            <div id="profile-switcher-list"></div>
           </div>
           <div class="profile-popover-divider"></div>
           <button id="profile-stats-btn" type="button" role="menuitem">
@@ -500,6 +507,7 @@
           <button data-workspace-tool="subagents" type="button"><svg class="icon" aria-hidden="true"><use href="#i-skill"/></svg>Subagents<span class="workspace-choice-open" hidden>Open</span></button>
           <button data-workspace-tool="terminal" type="button"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>Terminal<span class="workspace-choice-open" hidden>Open</span></button>
           <button data-workspace-tool="browser" type="button"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>Browser<span class="workspace-choice-open" hidden>Open</span></button>
+          <button data-workspace-tool="audit" type="button"><svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg>Web3 Audit<span class="workspace-choice-open" hidden>Open</span></button>
           <button data-workspace-tool="side-chat" type="button" hidden disabled><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>Side chat<span class="workspace-choice-open" hidden>Open</span></button>
         </div>
       </section>
@@ -539,6 +547,7 @@
         <p id="subagents-status" role="status"></p>
         <ul id="subagents-list" aria-label="Subagents"></ul>
       </section>
+      <section id="audit-panel" role="tabpanel" tabindex="0" hidden></section>
       <section id="terminal-panel" role="tabpanel" tabindex="0" hidden>
         <div id="workspace-terminal-slot" aria-label="Workspace shell"></div>
         <p id="workspace-terminal-status" role="status"></p>

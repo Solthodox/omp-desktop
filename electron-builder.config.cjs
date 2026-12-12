@@ -30,6 +30,11 @@ module.exports = {
     'desktop/features/settings/settings-bridge.mjs',
     'desktop/features/settings/live-settings-bridge.mjs',
     'desktop/features/browser/browser-extension.mjs',
+    'desktop/features/audit/audit-extension.mjs',
+    'desktop/features/audit/audit-schema.cjs',
+    'desktop/features/audit/solidity-verify.cjs',
+    'desktop/features/audit/web3-tools.cjs',
+    'desktop/features/audit/bounty-report.cjs',
   ],
   linux: {
     target: ['deb'],
