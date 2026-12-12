@@ -24,6 +24,7 @@ const { externalUrl, siteFavicon, faviconBytes } = require('./features/chat/exte
 const { inspectProjectFiles, resolveProjectEntryPath } = require('./features/files/project-files.cjs');
 const { openGeneratedHtmlFromSelection } = require('./features/files/open-generated-html.cjs');
 const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
+const { VALID_SCOPES, parseMentionQuery, listGitMentions, buildMentionPalette } = require('./features/chat/composer-mentions.cjs');
 const { SKILLS_UNAVAILABLE } = require('./features/chat/composer-commands.cjs');
 const { createChatImagePreview } = require('./features/files/chat-image-preview.cjs');
 const { validatePngImages } = require('./features/attachments/image-input.cjs');
@@ -1685,6 +1686,91 @@ function createWorkspace(initialTarget) {
       const result = await completeProjectFiles({ cwd: writer.cwd, query: request.query });
       return writer === connection && request.owner === generation && writer.hasVerifiedProject() &&
         revision === writer.verifiedRevision ? result : unavailable;
+    });
+    let mentionMcpCache = { owner: -1, at: 0, servers: [] };
+    let mentionModelsCache = { owner: -1, at: 0, models: [] };
+    ipcMain.handle('omp:complete-mentions', async (event, request, ...extra) => {
+      trusted(event);
+      const unavailable = { status: 'unavailable', message: FILE_ERROR };
+      if (!supportsDailyChat(selectedVersion, process.platform) || extra.length ||
+          !request || typeof request !== 'object' || Array.isArray(request) ||
+          typeof request.query !== 'string' || request.query.length > 120) return unavailable;
+      const reqScope = typeof request.scope === 'string' && VALID_SCOPES.has(request.scope) ? request.scope : 'all';
+      const parsed = parseMentionQuery(request.query, reqScope);
+      const wantAll = parsed.scope === 'all';
+      const ownerAtStart = generation;
+      const writer = connection;
+
+      let cwd;
+      let isInteractive = false;
+      if (isHandle(request.handle) && !writer) {
+        const resolved = await catalog.resolve(request.handle);
+        if (ownerAtStart !== generation || connection || resolved.status !== 'ready') return unavailable;
+        cwd = resolved.cwd;
+      } else if (writer?.surface === 'interactive' && request.owner === generation && !switching) {
+        cwd = writer.cwd;
+        isInteractive = true;
+      } else if (Number.isSafeInteger(request.owner) && request.owner === generation && writer?.hasVerifiedProject()) {
+        cwd = writer.cwd;
+      } else {
+        return unavailable;
+      }
+
+      const now = Date.now();
+      const loadFiles = async () => {
+        if (!wantAll && parsed.scope !== 'files') return [];
+        try {
+          const res = isInteractive
+            ? await writer.completeFiles(parsed.query)
+            : await completeProjectFiles({ cwd, query: parsed.query });
+          return res?.status === 'ready' && Array.isArray(res.files) ? res.files : [];
+        } catch { return []; }
+      };
+      const loadGit = async () => {
+        if (!wantAll && parsed.scope !== 'git') return [];
+        return listGitMentions(cwd, parsed.query);
+      };
+      const loadChats = () => {
+        if (!wantAll && parsed.scope !== 'chat') return [];
+        const records = catalog.currentScope()?.recencyRecords || [];
+        return records.slice(0, 60).map(r => ({ id: r.id, title: r.title, cwd: r.cwd, unavailableReason: r.unavailableReason }));
+      };
+      const loadMcp = async () => {
+        if (!wantAll && parsed.scope !== 'mcp') return [];
+        if (!writer || typeof writer.listComposerMcp !== 'function') return [];
+        if (mentionMcpCache.owner === ownerAtStart && now - mentionMcpCache.at < 8000) return mentionMcpCache.servers;
+        try {
+          const res = await writer.listComposerMcp();
+          const servers = res?.status === 'ready' && Array.isArray(res.servers) ? res.servers : [];
+          mentionMcpCache = { owner: ownerAtStart, at: Date.now(), servers };
+          return servers;
+        } catch { return []; }
+      };
+      const loadModels = async () => {
+        if (!wantAll && parsed.scope !== 'models') return [];
+        if (!writer || typeof writer.getChatOptions !== 'function') return [];
+        if (mentionModelsCache.owner === ownerAtStart && now - mentionModelsCache.at < 15000) return mentionModelsCache.models;
+        try {
+          const res = await writer.getChatOptions('');
+          const models = res?.status === 'ready' && Array.isArray(res.models) ? res.models : [];
+          mentionModelsCache = { owner: ownerAtStart, at: Date.now(), models };
+          return models;
+        } catch { return []; }
+      };
+
+      const [files, git, mcp, models] = await Promise.all([loadFiles(), loadGit(), loadMcp(), loadModels()]);
+      const chats = loadChats();
+      if (ownerAtStart !== generation || writer !== connection) return unavailable;
+      const palette = buildMentionPalette({
+        query: request.query,
+        scope: reqScope,
+        files,
+        git,
+        chats,
+        mcp,
+        models,
+      });
+      return { status: 'ready', ...palette };
     });
     ipcMain.handle('omp:list-composer-skills', async (event, request, ...extra) => {
       trusted(event);

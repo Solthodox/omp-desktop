@@ -370,9 +370,10 @@
             <strong role="status">OMP needs your answer</strong>
             <button id="answer-pending-question" type="button">Answer question</button>
           </section>
-          <div id="file-mentions" class="file-mentions" hidden title="OMP reads mentioned project files when the prompt is sent.">
+          <div id="file-mentions" class="file-mentions" hidden title="Reference files, Git refs, saved chats, MCP servers, or models with @.">
+            <div id="file-mention-scopes" class="mention-scopes" role="tablist" aria-label="Mention categories"></div>
+            <ul id="file-mention-results" role="listbox" aria-label="Mention suggestions"></ul>
             <p id="file-mention-count" role="status"></p>
-            <ul id="file-mention-results" role="listbox" aria-label="Project file suggestions"></ul>
           </div>
           <section id="follow-up-queue" aria-label="Queued follow-ups" hidden>
             <ol id="follow-up-rows"></ol>

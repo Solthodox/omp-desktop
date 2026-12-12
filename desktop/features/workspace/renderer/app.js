@@ -842,7 +842,10 @@ document.addEventListener('keydown', event => {
 });
 
 const followUps = window.createFollowUpQueue({ onSteer: steerFollowUp, onResume: resumeFollowUps, onChange: controls });
-const fileMentions = window.createFileMentions({ editor: promptText, complete: window.ompDesktop.completeProjectFiles });
+const fileMentions = window.createFileMentions({
+  editor: promptText,
+  complete: window.ompDesktop.completeMentions || window.ompDesktop.completeProjectFiles,
+});
 const addMenu = document.getElementById('add-menu');
 const addTrigger = document.getElementById('composer-plus');
 const modeSuggestions = document.getElementById('mode-suggestions');
