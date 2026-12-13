@@ -229,6 +229,7 @@ const sideChatPanel = window.createSideChatPanel({
   },
   onCopy: text => void window.ompDesktop.copyChatText?.(text),
 });
+let auditServerState = { running: false, url: '', port: null };
 const auditPanel = window.createAuditPanel ? window.createAuditPanel({
   panel: document.getElementById('audit-panel'),
   getProfile: () => currentProfile(),
@@ -925,7 +926,6 @@ document.getElementById('profile-stats-btn').addEventListener('click', async () 
 const auditServerPill = document.getElementById('audit-server-pill');
 const auditServerOpen = document.getElementById('audit-server-open');
 const auditServerStop = document.getElementById('audit-server-stop');
-let auditServerState = { running: false, url: '', port: null };
 
 function updateAuditServerPill(state) {
   const running = Boolean(state?.running && state?.url);

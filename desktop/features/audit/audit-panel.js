@@ -32,7 +32,7 @@
     let visible = false;
     let loading = false;
     let state = null;
-    let serverState = getWarroomState ? getWarroomState() : { running: false };
+    let serverState = { running: false };
     let statusText = '';
     let statusKind = '';
     let scopeOpen = false;
@@ -243,17 +243,18 @@
       panel.append(heading);
 
       // War Room Browser Launcher bar
+      const liveServer = getWarroomState ? (getWarroomState() || serverState) : serverState;
       const warroomBar = el('div', 'audit-warroom-bar');
       const wrInfo = el('div', 'audit-warroom-info');
       wrInfo.append(el('strong', '', 'Audit War Room'));
-      wrInfo.append(el('span', 'audit-muted', serverState?.running ? `Live on 127.0.0.1:${serverState.port}` : 'Full dashboard in Browser tab + pop-out'));
+      wrInfo.append(el('span', 'audit-muted', liveServer?.running ? `Live on 127.0.0.1:${liveServer.port}` : 'Full dashboard in Browser tab + pop-out'));
       warroomBar.append(wrInfo);
       const wrActions = el('div', 'audit-warroom-actions');
-      const launchBtn = el('button', 'audit-btn audit-btn-primary', serverState?.running ? 'Open War Room' : 'Launch War Room');
+      const launchBtn = el('button', 'audit-btn audit-btn-primary', liveServer?.running ? 'Open War Room' : 'Launch War Room');
       launchBtn.type = 'button';
       launchBtn.addEventListener('click', () => onOpenWarroom?.());
       wrActions.append(launchBtn);
-      if (serverState?.running) {
+      if (liveServer?.running) {
         const stopBtn = el('button', 'audit-btn audit-btn-danger', 'Stop');
         stopBtn.type = 'button';
         stopBtn.addEventListener('click', () => onStopWarroom?.());
