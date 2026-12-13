@@ -233,7 +233,14 @@ const auditPanel = window.createAuditPanel ? window.createAuditPanel({
   panel: document.getElementById('audit-panel'),
   getProfile: () => currentProfile(),
   onSwitchSecurity: () => void switchToProfile('named', 'security', { setupSecurity: true }),
-  onOpenProviders: () => openSettings('general'),
+  onOpenProviders: async () => {
+    if (busy || setupPurpose) return;
+    if (connected) {
+      if (hasDraft() && !await confirmDiscard()) return;
+      if (!await closeWriter(true)) return;
+    }
+    void reopenSetup('providers');
+  },
   onRunPrompt: text => {
     if (typeof text !== 'string' || !text.trim() || promptText.disabled) return;
     promptText.value = promptText.value.trim() ? `${promptText.value.trimEnd()}\n\n${text.trim()}` : text.trim();
@@ -778,12 +785,14 @@ async function switchToProfile(targetMode, targetName = '', { setupSecurity = fa
   try {
     if (hasDraft() && !await confirmDiscard()) return;
     if (connected && !await closeWriter(true)) return;
+    closeFullSettings();
     profileMode.value = targetMode;
     profileName.value = targetMode === 'named' ? targetName : '';
     profileNameField.hidden = targetMode !== 'named';
     rememberScope();
     changedScope();
     updateProfileFooter();
+    await loadSessions();
     if (targetMode === 'named' && targetName === 'security') {
       if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
       workspacePanels.openAudit();
@@ -794,6 +803,7 @@ async function switchToProfile(targetMode, targetName = '', { setupSecurity = fa
     busy = false;
     controls();
   }
+  void openProjectScope(true);
 }
 
 async function renderProfileSwitcher() {
@@ -1755,6 +1765,7 @@ window.ompDesktop.onSetupClosed(async () => {
   setupPurpose = undefined;
   document.getElementById('interactive-hint').hidden = true;
   document.getElementById('close-interactive-view').hidden = true;
+  auditPanel.refresh();
   if (!cliReady || !project) return;
   if (providerFromFirstRun) {
     providerFromFirstRun = false;
