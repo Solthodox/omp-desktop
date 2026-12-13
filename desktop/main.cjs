@@ -1089,21 +1089,27 @@ function createWorkspace(initialTarget) {
         return { ok: false, status: 'error', message: err?.message || 'Could not remove the Web3 audit plugin.' };
       }
     });
+    function activeAuditCwd() {
+      const row = connection?.target || catalog.currentScope()?.byHandle.get(highlightedHandle) || requestedJournal;
+      if (typeof row?.cwd === 'string' && path.isAbsolute(row.cwd)) return row.cwd;
+      return project;
+    }
     ipcMain.handle('omp:audit-inspect', async (event, ...extra) => {
       trusted(event);
       if (extra.length > 1) return stale();
-      if (!project) return { status: 'unavailable', message: 'No project directory selected.' };
+      const cwd = activeAuditCwd();
+      if (!cwd) return { status: 'unavailable', message: 'No project directory selected.' };
       try {
         const [scopeRes, findingsRes, tools, workspace, security] = await Promise.all([
-          readAuditScope(project),
-          readAuditFindings(project),
+          readAuditScope(cwd),
+          readAuditFindings(cwd),
           detectWeb3Tools(process.env),
-          detectSolidityWorkspace(project),
+          detectSolidityWorkspace(cwd),
           getSecurityProfileStatus({ env: process.env }),
         ]);
         return {
           status: 'ready',
-          cwd: project,
+          cwd,
           scope: scopeRes.scope,
           scopeExists: scopeRes.exists,
           findings: findingsRes.findings,
@@ -1118,9 +1124,10 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:audit-save-scope', async (event, request, ...extra) => {
       trusted(event);
-      if (extra.length || !project || !request || typeof request !== 'object') return stale();
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd || !request || typeof request !== 'object') return stale();
       try {
-        const scope = await writeAuditScope(project, request.scope || request);
+        const scope = await writeAuditScope(cwd, request.scope || request);
         return { status: 'ready', scope };
       } catch (err) {
         return { status: 'error', message: err?.message || 'Could not save audit scope.' };
@@ -1128,19 +1135,20 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:audit-run-slither', async (event, ...extra) => {
       trusted(event);
-      if (extra.length > 1 || !project) return stale();
+      const cwd = activeAuditCwd();
+      if (extra.length > 1 || !cwd) return stale();
       try {
-        const { scope } = await readAuditScope(project);
-        const result = await runSlither(project, scope, { env: process.env });
+        const { scope } = await readAuditScope(cwd);
+        const result = await runSlither(cwd, scope, { env: process.env });
         if (!result.ok) return { status: 'error', message: result.error || 'Slither failed.' };
         let created = 0;
         let updated = 0;
         for (const lead of result.leads) {
-          const res = await postAuditLead(project, lead);
+          const res = await postAuditLead(cwd, lead);
           if (res.action === 'created') created++;
           else updated++;
         }
-        const { findings } = await readAuditFindings(project);
+        const { findings } = await readAuditFindings(cwd);
         return { status: 'ready', totalDetectors: result.totalDetectors, inScopeLeads: result.leads.length, created, updated, findings };
       } catch (err) {
         return { status: 'error', message: err?.message || 'Slither execution failed.' };
@@ -1148,16 +1156,17 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:audit-cite-check', async (event, request, ...extra) => {
       trusted(event);
-      if (extra.length || !project || !request || typeof request !== 'object') return stale();
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd || !request || typeof request !== 'object') return stale();
       try {
-        const { findings } = await readAuditFindings(project);
+        const { findings } = await readAuditFindings(cwd);
         const existing = request.findingId ? findings.find(f => f.id === request.findingId) : null;
         const file = request.file || existing?.file;
         const line = request.line ?? existing?.line ?? 1;
         if (!file) return { status: 'error', message: 'No file path on this finding to cite-check.' };
-        const result = await citeCheckFinding(project, { file, line, claimedGuard: request.claimedGuard || '' });
+        const result = await citeCheckFinding(cwd, { file, line, claimedGuard: request.claimedGuard || '' });
         if (existing) {
-          await postAuditLead(project, {
+          await postAuditLead(cwd, {
             id: existing.id,
             title: existing.title,
             file: existing.file,
@@ -1169,7 +1178,7 @@ function createWorkspace(initialTarget) {
             incrementSmoke: false,
           });
         }
-        const refreshed = await readAuditFindings(project);
+        const refreshed = await readAuditFindings(cwd);
         return { status: 'ready', result, findings: refreshed.findings };
       } catch (err) {
         return { status: 'error', message: err?.message || 'Cite-check failed.' };
@@ -1177,20 +1186,21 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:audit-run-poc', async (event, request, ...extra) => {
       trusted(event);
-      if (extra.length || !project || !request || typeof request !== 'object') return stale();
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd || !request || typeof request !== 'object') return stale();
       try {
-        const { scope } = await readAuditScope(project);
-        const result = await runForgePoc(project, {
+        const { scope } = await readAuditScope(cwd);
+        const result = await runForgePoc(cwd, {
           testPath: request.testPath,
           testName: request.testName,
           forkUrl: request.forkUrl || scope.forkUrl || '',
           forkBlock: request.forkBlock ?? scope.forkBlock ?? null,
         }, { env: process.env });
         if (request.findingId) {
-          const { findings } = await readAuditFindings(project);
+          const { findings } = await readAuditFindings(cwd);
           const existing = findings.find(f => f.id === request.findingId);
           if (existing) {
-            await postAuditLead(project, {
+            await postAuditLead(cwd, {
               id: existing.id,
               title: existing.title,
               file: existing.file,
@@ -1209,7 +1219,7 @@ function createWorkspace(initialTarget) {
             });
           }
         }
-        const refreshed = await readAuditFindings(project);
+        const refreshed = await readAuditFindings(cwd);
         return { status: 'ready', result, findings: refreshed.findings };
       } catch (err) {
         return { status: 'error', message: err?.message || 'Forge PoC execution failed.' };
@@ -1217,12 +1227,13 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:audit-export-report', async (event, request, ...extra) => {
       trusted(event);
-      if (extra.length || !project || !request || typeof request !== 'object') return stale();
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd || !request || typeof request !== 'object') return stale();
       try {
-        const [{ scope }, { findings }] = await Promise.all([readAuditScope(project), readAuditFindings(project)]);
+        const [{ scope }, { findings }] = await Promise.all([readAuditScope(cwd), readAuditFindings(cwd)]);
         const finding = findings.find(f => f.id === request.findingId);
         if (!finding) return { status: 'error', message: 'Finding not found.' };
-        const exported = await exportBountyReport(project, finding, scope, request.format || scope.platform || 'immunefi');
+        const exported = await exportBountyReport(cwd, finding, scope, request.format || scope.platform || 'immunefi');
         return { status: 'ready', ...exported };
       } catch (err) {
         return { status: 'error', message: err?.message || 'Report export failed.' };
@@ -1231,19 +1242,20 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:audit-server-start', async (event, profile, ...extra) => {
       trusted(event);
       if (extra.length) return stale();
-      if (!project) return { status: 'unavailable', message: 'Open a project folder first to launch the Web3 Audit War Room.' };
+      const cwd = activeAuditCwd();
+      if (!cwd) return { status: 'unavailable', message: 'Open a project folder first to launch the Web3 Audit War Room.' };
       const profileName = typeof profile === 'string' && profile.trim()
         ? profile.trim()
         : (profile && typeof profile === 'object' && profile.mode === 'named' && profile.name ? profile.name : 'security');
       const current = auditWarroomServer?.getState();
-      if (current?.running && current.cwd === project && current.profile === profileName) {
+      if (current?.running && current.cwd === cwd && current.profile === profileName) {
         broadcastAuditServerState();
         return { status: 'ready', url: current.url, port: current.port, cwd: current.cwd };
       }
       await stopAuditWarroomServer();
       try {
         const srv = createAuditWarroomServer({
-          cwd: project,
+          cwd,
           profile: profileName,
           env: process.env,
           onDispatchPrompt: payload => {
