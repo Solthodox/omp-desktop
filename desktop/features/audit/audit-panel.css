@@ -351,3 +351,31 @@
   background: rgba(56, 189, 248, 0.18);
   color: #7dd3fc;
 }
+
+.audit-warroom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--accent, #58a6ff) 38%, transparent);
+  background: color-mix(in srgb, var(--accent, #58a6ff) 10%, transparent);
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.audit-warroom-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.audit-warroom-actions {
+  display: flex;
+  gap: 6px;
+}
+.audit-btn-danger {
+  border-color: color-mix(in srgb, #f85149 45%, transparent);
+  background: color-mix(in srgb, #f85149 14%, transparent);
+  color: #ffb4ae;
+}

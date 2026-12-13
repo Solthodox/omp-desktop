@@ -35,7 +35,7 @@ test('security profile setup installs managed extension & skill strictly in secu
 
     // Verify self-contained extension files exist in security profile only
     const paths = securityProfilePaths(env);
-    for (const f of ['index.mjs', 'audit-schema.cjs', 'solidity-verify.cjs', 'web3-tools.cjs', 'bounty-report.cjs']) {
+    for (const f of ['index.js', 'package.json', 'audit-schema.cjs', 'solidity-verify.cjs', 'web3-tools.cjs', 'bounty-report.cjs']) {
       const stat = await fs.lstat(path.join(paths.extensionDir, f));
       assert.equal(stat.isFile(), true);
     }
@@ -131,5 +131,81 @@ test('installed security profile extension loads via ESM and executes native aud
   } finally {
     await fs.rm(home, { recursive: true, force: true });
     await fs.rm(repo, { recursive: true, force: true });
+  }
+});
+
+test('installed omp CLI auto-discovers all 6 audit_* tools in a disposable security profile', async t => {
+  const { spawn, spawnSync } = require('node:child_process');
+  const probe = spawnSync('omp', ['--version'], { encoding: 'utf8', timeout: 5000 });
+  if (probe.error || probe.status !== 0) {
+    t.skip('omp CLI not available in PATH');
+    return;
+  }
+
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'omp-audit-live-disc-'));
+  try {
+    const setup = await setupSecurityProfile({ env: { HOME: home } });
+    assert.equal(setup.ok, true);
+
+    const runEnv = { ...process.env, HOME: home, OPENAI_API_KEY: 'sk-test-discovery-only' };
+    delete runEnv.PI_CONFIG_DIR;
+
+    const stdout = await new Promise((resolve, reject) => {
+      const child = spawn('omp', ['--profile', 'security', '--mode', 'rpc', '--no-session'], {
+        cwd: os.tmpdir(),
+        env: runEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let out = '';
+      let err = '';
+      let sent = false;
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        reject(new Error(`Timed out waiting for omp get_state response. stderr=${err}`));
+      }, 15000);
+
+      child.stdout.on('data', chunk => {
+        out += chunk.toString('utf8');
+        if (!sent && out.includes('"type":"ready"')) {
+          sent = true;
+          child.stdin.write('{"type":"get_state"}\n');
+        }
+        const lines = out.split('\n');
+        // Check only complete (newline-terminated) lines so large JSON responses aren't truncated mid-chunk
+        for (let i = 0; i < lines.length - 1; i++) {
+          if (lines[i].includes('"command":"get_state"')) {
+            clearTimeout(timer);
+            child.stdin.end();
+            child.kill('SIGTERM');
+            resolve(lines[i]);
+            return;
+          }
+        }
+      });
+      child.stderr.on('data', chunk => { err += chunk.toString('utf8'); });
+      child.on('error', e => { clearTimeout(timer); reject(e); });
+      child.on('close', () => { clearTimeout(timer); resolve(out); });
+    });
+
+    const parsed = JSON.parse(stdout);
+    assert.equal(parsed.success, true);
+    const dumpNames = new Set((parsed.data?.dumpTools || []).map(tool => tool.name));
+    const systemPrompt = typeof parsed.data?.systemPrompt === 'string'
+      ? parsed.data.systemPrompt
+      : JSON.stringify(parsed.data?.systemPrompt || '');
+
+    for (const toolName of [
+      'audit_post_lead',
+      'audit_situation_report',
+      'audit_cite_check',
+      'audit_run_slither',
+      'audit_run_poc',
+      'audit_export_report',
+    ]) {
+      const registered = dumpNames.has(toolName) || systemPrompt.includes(`\`${toolName}\` —`);
+      assert.ok(registered, `expected omp auto-discovery to register ${toolName}`);
+    }
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
   }
 });

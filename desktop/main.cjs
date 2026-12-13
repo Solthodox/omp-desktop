@@ -45,6 +45,7 @@ const { citeCheckFinding } = require('./features/audit/solidity-verify.cjs');
 const { detectWeb3Tools, runSlither, runForgePoc } = require('./features/audit/web3-tools.cjs');
 const { exportBountyReport } = require('./features/audit/bounty-report.cjs');
 const { listOmpProfiles, getSecurityProfileStatus, setupSecurityProfile, removeSecurityPlugin, detectSolidityWorkspace } = require('./features/audit/audit-profile.cjs');
+const { createAuditWarroomServer } = require('./features/audit/audit-server.cjs');
 const { manageSessions } = require('./features/sessions/session-management.cjs');
 const { restoreSessionArchive } = require('./features/sessions/session-restore.cjs');
 const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
@@ -177,6 +178,20 @@ function createWorkspace(initialTarget) {
   let faviconInFlight = new Map();
   const capacityCache = new Map();
   let statsServer = null;
+  let auditWarroomServer = null;
+
+  function broadcastAuditServerState() {
+    const st = auditWarroomServer ? auditWarroomServer.getState() : { running: false };
+    const payload = st.running ? { running: true, url: st.url, port: st.port, cwd: st.cwd } : { running: false };
+    if (!contents.isDestroyed()) contents.send('omp:audit-server-state', payload);
+  }
+  async function stopAuditWarroomServer() {
+    if (!auditWarroomServer) return;
+    const srv = auditWarroomServer;
+    auditWarroomServer = null;
+    try { await srv.stop(); } catch {}
+    broadcastAuditServerState();
+  }
 
   function broadcastStatsState() {
     const running = Boolean(statsServer && statsServer.child && !statsServer.child.killed && statsServer.child.exitCode === null);
@@ -1211,6 +1226,57 @@ function createWorkspace(initialTarget) {
         return { status: 'error', message: err?.message || 'Report export failed.' };
       }
     });
+    ipcMain.handle('omp:audit-server-start', async (event, profile, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      if (!project) return { status: 'unavailable', message: 'Open a project folder first to launch the Web3 Audit War Room.' };
+      const profileName = typeof profile === 'string' && profile.trim()
+        ? profile.trim()
+        : (profile && typeof profile === 'object' && profile.mode === 'named' && profile.name ? profile.name : 'security');
+      const current = auditWarroomServer?.getState();
+      if (current?.running && current.cwd === project && current.profile === profileName) {
+        broadcastAuditServerState();
+        return { status: 'ready', url: current.url, port: current.port, cwd: current.cwd };
+      }
+      await stopAuditWarroomServer();
+      try {
+        const srv = createAuditWarroomServer({
+          cwd: project,
+          profile: profileName,
+          env: process.env,
+          onDispatchPrompt: payload => {
+            if (!contents.isDestroyed()) contents.send('omp:audit-warroom-prompt', payload);
+          },
+          onOpenExternal: targetUrl => {
+            if (typeof targetUrl === 'string' && targetUrl.startsWith('http://127.0.0.1:')) {
+              void shell.openExternal(targetUrl);
+            }
+          },
+          onRequestStop: () => {
+            void stopAuditWarroomServer();
+          },
+        });
+        const started = await srv.start();
+        auditWarroomServer = srv;
+        broadcastAuditServerState();
+        return { status: 'ready', url: started.url, port: started.port, cwd: started.cwd };
+      } catch (err) {
+        await stopAuditWarroomServer();
+        return { status: 'error', message: err?.message || 'Could not start Web3 Audit War Room server.' };
+      }
+    });
+    ipcMain.handle('omp:audit-server-stop', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      await stopAuditWarroomServer();
+      return { status: 'stopped' };
+    });
+    ipcMain.handle('omp:audit-server-status', (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      const st = auditWarroomServer ? auditWarroomServer.getState() : { running: false };
+      return st.running ? { running: true, url: st.url, port: st.port, cwd: st.cwd } : { running: false };
+    });
     ipcMain.handle('omp:browser-prefs', async (event, ...extra) => {
       trusted(event);
       if (extra.length) return stale();
@@ -1493,6 +1559,7 @@ function createWorkspace(initialTarget) {
       trusted(event);
       if (extra.length) return stale();
       stopStatsServer();
+      void stopAuditWarroomServer();
       if (!window.isDestroyed()) window.close();
       return { status: 'closing' };
     });

@@ -251,7 +251,10 @@ const auditPanel = window.createAuditPanel ? window.createAuditPanel({
     if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
     workspacePanels.selectFiles();
   },
-}) : { show() {}, hide() {}, refresh() {} };
+  onOpenWarroom: () => void launchAuditWarroom(),
+  onStopWarroom: () => void stopAuditWarroom(),
+  getWarroomState: () => auditServerState,
+}) : { show() {}, hide() {}, refresh() {}, setServerState() {} };
 const workspacePanels = window.createWorkspacePanels({
   git: gitView, files: filesView, subagents: {
     show: () => subagentsView.show(),
@@ -917,6 +920,61 @@ document.getElementById('profile-stats-btn').addEventListener('click', async () 
     connectionStatus.className = 'error';
     connectionStatus.textContent = result?.message || 'Could not open OMP stats dashboard.';
   }
+});
+
+const auditServerPill = document.getElementById('audit-server-pill');
+const auditServerOpen = document.getElementById('audit-server-open');
+const auditServerStop = document.getElementById('audit-server-stop');
+let auditServerState = { running: false, url: '', port: null };
+
+function updateAuditServerPill(state) {
+  const running = Boolean(state?.running && state?.url);
+  auditServerState = running ? { running: true, url: state.url, port: state.port } : { running: false, url: '', port: null };
+  if (auditServerPill) auditServerPill.hidden = !running;
+  if (running && auditServerOpen) {
+    auditServerOpen.textContent = state.port ? `Audit :${state.port}` : 'Audit War Room';
+  }
+  auditPanel.setServerState?.(auditServerState);
+}
+
+async function launchAuditWarroom() {
+  profilePopover?.hidePopover?.();
+  closeFullSettings();
+  const result = await window.ompDesktop.auditStartServer?.(currentProfile());
+  if (result?.status === 'ready' && result.url) {
+    updateAuditServerPill({ running: true, url: result.url, port: result.port });
+    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+    workspacePanels.openBrowser(result.url);
+  } else {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = result?.message || 'Could not start Web3 Audit War Room.';
+  }
+}
+
+async function stopAuditWarroom() {
+  await window.ompDesktop.auditStopServer?.();
+  updateAuditServerPill({ running: false });
+}
+
+window.ompDesktop.onAuditServerState?.(updateAuditServerPill);
+window.ompDesktop.onAuditWarroomPrompt?.(payload => {
+  const text = payload?.prompt;
+  if (typeof text !== 'string' || !text.trim() || promptText.disabled) return;
+  promptText.value = promptText.value.trim() ? `${promptText.value.trimEnd()}\n\n${text.trim()}` : text.trim();
+  promptText.dispatchEvent(new Event('input', { bubbles: true }));
+  promptText.focus();
+});
+auditServerOpen?.addEventListener('click', () => {
+  if (!auditServerState.url) return;
+  closeFullSettings();
+  if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+  workspacePanels.openBrowser(auditServerState.url);
+});
+auditServerStop?.addEventListener('click', () => {
+  void stopAuditWarroom();
+});
+document.getElementById('profile-audit-btn')?.addEventListener('click', () => {
+  void launchAuditWarroom();
 });
 profileDisconnectBtn.addEventListener('click', () => {
   profilePopover?.hidePopover?.();

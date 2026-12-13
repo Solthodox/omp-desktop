@@ -23,12 +23,16 @@
     onOpenProviders,
     onRunPrompt,
     onOpenFile,
+    onOpenWarroom,
+    onStopWarroom,
+    getWarroomState,
   }) {
-    if (!panel) return { show() {}, hide() {}, refresh() {} };
+    if (!panel) return { show() {}, hide() {}, refresh() {}, setServerState() {} };
 
     let visible = false;
     let loading = false;
     let state = null;
+    let serverState = getWarroomState ? getWarroomState() : { running: false };
     let statusText = '';
     let statusKind = '';
     let scopeOpen = false;
@@ -237,6 +241,26 @@
       refreshBtn.addEventListener('click', () => void refresh());
       heading.append(refreshBtn);
       panel.append(heading);
+
+      // War Room Browser Launcher bar
+      const warroomBar = el('div', 'audit-warroom-bar');
+      const wrInfo = el('div', 'audit-warroom-info');
+      wrInfo.append(el('strong', '', 'Audit War Room'));
+      wrInfo.append(el('span', 'audit-muted', serverState?.running ? `Live on 127.0.0.1:${serverState.port}` : 'Full dashboard in Browser tab + pop-out'));
+      warroomBar.append(wrInfo);
+      const wrActions = el('div', 'audit-warroom-actions');
+      const launchBtn = el('button', 'audit-btn audit-btn-primary', serverState?.running ? 'Open War Room' : 'Launch War Room');
+      launchBtn.type = 'button';
+      launchBtn.addEventListener('click', () => onOpenWarroom?.());
+      wrActions.append(launchBtn);
+      if (serverState?.running) {
+        const stopBtn = el('button', 'audit-btn audit-btn-danger', 'Stop');
+        stopBtn.type = 'button';
+        stopBtn.addEventListener('click', () => onStopWarroom?.());
+        wrActions.append(stopBtn);
+      }
+      warroomBar.append(wrActions);
+      panel.append(warroomBar);
 
       // Status bar
       const statusBar = el('p', `audit-status-bar${statusKind ? ` is-${statusKind}` : ''}`, statusText);
@@ -468,6 +492,10 @@
       },
       refresh() {
         if (visible) void refresh();
+      },
+      setServerState(next) {
+        serverState = next || { running: false };
+        if (visible) render();
       },
     };
   };

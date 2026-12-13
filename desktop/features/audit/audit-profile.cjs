@@ -57,7 +57,9 @@ function securityProfilePaths(env = process.env) {
   const profileDir = path.join(configRoot, 'profiles', SECURITY_PROFILE_NAME);
   const agentDir = path.join(profileDir, 'agent');
   const extensionDir = path.join(agentDir, 'extensions', EXTENSION_DIR_NAME);
-  const extensionEntry = path.join(extensionDir, 'index.mjs');
+  const extensionEntry = path.join(extensionDir, 'index.js');
+  const extensionPackageJson = path.join(extensionDir, 'package.json');
+  const legacyExtensionEntry = path.join(extensionDir, 'index.mjs');
   const skillDir = path.join(agentDir, 'skills', SKILL_DIR_NAME);
   const skillFile = path.join(skillDir, 'SKILL.md');
   const agentDb = path.join(agentDir, 'agent.db');
@@ -67,6 +69,8 @@ function securityProfilePaths(env = process.env) {
     agentDir,
     extensionDir,
     extensionEntry,
+    extensionPackageJson,
+    legacyExtensionEntry,
     skillDir,
     skillFile,
     agentDb,
@@ -105,16 +109,19 @@ async function inspectManagedFile(filePath, prefix) {
 
 async function getSecurityProfileStatus({ env = process.env } = {}) {
   const paths = securityProfilePaths(env);
-  const [extState, skillState, hasAgentDb] = await Promise.all([
+  const [extState, legacyExtState, skillState, hasAgentDb] = await Promise.all([
     inspectManagedFile(paths.extensionEntry, EXT_MANAGED_PREFIX),
+    inspectManagedFile(paths.legacyExtensionEntry, EXT_MANAGED_PREFIX),
     inspectManagedFile(paths.skillFile, SKILL_MANAGED_PREFIX),
     fileExists(paths.agentDb),
   ]);
 
-  const conflict = extState.conflict || skillState.conflict;
+  const conflict = extState.conflict || legacyExtState.conflict || skillState.conflict;
   const installed = extState.managed && skillState.managed && !conflict;
   let status = 'needs-setup';
-  let message = 'Not set up yet';
+  let message = legacyExtState.managed && !extState.managed
+    ? 'Plugin update required for OMP auto-discovery'
+    : 'Not set up yet';
   if (conflict) {
     status = 'conflict';
     message = 'Custom unmanaged web3-audit files already exist in the security profile.';
@@ -200,6 +207,23 @@ async function setupSecurityProfile({ env = process.env } = {}) {
     ? extSource
     : `${EXT_MANAGED_MARKER}\n${extSource}`;
   await fs.writeFile(paths.extensionEntry, markedExt, 'utf8');
+  // OMP auto-discovery globs *.{ts,js}, */index.{ts,js}, and */package.json (not *.mjs).
+  // Writing package.json with type="module" + omp.extensions ensures both Node ESM and OMP discovery succeed.
+  await fs.writeFile(
+    paths.extensionPackageJson,
+    `${JSON.stringify({
+      name: EXTENSION_DIR_NAME,
+      private: true,
+      type: 'module',
+      omp: { extensions: ['./index.js'] },
+    }, null, 2)}\n`,
+    'utf8',
+  );
+  // Clean up legacy managed index.mjs from earlier versions
+  const legacyState = await inspectManagedFile(paths.legacyExtensionEntry, EXT_MANAGED_PREFIX);
+  if (legacyState.managed) {
+    await fs.rm(paths.legacyExtensionEntry, { force: true });
+  }
 
   // Write managed web3-audit SKILL.md
   await fs.writeFile(paths.skillFile, AUDIT_SKILL_MD, 'utf8');

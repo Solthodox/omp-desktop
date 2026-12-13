@@ -249,6 +249,11 @@
           <button id="stats-server-open" class="stats-server-open" type="button" title="Open OMP stats dashboard">Stats server</button>
           <button id="stats-server-stop" class="stats-server-stop" type="button" title="Stop local OMP stats server" aria-label="Stop local OMP stats server">Stop</button>
         </div>
+        <div id="audit-server-pill" class="stats-server-pill" role="status" hidden>
+          <span class="stats-server-dot" aria-hidden="true"></span>
+          <button id="audit-server-open" class="stats-server-open" type="button" title="Open Web3 Audit War Room">Audit War Room</button>
+          <button id="audit-server-stop" class="stats-server-stop" type="button" title="Stop local Web3 Audit War Room server" aria-label="Stop local Web3 Audit War Room server">Stop</button>
+        </div>
         <div id="profile-popover" class="profile-popover" popover="auto" role="menu" aria-label="Profile menu">
           <div class="profile-popover-head">
             <span id="profile-popover-avatar" class="profile-avatar" aria-hidden="true">OM</span>
@@ -267,6 +272,11 @@
             <svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg>
             <span>Stats</span>
             <span class="profile-menu-hint">/stats</span>
+          </button>
+          <button id="profile-audit-btn" type="button" role="menuitem">
+            <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+            <span>Audit War Room</span>
+            <span class="profile-menu-hint">Web3</span>
           </button>
           <button id="profile-mascot-btn" type="button" role="menuitem">
             <img class="profile-mascot-icon" src="../../mascot/assets/pip.png" alt="" aria-hidden="true">
