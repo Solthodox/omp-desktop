@@ -287,24 +287,35 @@ async function runSlither(cwd, scope, { env: baseEnv = process.env, timeoutMs = 
       error: '`slither` binary was not found on PATH.',
     };
   }
-  const res = await spawnCapture(slitherBin, ['.', '--json', '-'], { cwd, env, timeoutMs });
-  if (res.timedOut) {
-    return { ok: false, leads: [], error: 'Slither timed out.' };
-  }
-  const jsonStart = res.stdout.indexOf('{');
-  if (jsonStart < 0) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-slither-'));
+  const jsonFile = path.join(tmpDir, 'slither.json');
+  try {
+    const res = await spawnCapture(slitherBin, ['.', '--json', jsonFile], { cwd, env, timeoutMs });
+    if (res.timedOut) {
+      return { ok: false, leads: [], error: 'Slither timed out.' };
+    }
+    let rawJson = '';
+    try {
+      rawJson = fs.readFileSync(jsonFile, 'utf8');
+    } catch {
+      rawJson = '';
+    }
+    if (!rawJson.trim()) {
+      return {
+        ok: false,
+        leads: [],
+        error: (res.stderr || res.stdout || 'Slither returned no JSON output.').trim().slice(0, 800),
+      };
+    }
+    const parsed = parseSlitherJson(rawJson, cwd, scope);
     return {
-      ok: false,
-      leads: [],
-      error: (res.stderr || res.stdout || 'Slither returned no JSON output.').trim().slice(0, 800),
+      ...parsed,
+      exitCode: res.code,
+      stderr: (res.stderr || '').slice(-1500),
     };
+  } finally {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
-  const parsed = parseSlitherJson(res.stdout.slice(jsonStart), cwd, scope);
-  return {
-    ...parsed,
-    exitCode: res.code,
-    stderr: (res.stderr || '').slice(-1500),
-  };
 }
 
 module.exports = {
