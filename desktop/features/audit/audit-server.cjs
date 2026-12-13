@@ -250,7 +250,10 @@ function createAuditWarroomServer({
 
   async function buildStateSnapshot({ refreshTools = false } = {}) {
     if (!cachedTools || refreshTools) {
-      cachedTools = detectWeb3Tools(env);
+      const list = await detectWeb3Tools(env);
+      cachedTools = Object.fromEntries(
+        (Array.isArray(list) ? list : []).map(item => [item.name, item]),
+      );
     }
     const [{ scope }, { findings }, reports] = await Promise.all([
       readScope(cwd),

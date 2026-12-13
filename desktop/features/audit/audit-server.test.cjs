@@ -79,6 +79,8 @@ test('audit War Room server binds loopback-only, enforces token, serves UI, API,
     const stateRes = await fetch(`${base}/api/state`, { headers });
     const state = await stateRes.json();
     assert.equal(state.status, 'ready');
+    assert.equal(typeof state.tools?.forge?.available, 'boolean');
+    assert.equal(typeof state.tools?.slither?.available, 'boolean');
     assert.equal(state.findings.length, 1);
     assert.equal(state.findings[0].id, posted.finding.id);
 
