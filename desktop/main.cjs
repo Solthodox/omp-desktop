@@ -738,7 +738,9 @@ function createWorkspace(initialTarget) {
             contents.send('omp:turn-event', { kind: 'identity-check', generation: owner,
               message: 'Verifying the OMP journal…' });
             void (async () => {
-              const expected = materialized ? same && previous.newSession :
+              // Allow both initial materialization of a new session and atomic in-place
+              // rewrites (e.g. title/mode/compaction) of the same verified sessionId + path.
+              const expected = materialized ? same :
                 update.previous?.sessionId === previous.id && (update.status === 'plan-fresh' ||
                   update.status === 'continued' && [update.continuationOf, update.parentSession].includes(previous.id));
               const verified = expected && await verifiedInteractive(update.identity);
