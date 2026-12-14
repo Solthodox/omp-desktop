@@ -40,7 +40,12 @@ function showForm(parent, owner, { html, signal }, isCurrent, requestId, onState
   }
   function show() {
     if (!loaded || !isCurrent() || signal.aborted || contents.isDestroyed() || !isForeground()) return false;
-    shown = true; position(); view.setVisible(true); contents.focus();
+    shown = true;
+    // Re-promote the form view to the top of z-order so terminal/browser views never cover it.
+    if (!parent.isDestroyed()) parent.contentView.addChildView(view);
+    position();
+    view.setVisible(true);
+    contents.focus();
     return true;
   }
   parent.contentView.addChildView(view);

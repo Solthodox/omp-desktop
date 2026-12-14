@@ -157,8 +157,11 @@ function createInteractiveOwner({
       }
     } finally {
       if (question?.id === id) question = undefined;
-      if (!closed && isOwner() && !controller.signal.aborted)
-        await request('answerAskForm', { id, ...(sessionId === expected && data && { data }) });
+      if (!closed && isOwner())
+        await request('answerAskForm', {
+          id,
+          ...(!controller.signal.aborted && sessionId === expected && data && { data }),
+        }).catch(() => {});
     }
   }
   function projectUserMessage(text, { steered = false } = {}) {
@@ -233,9 +236,13 @@ function createInteractiveOwner({
       emit('plan_review_resolved', { reviewId: message.reviewId, choice, status: 'resolved' });
       return;
     }
-    if (message.type === 'ask_form' && typeof message.id === 'string' && message.id.length <= 256 &&
-        typeof message.html === 'string' && Buffer.byteLength(message.html) <= 128 * 1024) {
-      void presentQuestion(message.id, message.html).catch(() => emit('bridge-error', { message: 'Could not confirm the question response.' }));
+    if (message.type === 'ask_form' && typeof message.id === 'string' && message.id.length <= 256) {
+      if (typeof message.html === 'string' && Buffer.byteLength(message.html) <= 128 * 1024) {
+        void presentQuestion(message.id, message.html).catch(() => emit('bridge-error', { message: 'Could not confirm the question response.' }));
+      } else {
+        // Never silently drop an oversized/malformed ask_form or the bridge promise will hang forever.
+        void request('answerAskForm', { id: message.id }).catch(() => {});
+      }
       return;
     }
     if (message.type === 'ask_form_closed') {

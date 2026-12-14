@@ -44,7 +44,8 @@ export function installAskFormBridge(pi, send) {
     strict: registrationTool.strict,
     loadMode: registrationTool.loadMode,
     execute(toolCallId, params, signal, onUpdate, ctx) {
-      if (ctx?.agent?.kind !== 'main' || !ctx.toolContext?.hasUI || !ctx.toolContext?.ui) {
+      const tc = ctx?.toolContext || ctx;
+      if (ctx?.agent?.kind !== 'main' || !tc?.hasUI || !tc?.ui) {
         if (typeof ctx?.invokeTool !== 'function') throw new Error('Installed OMP ask tool is unavailable.');
         return ctx.invokeTool(params, { signal, onUpdate });
       }
@@ -64,7 +65,7 @@ export function installAskFormBridge(pi, send) {
       });
       if (!native) throw new Error('Installed OMP ask tool is unavailable.');
       const toolContext = {
-        ...ctx.toolContext,
+        ...tc,
         hasUI: true,
         abort: () => ctx.abort(),
         ui: { formDialog: (html, options = {}) => present(html, options.signal || signal) },
