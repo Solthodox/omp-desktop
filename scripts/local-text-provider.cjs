@@ -21,6 +21,7 @@ const workspaceReplies = new Map([
   ['fixture portrait mixed reference', 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)\n\n~~~md\n[code](output/not-a-preview.png)\n~~~'],
   ['fixture links', '- [The Horse](https://example.test/horse)\n- Plain https://example.test/plain.\n\n`https://code.example/test`\n\n```txt\nhttps://fenced.example/test\n```\n\n<em>https://html.example/test</em>\n\n[unsafe](javascript:alert(1))\n\n**Size comparison**\n\n| Audit | Footprint | In-scope source | Code type |\n|---|---:|---|---|\n| **Site** | 548 KB | `SCOPE.md` | *HTML* |\n| App | 2 GB | 4 \\| 5 | ~~retired~~ |\n\n- Parent\n  - Child'],
   ['fixture portrait alternatives', '![Portrait](output/portrait.png)\n`output/portrait.png`\n\n```md\n[Not a preview](./output/private.png)\n```\nhttps://example.test/remote.png'],
+  ['fixture changes review', 'Review [the replacement](changed.txt#L10) and `changed.txt:3`.'],
   ['edited first marker', 'EDITED-FIRST-REPLY'],
 ]);
 function generatedSiteReply(prompt) {

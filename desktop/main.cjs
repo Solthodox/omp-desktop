@@ -400,10 +400,10 @@ function createWorkspace(initialTarget) {
   }
 
   function showOwnedForm(owner, current, request) {
-    const id = randomUUID();
+    const id = request.id || randomUUID();
     const forms = require('./features/tools/form-window.cjs');
     return workspaceOverlay(() => forms.showForm(mainWindow, contents, request, current, id, active => {
-      if (current()) contents.send('omp:form-state', { generation: owner, id, active });
+      if (current() && (active || !request.id)) contents.send('omp:form-state', { generation: owner, id, active });
     }, () => chatWindows.active === view));
   }
 
@@ -551,17 +551,7 @@ function createWorkspace(initialTarget) {
     if (!id || !file || !scope.cwd) return false;
     const journal = await readChosenJournal(file, selectedVersion);
     if (journal.status !== 'ready' || journal.id !== id || journal.cwd !== scope.cwd) return false;
-    if (scope.identity && scope.identity !== journal.identity) {
-      // OMP's interactive session manager can atomically rewrite its active journal
-      // (e.g. mode/vibe/title slot persistence) while keeping the same session ID & path.
-      const active = connection?.surface === 'interactive' ? connection.currentSession : null;
-      if (active && active.sessionId === id && active.sessionFile === file) {
-        scope.identity = journal.identity;
-        return true;
-      }
-      return false;
-    }
-    return true;
+    return !scope.identity || scope.identity === journal.identity;
   }
 
   async function writerHandle(writer) {
@@ -614,14 +604,20 @@ function createWorkspace(initialTarget) {
       agentDir: resolved.agentConfig.root, profile: selectedProfile, profileArgs: args,
       env, readEnv: env, configFiles, expectedConfigFiles, sessionId };
   }
+  let settingsWriter;
   function settingsFor(profile) {
-    const key = JSON.stringify([generation, profile, connection?.surface, connection?.settingsEnabled === true]);
+    if (settingsWriter !== connection) {
+      settingsAdapters.clear();
+      settingsWriter = connection;
+    }
+    const writer = connection;
+    const live = writer?.settingsEnabled === true && (writer.surface === 'interactive' || writer.validated && writer.mode === 'tools');
+    const key = JSON.stringify([generation, profile, writer?.surface, live]);
     let adapter = settingsAdapters.get(key);
     if (adapter) return adapter;
-    const writer = connection;
     adapter = createSettingsHostAdapter({
       resolveScope: requested => resolveSettingsScope(requested, profile),
-      bridge: writer?.settingsEnabled === true && (writer.surface === 'interactive' || writer.validated && writer.mode === 'tools') ? {
+      bridge: live ? {
         request: (_namespace, payload) => writer === connection ?
           writer.settingsRequest(payload.operation, payload) : { status: 'stale' },
       } : null,
@@ -659,7 +655,7 @@ function createWorkspace(initialTarget) {
     try {
       const result = await adapter[method]?.(operation);
       trusted(event);
-      return generation === owner ? result ?? { status: 'unavailable' } : stale();
+      return generation === owner && adapter === settingsFor(profile) ? result ?? { status: 'unavailable' } : stale();
     } catch { return { status: 'unavailable', message: 'OMP could not verify these settings.' }; }
   }
 
@@ -715,9 +711,11 @@ function createWorkspace(initialTarget) {
         },
         onEvent: update => {
           if (!current()) return;
-          if (update.type === 'subagents' && update.sessionId === candidate.target?.id) {
+          if (update.type === 'question') {
+            contents.send('omp:form-state', { generation: owner, ...update });
+          } else if (update.type === 'subagents' && update.sessionId === candidate.target?.id) {
             contents.send('omp:subagents', { generation: owner, sessionId: update.sessionId, children: update.children });
-          } else if (update.type === 'plan_review_requested' || update.type === 'plan_review_resolved' ||
+          } else if (update.type === 'plan_review_failed' || update.type === 'plan_review_requested' || update.type === 'plan_review_resolved' ||
               update.type === 'plan_review_receipt') {
             contents.send('omp:plan-review', { ...update, generation: owner });
           } else if (update.type === 'mode') {
@@ -738,8 +736,7 @@ function createWorkspace(initialTarget) {
             contents.send('omp:turn-event', { kind: 'identity-check', generation: owner,
               message: 'Verifying the OMP journal…' });
             void (async () => {
-              // Allow both initial materialization of a new session and atomic in-place
-              // rewrites (e.g. title/mode/compaction) of the same verified sessionId + path.
+              // Recheck the journal reported by the owning OMP process before exposing panels.
               const expected = materialized ? same :
                 update.previous?.sessionId === previous.id && (update.status === 'plan-fresh' ||
                   update.status === 'continued' && [update.continuationOf, update.parentSession].includes(previous.id));
@@ -1832,7 +1829,7 @@ function createWorkspace(initialTarget) {
     }));
     ipcMain.handle('omp:inspect-git', async (event, selection) => {
       trusted(event);
-      return panels.inspect(panelRequest(selection), { file: selection?.file }, inspectGit);
+      return panels.inspect(panelRequest(selection), { file: selection?.file, review: selection?.review === true }, inspectGit);
     });
     ipcMain.handle('omp:open-generated-html', async (event, request, ...extra) => {
       trusted(event);
@@ -2152,6 +2149,9 @@ function createWorkspace(initialTarget) {
           message: 'OMP stopped before the new Plan chat opened. Open a saved chat or retry New chat.' });
       }
     });
+    ipcMain.handle('omp:recover-question', (event, owner, id, action) => withOwner(event, owner, writer =>
+      writer.surface === 'interactive' && chatWindows.active === view && typeof id === 'string' &&
+      writer.recoverQuestion(id, action)));
     ipcMain.handle('omp:reopen-question', (event, owner, id) => withOwner(event, owner, () =>
       typeof id === 'string' && require('./features/tools/form-window.cjs').reopenForm(contents, id)));
     ipcMain.handle('omp:show-interactive', (event, owner, bounds) =>

@@ -1068,7 +1068,9 @@ dialog > * + * { margin-top: .8rem; }
 
 #workspace-rail { background: var(--side); border-left: 1px solid var(--line); }
 .scope-badge { padding: .1rem .45rem; border: 1px solid var(--line); border-radius: 1rem; color: var(--muted); font-size: .75rem; }
-.workspace-tab-bar { display: flex; align-items: start; gap: .25rem; }
+.workspace-tab-bar { display: flex; align-items: center; gap: .25rem; min-width: 0; }
+#workspace-new-tab { width: auto; flex: none; gap: .22rem; padding-inline: .4rem; font-size: .8rem; white-space: nowrap; }
+#workspace-new-tab .icon { width: 1rem; }
 .panel-tabs { display: flex; flex: 1; min-width: 0; gap: .15rem; padding: .15rem; overflow-x: auto; scrollbar-width: thin; }
 .workspace-tab { display: flex; flex: 0 0 auto; align-items: stretch; border-radius: .5rem; overflow: hidden; }
 .workspace-tab:has([aria-selected="true"]) { background: var(--surface); }

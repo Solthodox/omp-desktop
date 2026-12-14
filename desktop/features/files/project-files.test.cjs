@@ -141,3 +141,19 @@ test('resolveProjectEntryPath resolves verified project files/dirs and refuses t
     fs.rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test('reference lookup returns verified regular files and directories only', async () => {
+  const cwd = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'omp-file-references-'));
+  try {
+    await fs.promises.mkdir(path.join(cwd, 'nested'));
+    await fs.promises.mkdir(path.join(cwd, '.git'));
+    await fs.promises.writeFile(path.join(cwd, '.git', 'config'), 'metadata');
+    await fs.promises.writeFile(path.join(cwd, 'nested', 'source.txt'), 'source');
+    await fs.promises.symlink('nested/source.txt', path.join(cwd, 'link.txt'));
+    assert.deepEqual(await inspectProjectFiles({ cwd, action: 'references',
+      relative: ['nested/source.txt', 'nested', 'link.txt', '../outside', '.git/config', 'nested/missing'] }),
+    { status: 'ready', files: ['nested/source.txt'], directories: ['nested'] });
+  } finally {
+    await fs.promises.rm(cwd, { force: true, recursive: true });
+  }
+});

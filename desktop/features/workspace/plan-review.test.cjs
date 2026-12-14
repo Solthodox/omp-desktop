@@ -143,7 +143,7 @@ for (const choice of ['execute', 'compact', 'keep']) {
     let owner, terminalOutput = '', childExit;
     const turns = [];
     try {
-      assert.equal(fixture.version, '19.4.7');
+      assert.ok(require('../installation/version-compat.cjs').supportsNativeDesktopFeatures(fixture.version));
       owner = createInteractiveOwner({
         executable: omp, selection: { cwd: project, profile: fixture.profile, mode: 'tools' },
         newSession: true, version: fixture.version, env: fixture.env,

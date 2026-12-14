@@ -581,7 +581,12 @@ class RpcConnection {
     }
     if (frame.type === 'btw_record' && frame.record) {
       const record = normalizeBtwRecord(frame.record, frame.inject);
-      if (record) this.onTurn({ kind: 'btw-record', record });
+      if (record) {
+        const latest = record.followUps.at(-1) || record;
+        if (latest.status === 'running') this.btwRunningId = record.id;
+        else if (this.btwRunningId === record.id) this.btwRunningId = undefined;
+        this.onTurn({ kind: 'btw-record', record });
+      }
       return;
     }
     if (frame.type === 'notice' && frame.source === 'btw-history' && typeof frame.message === 'string') {
@@ -870,7 +875,7 @@ class RpcConnection {
   }
 
   #settingsOutput(chunk) {
-    this.settingsBuffer += chunk.toString('utf8');
+    this.settingsBuffer += chunk;
     if (Buffer.byteLength(this.settingsBuffer, 'utf8') > 1024 * 1024) {
       this.settingsChannelFailed = true;
       this.settingsBuffer = '';
@@ -895,9 +900,11 @@ class RpcConnection {
 
   async settingsRequest(operation, payload) {
     if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation) ||
-        !this.hasVerifiedProject() || this.activeTurn || this.dialogWaiting ||
+        !this.hasVerifiedProject() ||
         !payload || payload.operation !== operation || typeof payload.scope !== 'object' || typeof payload.payload !== 'object')
       return { status: 'unavailable' };
+    if ((this.activeTurn || this.dialogWaiting) && ['applySetting', 'setRole'].includes(operation))
+      return { status: 'busy' };
     return this.#requestBridge(operation, payload.scope, payload.payload);
   }
 
@@ -972,6 +979,7 @@ class RpcConnection {
     });
     if (this.settingsEnabled) {
       this.child.stdio[3].on('error', () => { this.settingsChannelFailed = true; });
+      this.child.stdio[4].setEncoding('utf8');
       this.child.stdio[4].on('data', data => this.#settingsOutput(data));
       this.child.stdio[4].on('error', () => { this.settingsChannelFailed = true; });
     }
@@ -1461,8 +1469,8 @@ class RpcConnection {
     if (this.closed || this.stopping) return { status: 'idle' };
     try {
       const payload = typeof recordId === 'string' && recordId.trim() ? { recordId: recordId.trim() } : {};
-      await this.#command('btw_cancel', payload, 'Could not cancel the side question.', undefined, 10000);
-      return { status: 'cancelled' };
+      const result = await this.#command('btw_cancel', payload, 'Could not cancel the side question.', undefined, 10000);
+      return { status: result?.cancelled === false ? 'idle' : 'cancelled' };
     } catch (error) {
       return { status: 'error', message: error?.message || 'Could not cancel the side question.' };
     }
@@ -1476,9 +1484,9 @@ class RpcConnection {
       const data = await this.#command('get_btw_history', {}, 'Could not load side chat history.', undefined, 15000);
       const rawList = Array.isArray(data?.records) ? data.records : Array.isArray(data) ? data : [];
       const records = rawList.map(item => normalizeBtwRecord(item)).filter(Boolean);
-      return { status: 'ready', records };
+      return { status: 'ready', records, runningRecordId: this.btwRunningId };
     } catch {
-      return { status: 'ready', records: [] };
+      return { status: 'error', message: 'Could not load side chat history.' };
     }
   }
 

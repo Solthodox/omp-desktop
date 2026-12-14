@@ -1,6 +1,6 @@
 'use strict';
 
-const VALID_STATUSES = new Set(['running', 'complete', 'cancelled', 'error']);
+const VALID_STATUSES = new Set(['running', 'complete', 'cancelled', 'error', 'interrupted']);
 const MAX_QUESTION_LEN = 12000;
 const MAX_ANSWER_LEN = 200000;
 

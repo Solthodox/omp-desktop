@@ -465,6 +465,17 @@ window.createSettingsPage = function createSettingsPage({
     }
   });
 
+  const retry = text('button', 'Retry', 'omp-settings-retry');
+  retry.type = 'button';
+  retry.hidden = true;
+  retry.addEventListener('click', () => { invalidate(true); void load(true); });
+  function showFailure(result) {
+    status.textContent = result?.status === 'stale' ? 'The chat or settings changed. Reload this view.' :
+      result?.status === 'too-large' ? 'A setting is too large to display. Narrow your search.' :
+      result?.message || 'Could not read the selected OMP profile. Retry when the connection is ready.';
+    retry.hidden = false;
+  }
+
   const more = text('button', 'Load more settings', 'omp-settings-more');
   more.type = 'button';
   more.hidden = true;
@@ -492,6 +503,7 @@ window.createSettingsPage = function createSettingsPage({
     body.hidden = !isList;
     scopeSelect.hidden = !(isList || isModels);
     status.hidden = !isList;
+    retry.hidden = true;
     more.hidden = selectedSection !== 'all' || !cursor;
   }
 
@@ -512,7 +524,7 @@ window.createSettingsPage = function createSettingsPage({
     const toolbar = document.createElement('div');
     toolbar.className = 'omp-settings-toolbar';
     toolbar.append(scopeSelect);
-    root.append(top, toolbar, roles);
+    root.append(top, toolbar, roles, retry);
   } else {
     const sidebar = document.createElement('aside');
     sidebar.className = 'omp-settings-sidebar';
@@ -538,6 +550,7 @@ window.createSettingsPage = function createSettingsPage({
         btn.setAttribute('aria-pressed', String(id === selectedSection));
         btn.append(svgIcon(iconId), text('span', label));
         btn.addEventListener('click', () => {
+          ++epoch;
           selectedSection = id;
           syncSectionVisibility();
           if (selectedSection === 'browser') { void loadBrowserSkill(); return; }
@@ -558,7 +571,7 @@ window.createSettingsPage = function createSettingsPage({
     const headerRow = document.createElement('header');
     headerRow.className = 'omp-settings-main-header';
     headerRow.append(sectionTitleEl, scopeSelect);
-    mainInner.append(headerRow, status, workspaceHost, browserCard, skillsCard, mcpCard, archiveHost, body, more);
+    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, skillsCard, mcpCard, archiveHost, body, more);
     mainPane.append(mainInner);
     root.append(sidebar, mainPane);
   }
@@ -633,9 +646,16 @@ window.createSettingsPage = function createSettingsPage({
   async function load(forceRoles = false) {
     if (busy) { pendingReload = true; return; }
     const current = ++epoch;
+    retry.hidden = true;
     if (selectedSection === 'models') {
       busy = true;
       try { await renderRoles(current, forceRoles); }
+      catch {
+        if (current === epoch) {
+          rolesStatus.textContent = 'OMP could not read model roles.';
+          retry.hidden = false;
+        }
+      }
       finally {
         busy = false;
         if (pendingReload) { pendingReload = false; queueMicrotask(() => void load(true)); }
@@ -645,57 +665,44 @@ window.createSettingsPage = function createSettingsPage({
     if (!isSettingsListSection(selectedSection)) return;
     const dataKey = `${settingsScopeKey}\u0000${scope}\u0000${query}\u0000${selectedSection}`;
     const changedView = dataKey !== renderedScopeKey;
+    const pane = root.querySelector('.omp-settings-main');
+    const scroll = changedView ? 0 : pane.scrollTop;
+    const target = selectedSection === 'all' ? Math.max(100, changedView ? 0 : shown) : Infinity;
     busy = true; cursor = undefined; shown = 0; more.hidden = true;
     body.inert = true;
+    if (changedView && renderedScopeKey) {
+      body.replaceChildren();
+      renderedItems.clear();
+      renderedSettings.clear();
+    }
     status.textContent = 'Loading settings…';
     try {
-      const seen = new Set();
-      let total = 0;
-      if (selectedSection === 'all') {
-        const result = await api.listSettings({ scope, query, section: 'all' });
+      const seen = new Set(), cursors = new Set();
+      let total;
+      do {
+        const result = await api.listSettings({ scope, query, section: 'all', ...(cursor && { cursor }) });
         if (current !== epoch) return;
-        if (result?.status !== 'ok' || !Array.isArray(result.items)) { status.textContent = 'Settings are unavailable for this scope.'; return; }
+        if (result?.status !== 'ok' || !Array.isArray(result.items)) return showFailure(result);
         for (const item of result.items) {
+          if (!matchesCategory(selectedSection, item.id)) continue;
           renderItem(item);
-          if (typeof item?.id === 'string') seen.add(item.id);
+          seen.add(item.id);
         }
-        shown = result.items.length;
-        total = result.total ?? shown;
+        total = result.total ?? seen.size;
         cursor = result.nextCursor;
-      } else {
-        let next = undefined;
-        let pages = 0;
-        do {
-          const result = await api.listSettings({ scope, query, section: 'all', ...(next && { cursor: next }) });
-          if (current !== epoch) return;
-          if (result?.status !== 'ok' || !Array.isArray(result.items)) {
-            if (pages === 0) { status.textContent = 'Settings are unavailable for this scope.'; return; }
-            break;
-          }
-          for (const item of result.items) {
-            if (typeof item?.id === 'string' && matchesCategory(selectedSection, item.id)) {
-              renderItem(item);
-              seen.add(item.id);
-            }
-          }
-          next = result.nextCursor;
-          pages++;
-        } while (next && pages < 8);
-        shown = seen.size;
-        total = seen.size;
-        cursor = undefined;
+        if (cursor && cursors.has(cursor)) return showFailure({ status: 'stale' });
+        if (cursor) cursors.add(cursor);
+      } while (cursor && seen.size < target);
+      shown = seen.size;
+      for (const [id, node] of renderedSettings) if (!seen.has(id)) {
+        node.remove(); renderedSettings.delete(id); renderedItems.delete(id);
       }
+      renderedScopeKey = dataKey;
       body.inert = false;
-      if (changedView) {
-        for (const [id, node] of renderedSettings) if (!seen.has(id)) {
-          node.remove(); renderedSettings.delete(id);
-          renderedItems.delete(id);
-        }
-        renderedScopeKey = dataKey;
-      }
-      more.hidden = selectedSection !== 'all' || !cursor;
+      more.hidden = !cursor;
       status.textContent = selectedSection === 'all' ? `${shown} of ${total} settings` : `${shown} ${shown === 1 ? 'setting' : 'settings'} in ${sectionTitles[selectedSection]}`;
-    } catch { if (current === epoch) status.textContent = 'Could not load settings. Retry by changing the search or scope.'; }
+      pane.scrollTop = scroll;
+    } catch { if (current === epoch) showFailure(); }
     finally {
       busy = false;
       if (pendingReload) { pendingReload = false; queueMicrotask(load); }
@@ -713,7 +720,7 @@ window.createSettingsPage = function createSettingsPage({
         pendingReload = true; return;
       }
       if (result?.status !== 'ok' || !Array.isArray(result.items)) {
-        status.textContent = 'This page changed. Search again to refresh settings.';
+        showFailure(result);
         cursor = undefined; more.hidden = true; return;
       }
       for (const item of result.items) renderItem(item);
@@ -847,6 +854,7 @@ window.createSettingsPage = function createSettingsPage({
       if (listed?.status !== 'ok' || !Array.isArray(listed.roles)) {
         roleScope = undefined;
         rolesStatus.textContent = 'Model roles are unavailable for this scope.';
+        retry.hidden = false;
         return;
       }
       const roleIds = listed.roles.filter(role => typeof role === 'string');
@@ -986,7 +994,7 @@ window.createSettingsPage = function createSettingsPage({
       for (const [key, value] of Object.entries(record)) recordEntry(fieldset, item, key, value, false);
       const add = text('button', 'Add entry'); add.type = 'button'; add.disabled = item.writable !== true;
       add.addEventListener('click', () => recordEntry(fieldset, item, '', undefined, true)); fieldset.append(add);
-    } else fieldset.append(text('p', item.value == null ? 'Not set' : String(item.value)));
+    } else if (item.type !== 'terminal') fieldset.append(text('p', item.value == null ? 'Not set' : String(item.value)));
     if (existing) existing.replaceWith(fieldset);
     else body.append(fieldset);
     renderedSettings.set(item.id, fieldset);
@@ -1010,6 +1018,7 @@ window.createSettingsPage = function createSettingsPage({
     try {
       const result = await api.applySetting({ scope, token: item.token, edit });
       const issue = result?.status === 'saved' || result?.status === 'canceled' ? '' :
+        result?.status === 'busy' ? 'Wait for the current turn to finish before editing settings.' :
         result?.status === 'conflict' ? 'This setting changed elsewhere. Review the refreshed value.' : 'This setting could not be changed.';
       await load();
       if (issue) status.textContent = issue;

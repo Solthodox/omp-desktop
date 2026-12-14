@@ -20,7 +20,7 @@ test('saved CLI chat hands off once to the embedded interactive owner with its e
     try { await window?.close(); }
     finally { try { await display?.close(); } finally { await fixture.close(); } }
   });
-  if (fixture.version !== '19.4.7') return t.skip('Requires standalone OMP 19.4.7.');
+  if (!require('../installation/version-compat.cjs').supportsNativeDesktopFeatures(fixture.version)) return t.skip('Requires OMP native desktop features.');
   const agent = path.join(fixture.env.HOME, '.omp', 'agent');
   fs.mkdirSync(agent, { recursive: true });
   fs.copyFileSync(path.join(fixture.agent, 'models.yml'), path.join(agent, 'models.yml'));

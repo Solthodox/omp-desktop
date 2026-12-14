@@ -1,7 +1,8 @@
 #side-chat-panel {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 0;
   padding: 0;
   overflow: hidden;
@@ -15,6 +16,7 @@
   display: flex;
   align-items: center;
   gap: 0.45rem;
+  flex-wrap: wrap;
   padding: 0.65rem 0.85rem;
   border-bottom: 1px solid var(--line);
   flex: none;
@@ -38,12 +40,15 @@
 
 .side-chat-header-actions {
   margin-left: auto;
+  max-width: 100%;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 0.35rem;
 }
 
 .side-chat-topic-select {
+  min-width: 0;
   max-width: 145px;
   font-size: 0.76rem;
   padding: 0.22rem 0.45rem;
@@ -54,6 +59,8 @@
 }
 
 .side-chat-new-btn {
+  flex: none;
+  white-space: nowrap;
   font-size: 0.75rem;
   padding: 0.24rem 0.55rem;
   border-radius: 7px;

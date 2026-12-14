@@ -33,19 +33,20 @@ const pathValue = (root, segments) => {
 };
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const globalLayer = settings => settings.getPersistedGlobalSettings?.() || {};
-const itemFrame = (setting, settings, scope, token) => {
+const itemFrame = (setting, settings, scope, layer) => {
   const definition = setting.definition;
-  const leaf = pathValue(globalLayer(settings), setting.segments);
-  const secret = setting.isCredential === true;
+  const project = scope.requested === 'project';
+  const leaf = pathValue(layer, setting.segments);
+  const secret = setting.isCredential === true || definition.credential === true || definition.ui?.secret === true;
   let effective, provenance;
   try { effective = setting.get(settings); provenance = setting.provenance(settings); } catch { return null; }
   return {
-    id: setting.id, token, label: definition.ui?.label || setting.id,
+    id: setting.id, label: definition.ui?.label || setting.id,
     type: definition.type || setting.type || typeof effective,
     sensitive: secret, present: leaf.present, persistedValue: secret ? null : clone(leaf.value),
     persistedFingerprint: createHash('sha256').update(JSON.stringify(leaf.present ? leaf.value : { absent: true })).digest('base64url'),
     value: secret ? null : clone(effective), configured: secret ? setting.isConfigured(settings) : undefined,
-    provenance, writeScope: 'Selected profile · global layer',
+    provenance, writeScope: project ? 'This project' : 'Selected profile · global layer',
     writable: scope.requested === 'global' && !definition.readOnly,
     choices: setting.enumValues?.map(value => ({ value, label: value })),
     minimum: definition.minimum ?? definition.min, maximum: definition.maximum ?? definition.max, step: definition.step,
@@ -78,17 +79,27 @@ async function readOperation(ctx, settings, modelRegistry, request) {
     const rows = orderedSettings();
     const handles = new Map(registryAll().map(item => [item.id, item]));
     const items = [];
+    const offset = payload.offset ?? 0;
+    if (!Number.isSafeInteger(offset) || offset < 0) return fail('invalid');
+    const layer = scope.requested === 'project' ? settings.getProjectSettings?.() : globalLayer(settings);
+    let matched = 0, bytes = 0;
     for (const row of rows) {
       const setting = handles.get(row.id);
       if (!setting) continue;
-      const item = itemFrame(setting, settings, scope, payload.tokenFor?.[row.id] || row.id);
+      const item = itemFrame(setting, settings, scope, layer);
       if (!item) continue;
       if (section === 'models' && !/model|advisor|subagent|agent|task|thinking|tier|prewalk|plan/i.test(`${row.id} ${item.group} ${item.description}`)) continue;
-      if (section !== 'all' && section !== 'models' && item.section.toLowerCase() !== String(section).toLowerCase()) continue;
+      if (section !== 'all' && section !== 'models' && section !== 'settings') return fail('invalid');
       if (query && !`${row.id} ${item.label} ${item.description} ${item.group}`.toLocaleLowerCase().includes(query)) continue;
+      if (matched++ < offset) continue;
+      bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
+      if (bytes > 220 * 1024) {
+        if (!items.length) return fail('too-large');
+        return ok({ items, nextOffset: offset + items.length, version: scope.version });
+      }
       items.push(item);
     }
-    return ok({ items, total: items.length, version: scope.version || '19.4.7' });
+    return ok({ items, total: offset + items.length, version: scope.version || '19.4.7' });
   }
   if (operation === 'roleChoices') {
     const roles = getKnownRoleIds(settings);
@@ -153,7 +164,8 @@ async function mutateOperation(ctx, settings, modelRegistry, request) {
         typeof payload.expectedLeaf.fingerprint !== 'string' || !payload.edit || typeof payload.edit !== 'object') return fail('unsupported');
     const beforeLeaf = pathValue(globalLayer(settings), row.segments);
     const beforeFingerprint = createHash('sha256').update(JSON.stringify(beforeLeaf.present ? beforeLeaf.value : { absent: true })).digest('base64url');
-    if (beforeLeaf.present !== payload.expectedLeaf.present || beforeFingerprint !== payload.expectedLeaf.fingerprint) return fail('conflict');
+    if (beforeLeaf.present !== payload.expectedLeaf.present || beforeFingerprint !== payload.expectedLeaf.fingerprint)
+      return { status: 'conflict', message: 'The persisted value changed. Reload and review it before saving.' };
     if (setting.isCredential && setting.type === 'record' && payload.edit.kind === 'set') return fail('unsupported');
     const { kind, value } = payload.edit;
     if (kind === 'set') setting.set(settings, value);
@@ -220,8 +232,10 @@ export async function handleLiveSettingsRequest(ctx, settings, request) {
 /** Additive trusted OMP extension; no tools, commands, prompts, or renderer API. */
 export default function liveSettingsBridge(api) {
   let activeContext;
-  api.on('session_start', (_event, ctx) => { activeContext = ctx?.agent?.kind === 'main' ? ctx : undefined; });
-  api.on('session_shutdown', () => { activeContext = undefined; });
+  const bind = (_event, ctx) => { if (ctx?.agent?.kind === 'main') activeContext = ctx; };
+  api.on('session_start', bind);
+  api.on('session_switch', bind);
+  api.on('session_shutdown', (_event, ctx) => { if (!ctx?.agent || ctx.agent.kind === 'main') activeContext = undefined; });
   const input = fs.createReadStream(null, { fd: 3, autoClose: false });
   const lines = readline.createInterface({ input, crlfDelay: Infinity });
   lines.on('line', line => {
@@ -244,7 +258,13 @@ export default function liveSettingsBridge(api) {
         result = { ...fail(cause?.name === 'TypeError' ? 'invalid' : 'unavailable'), failure: { stage: request.stage || 'dispatch', name: String(cause?.name || 'Error') } };
       }
       const frame = JSON.stringify({ id: request.id, result });
-      if (Buffer.byteLength(frame) <= MAX_FRAME) fs.writeSync(4, frame + '\n');
+      const response = Buffer.from((Buffer.byteLength(frame) <= MAX_FRAME ? frame :
+        JSON.stringify({ id: request.id, result: fail('too-large') })) + '\n');
+      for (let offset = 0; offset < response.length;) {
+        const written = fs.writeSync(4, response, offset, response.length - offset);
+        if (!written) break;
+        offset += written;
+      }
     };
     void reply();
   });

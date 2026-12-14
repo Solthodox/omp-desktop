@@ -146,6 +146,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
   };
   const diff = async (name, marker) => {
     await ui.openTool('git');
+    if (await ui.evaluate('document.querySelector("#git-back").checkVisibility()')) await ui.click('#git-back');
     const scopeBefore = await ui.evaluate('writerPanelHandle');
     await ui.click(file(name));
     try { await ui.see('#git-staged', marker); }
@@ -346,6 +347,7 @@ test('Files follows the recorded chat directory and discards old reads and image
   const inspect = request => ui.bridge('projectFiles', { action: 'list', relative: '', ...request });
   const fileButton = relative => node(`#files-list button[data-path=${q(relative)}]`);
   const entry = async label => {
+    if (await ui.evaluate('document.querySelector("#files-back").checkVisibility()')) await ui.click('#files-back');
     await until(() => ui.evaluate(`!!${fileButton(label)} && ${fileButton(label)}.checkVisibility()`));
     await ui.evaluate(`${fileButton(label)}.click()`);
   };
@@ -367,7 +369,7 @@ test('Files follows the recorded chat directory and discards old reads and image
     await entry('nested/guide.txt'); await ui.see('#file-text', `${region}-FILE-MARKER`);
     assert.equal(await ui.evaluate(`${fileButton('nested/guide.txt')}.getAttribute('aria-current')`), 'true');
     assert.equal(await ui.evaluate(`${node('#file-text')}.checkVisibility()`), true);
-    assert.equal(await ui.evaluate(`${node('#file-text')}.childElementCount`), 0);
+    assert.equal(await ui.evaluate(`${node('#file-text')}.querySelector('[data-line="1"]')?.dataset.line`), '1');
     assert.doesNotMatch(await ui.text('#file-text'), region === 'NORTH' ? /SOUTH/ : /NORTH/);
   };
   const tile = async pixels => {
@@ -476,7 +478,7 @@ test('Files follows the recorded chat directory and discards old reads and image
     await ui.cdp.send('Input.dispatchKeyEvent', { type: 'char', ...fields, text: '\r' });
     await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...fields });
   };
-  assert.equal(await ui.evaluate(`${node('#workspace-rail')}.checkVisibility()`), false);
+  await until(() => ui.evaluate(`innerWidth === 620 && !${node('#workspace-rail')}.checkVisibility()`));
   await key(node('#toggle-sessions')); await key(node(row(b.id)));
   await until(async () => await ui.text('#chat-project') === south &&
     await ui.evaluate(`!${node('#prompt-text')}.disabled && ${node('#toggle-sessions')}.getAttribute('aria-expanded') === 'false'`));

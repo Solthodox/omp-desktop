@@ -1,4 +1,4 @@
-window.createGitView = function createGitView({ inspectGit, text, onUnavailable }) {
+window.createGitView = function createGitView({ inspectGit, text, onUnavailable, onOpenFile }) {
   const heading = document.getElementById('git-heading');
   const refresh = document.getElementById('refresh-git');
   const status = document.getElementById('git-status');
@@ -9,10 +9,20 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable 
   const staged = document.getElementById('git-staged');
   const unstaged = document.getElementById('git-unstaged');
   const states = { M: 'modified', T: 'type changed', A: 'added', D: 'deleted', R: 'renamed', C: 'copied', U: 'unmerged' };
-  let scope, revision = 0, needsRefresh = true;
+  const layer = document.getElementById('git-layer');
+  const layout = document.getElementById('git-layout');
+  const hunks = document.getElementById('git-hunk');
+  const openFile = document.getElementById('git-open-file');
+  const diffStatus = document.getElementById('git-diff-status');
+  const panel = document.getElementById('git-panel');
+  const { parsePatch, splitRows, workingLine } = window.ompDiffPreview;
+  let scope, revision = 0, needsRefresh = true, selected, details, activeHunk = 0;
 
   function clearDiff() {
     preview.hidden = true;
+    delete panel.dataset.reading;
+    details = undefined;
+    selected = undefined;
     fileName.textContent = staged.textContent = unstaged.textContent = '';
   }
 
@@ -40,76 +50,187 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable 
     button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-pressed', 'false');
     button.append(marker, text('entry-name', path));
-    button.addEventListener('click', () => load(item.path));
+    if (Number.isSafeInteger(item.additions) && Number.isSafeInteger(item.deletions))
+      button.append(text('git-file-count', '+' + item.additions + ' / −' + item.deletions));
+    button.addEventListener('click', () => void load(item.path, { focus: true }));
     li.append(button);
     return li;
   }
 
-  function paintDiff(pre, diff, empty) {
-    if (!diff) { pre.textContent = empty; return; }
-    // Bound both single-line patches (minified files) and alternating +/- runs.
-    // Copying the preview preserves the original line breaks and Git prefixes.
-    const patch = diff.slice(0, 96 * 1024);
+  function goToHunk(index) {
+    activeHunk = index;
+    hunks.value = String(index);
+    const reader = layer.value === 'staged' ? staged : unstaged;
+    const node = reader.querySelector('[data-hunk="' + index + '"]');
+    if (node) reader.scrollTop += node.getBoundingClientRect().top - reader.getBoundingClientRect().top;
+  }
+
+  function lineNumber(number, open = false) {
+    const gutter = document.createElement(open && number && details.relative ? 'button' : 'span');
+    gutter.className = 'diff-line-no';
+    gutter.dataset.number = number ?? '';
+    if (gutter.tagName === 'BUTTON') {
+      gutter.type = 'button';
+      gutter.setAttribute('aria-label', 'Open working file from line ' + number);
+      gutter.addEventListener('click', () => onOpenFile(details.relative,
+        layer.value === 'staged' ? workingLine(number, details.unstaged) : number));
+    } else gutter.setAttribute('aria-hidden', 'true');
+    return gutter;
+  }
+
+  function cell(line, side, visible) {
+    const span = document.createElement('span');
+    span.className = 'diff-cell diff-' + (line?.kind || 'blank');
+    const number = side === 'old' ? line?.old : line?.new;
+    const gutter = lineNumber(number, side === 'new' && visible);
+    span.append(gutter, text('diff-code', line?.text ?? ''));
+    return span;
+  }
+
+  function paintDiff(pre, patch, empty) {
     const fragment = document.createDocumentFragment();
-    let from = 0, run = 0, kind, inHunk = false;
-    for (let line = 0; line < 400 && from < patch.length; line++) {
-      if (patch.startsWith('diff --git ', from)) inHunk = false;
-      const header = patch.startsWith('@@', from);
-      if (header) inHunk = true;
-      const next = header ? 'hunk' : !inHunk ? 'meta' : patch[from] === '+' ? 'add' : patch[from] === '-' ? 'remove' : 'context';
-      if (kind !== next) {
-        if (from > run) fragment.append(text(`diff-${kind}`, patch.slice(run, from)));
-        kind = next;
-        run = from;
-      }
-      from = patch.indexOf('\n', from) + 1 || patch.length;
+    if (patch.metadata.length) fragment.append(text('diff-meta diff-metadata', patch.metadata.join('\n') + '\n'));
+    if (layout.value === 'split' && patch.hunks.length) {
+      const labels = text('diff-split-row diff-side-labels', '');
+      labels.append(text('', pre === staged ? 'HEAD' : 'Index'), text('', pre === staged ? 'Index' : 'Working file'));
+      fragment.append(labels);
     }
-    fragment.append(text(`diff-${kind}`, patch.slice(run, from)));
-    if (from < diff.length) fragment.append(text('diff-limit', '\n… Diff preview truncated.'));
+    patch.hunks.forEach((hunk, index) => {
+      const title = text('diff-hunk diff-hunk-heading', hunk.header + '\n');
+      title.dataset.hunk = String(index);
+      fragment.append(title);
+      if (layout.value === 'split') {
+        for (const [left, right] of splitRows(hunk.lines)) {
+          const row = document.createElement('span');
+          row.className = 'diff-split-row';
+          row.append(cell(left, 'old', false), cell(right, 'new', !pre.hidden));
+          fragment.append(row);
+        }
+      } else {
+        for (const line of hunk.lines) {
+          const row = document.createElement('span');
+          row.className = 'diff-unified-row diff-' + line.kind;
+          const numbers = lineNumber(line.old), next = lineNumber(line.new, !pre.hidden);
+          const prefix = { add: '+', remove: '-', context: ' ', note: '' }[line.kind];
+          row.append(numbers, next, text('diff-code', prefix + line.text + '\n'));
+          fragment.append(row);
+        }
+      }
+    });
+    if (patch.truncated) fragment.append(text('diff-limit', '\nDiff preview truncated.'));
+    else if (patch.binary) fragment.append(text('diff-limit', 'Binary change. Text diff unavailable.'));
+    else if (!patch.hunks.length && !patch.metadata.length) fragment.append(text('diff-meta', empty));
     pre.replaceChildren(fragment);
   }
 
-  async function load(file) {
+  function renderDiff() {
+    if (!details) return;
+    const stagedSelected = layer.value === 'staged';
+    staged.hidden = !stagedSelected;
+    unstaged.hidden = stagedSelected;
+    layer.options[0].disabled = !details.hasStaged;
+    layer.options[1].disabled = !details.hasUnstaged;
+    paintDiff(staged, details.staged, 'No staged diff for this file.');
+    paintDiff(unstaged, details.unstaged, details.untracked ? 'Untracked file. Open file to read its contents.' : 'No unstaged diff for this file.');
+    const patch = details[layer.value];
+    diffStatus.textContent = details.conflict ? 'Unmerged file. Open the working file to inspect conflict markers.' :
+      patch.hunks.length ? patch.hunks.length + (patch.hunks.length === 1 ? ' hunk' : ' hunks') : '';
+    hunks.replaceChildren(...patch.hunks.map(({ header }, index) => {
+      const option = document.createElement('option');
+      option.value = String(index);
+      option.textContent = header;
+      return option;
+    }));
+    hunks.disabled = patch.hunks.length === 0;
+    activeHunk = Math.min(activeHunk, Math.max(0, patch.hunks.length - 1));
+    hunks.value = String(activeHunk);
+    openFile.disabled = !details.relative;
+    openFile.title = details.relative ? 'Open the current working file' : 'A working file inside this chat’s directory is unavailable';
+  }
+
+  function selectLine() {
+    const patch = details[layer.value];
+    const hunk = patch.hunks[activeHunk];
+    const line = hunk?.lines.find(row => row.kind === 'add')?.new ?? hunk?.lines.find(row => row.new)?.new;
+    return layer.value === 'staged' ? workingLine(line, details.unstaged) : line;
+  }
+
+  document.getElementById('git-back').addEventListener('click', () => {
+    delete panel.dataset.reading;
+    files.querySelector('[aria-pressed="true"]')?.focus();
+  });
+  layer.addEventListener('change', () => { activeHunk = 0; renderDiff(); goToHunk(0); });
+  layout.addEventListener('change', () => { renderDiff(); goToHunk(activeHunk); });
+  hunks.addEventListener('change', () => goToHunk(Number(hunks.value)));
+  openFile.addEventListener('click', () => {
+    if (details?.relative) onOpenFile(details.relative, selectLine());
+  });
+  files.addEventListener('keydown', event => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const buttons = [...files.querySelectorAll('button')];
+    const index = buttons.indexOf(document.activeElement);
+    if (index < 0) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 :
+      Math.max(0, Math.min(buttons.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+    buttons[next].focus();
+  });
+
+  async function load(file, { focus = false, preserve = false } = {}) {
     if (!scope) return;
     const current = ++revision;
+    const scroll = [staged.scrollTop, unstaged.scrollTop, files.scrollTop];
+    const reading = panel.dataset.reading;
+    const previousLayer = layer.value;
     refresh.disabled = true;
     needsRefresh = false;
     status.className = '';
     status.textContent = 'Reading Git changes…';
-    if (file === undefined) clearView();
-    else clearDiff();
+    if (!preserve) clearDiff();
+    openFile.disabled = true;
     try {
-      const result = await inspectGit(file === undefined ? scope : { ...scope, file });
+      let result = await inspectGit({ ...scope, file, review: true });
       if (current !== revision) return;
-      if (result.status === 'not-repository') {
-        clearView();
-        status.textContent = 'This directory is not a Git repository.';
-        return;
+      if (preserve && file !== undefined && result.status === 'error' && result.message?.includes('no longer')) {
+        file = undefined;
+        result = await inspectGit({ ...scope, review: true });
+        if (current !== revision) return;
       }
       if (result.status !== 'ready') {
+        clearView();
         if (result.status === 'unavailable' && scope.handle) onUnavailable();
-        else clearView();
-        status.className = 'error';
-        status.textContent = result.message;
+        status.className = result.status === 'not-repository' ? '' : 'error';
+        status.textContent = result.status === 'not-repository' ? 'This directory is not a Git repository.' : result.message;
         return;
       }
       root.hidden = false;
-      root.textContent = `Worktree: ${result.root}`;
-      status.textContent = result.files.length ?
-        `${result.files.length} changed file(s). Select one to preview its diff.` : 'No Git changes in this worktree.';
-      if (file !== undefined) {
-        preview.hidden = false;
-        fileName.textContent = file;
-        paintDiff(staged, result.staged, 'No staged diff for this file.');
-        paintDiff(unstaged, result.unstaged, result.files.find(item => item.path === file)?.index === '?' ?
-          'Untracked file (no tracked diff).' : 'No unstaged diff for this file.');
-        files.querySelector('[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
-        files.querySelector(`[data-path="${CSS.escape(file)}"]`)?.setAttribute('aria-pressed', 'true');
-      } else {
-        const rows = document.createDocumentFragment();
-        for (const item of result.files) rows.append(row(item));
-        files.append(rows);
-      }
+      root.textContent = 'Worktree: ' + result.root;
+      status.textContent = result.files.length ? result.files.length + ' changed files' : 'No Git changes in this worktree.';
+      const focusedPath = document.activeElement?.dataset.path;
+      files.replaceChildren(...result.files.map(row));
+      files.scrollTop = scroll[2];
+      if (focusedPath && !focus) files.querySelector('[data-path="' + CSS.escape(focusedPath) + '"]')?.focus({ preventScroll: true });
+      const entry = result.files.find(item => item.path === file);
+      if (!entry) { clearDiff(); return; }
+      selected = file;
+      const xy = entry.index + entry.worktree;
+      const untracked = xy === '??';
+      details = { relative: result.projectRelative, untracked, conflict: xy.includes('U') || ['AA', 'DD'].includes(xy),
+        hasStaged: !untracked && entry.index !== ' ',
+        hasUnstaged: untracked || entry.worktree !== ' ',
+        staged: parsePatch(result.staged, result.oversized?.staged),
+        unstaged: parsePatch(result.unstaged, result.oversized?.unstaged) };
+      layer.value = preserve && details[previousLayer === 'staged' ? 'hasStaged' : 'hasUnstaged'] ? previousLayer :
+        details.hasStaged ? 'staged' : 'unstaged';
+      if (!preserve) activeHunk = 0;
+      preview.hidden = false;
+      if (!preserve || reading) panel.dataset.reading = 'true';
+      fileName.textContent = file;
+      files.querySelector('[data-path="' + CSS.escape(file) + '"]')?.setAttribute('aria-pressed', 'true');
+      renderDiff();
+      if (preserve) { staged.scrollTop = scroll[0]; unstaged.scrollTop = scroll[1]; }
+      else { staged.scrollTop = 0; unstaged.scrollTop = 0; }
+      if (focus) fileName.focus({ preventScroll: true });
     } catch {
       if (current === revision) {
         clearView();
@@ -121,7 +242,7 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable 
     }
   }
 
-  refresh.addEventListener('click', () => { if (!refresh.disabled) void load(); });
+  refresh.addEventListener('click', () => { if (!refresh.disabled) void load(selected, { preserve: true }); });
   return {
     setScope(next, available) {
       ++revision;
@@ -137,5 +258,6 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable 
     },
     show() { if (needsRefresh) void load(); },
     preview: load,
+    focusDiff() { if (details) openFile.focus({ preventScroll: true }); },
   };
 };

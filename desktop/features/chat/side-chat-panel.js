@@ -24,6 +24,11 @@ window.createSideChatPanel = function createSideChatPanel({
   let attachedFiles = [];
   let filePickerOpen = false;
   let fileQuerySeq = 0;
+  let generation = 0;
+  let historyRequest = 0;
+  let starting = false;
+  let newTopicSelected = false;
+  const latest = record => record.followUps?.at(-1) || record;
 
   function setStatus(message = '', isError = false) {
     statusEl.textContent = message;
@@ -32,7 +37,7 @@ window.createSideChatPanel = function createSideChatPanel({
   }
 
   function isRunning() {
-    if (runningRecordId) return true;
+    if (starting || runningRecordId) return true;
     const active = records.find(r => r.id === activeRecordId);
     if (!active) return false;
     const latest = active.followUps?.length ? active.followUps[active.followUps.length - 1] : active;
@@ -47,7 +52,7 @@ window.createSideChatPanel = function createSideChatPanel({
     sendBtn.hidden = busy;
     sendBtn.disabled = !available || (!inputEl.value.trim() && attachedFiles.length === 0);
     stopBtn.hidden = !busy;
-    stopBtn.disabled = !busy;
+    stopBtn.disabled = !busy || starting;
     inputEl.placeholder = !available
       ? 'Start a conversation in the main chat first…'
       : activeRecordId
@@ -76,6 +81,7 @@ window.createSideChatPanel = function createSideChatPanel({
       remove.textContent = '×';
       remove.setAttribute('aria-label', `Remove ${displayName}`);
       remove.addEventListener('click', () => {
+        if (isRunning()) return;
         attachedFiles = attachedFiles.filter(item => item !== file);
         renderAttachedFiles();
         syncControls();
@@ -88,6 +94,12 @@ window.createSideChatPanel = function createSideChatPanel({
   function renderTopicSelector() {
     topicSelect.replaceChildren();
     topicSelect.hidden = records.length === 0;
+    if (!activeRecordId) {
+      const option = document.createElement('option');
+      option.value = '';
+      option.textContent = 'New topic';
+      topicSelect.append(option);
+    }
     for (const rec of records) {
       const opt = document.createElement('option');
       opt.value = rec.id;
@@ -110,7 +122,7 @@ window.createSideChatPanel = function createSideChatPanel({
     const a = document.createElement('div');
     a.className = 'side-chat-answer';
     if (turn.status === 'running') a.classList.add('is-running');
-    if (turn.status === 'error') a.classList.add('is-error');
+    if (['error', 'interrupted'].includes(turn.status)) a.classList.add('is-error');
 
     const body = document.createElement('div');
     if (turn.answer) {
@@ -119,6 +131,8 @@ window.createSideChatPanel = function createSideChatPanel({
       body.textContent = 'Thinking…';
     } else if (turn.status === 'cancelled') {
       body.textContent = 'Cancelled.';
+    } else if (turn.status === 'interrupted') {
+      body.textContent = 'Side question interrupted. Ask again to continue.';
     } else if (turn.status === 'error') {
       body.textContent = turn.error || 'Side question failed.';
     }
@@ -266,7 +280,9 @@ window.createSideChatPanel = function createSideChatPanel({
     loading.disabled = true;
     loading.textContent = 'Searching project files…';
     fileMenuEl.append(loading);
-    const items = await onCompleteFiles?.(query);
+    let items;
+    try { items = await onCompleteFiles?.(query); }
+    catch { if (seq === fileQuerySeq) setStatus('Could not search project files.', true); }
     if (seq !== fileQuerySeq || !filePickerOpen) return;
     fileMenuEl.replaceChildren();
     if (!query) {
@@ -315,73 +331,76 @@ window.createSideChatPanel = function createSideChatPanel({
 
     setStatus('');
     closeFileMenu();
+    const current = generation;
+    const targetRecordId = newTopic ? undefined : activeRecordId || undefined;
+    starting = true;
+    historyRequest++;
+    syncControls();
+    let result;
+    try { result = await onAsk?.({ question, recordId: targetRecordId, files }); }
+    catch { result = null; }
+    if (current !== generation) return false;
+    starting = false;
+    if (result?.status !== 'started') {
+      setStatus(result?.message || 'Could not run side question.', true);
+      syncControls();
+      return false;
+    }
     if (!newTopic) {
       inputEl.value = '';
       attachedFiles = [];
       renderAttachedFiles();
     }
-    const targetRecordId = newTopic ? undefined : activeRecordId || undefined;
-    runningRecordId = targetRecordId || '__starting__';
-    syncControls();
-
-    const result = await onAsk?.({ question, recordId: targetRecordId, files });
-    if (result?.status === 'started') {
-      if (result.record) {
-        ingestRecord(result.record);
-        activeRecordId = result.record.id;
-        runningRecordId = result.record.id;
-        renderFeed();
-      }
-    } else {
-      runningRecordId = null;
-      setStatus(result?.message || 'Could not run side question.', true);
-      syncControls();
+    if (result.record) {
+      activeRecordId = result.record.id;
+      ingestRecord(result.record);
     }
+    newTopicSelected = false;
+    renderFeed();
+    return true;
   }
 
   function ingestRecord(record) {
     if (!record || typeof record.id !== 'string') return;
+    historyRequest++;
     const idx = records.findIndex(r => r.id === record.id);
     if (idx >= 0) {
       const prev = records[idx];
+      const depth = (record.followUps?.length || 0) - (prev.followUps?.length || 0);
+      const before = latest(prev), after = latest(record);
+      if (depth < 0 || (depth === 0 && (after.updatedAt < before.updatedAt ||
+          (after.status === 'running' && (before.status !== 'running' || before.answer.length > after.answer.length))))) return;
       records[idx] = { ...record, ...(!record.inject && prev.inject ? { inject: prev.inject } : {}) };
     } else {
       records.unshift(record);
     }
     records.sort((a, b) => (b.createdAt - a.createdAt) || a.id.localeCompare(b.id));
-    if (!activeRecordId) activeRecordId = record.id;
-    const latest = record.followUps?.length ? record.followUps[record.followUps.length - 1] : record;
-    if (latest.status === 'running') {
-      runningRecordId = record.id;
-    } else if (runningRecordId === record.id || runningRecordId === '__starting__') {
-      runningRecordId = null;
-    }
+    if (starting || (!activeRecordId && !newTopicSelected)) activeRecordId = record.id;
+    if (latest(record).status === 'running') runningRecordId = record.id;
+    else if (runningRecordId === record.id) runningRecordId = null;
     renderFeed();
   }
 
   function ingestDelta(recordId, delta) {
     if (typeof recordId !== 'string' || typeof delta !== 'string' || !delta) return;
     const rec = records.find(r => r.id === recordId);
-    if (!rec) return;
-    if (rec.followUps && rec.followUps.length > 0) {
-      const last = rec.followUps[rec.followUps.length - 1];
-      last.answer = (last.answer || '') + delta;
-      last.status = 'running';
-    } else {
-      rec.answer = (rec.answer || '') + delta;
-      rec.status = 'running';
-    }
+    if (!rec || latest(rec).status !== 'running') return;
+    historyRequest++;
+    const turn = latest(rec);
+    turn.answer = (turn.answer + delta).slice(0, 200000);
     runningRecordId = recordId;
     if (activeRecordId === recordId) renderFeed();
   }
 
   topicSelect.addEventListener('change', () => {
     activeRecordId = topicSelect.value || null;
+    newTopicSelected = !activeRecordId;
     renderFeed();
   });
 
   newTopicBtn.addEventListener('click', () => {
     activeRecordId = null;
+    newTopicSelected = true;
     setStatus('');
     renderFeed();
     inputEl.focus();
@@ -395,9 +414,20 @@ window.createSideChatPanel = function createSideChatPanel({
   sendBtn.addEventListener('click', () => void submitQuestion());
 
   stopBtn.addEventListener('click', async () => {
-    const id = runningRecordId && runningRecordId !== '__starting__' ? runningRecordId : activeRecordId;
-    await onCancel?.(id || undefined);
-    runningRecordId = null;
+    const id = runningRecordId || activeRecordId;
+    const current = generation;
+    stopBtn.disabled = true;
+    let result;
+    try { result = await onCancel?.(id || undefined); }
+    catch { result = null; }
+    if (current !== generation) return;
+    if (['idle', 'cancelled'].includes(result?.status)) {
+      const record = records.find(item => item.id === id);
+      if (record && latest(record).status === 'running') latest(record).status = 'cancelled';
+      if (runningRecordId === id) runningRecordId = null;
+      historyRequest++;
+      renderFeed();
+    } else setStatus(result?.message || 'Could not cancel the side question. Try again.', true);
     syncControls();
   });
 
@@ -432,18 +462,14 @@ window.createSideChatPanel = function createSideChatPanel({
       const next = Boolean(nextAvailable);
       if (next === available) return;
       available = next;
-      if (!available) {
-        records = [];
-        activeRecordId = null;
-        runningRecordId = null;
-        attachedFiles = [];
-        renderAttachedFiles();
-        closeFileMenu();
-        setStatus('');
-      }
-      renderFeed();
+      if (!available) this.reset();
+      else renderFeed();
     },
     reset() {
+      generation++;
+      historyRequest++;
+      inputEl.value = '';
+      starting = newTopicSelected = false;
       records = [];
       activeRecordId = null;
       runningRecordId = null;
@@ -454,20 +480,26 @@ window.createSideChatPanel = function createSideChatPanel({
       renderFeed();
     },
     async refreshHistory() {
-      if (!available) return;
-      const result = await onLoadHistory?.();
+      if (!available || starting) return;
+      const request = ++historyRequest;
+      let result;
+      try { result = await onLoadHistory?.(); }
+      catch { result = null; }
+      if (request !== historyRequest) return;
       if (result?.status === 'ready' && Array.isArray(result.records)) {
         records = result.records;
-        if (activeRecordId && !records.some(r => r.id === activeRecordId)) {
-          activeRecordId = records[0]?.id || null;
-        } else if (!activeRecordId && records.length > 0 && !runningRecordId) {
-          activeRecordId = records[0].id;
+        runningRecordId = result.runningRecordId ?? null;
+        for (const record of records) {
+          const turn = latest(record);
+          if (turn.status === 'running' && runningRecordId !== record.id) {
+            turn.status = 'interrupted';
+          }
         }
+        if (!newTopicSelected && !records.some(r => r.id === activeRecordId)) activeRecordId = records[0]?.id || null;
         renderFeed();
-      }
+      } else setStatus('Could not load side chat history. Reopen Side chat to retry.', true);
     },
     askNewTopic(question) {
-      activeRecordId = null;
       return submitQuestion(question, { newTopic: true });
     },
     ingestRecord,

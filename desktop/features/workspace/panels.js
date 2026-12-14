@@ -198,6 +198,12 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       queuedOpen = undefined;
       if (openOnBind) openOnBind();
     },
+    openTab(kind) {
+      if (!['git', 'new'].includes(kind)) return;
+      const selectTab = () => open({ kind }, { replace: kind !== 'new' && active?.descriptor.kind === 'new' });
+      if (pending) queuedOpen = selectTab;
+      else selectTab();
+    },
     selectFiles() {
       const selectFiles = () => open({ kind: 'files' }, { replace: active?.descriptor.kind === 'new' });
       if (pending) queuedOpen = selectFiles;

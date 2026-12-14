@@ -13,9 +13,9 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
   const levelName = value => value === 'xhigh' ? 'Extra high' : value[0].toUpperCase() + value.slice(1);
 
   function values(model, effort, identity) {
-    modelValue.textContent = model || 'Not reported';
+    modelValue.textContent = model || 'Model unavailable';
     modelValue.title = identity || '';
-    effortValue.textContent = effort ? levelName(effort) : 'Not reported';
+    effortValue.textContent = effort ? levelName(effort) : model ? 'Model default' : 'Unavailable';
     label.textContent = [model || 'Model & effort', effort && effortValue.textContent].filter(Boolean).join(' · ');
     trigger.setAttribute('aria-label', `Model and effort: ${label.textContent}`);
   }
@@ -49,7 +49,7 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
   function render() {
     list.replaceChildren();
     if (!choices) return;
-    status.textContent = '';
+    status.textContent = choices.catalogUnavailable ? 'The OMP model list is unavailable. Reopen to retry.' : '';
     if (view === 'summary') return;
     const { current, models, levels, effort, total } = choices;
     const rows = document.createDocumentFragment();
@@ -67,9 +67,10 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
         pinned.setAttribute('aria-description', 'Current model, not in the returned list.');
         rows.prepend(pinned);
       }
-      if (!models.length) status.textContent = search.value.trim() ? 'No matching models.' : 'No models offered.';
+      if (!models.length && !choices.catalogUnavailable) status.textContent = search.value.trim() ? 'No matching models.' : 'No models offered.';
       else if (total > models.length) status.textContent = `Showing ${models.length} of ${total}. Search to narrow the list.`;
     } else {
+      if (!levels.length) status.textContent = 'OMP offers no adjustable effort for this model.';
       for (const [index, level] of levels.entries()) {
         const button = item(index, level === effort);
         button.textContent = levelName(level);
@@ -232,6 +233,13 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
     if (!pending) request();
   });
   return {
+    async refresh() {
+      if (pending || owner === undefined) return;
+      if (usable()) { request(); return; }
+      const token = ++revision, currentOwner = owner;
+      const result = await window.ompDesktop.getChatOptions(currentOwner, '').catch(() => null);
+      if (result?.status === 'ready' && token === revision && currentOwner === owner) accept(result, true);
+    },
     openView(next, complete) {
       if (!['model', 'effort'].includes(next) || !enabled || owner === undefined || pending) return false;
       onApplied = complete;
@@ -246,6 +254,7 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
     session(generation, model, effort) {
       if (owner !== generation) {
         owner = generation;
+        choices = unfiltered = undefined;
         invalidate();
         popup.hidePopover();
         if (pending) { pending = false; search.disabled = false; onChanging(false); }

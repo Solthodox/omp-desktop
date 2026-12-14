@@ -46,6 +46,7 @@
   <script defer src="../../chat/conversation-activity.js"></script>
   <script defer src="../../chat/chat-find.js"></script>
   <script defer src="../../chat/session-info.js"></script>
+  <script defer src="../../git/diff-preview.js"></script>
   <script defer src="../../git/renderer.js"></script>
   <script defer src="../../files/file-mentions.js"></script>
   <script defer src="../../files/renderer.js"></script>
@@ -362,8 +363,9 @@
           <aside id="activity-float" aria-label="Chat activity" hidden>
             <button id="activity-trigger" type="button" aria-haspopup="dialog" aria-controls="activity-popover">Activity · 0</button>
             <div id="activity-popover" role="dialog" aria-label="Chat activity" hidden>
-              <div class="activity-heading"><strong>Chat activity</strong><button class="activity-dismiss" type="button" aria-label="Close activity" title="Close activity">×</button></div>
-              <h4 id="activity-subagents-heading" class="activity-section" hidden>Subagents</h4>
+              <div class="activity-heading"><span>Environment</span><button id="activity-add" type="button" aria-label="New workspace tab" title="New workspace tab">+</button><button class="activity-dismiss" type="button" aria-label="Close activity" title="Close activity">×</button></div>
+              <div id="activity-environment"></div>
+              <h4 id="activity-subagents-heading" class="activity-section" hidden>Agents</h4>
               <ul id="activity-list" aria-label="Subagents"></ul>
               <div id="activity-summary"></div>
             </div>
@@ -385,6 +387,7 @@
         <div class="composer">
           <section id="question-notice" aria-label="Pending question" hidden>
             <strong role="status">OMP needs your answer</strong>
+            <button id="cancel-question" type="button" hidden>Cancel</button>
             <button id="answer-pending-question" type="button">Answer question</button>
           </section>
           <div id="file-mentions" class="file-mentions" hidden title="Reference files, Git refs, saved chats, MCP servers, or models with @.">
@@ -507,7 +510,7 @@
     <aside id="workspace-rail" class="rail git-panel" aria-label="Workspace">
       <div class="workspace-tab-bar">
         <div id="workspace-tablist" class="panel-tabs" role="tablist" aria-label="Workspace views"></div>
-        <button id="workspace-new-tab" class="icon-button" type="button" aria-label="New workspace tab" title="New workspace tab"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button id="workspace-new-tab" class="icon-button" type="button" aria-label="New workspace tab" title="New workspace tab"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New tab</button>
       </div>
       <section id="workspace-chooser" role="tabpanel" tabindex="0" hidden>
         <h3>Open a workspace tool</h3>
@@ -531,9 +534,19 @@
         <p id="git-root" class="scope-note" hidden></p>
         <ul id="git-files" aria-label="Changed files"></ul>
         <div id="git-preview" hidden>
-          <h3 id="git-file"></h3>
-          <h4>Staged</h4><pre id="git-staged"></pre>
-          <h4>Unstaged</h4><pre id="git-unstaged"></pre>
+          <button id="git-back" type="button" class="review-back">Back to changes</button>
+          <h3 id="git-file" tabindex="-1"></h3>
+          <div class="review-tools">
+            <label>Changes <select id="git-layer"><option value="staged">Staged</option><option value="unstaged">Unstaged</option></select></label>
+            <label>Layout <select id="git-layout"><option value="unified">Unified</option><option value="split">Split</option></select></label>
+            <button id="git-open-file" type="button">Open file</button>
+          </div>
+          <div class="review-tools">
+            <label>Hunk <select id="git-hunk"></select></label>
+            <p id="git-diff-status" role="status"></p>
+          </div>
+          <pre id="git-staged" class="diff-reader" aria-label="Staged diff" tabindex="0"></pre>
+          <pre id="git-unstaged" class="diff-reader" aria-label="Unstaged diff" tabindex="0" hidden></pre>
         </div>
       </section>
       <section id="files-panel" role="tabpanel" tabindex="0" hidden>
@@ -546,8 +559,20 @@
         <p id="files-location" class="scope-note" hidden></p>
         <ul id="files-list" aria-label="Project files"></ul>
         <div id="file-preview" hidden>
-          <h4 id="file-name"></h4>
-          <pre id="file-text" hidden></pre>
+          <div class="review-tools">
+            <button id="files-back" type="button" class="review-back">Back to files</button>
+            <button id="file-back-to-changes" type="button" hidden>Return to diff</button>
+          </div>
+          <h4 id="file-name" tabindex="-1"></h4>
+          <div id="file-search-tools" class="review-tools" hidden>
+            <label>Find in file <input id="file-search" type="search" maxlength="250"></label>
+            <button id="file-find-prev" type="button" aria-label="Previous match">↑</button>
+            <button id="file-find-next" type="button" aria-label="Next match">↓</button>
+            <span id="file-search-status" role="status"></span>
+            <button id="file-previous-lines" type="button">Previous lines</button>
+            <button id="file-next-lines" type="button">Next lines</button>
+          </div>
+          <pre id="file-text" tabindex="0" hidden></pre>
           <img id="file-image" alt="" hidden>
           <p id="file-note" class="scope-note" hidden></p>
         </div>
@@ -611,7 +636,7 @@
           <span class="side-chat-badge">/btw</span>
           <div class="side-chat-header-actions">
             <select id="side-chat-topic-select" class="side-chat-topic-select" aria-label="Side chat topics" hidden></select>
-            <button id="side-chat-new-topic" class="side-chat-new-btn" type="button" title="Start a new side topic">+ New</button>
+            <button id="side-chat-new-topic" class="side-chat-new-btn" type="button" title="Start a new side topic">New topic</button>
           </div>
         </div>
         <p id="side-chat-status" class="side-chat-status" role="status" hidden></p>

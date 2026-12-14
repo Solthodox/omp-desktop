@@ -135,33 +135,57 @@ function createInteractiveOwner({
   const requests = new Map();
   const emit = (type, fields = {}) => { if (!closed && isOwner()) onEvent({ type, ...fields }); };
   const outputStreams = [];
-  let question;
+  let question, revisingReviewId;
   function dismissQuestion() {
-    question?.controller.abort();
+    if (!question) return;
+    const { controller, id } = question;
     question = undefined;
+    controller.abort();
+    emit('question', { id, active: false });
   }
-  async function presentQuestion(id, html) {
-    const expected = sessionId;
-    if (question || !showForm || !expected || !isOwner()) {
-      await request('answerAskForm', { id });
-      return;
-    }
-    const controller = new AbortController();
-    question = { id, controller };
-    let data;
+
+  async function deliverQuestion(entry) {
+    if (entry !== question || entry.sending) return false;
+    entry.sending = true;
+    emit('question', { id: entry.id, active: true, state: 'sending' });
     try {
-      const result = await showForm({ html, signal: controller.signal });
-      if (result?.data && sessionId === expected && !controller.signal.aborted) {
-        await requireVerified();
-        data = result.data;
+      await requireVerified();
+      if (entry !== question || entry.sessionId !== sessionId || entry.file !== sessionFile) return false;
+      const result = await request('answerAskForm', { id: entry.id, sessionId, data: entry.data });
+      if (result?.status !== 'answered') return false;
+      if (entry === question) dismissQuestion();
+      return true;
+    } catch {
+      return false;
+    } finally {
+      entry.sending = false;
+      if (entry === question) {
+        entry.failed = true;
+        emit('question', { id: entry.id, active: true, state: 'failed', cancelling: !entry.data });
+      }
+    }
+  }
+
+  async function recoverQuestion(id, action) {
+    const entry = question;
+    if (!entry?.failed || entry.id !== id || entry.sending || !['retry', 'cancel'].includes(action)) return false;
+    if (action === 'cancel') entry.data = undefined;
+    return deliverQuestion(entry);
+  }
+
+  async function presentQuestion(id, html) {
+    if (question?.id === id) return;
+    if (question) throw new Error('Another question is pending.');
+    const controller = new AbortController();
+    const entry = { id, controller, sessionId, file: sessionFile };
+    question = entry;
+    try {
+      if (html && showForm && sessionId && isOwner()) {
+        const result = await showForm({ id, html, signal: controller.signal });
+        entry.data = result?.data;
       }
     } finally {
-      if (question?.id === id) question = undefined;
-      if (!closed && isOwner())
-        await request('answerAskForm', {
-          id,
-          ...(!controller.signal.aborted && sessionId === expected && data && { data }),
-        }).catch(() => {});
+      if (entry === question) await deliverQuestion(entry);
     }
   }
   function projectUserMessage(text, { steered = false } = {}) {
@@ -215,6 +239,7 @@ function createInteractiveOwner({
       const review = safeReview(message.review);
       if (review && (!message.sessionId || !sessionId || message.sessionId === sessionId)) {
         pendingReview = review;
+        revisingReviewId = undefined;
         emit('plan_review_requested', { review });
       }
       return;
@@ -232,17 +257,14 @@ function createInteractiveOwner({
     if (message.type === 'plan_review_resolved') {
       if (pendingReview && message.reviewId !== pendingReview.reviewId) return;
       const choice = typeof message.choice === 'string' ? message.choice : null;
-      if (choice !== 'refine' && choice !== 'save') pendingReview = null;
+      if (choice === 'refine') revisingReviewId = message.reviewId;
+      if (choice !== 'save') pendingReview = null;
       emit('plan_review_resolved', { reviewId: message.reviewId, choice, status: 'resolved' });
       return;
     }
     if (message.type === 'ask_form' && typeof message.id === 'string' && message.id.length <= 256) {
-      if (typeof message.html === 'string' && Buffer.byteLength(message.html) <= 128 * 1024) {
-        void presentQuestion(message.id, message.html).catch(() => emit('bridge-error', { message: 'Could not confirm the question response.' }));
-      } else {
-        // Never silently drop an oversized/malformed ask_form or the bridge promise will hang forever.
-        void request('answerAskForm', { id: message.id }).catch(() => {});
-      }
+      const html = typeof message.html === 'string' && Buffer.byteLength(message.html) <= 128 * 1024 ? message.html : null;
+      void presentQuestion(message.id, html).catch(() => emit('bridge-error', { message: 'Could not display the OMP question.' }));
       return;
     }
     if (message.type === 'ask_form_closed') {
@@ -358,9 +380,12 @@ function createInteractiveOwner({
       if (update) {
         if (!['child-outcomes', 'advisor', 'queue-ready', 'btw-delta', 'btw-record'].includes(update.kind))
           activeTurn = update.kind !== 'result' || !update.settled;
+        if (update.kind === 'result' && update.settled) dismissQuestion();
         onTurn(update);
-        if (update.kind === 'result' && update.status !== 'completed' && pendingReview) {
-          emit('plan_review_failed', { reviewId: pendingReview.reviewId, status: update.status });
+        if (update.kind === 'result' && update.settled && revisingReviewId) {
+          const reviewId = revisingReviewId;
+          revisingReviewId = undefined;
+          emit('plan_review_failed', { reviewId, status: update.status });
         }
       }
     }
@@ -563,7 +588,10 @@ function createInteractiveOwner({
   }
   async function getChatOptions(query = '') {
     await requireVerified();
-    return request('getChatOptions', { query });
+    const expected = sessionId;
+    const result = await request('getChatOptions', { query });
+    await requireVerified();
+    return sessionId === expected ? result : { status: 'unavailable', message: 'The chat changed. Reopen the picker.' };
   }
   async function listComposerSkills() {
     if (!supportsNativeDesktopFeatures(version)) return { status: 'unavailable' };
@@ -691,13 +719,22 @@ function createInteractiveOwner({
   async function setChatOption(choice) {
     await requireVerified();
     if (pendingReview || reviewBusy) throw new Error('Resolve the current plan review before changing model options.');
-    return request('setChatOption', { choice });
+    if (question || composerBusy) throw new Error('Wait for the current question or command to settle.');
+    composerBusy = true;
+    try {
+      const expected = { sessionId, sessionFile, cwd };
+      const result = await request('setChatOption', { choice, ...expected });
+      await requireVerified();
+      if (sessionId !== expected.sessionId || sessionFile !== expected.sessionFile)
+        return { status: 'uncertain', message: 'The chat changed. Check the new session’s model before sending.' };
+      return result;
+    } finally { composerBusy = false; }
   }
   async function pendingPlan() {
     await requireVerified();
     const result = await request('pendingPlan');
     const review = safeReview(result?.review);
-    if (review) pendingReview = review;
+    if (record(result) && Object.hasOwn(result, 'review')) pendingReview = review;
     return review;
   }
   async function answerPlan(reviewId, choice, input = {}) {
@@ -714,7 +751,7 @@ function createInteractiveOwner({
         ...(choice === 'refine' ? { feedback: input.feedback } : {}),
       });
       if (record(result) && result.status === 'resolved') {
-        if (choice !== 'refine' && choice !== 'save') pendingReview = null;
+        if (pendingReview?.reviewId === reviewId && !result.reviewPending) pendingReview = null;
       }
       if (choice === 'execute' && result?.status === 'refused') freshApproval = undefined;
       return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the plan review response.' };
@@ -726,6 +763,8 @@ function createInteractiveOwner({
     if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation) ||
         !record(payload) || payload.operation !== operation || !record(payload.scope) || !record(payload.payload))
       return { status: 'unavailable' };
+    if ((activeTurn || question || reviewBusy) && ['applySetting', 'setRole'].includes(operation))
+      return { status: 'busy' };
     const result = await request('settings', payload);
     await requireVerified();
     return record(result) ? result : { status: 'unavailable' };
@@ -777,11 +816,12 @@ function createInteractiveOwner({
     if (closed || !started || !isOwner()) return { status: 'ready', records: [] };
     try {
       const result = await request('btwHistory', {}, 15000);
-      const rawList = Array.isArray(result?.records) ? result.records : [];
+      if (result?.status !== 'ready' || !Array.isArray(result.records)) return { status: 'error' };
+      const rawList = result.records;
       const records = rawList.map(item => normalizeBtwRecord(item)).filter(Boolean);
-      return { status: 'ready', records };
+      return { status: 'ready', records, runningRecordId: typeof result.runningRecordId === 'string' ? result.runningRecordId.slice(0, 128) : undefined };
     } catch {
-      return { status: 'ready', records: [] };
+      return { status: 'error', message: 'Could not load side chat history.' };
     }
   }
   async function close() {
@@ -796,9 +836,9 @@ function createInteractiveOwner({
   return {
     async abortTurn() {
       await requireVerified();
-      return activeTurn ? request('abortTurn') : { status: 'idle' };
+      return activeTurn || question ? request('abortTurn') : { status: 'idle' };
     },
-    start, send, steer, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
+    start, send, steer, recoverQuestion, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
     settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listComposerSkills, invokeComposerSkill, setComposerAdvisor,
     compactComposerContext, listComposerMcp, btwAsk, btwCancel, btwHistory,
     get settingsEnabled() {

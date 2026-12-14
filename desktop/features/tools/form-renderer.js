@@ -104,6 +104,10 @@
       } else answer[name] = node.value;
     }
     for (const [name, node] of cards) if (node.value) answer[name] = node.value === 'yes';
+    if (new TextEncoder().encode(JSON.stringify(answer)).length > 64 * 1024) {
+      notice.textContent = 'Your answers exceed 64 KiB. Shorten them and try again.';
+      return;
+    }
     submit.disabled = true;
     window.question.finish(answer);
   });

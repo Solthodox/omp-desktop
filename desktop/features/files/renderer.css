@@ -17,3 +17,9 @@
   #files-panel:has(#file-preview:not([hidden])) #files-list { margin-block: 0; }
   #files-panel #file-preview { padding: .28rem 0 .3rem .85rem; border-block-start: none; border-inline-start: 1px solid var(--line); }
 }
+
+.file-source-line { grid-template-columns: 6ch minmax(max-content, 1fr); }
+.file-source-line > :last-child { padding-inline: .6ch; }
+.file-line-target { background: color-mix(in srgb, var(--accent) 19%, var(--canvas)); }
+.file-line-match { outline: 1px solid var(--accent); outline-offset: -1px; }
+#file-search { min-width: 6rem; max-width: 15ch; }

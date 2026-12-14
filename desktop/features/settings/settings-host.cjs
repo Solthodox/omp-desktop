@@ -49,7 +49,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
   const pageTokens = new Map();
   const tokenFor = (scopeToken, id, item) => {
     const token = createHash('sha256').update(tokenSecret).update(scopeToken).update('\0').update(id).update(String(serial)).digest('base64url');
-    tokenIds.set(token, { scopeToken, id, revision: serial,
+    tokenIds.set(token, { scopeToken, id, revision: serial, writable: item.writable === true,
       expectedLeaf: { present: item.present, fingerprint: item.persistedFingerprint },
       sensitive: item.sensitive === true, type: item.type, label: item.label,
       configured: item.configured === true,
@@ -72,7 +72,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
     const nextOffset = offset + pageItems.length;
     let nextCursor;
     if (nextOffset < items.length) {
-      if (pageTokens.size >= 16) pageTokens.clear();
+      if (pageTokens.size >= 16) pageTokens.delete(pageTokens.keys().next().value);
       nextCursor = randomBytes(24).toString('base64url');
       pageTokens.set(nextCursor, { scopeToken: scope.token, revision: serial, items, offset: nextOffset, meta, query, section });
     }
@@ -129,13 +129,14 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
     child.on('error', failFrame);
     child.stdio[3].on('error', failFrame);
     child.stdio[4].on('error', failFrame);
+    child.stdio[4].setEncoding('utf8');
     child.stdio[4].on('data', chunk => {
       if (!resolveFrame) return;
-      responseBuffer += chunk.toString('utf8');
+      responseBuffer += chunk;
       const end = responseBuffer.indexOf(String.fromCharCode(10));
       if (end >= 0) {
         const line = responseBuffer.slice(0, end);
-        try { resolveFrame(line.length <= MAX_FRAME ? JSON.parse(line) : null); } catch { resolveFrame(null); }
+        try { resolveFrame(Buffer.byteLength(line) <= MAX_FRAME ? JSON.parse(line) : null); } catch { resolveFrame(null); }
         resolveFrame = null;
       } else if (Buffer.byteLength(responseBuffer) > MAX_FRAME) {
         resolveFrame(null); resolveFrame = null;
@@ -151,6 +152,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
       child.stdio[3].end(inputFrame);
       const answer = await Promise.race([response, closed.then(() => null)]);
       if (!answer) return { status: 'unavailable', failure: 'worker-exit' };
+      if (answer.status === 'too-large') return safeStatus('too-large');
       if (answer.status !== 'ok') return { status: 'unavailable', failure: answer.result?.failure || 'helper-refused' };
       return answer.result;
     } finally {
@@ -167,12 +169,36 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
   const runRead = async (scope, operation, payload) => {
     const requestScope = { token: scope.token, cwd: scope.cwd, agentDir: scope.agentDir, configFiles: scope.expectedConfigFiles, requested: scope.requested, sessionId: scope.sessionId, version: scope.version };
     const helperPayload = operation === 'listSettings' && payload.section === 'models' ? { ...payload, section: 'all' } : payload;
-    const result = bridge?.request
+    let result = bridge?.request
       ? await bridge.request('settings', { operation, scope: requestScope, payload: helperPayload })
       : await cold(scope, operation, helperPayload);
     if (operation === 'listSettings' && result?.status === 'ok' && Array.isArray(result.items)) {
+      if (bridge?.request && result.nextOffset !== undefined) {
+        const items = [...result.items];
+        while (result.nextOffset !== undefined) {
+          if (!items.length || result.nextOffset !== items.length || items.length > 4096) return safeStatus('invalid');
+          if ((await resolve(scope.requested)).token !== scope.token) return safeStatus('stale');
+          result = await bridge.request('settings', { operation, scope: requestScope,
+            payload: { ...helperPayload, offset: items.length } });
+          if (result?.status !== 'ok') return result;
+          if (!Array.isArray(result.items) || !result.items.length) return safeStatus('invalid');
+          items.push(...result.items);
+        }
+        if (result.total !== items.length || new Set(items.map(item => item.id)).size !== items.length)
+          return safeStatus('stale');
+        result = { ...result, items };
+      }
       const section = payload.section || 'all';
-      return { ...result, items: result.items.filter(item => isSettingVisible(item.id, section)).map(item => ({ ...item, writable: Boolean(bridge?.request) && item.writable === true, unavailableReason: bridge?.request ? item.unavailableReason : 'Open a configured-tools chat to edit this profile.' })) };
+      const items = result.items.flatMap(item => {
+        if (!isSettingVisible(item.id, section)) {
+          if (section !== 'all' || typeof item.id !== 'string') return [];
+          return [{ id: item.id, label: item.label, type: 'terminal', writable: false,
+            unavailableReason: 'Available in the OMP terminal only.' }];
+        }
+        return [{ ...item, writable: Boolean(bridge?.request) && item.writable === true,
+          unavailableReason: bridge?.request ? item.unavailableReason : 'Open a configured-tools chat to edit this profile.' }];
+      });
+      return { ...result, items };
     }
     if (operation === 'roleChoices' && result?.status === 'ok') {
       if (typeof result.role === 'string') return { ...result, token: roleTokenFor(scope.token, result.role, result) };
@@ -228,7 +254,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
     if (!binding || binding.revision !== serial) return safeStatus('stale');
     return scoped(scope, s => {
       if (binding.scopeToken !== s.token) return safeStatus('stale');
-      if (s.requested !== 'global') return safeStatus('unavailable');
+      if (!binding.writable || s.requested !== 'global') return safeStatus('unavailable');
       const requestScope = { token: s.token, cwd: s.cwd, agentDir: s.agentDir, configFiles: s.expectedConfigFiles, requested: s.requested, sessionId: s.sessionId };
       const payload = { token, settingId: binding.id, expectedLeaf: binding.expectedLeaf, edit };
       return bridge?.request ? bridge.request('settings', { operation: 'applySetting', scope: requestScope, payload }) : safeStatus('unavailable');
@@ -250,7 +276,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
   };
   const secretEditorInfo = async ({ scope = 'global', token } = {}) => {
     const binding = tokenIds.get(token);
-    if (!binding || binding.revision !== serial || !binding.sensitive || !bridge?.request) return safeStatus('unavailable');
+    if (!binding || binding.revision !== serial || !binding.writable || !binding.sensitive || !bridge?.request) return safeStatus('unavailable');
     return scoped(scope, s => binding.scopeToken !== s.token || s.requested !== 'global' ?
       safeStatus('stale') : { status: 'ready', label: binding.label,
         configured: binding.configured, record: binding.type === 'record', keys: binding.keys });

@@ -95,17 +95,19 @@ async function inspectProjectFiles(selection) {
     }
     const root = await fs.realpath(selection.cwd);
     if (!(await fs.stat(root)).isDirectory()) throw new Error('Choose an existing project directory.');
-    if (selection.action === 'directories') {
+    if (['directories', 'references'].includes(selection.action)) {
       const paths = selection.relative;
       if (!Array.isArray(paths) || paths.length > 64) throw new Error('Choose a file action.');
-      const directories = [];
+      const directories = [], files = [];
       for (const name of paths) {
         if (typeof name !== 'string' || !name || name.length > 4096 || name.split('/').includes('.git')) continue;
         try {
-          if (await withProjectEntry(root, name, (_, stat) => stat.isDirectory())) directories.push(name);
+          const kind = await withProjectEntry(root, name, (_, stat) => stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : null);
+          if (kind === 'directory') directories.push(name);
+          if (kind === 'file') files.push(name);
         } catch { /* Missing, inaccessible and symlinked paths all stay plain text. */ }
       }
-      return { status: 'ready', directories };
+      return { status: 'ready', directories, ...(selection.action === 'references' && { files }) };
     }
     if (!['list', 'preview'].includes(selection.action)) throw new Error('Choose a file action.');
     const relative = selection.relative ?? '';

@@ -6,6 +6,10 @@ The target is the experience of using **your** `omp`, in a desktop window on Lin
 
 [Desktop workspace](#essential-desktop-workspace) · [Architecture and feature folders](docs/architecture.md) · [Pick a first issue](#pick-a-first-issue) · [Feature ledger](#feature-ledger) · [Named catalogs](#named-catalogs) · [Docs coverage](#docs-coverage) · [Contributing](CONTRIBUTE.md) · [Agent guide](AGENTS.md)
 
+**Changes and Files review.** From **Changes** in the activity card or the **Git** tab, select a changed file and choose **Unified** or **Split**. Switch between staged and working-tree changes, jump to a hunk, or open a numbered line in **Files**. Files provides line numbers, search, and previews of supported images. The existing Browser tab handles generated HTML. [Review checks and fixture recipe](docs/qa/changes-files-review-linux.md).
+
+**Local 0.9.75 candidate.** The workflow update covers Ask recovery in Plan mode, settings pagination, model and effort selection, Side chat, and the floating workspace card. See the [verification record and human test recipe](docs/qa/workflow-linux-0.9.75.md).
+
 ## Run the desktop workspace window
 
 Requires Node.js 22.12+. The unpackaged `npm start` build needs a working Chromium OS sandbox; Ubuntu's AppArmor policy can prevent that, causing the *development* app-menu entry to exit without a window. **For Linux systems with that restriction, use the Debian package** rather than disabling the sandbox:

@@ -28,7 +28,7 @@ function trailingAssistantOutcome(messages) {
 }
 function createEventProjector() {
   let nextMessage = 0, activeMessageId, phase, lastTurnError = null, lastTurnAborted = false;
-  const tools = createToolFeed();
+  let tools = createToolFeed();
   const setPhase = value => {
     if (phase === value) return null;
     phase = value;
@@ -39,6 +39,7 @@ function createEventProjector() {
     const privateChannel = [event.channel, event.message?.channel, event.assistantMessageEvent?.channel]
       .some(channel => PRIVATE.test(channel || ''));
     if (event.type === 'agent_start') {
+      tools = createToolFeed();
       lastTurnError = null;
       lastTurnAborted = false;
       return setPhase('working');

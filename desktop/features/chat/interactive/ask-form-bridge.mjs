@@ -10,10 +10,20 @@ function record(value) {
 export function installAskFormBridge(pi, send) {
   const { BUILTIN_TOOLS } = pi.pi;
   const pending = new Map();
+  const acknowledged = new Set();
+  let queue = Promise.resolve();
+  let generation = 0;
   const registrationTool = BUILTIN_TOOLS.ask({ canPromptUser: true });
   if (!registrationTool) throw new Error('Installed OMP ask tool is unavailable.');
 
   function present(html, signal) {
+    const current = generation;
+    const result = queue.then(() => current === generation ? open(html, signal) : undefined);
+    queue = result.catch(() => undefined);
+    return result;
+  }
+
+  function open(html, signal) {
     if (typeof html !== 'string' || Buffer.byteLength(html) > MAX_FORM_BYTES || pending.size !== 0 || signal?.aborted)
       return Promise.resolve(undefined);
     const id = randomUUID();
@@ -42,6 +52,7 @@ export function installAskFormBridge(pi, send) {
     parameters: registrationTool.parameters,
     approval: registrationTool.approval,
     strict: registrationTool.strict,
+    lenientArgValidation: registrationTool.lenientArgValidation,
     loadMode: registrationTool.loadMode,
     execute(toolCallId, params, signal, onUpdate, ctx) {
       const tc = ctx?.toolContext || ctx;
@@ -74,19 +85,23 @@ export function installAskFormBridge(pi, send) {
     },
   });
 
-  pi.on('session_shutdown', () => {
+  function reset() {
+    generation++;
+    acknowledged.clear();
     for (const finish of pending.values()) finish(undefined);
-  });
+  }
+  pi.on('session_shutdown', (_event, ctx) => { if (!ctx?.agent || ctx.agent.kind === 'main') reset(); });
+  pi.on('session_switch', (_event, ctx) => { if (ctx?.agent?.kind === 'main') reset(); });
 
   return function answerAskForm(id, data) {
     if (typeof id !== 'string' || id.length > 128) return false;
+    if (acknowledged.has(id)) return true;
     const finish = pending.get(id);
-    if (!finish) return false;
-    if (data === undefined) {
-      finish(undefined);
-      return true;
-    }
-    if (!record(data) || Buffer.byteLength(JSON.stringify(data)) > MAX_FORM_BYTES) return false;
+    if (!finish || (data !== undefined && (!record(data) || Buffer.byteLength(JSON.stringify(data)) > MAX_FORM_BYTES)))
+      return false;
+    // A retry after an interrupted acknowledgment must never resolve the tool twice.
+    acknowledged.add(id);
+    if (acknowledged.size > 32) acknowledged.delete(acknowledged.values().next().value);
     finish(data);
     return true;
   };

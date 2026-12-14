@@ -2,14 +2,31 @@
   let formRequest;
   const notice = document.getElementById('question-notice');
   const answerButton = document.getElementById('answer-pending-question');
+  const cancelButton = document.getElementById('cancel-question');
+  const caption = notice.querySelector('strong');
   function syncNotice() {
     notice.hidden = !formRequest;
+    const failed = formRequest?.state === 'failed';
+    const sending = formRequest?.state === 'sending';
+    cancelButton.hidden = !failed || formRequest.cancelling;
+    answerButton.disabled = sending;
+    answerButton.textContent = failed ? 'Retry' : sending ? 'Sending…' : 'Answer question';
+    caption.textContent = failed ? 'OMP did not confirm the response. Retry or stop the turn.' :
+      sending ? 'Waiting for OMP to confirm…' : 'OMP needs your answer';
   }
-  async function openPending() {
-    if (formRequest && formRequest.generation === owner)
-      return window.ompDesktop.reopenQuestion(owner, formRequest.id);
+  async function openPending(action) {
+    const entry = formRequest;
+    if (!entry || entry.generation !== owner) return;
+    try {
+      const ok = entry.state === 'failed' ? await window.ompDesktop.recoverQuestion(owner, entry.id, action) :
+        await window.ompDesktop.reopenQuestion(owner, entry.id);
+      if (entry === formRequest && ok !== true) caption.textContent = 'Question unavailable. Retry or stop the turn.';
+    } catch {
+      if (entry === formRequest) caption.textContent = 'Could not reach OMP. Retry or stop the turn.';
+    }
   }
-  answerButton.addEventListener('click', openPending);
+  answerButton.addEventListener('click', () => void openPending('retry'));
+  cancelButton.addEventListener('click', () => void openPending('cancel'));
   window.ompDesktop.onFormState(update => {
     if (update.generation !== owner) return;
     if (update.active) formRequest = update;
