@@ -1,3 +1,4 @@
+import { controlAutoresearch } from '../../autoresearch/control.mjs';
 import { createReadStream, writeSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -612,6 +613,8 @@ async function handle(message) {
         await ctx.abort();
         result = { status: 'aborting' };
       }
+    } else if (method === 'autoresearch') {
+      result = await controlAutoresearch(await verifiedRootSession(args), args.action, args.objective);
     } else if (method === 'settings') {
       const ctx = await rootContextOf();
       result = await handleLiveSettingsRequest(ctx, ctx.settings || piRef.pi?.settings, args);

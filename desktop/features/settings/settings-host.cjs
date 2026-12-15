@@ -94,7 +94,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
   };
   const cold = async (scope, op, payload = {}) => {
     if (!supportsNativeDesktopFeatures(String(scope.version || ''))) return safeStatus('unavailable');
-    const discoverSkills = op === 'listComposerSkills';
+    const discoverSkills = op === 'listComposerSkills' || op === 'readAutoresearch';
     const skillHome = discoverSkills ? scope.home || os.userInfo().homedir : undefined;
     if (skillHome && !await homeAllowsSkillBootstrap(skillHome)) return safeStatus('unavailable');
     const root = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'omp-settings-bootstrap-'));
@@ -143,7 +143,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
       }
     });
     const request = { operation: op, scope: { cwd: scope.cwd, agentDir: scope.agentDir, configFiles: scope.configFiles, home: scope.home, env: scope.readEnv || {}, requested: scope.requested, version: scope.version,
-      ...(op === 'listComposerSkills' && { profile: scope.profile }) }, payload };
+      ...(discoverSkills && { profile: scope.profile }) }, payload };
     const inputFrame = JSON.stringify(request) + '\n';
     let timeout;
     try {
@@ -294,6 +294,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
     read: listSettings, apply: applySetting, roles: roleChoices,
     listSettings, applySetting, roleChoices, knownRoles, setRole, eligibility, coverage, secretEditorInfo, listComposerSkills,
     savedModelCapacity,
+    readAutoresearch: payload => scoped('global', scope => cold(scope, 'readAutoresearch', payload)),
   });
 }
 function createSettingsRequestChannel(writer) {

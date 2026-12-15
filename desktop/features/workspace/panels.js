@@ -1,4 +1,4 @@
-window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, sideChat, audit, createDetail, createVibeWorker, save }) {
+window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, sideChat, audit, autoresearch, createDetail, createVibeWorker, save }) {
   const tabs = document.getElementById('workspace-tablist');
   const add = document.getElementById('workspace-new-tab');
   const chooser = document.getElementById('workspace-chooser');
@@ -11,6 +11,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
     terminal: { label: 'Terminal', panel: document.getElementById('terminal-panel'), view: terminal },
     browser: { label: 'Browser', panel: document.getElementById('browser-panel'), view: browser },
     'side-chat': { label: 'Side chat', panel: document.getElementById('side-chat-panel'), view: sideChat },
+    autoresearch: { label: 'Autoresearch', panel: document.getElementById('autoresearch-panel'), view: autoresearch },
     audit: { label: 'Audit', panel: document.getElementById('audit-panel'), view: audit },
     new: { label: 'New tab', panel: chooser },
   };
@@ -158,6 +159,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
   return {
     setScope(scope, available) {
       queuedOpen = undefined;
+      autoresearch?.setScope(scope, available);
       git.setScope(scope, available);
       files.setScope(scope, available);
       subagents.setScope(scope, available);
@@ -199,7 +201,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       if (openOnBind) openOnBind();
     },
     openTab(kind) {
-      if (!['git', 'new'].includes(kind)) return;
+      if (!['git', 'new', 'autoresearch'].includes(kind)) return;
       const selectTab = () => open({ kind }, { replace: kind !== 'new' && active?.descriptor.kind === 'new' });
       if (pending) queuedOpen = selectTab;
       else selectTab();

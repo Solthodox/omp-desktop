@@ -287,7 +287,308 @@ const auditPanel = window.createAuditPanel ? window.createAuditPanel({
   onStopWarroom: () => void stopAuditWarroom(),
   getWarroomState: () => auditServerState,
 }) : { show() {}, hide() {}, refresh() {}, setServerState() {} };
+const researchCard = document.getElementById('research-card');
+const researchCardStatus = document.getElementById('research-card-status');
+const researchCardMeta = document.getElementById('research-card-meta');
+const researchCardSummary = document.getElementById('research-card-summary');
+const researchCardProgress = document.getElementById('research-card-progress');
+const researchCardProgressFill = document.getElementById('research-card-progress-fill');
+const researchStopButton = document.getElementById('research-stop');
+const researchIterationsChip = document.getElementById('research-iterations-chip');
+const researchIterationsChipLabel = document.getElementById('research-iterations-chip-label');
+const researchIterationsPopover = document.getElementById('research-iterations-popover');
+const researchIterationsSummary = document.getElementById('research-iterations-summary');
+const researchMaxIterationsInput = document.getElementById('research-max-iterations');
+const researchState = {
+  enabled: false,
+  objective: '',
+  starting: false,
+  stopping: false,
+  error: '',
+  summaryExperiment: null,
+  summaryLast: null,
+  loaded: false,
+};
+let researchStateRequest = 0;
+let pendingResearchDraft = false;
+let researchView;
+const researchBusy = () => researchState.starting || researchState.stopping;
+
+function researchControlMessage(message, error = true) {
+  turnStatus.className = error ? 'error' : '';
+  turnStatus.textContent = message;
+}
+
+function renderResearchCard() {
+  if (!researchCard) return;
+  const active = researchState.enabled || researchState.starting || researchState.stopping;
+  researchCard.hidden = !active;
+  const experiment = researchState.summaryExperiment;
+  const last = researchState.summaryLast;
+  const activityButton = document.getElementById('activity-research');
+  if (activityButton) activityButton.hidden = !(active || experiment);
+  const status = researchState.starting ? 'Starting…'
+    : researchState.stopping ? 'Stopping…'
+    : researchState.enabled ? 'Active' : 'Inactive';
+  researchCard.dataset.status = researchState.starting || researchState.stopping ? 'pending'
+    : researchState.enabled ? 'active' : 'inactive';
+  researchCardStatus.textContent = status;
+  const metadata = researchState.starting ? 'Connecting to OMP…'
+    : researchState.stopping ? 'Ending the experiment loop…'
+    : experiment ? [
+        experiment.branch || 'Experiment branch',
+        `Iteration ${last?.id ?? '—'}`,
+        last?.best !== undefined && last?.best !== null ? `Best ${last.best}` : null,
+    ].filter(Boolean).join(' · ')
+    : researchState.enabled ? 'Waiting for the first iteration…' : '';
+  researchCardMeta.textContent = metadata;
+  const objective = researchState.objective || experiment?.goal || experiment?.name || '';
+  researchCardSummary.textContent = objective || 'Autoresearch';
+  researchCardSummary.title = objective || 'Autoresearch';
+  const busy = researchState.starting || researchState.stopping || (researchState.enabled && turnBusy);
+  researchCardProgress.hidden = !busy;
+  researchCardProgress.toggleAttribute('data-indeterminate', busy);
+  researchCardProgressFill.style.width = busy ? '100%' : '0%';
+  researchStopButton.disabled = researchBusy() || !researchState.enabled;
+  researchView?.setState?.({ enabled: researchState.enabled, busy: researchBusy(), starting: researchState.starting, stopping: researchState.stopping });
+}
+
+function captureResearchDraft({ onChanged } = {}) {
+  const text = composerSkill.text(), revision = chatDrafts.revision(), projectProfile = draftScope();
+  const key = draftKey;
+  const unchanged = () => revision === chatDrafts.revision() && text === composerSkill.text() && projectProfile === draftScope();
+  return {
+    owner, key, scope: projectProfile, text, unchanged,
+    clear() {
+      if (!unchanged()) return false;
+      if (typeof onChanged === 'function') { onChanged(); return true; }
+      if (/^\/autoresearch(?:\s|$)/iu.test(text.trim())) {
+        promptText.value = '';
+        promptText.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      }
+      return false;
+    },
+  };
+}
+
+function prepareResearchComposer(draft) {
+  if (!pendingResearchDraft) researchMaxIterationsInput.value = '';
+  pendingResearchDraft = true;
+  draft?.clear();
+  closeModesMenu();
+  composerCommands.dismiss();
+  controls();
+  promptText.focus();
+  promptText.setSelectionRange(promptText.value.length, promptText.value.length);
+}
+
+function configuredResearchObjective(objective, maxIterations) {
+  if (maxIterations === undefined) return objective;
+  return `${objective}\n\nAutoresearch setting: call init_experiment with max_iterations=${maxIterations}, and preserve that per-segment cap when starting a new segment.`;
+}
+
+function resetResearchState() {
+  researchState.enabled = false;
+  researchState.objective = '';
+  researchState.starting = false;
+  researchState.stopping = false;
+  researchState.error = '';
+  researchState.summaryExperiment = null;
+  researchState.summaryLast = null;
+  researchState.loaded = false;
+  ++researchStateRequest;
+  pendingResearchDraft = false;
+  researchMaxIterationsInput.value = '';
+  closeResearchIterationsPopover();
+  renderResearchCard();
+}
+
+async function syncResearchState() {
+  if (!connected || !interactive || owner === undefined || researchBusy()) return;
+  const current = owner;
+  const request = ++researchStateRequest;
+  try {
+    const result = await window.ompDesktop.controlAutoresearch(current, 'state', '');
+    if (request !== researchStateRequest || owner !== current || !connected || !interactive) return;
+    if (result?.status !== 'ready') return;
+    researchState.loaded = true;
+    researchState.enabled = Boolean(result.enabled);
+    researchState.objective = result.objective || (result.enabled ? researchState.objective : '');
+    renderResearchCard();
+    researchView?.refresh();
+  } catch { /* State is rechecked on the next interactive connection. */ }
+}
+
+async function stopResearch(draft) {
+  if (researchBusy()) return false;
+  if (!connected || !interactive || owner === undefined) {
+    researchControlMessage('Open an interactive OMP chat before stopping autoresearch.');
+    return false;
+  }
+  const current = owner;
+  researchState.stopping = true;
+  researchState.error = '';
+  renderResearchCard();
+  controls();
+  let result;
+  try { result = await window.ompDesktop.controlAutoresearch(current, 'stop', ''); }
+  catch { result = { status: 'uncertain', message: 'Could not confirm autoresearch stop. Your draft was kept.' }; }
+  if (owner !== current) return false;
+  researchState.loaded = true;
+  if (result?.status === 'ready') {
+    if (result.enabled) {
+      researchState.enabled = true;
+      researchState.objective = result.objective || researchState.objective;
+      researchState.error = 'OMP did not confirm autoresearch stop. Your draft was kept.';
+      researchControlMessage(researchState.error);
+    } else {
+      researchState.enabled = false;
+      researchState.objective = result.objective || researchState.objective || '';
+      researchState.error = '';
+      draft?.clear();
+      researchControlMessage('Autoresearch stopped.', false);
+      researchView?.refresh();
+    }
+  } else {
+    if (typeof result?.enabled === 'boolean') researchState.enabled = result.enabled;
+    if (result?.objective) researchState.objective = result.objective;
+    researchState.error = result?.message || 'Could not confirm autoresearch stop. Your draft was kept.';
+    researchControlMessage(researchState.error);
+  }
+  researchState.stopping = false;
+  renderResearchCard();
+  controls();
+  return result?.status === 'ready' && !result.enabled;
+}
+
+async function performResearchStart(intent, rawObjective) {
+  const objective = String(rawObjective || '').trim();
+  if (!objective || researchBusy()) return false;
+  if (!intent || intent.owner !== owner || intent.draftKey !== draftKey || intent.scope !== draftScope()) return false;
+  if (!intent.draft.unchanged()) {
+    researchControlMessage('The draft changed, so autoresearch was not started.');
+    return false;
+  }
+  if (!canPrepareMode() || turnBusy || followUps.hasRows() || compaction) {
+    researchControlMessage('Wait for the current chat work and queue to settle, then start autoresearch.');
+    return false;
+  }
+  const draft = intent.draft, wasReady = queueReady;
+  let optimistic = null, current;
+  researchState.starting = true;
+  researchState.error = '';
+  researchState.objective = objective;
+  researchControlMessage('Starting autoresearch…', false);
+  renderResearchCard();
+  controls();
+  try {
+    const opened = await openControlWriter(true);
+    if (opened === undefined) throw new Error('Could not connect to OMP to start autoresearch. Your draft was kept.');
+    if (!await ensureInteractive('tools'))
+      throw Object.assign(new Error(turnStatus.textContent || 'Could not open interactive OMP for autoresearch.'), { preserved: true });
+    if (!connected || !interactive || owner === undefined)
+      throw new Error('OMP disconnected before autoresearch started. Your draft was kept.');
+    if (!draft.unchanged()) {
+      researchControlMessage('The draft changed, so autoresearch was not started.');
+      return false;
+    }
+    current = owner;
+    optimistic = addTurnMessage('You', objective).parentElement;
+    attachMessageFooter(optimistic, objective, Date.now());
+    pendingOptimisticUser = optimistic;
+    beginSettlementEpoch();
+    turnBusy = true;
+    queueReady = false;
+    turnMessages.clear();
+    turnStatus.className = '';
+    turnStatus.textContent = 'Starting autoresearch…';
+    activity.start(optimistic);
+    activity.phase('working');
+    controls();
+    let result;
+    try { result = await window.ompDesktop.controlAutoresearch(current, 'start', objective); }
+    catch { result = { status: 'uncertain', message: 'Could not confirm autoresearch start. Check the chat before retrying.' }; }
+    const ownActivity = () => Boolean(activity.current && !activity.current.finished &&
+      activity.current.root.previousElementSibling === optimistic &&
+      !activity.current.body.childElementCount && !activity.current.lastAssistant);
+    if (owner !== current) {
+      const discardActivity = ownActivity();
+      if (pendingOptimisticUser === optimistic) pendingOptimisticUser = null;
+      optimistic?.remove();
+      if (discardActivity) activity.discard();
+      return false;
+    }
+    researchState.loaded = true;
+    if (result?.status === 'ready' && result.enabled) {
+      researchState.enabled = true;
+      researchState.objective = result.objective || objective;
+      researchState.error = '';
+      if (pendingOptimisticUser === optimistic) pendingOptimisticUser = null;
+      draft.clear();
+      researchControlMessage('Autoresearch started — OMP is running the experiment loop.', false);
+      researchState.starting = false;
+      renderResearchCard();
+      researchView?.refresh();
+    } else {
+      const discardActivity = ownActivity();
+      if (pendingOptimisticUser === optimistic) pendingOptimisticUser = null;
+      optimistic?.remove();
+      if (discardActivity) activity.discard();
+      turnBusy = false;
+      queueReady = wasReady;
+      if (typeof result?.enabled === 'boolean') researchState.enabled = result.enabled;
+      if (result?.objective) researchState.objective = result.objective;
+      const message = result?.message || 'OMP did not confirm autoresearch start. Your draft was kept.';
+      researchState.error = message;
+      researchControlMessage(message);
+      researchState.starting = false;
+      renderResearchCard();
+    }
+    return result?.status === 'ready' && Boolean(result.enabled);
+  } catch (error) {
+    if (current === undefined || owner === current) {
+      researchState.error = error?.message || 'Could not start autoresearch. Your draft was kept.';
+      if (error?.preserved) {
+        turnStatus.className = 'error';
+        turnStatus.textContent = researchState.error;
+      } else researchControlMessage(researchState.error);
+    }
+    return false;
+  } finally {
+    if (current === undefined || owner === current) {
+      researchState.starting = false;
+      renderResearchCard();
+      controls();
+    }
+  }
+}
+
+async function researchControl(action, suppliedObjective, options = {}) {
+  if (action === 'stop') {
+    if (researchBusy()) return false;
+    return stopResearch(captureResearchDraft(options));
+  }
+  if (action !== 'start' || researchBusy()) return false;
+  const draft = captureResearchDraft(options);
+  const objective = typeof suppliedObjective === 'string' ? suppliedObjective.trim() : '';
+  if (!objective) {
+    prepareResearchComposer(draft);
+    return false;
+  }
+  return performResearchStart({ owner, draftKey, scope: draftScope(), draft }, objective);
+}
+
+const researchViewAssigned = window.createAutoresearchView({ read: window.ompDesktop.readAutoresearch,
+  control: researchControl,
+  onSummary: (experiment, last) => {
+    researchState.summaryExperiment = experiment || null;
+    researchState.summaryLast = last || null;
+    renderResearchCard();
+  }, openFile: relative => { workspacePanels.selectFiles(); void filesView.openFile(relative); } });
+researchView = researchViewAssigned;
 const workspacePanels = window.createWorkspacePanels({
+  autoresearch: researchView,
   git: gitView, files: filesView, subagents: {
     show: () => subagentsView.show(),
     setScope: (scope, available) => subagentsView.setScope(scope, available && Number.isSafeInteger(scope?.owner)),
@@ -300,6 +601,14 @@ const workspacePanels = window.createWorkspacePanels({
   createVibeWorker: (key, panel) => vibeWorkerPanels.createPanel(key, panel),
   save: (lease, tabs, active) => void window.ompDesktop.saveWorkspaceTabs(lease, tabs, active).catch(() => {}),
 });
+window.ompDesktop.onTurn(update => {
+  if (update.generation === owner) researchView.accept(update);
+});
+for (const id of ['research-open', 'activity-research']) document.getElementById(id).onclick = () => {
+  if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+  workspacePanels.openTab('autoresearch');
+};
+document.getElementById('research-stop').onclick = () => void researchControl('stop');
 let workspaceScope, workspaceBinding = 0;
 const workspaceToggle = document.getElementById('toggle-workspace');
 let workspaceOpen = workspaceToggle.getAttribute('aria-expanded') === 'true';
@@ -378,7 +687,7 @@ returnToOtherChat.addEventListener('click', async () => {
 });
 const canNavigate = () => {
   const retainedWork = connected && (turnBusy || dialogWaiting || backgroundSubagentsBusy) &&
-    !busy && !accepting && !admitting && !aborting && !changingOptions &&
+    !busy && !accepting && !admitting && !aborting && !changingOptions && !researchBusy() &&
     !followUps.editing() && !identityBlocked;
   return (!cannotSwitch() || retainedWork) && cliReady && !catalogBusy && project;
 };
@@ -1090,7 +1399,7 @@ function draftScope() {
 
 function queueMutationBlocked() {
   return busy || accepting || admitting || aborting || changingOptions || dialogWaiting ||
-    identityBlocked || Boolean(selectionProblem) || followUps.editing();
+    identityBlocked || Boolean(selectionProblem) || followUps.editing() || researchBusy();
 }
 
 function canSteer() {
@@ -1103,7 +1412,7 @@ function canDrain() {
 }
 
 function tryDrain() {
-  if (queuedModeAction && !turnBusy && !busy && !compaction && !admitting && !aborting && !dialogWaiting) {
+  if (queuedModeAction && !turnBusy && !busy && !compaction && !admitting && !aborting && !dialogWaiting && !researchBusy()) {
     const next = queuedModeAction;
     queuedModeAction = null;
     queueMicrotask(() => {
@@ -1153,7 +1462,7 @@ function showDraftLimit() {
 
 function cannotSwitch() {
   return busy || Boolean(setupPurpose) || accepting || admitting || aborting || turnBusy || Boolean(compaction) ||
-    changingOptions || dialogWaiting || followUps.editing() || (connected && identityBlocked);
+    changingOptions || dialogWaiting || followUps.editing() || (connected && identityBlocked) || researchBusy();
 }
 
 function showProject(path) {
@@ -1236,11 +1545,15 @@ function controls() {
   updateActivityVisibility();
   chooseProject.disabled = cannotSwitch() || catalogBusy;
   chatMode.disabled = cannotSwitch();
+  renderResearchCard();
   const reviewPending = !document.getElementById('plan-review-card').hidden;
   const modeBlocked = !canPrepareMode();
-  for (const item of addMenu.querySelectorAll('[data-mode]')) item.disabled = modeBlocked;
+  const researchModeBlocked = researchBusy() || turnBusy || followUps.hasRows();
+  for (const item of addMenu.querySelectorAll('[data-mode]')) {
+    item.disabled = modeBlocked || (item.dataset.mode === 'autoresearch' && researchModeBlocked);
+  }
   addTrigger.disabled = modeBlocked;
-  if (modeBlocked) closeModesMenu();
+  if (modeBlocked || addMenu.querySelectorAll('[data-mode]:not(:disabled)').length === 0) closeModesMenu();
   document.getElementById('clear-active-mode').disabled = modeBlocked || (activeMode === 'tools' && !queuedModeAction);
   const activeChip = document.getElementById('active-mode');
   const goalActiveOrPaused = activeMode === 'goal' || activeGoal?.status === 'active' || activeGoal?.status === 'paused';
@@ -1251,31 +1564,41 @@ function controls() {
       : queuedModeAction.mode === 'vibe' ? 'Vibe (queued)'
       : queuedModeAction.mode === 'guided-goal' ? 'Guided goal (queued)' : 'Goal (queued)')
     : '';
-  activeChip.hidden = activeMode === 'tools' && !showGoalChip && !showGuidedChip && !pendingPlanLabel && !queuedLabel;
-  activeChip.dataset.mode = queuedModeAction?.mode || (showGuidedChip ? 'guided-goal' : showGoalChip ? 'goal' : activeMode);
+  activeChip.hidden = activeMode === 'tools' && !pendingResearchDraft && !showGoalChip && !showGuidedChip && !pendingPlanLabel && !queuedLabel;
+  activeChip.dataset.mode = pendingResearchDraft ? 'autoresearch'
+    : queuedModeAction?.mode || (showGuidedChip ? 'guided-goal' : showGoalChip ? 'goal' : activeMode);
   const goalLabel = pendingGoalDraft === 'edit' ? 'Edit goal'
     : pendingGoalDraft === 'enter' ? 'Goal'
     : showGuidedChip ? 'Guided goal'
     : goalActiveOrPaused ? (activeGoal?.status === 'paused' ? 'Goal · Paused' : 'Goal')
     : activeMode === 'vibe' ? 'Vibe'
     : 'Plan mode';
-  document.getElementById('active-mode-label').textContent = pendingPlanLabel || queuedLabel || goalLabel;
+  document.getElementById('active-mode-label').textContent = pendingResearchDraft ? 'Autoresearch'
+    : pendingPlanLabel || queuedLabel || goalLabel;
   document.getElementById('active-mode-icon').setAttribute('href',
-    (queuedModeAction?.mode === 'guided-goal' || showGuidedChip) ? '#i-compass'
+    pendingResearchDraft ? '#i-autoresearch'
+      : (queuedModeAction?.mode === 'guided-goal' || showGuidedChip) ? '#i-compass'
       : (queuedModeAction?.mode === 'vibe' || activeMode === 'vibe') ? '#i-layers'
       : (queuedModeAction?.mode === 'goal' || showGoalChip) ? '#i-goal' : '#i-plan');
-  document.getElementById('clear-active-mode').disabled = (pendingGoalDraft || showGuidedChip || queuedModeAction) ? false : (modeBlocked || (activeMode === 'tools' && !goalActiveOrPaused));
+  document.getElementById('clear-active-mode').disabled = (pendingResearchDraft || pendingGoalDraft || showGuidedChip || queuedModeAction)
+    ? false : (modeBlocked || (activeMode === 'tools' && !goalActiveOrPaused));
+  researchIterationsChip.hidden = !pendingResearchDraft;
+  researchIterationsChip.disabled = busy || researchBusy();
+  if (!pendingResearchDraft) closeResearchIterationsPopover();
+  syncResearchIterationsUi();
   goalBudgetChip.hidden = !pendingGoalDraft;
   goalBudgetChip.disabled = busy;
   if (!pendingGoalDraft) closeGoalBudgetPopover();
   syncGoalBudgetUi();
-  promptText.placeholder = pendingGoalDraft === 'edit' ? 'Edit your goal objective and press Enter…'
+  promptText.placeholder = pendingResearchDraft ? 'Describe what to optimize and press Enter…'
+    : pendingGoalDraft === 'edit' ? 'Edit your goal objective and press Enter…'
     : pendingGoalDraft === 'enter' ? 'Describe your goal objective and press Enter…'
     : showGuidedChip ? 'Answer OMP’s guided goal interview…'
     : activeMode === 'plan' ? 'Message in Plan mode…'
     : activeMode === 'vibe' ? 'Direct Vibe workers…'
     : goalActiveOrPaused ? `Message for goal: ${activeGoalObjective || '…'}` : 'Message…';
-  activeChip.title = showGuidedChip ? 'Guided Goal interview in progress'
+  activeChip.title = pendingResearchDraft ? 'The next message starts Autoresearch'
+    : showGuidedChip ? 'Guided Goal interview in progress'
     : activeMode === 'vibe' ? 'Vibe mode (persistent fast/good workers)'
     : showGoalChip ? (activeGoalObjective || 'Goal mode') : '';
   goalCard.setBusy(busy || turnBusy || Boolean(compaction));
@@ -1286,12 +1609,12 @@ function controls() {
   sessionNavigator.setControls(!canNavigate(), cliReady && project, Boolean(nextCursor));
   chatDrafts.setEnabled(canNavigate());
   searchView.setEnabled(cliReady && project && !catalogBusy && !busy);
-  disconnectOmp.disabled = busy || Boolean(compaction) || accepting || admitting || changingOptions || !connected;
+  disconnectOmp.disabled = busy || Boolean(compaction) || accepting || admitting || changingOptions || researchBusy() || !connected;
   const savedPreview = preview && Boolean(highlightedHandle);
   const canOpenControls = !busy && !accepting && !admitting && !turnBusy && !compaction && !identityBlocked &&
-    !selectionProblem && !dialogWaiting && !reviewPending;
+    !selectionProblem && !dialogWaiting && !reviewPending && !researchBusy();
   const canChangeModel = !busy && !accepting && !admitting && !compaction && !identityBlocked &&
-    !selectionProblem && !dialogWaiting && !reviewPending;
+    !selectionProblem && !dialogWaiting && !reviewPending && !researchBusy();
   modelOptions.enable((connected || savedPreview) && canChangeModel);
   const inFlightQueue = connected && (Boolean(compaction) || (dailyWire || interactive) && turnBusy);
   chatDrafts.setEditorDisabled((!connected && !preview) || (!pendingPlanLabel && queueMutationBlocked()) ||
@@ -1310,6 +1633,7 @@ function controls() {
   composerCommands.bind(commandScope, commandScope && JSON.stringify([
     draftScope(), draftKey, commandScope, document.getElementById('connection-session').textContent,
   ]), { plan: !modeBlocked, vibe: !modeBlocked, goal: !modeBlocked, 'guided-goal': !modeBlocked,
+    autoresearch: !modeBlocked && !researchBusy(),
     btw: btwAvailable && Boolean(commandScope) && !busy && !compaction && !setupPurpose,
     model: commandReady, effort: commandReady,
     advisor: nativeCommands, skill: nativeCommands, compact: nativeCommands, mcp: nativeCommands && connected });
@@ -1657,6 +1981,7 @@ function clearConversation() {
   sessionInfo.setPreview(undefined);
   installHistory([]);
   pendingDraftKey = undefined;
+  resetResearchState();
 }
 
 function resetSelection() {
@@ -3656,6 +3981,36 @@ async function dispatchComposer() {
     composerCommands.dismiss();
     return runComposerCommand(command);
   }
+  if (pendingResearchDraft) {
+    const objective = promptText.value.trim();
+    if (!objective) {
+      composerStatus('Describe what Autoresearch should optimize before pressing Enter.');
+      promptText.focus();
+      return;
+    }
+    const rawIterations = researchMaxIterationsInput.value.trim();
+    const maxIterations = rawIterations ? Number(rawIterations) : undefined;
+    if (rawIterations && (!Number.isSafeInteger(maxIterations) || maxIterations < 1 || maxIterations > 10000)) {
+      composerStatus('Max iterations must be a whole number from 1 to 10,000.');
+      researchMaxIterationsInput.focus();
+      return;
+    }
+    const submitted = configuredResearchObjective(objective, maxIterations);
+    if (submitted.length > 10000) {
+      composerStatus('Shorten the objective so the Autoresearch settings fit within 10,000 characters.');
+      promptText.focus();
+      return;
+    }
+    return researchControl('start', submitted, { onChanged: () => {
+      pendingResearchDraft = false;
+      researchMaxIterationsInput.value = '';
+      closeResearchIterationsPopover();
+      if (promptText.value.trim() === objective) {
+        promptText.value = '';
+        promptText.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    } });
+  }
   if (pendingGoalDraft) {
     const objective = promptText.value.trim();
     if (!objective) {
@@ -3802,11 +4157,12 @@ async function ensureInteractive(mode) {
   if (result.newIdentity) installHistory([]);
   showIdentity(result);
   if (result.pendingReview) planCard.render(result.pendingReview);
+  void syncResearchState();
   return true;
 }
 function canPrepareMode() {
   const hardBusy = busy || Boolean(setupPurpose) || accepting || admitting || aborting || Boolean(compaction) ||
-    changingOptions || dialogWaiting || followUps.editing() || (connected && identityBlocked);
+    changingOptions || dialogWaiting || followUps.editing() || researchBusy() || (connected && identityBlocked);
   return cliReady && cliSupports('19.4.7') && chatMode.value === 'tools' &&
     (connected || unfiledPreview || Boolean(highlightedHandle && highlightedHandle === selected?.handle && !catalogBusy)) &&
     !hardBusy && !selectionProblem &&
@@ -3845,6 +4201,12 @@ function openGoalDialog({ editing = false, goal = null, onChanged } = {}) {
 }
 
 async function changeInteractiveMode(mode, objective, onChanged, options = {}) {
+  if (mode === 'autoresearch') {
+    if (!canPrepareMode() || researchBusy() || turnBusy || followUps.hasRows() || compaction)
+      return composerStatus('Wait for the current chat work and queue to settle, then start autoresearch.');
+    await researchControl('start', objective, { onChanged });
+    return;
+  }
   if (!canPrepareMode() || !['plan', 'vibe', 'goal', 'guided-goal'].includes(mode)) return;
   const explicitAction = options.goalAction;
   const action = mode === 'goal'
@@ -3991,6 +4353,62 @@ function formatUsdApprox(usd) {
   return `~$${usd.toFixed(2)}`;
 }
 
+function syncResearchIterationsUi() {
+  const raw = researchMaxIterationsInput.value.trim();
+  const value = raw ? Number(raw) : undefined;
+  const valid = Number.isSafeInteger(value) && value >= 1 && value <= 10000;
+  researchIterationsChip.dataset.hasBudget = valid ? 'true' : 'false';
+  researchIterationsChipLabel.textContent = valid ? `Max ${value} iteration${value === 1 ? '' : 's'}` : 'Max iterations (optional)';
+  researchIterationsSummary.textContent = valid ? `${value} per segment` : raw ? 'Invalid value' : 'No limit';
+  for (const button of researchIterationsPopover.querySelectorAll('[data-iterations]')) {
+    const preset = button.dataset.iterations;
+    button.setAttribute('aria-pressed', String(valid ? String(value) === preset : !raw && preset === ''));
+  }
+}
+
+function closeResearchIterationsPopover() {
+  if (researchIterationsPopover.hidden) return;
+  researchIterationsPopover.hidePopover?.();
+  researchIterationsPopover.hidden = true;
+  researchIterationsChip.setAttribute('aria-expanded', 'false');
+}
+
+researchIterationsChip.addEventListener('click', () => {
+  if (!researchIterationsPopover.hidden) { closeResearchIterationsPopover(); return; }
+  closeModesMenu();
+  composerCommands.dismiss();
+  syncResearchIterationsUi();
+  researchIterationsPopover.hidden = false;
+  researchIterationsPopover.showPopover?.();
+  const rect = researchIterationsChip.getBoundingClientRect();
+  const popH = researchIterationsPopover.offsetHeight || 170;
+  const popW = researchIterationsPopover.offsetWidth || 304;
+  const left = Math.max(8, Math.min(rect.left, innerWidth - popW - 8));
+  const top = rect.top - popH - 8 >= 8 ? rect.top - popH - 8 : Math.min(innerHeight - popH - 8, rect.bottom + 8);
+  researchIterationsPopover.style.left = `${left}px`;
+  researchIterationsPopover.style.top = `${top}px`;
+  researchIterationsChip.setAttribute('aria-expanded', 'true');
+});
+
+for (const button of researchIterationsPopover.querySelectorAll('[data-iterations]')) {
+  button.addEventListener('click', () => {
+    researchMaxIterationsInput.value = button.dataset.iterations;
+    syncResearchIterationsUi();
+  });
+}
+researchMaxIterationsInput.addEventListener('input', syncResearchIterationsUi);
+document.getElementById('research-iterations-done').addEventListener('click', () => {
+  syncResearchIterationsUi();
+  closeResearchIterationsPopover();
+  promptText.focus();
+});
+researchMaxIterationsInput.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || !pendingResearchDraft) return;
+  event.preventDefault();
+  closeResearchIterationsPopover();
+  promptText.focus();
+});
+
 function syncGoalBudgetUi() {
   const raw = goalBudgetInline.value.trim();
   const num = raw ? Number(raw) : 0;
@@ -4059,11 +4477,20 @@ document.getElementById('goal-budget-done')?.addEventListener('click', () => {
   promptText.focus();
 });
 document.addEventListener('pointerdown', event => {
+  if (!researchIterationsPopover.hidden && !researchIterationsChip.contains(event.target) && !researchIterationsPopover.contains(event.target)) {
+    closeResearchIterationsPopover();
+  }
   if (!goalBudgetPopover.hidden && !goalBudgetChip.contains(event.target) && !goalBudgetPopover.contains(event.target)) {
     closeGoalBudgetPopover();
   }
 });
 document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !researchIterationsPopover.hidden) {
+    event.preventDefault();
+    closeResearchIterationsPopover();
+    researchIterationsChip.focus();
+    return;
+  }
   if (event.key === 'Escape' && !goalBudgetPopover.hidden) {
     event.preventDefault();
     closeGoalBudgetPopover();
@@ -4082,6 +4509,14 @@ document.getElementById('clear-active-mode').addEventListener('click', () => {
   if (queuedModeAction) {
     queuedModeAction = null;
     turnStatus.textContent = '';
+    controls();
+    promptText.focus();
+    return;
+  }
+  if (pendingResearchDraft) {
+    pendingResearchDraft = false;
+    researchMaxIterationsInput.value = '';
+    closeResearchIterationsPopover();
     controls();
     promptText.focus();
     return;
@@ -4256,6 +4691,27 @@ async function compactContext(current, clearCommand, command) {
 async function runComposerCommand(command) {
   if (command.message) return composerStatus(command.message);
   const { action } = command;
+  if (action === 'autoresearch') {
+    const scope = composerScope();
+    if (!scope) return composerStatus('Open a chat with OMP before using /autoresearch.');
+    const text = composerSkill.text(), revision = chatDrafts.revision(), projectProfile = draftScope();
+    const unchanged = () => revision === chatDrafts.revision() && text === composerSkill.text() && projectProfile === draftScope();
+    const clearDraft = () => {
+      if (!unchanged()) return;
+      promptText.value = '';
+      promptText.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    if (command.stop) {
+      if (researchBusy()) return composerStatus('Wait for the current autoresearch action to finish.');
+      if (!connected || !interactive || owner === undefined)
+        return composerStatus('Open an interactive OMP chat before stopping autoresearch.');
+      return researchControl('stop', undefined, { onChanged: clearDraft });
+    }
+    if (researchBusy()) return composerStatus('Wait for the current autoresearch action to finish.');
+    if (!canPrepareMode() || turnBusy || followUps.hasRows() || compaction)
+      return composerStatus('Wait for the current chat work and queue to settle, then start autoresearch.');
+    return researchControl('start', command.objective, { onChanged: clearDraft });
+  }
   const allowDuringTurn = action === 'btw' || action === 'plan' || action === 'vibe' || action === 'goal' || action === 'guided-goal';
   if ((!allowDuringTurn && (turnBusy || followUps.hasRows())) || compaction) {
     return composerStatus('Wait for the current chat work and queue to settle, then send the command again.');
@@ -4373,6 +4829,7 @@ async function showInteractiveView() {
     planRequested = activeMode === 'plan';
     showIdentity(result);
     if (result.pendingReview) planCard.render(result.pendingReview);
+    void syncResearchState();
     controls();
   }
   const rect = document.querySelector('.conversation').getBoundingClientRect();
@@ -4419,6 +4876,7 @@ function connectionClosed({ generation, message }) {
   owner = undefined;
   pendingSendTo = undefined;
   pendingDraftKey = undefined;
+  resetResearchState();
   settlingHistory = settledRefreshStarted = false;
   writerModel = writerProject = undefined;
   changingOptions = false;

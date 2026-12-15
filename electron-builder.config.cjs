@@ -8,6 +8,8 @@ module.exports = {
   directories: { output: 'dist' },
   files: ['desktop/**/*', '!desktop/test/**/*', '!desktop/features/**/*.test.cjs', '!desktop/features/linux-integration/**/*', '!node_modules/@xterm/**', 'package.json', 'LICENSE'],
   asarUnpack: [
+    'desktop/features/autoresearch/*.mjs',
+    'desktop/features/autoresearch/*.cjs',
     'desktop/features/sessions/omp-manage.mjs',
     'desktop/features/sessions/omp-restore.mjs',
     'desktop/features/sessions/omp-pin.mjs',

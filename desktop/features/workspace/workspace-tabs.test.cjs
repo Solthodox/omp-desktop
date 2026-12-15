@@ -64,7 +64,7 @@ test('workspace tabs are lazy, singleton, keyboard-operable and closable in both
   assert.equal(await ui.evaluate(`${node('#workspace-tablist')}?.getAttribute('role')`), 'tablist');
   assert.deepEqual(await ids(), ['tab-new']);
   assert.deepEqual(await ui.evaluate(`Array.from(document.querySelectorAll('[data-workspace-tool]'), b => b.dataset.workspaceTool)`),
-    ['git', 'files', 'subagents', 'terminal', 'browser', 'audit', 'side-chat']);
+    ['git', 'files', 'autoresearch', 'subagents', 'terminal', 'browser', 'audit', 'side-chat']);
   assert.equal(await ui.evaluate(`${node('#workspace-new-tab')}.getAttribute('aria-label')`), 'New workspace tab');
   assert.equal(ui.completionCalls, 0, 'painting the chooser must not invoke the model');
   const initialTargets = await (await fetch(`http://127.0.0.1:${ui.debugPort}/json/list`)).json();
@@ -290,4 +290,57 @@ test('review preserves the diff while opening a numbered file and resolves verif
   assert.equal(await read('document.querySelector("#file-preview").checkVisibility()'), false);
   await until(() => read('document.activeElement.dataset.path === "changed.txt"'))
     .catch(async error => { throw new Error(error.message + ' ' + await read('JSON.stringify({focus:document.activeElement.outerHTML.slice(0, 250), list:document.querySelector("#files-list").innerHTML.slice(0,800), shown:document.querySelector("#files-list").checkVisibility(), layout:workspaceToggle.ariaExpanded})')); });
+});
+
+test('autoresearch journal opens without creating an OMP experiment', options, async t => {
+  const ui = await fixture(t);
+  await ui.evaluate(`promptText.value = 'desktop round trip'; promptText.dispatchEvent(new Event('input', { bubbles: true }));`);
+  await ui.click('#send-prompt');
+  await until(() => ui.evaluate('turns.querySelector("[data-role=assistant]") && !turnBusy'));
+  const calls = ui.completionCalls;
+  await ui.click('[data-workspace-tool="autoresearch"]');
+  await until(() => ui.evaluate('document.querySelector("#autoresearch-panel [role=status]").textContent.includes("No experiments")'));
+  assert.match(await ui.evaluate('document.querySelector("#autoresearch-panel [role=status]").textContent'), /No experiments/);
+  assert.equal(await ui.evaluate('document.querySelector("#autoresearch-panel").checkVisibility()'), true);
+  assert.equal(ui.completionCalls, calls);
+});
+
+test('autoresearch reviews recorded results and logs with keyboard and narrow Back navigation', options, async t => {
+  const ui = await fixture(t, async (cwd, env) => {
+    const storage = path.join(cwd, 'experiment-storage');
+    await fs.mkdir(storage);
+    env.OMP_AUTORESEARCH_DB_DIR = storage;
+    const key = '--' + cwd.replace(/^\//, '').replaceAll('/', '-') + '--';
+    execFileSync('python3', ['-c', `import sqlite3,sys
+c=sqlite3.connect(sys.argv[1])
+c.executescript("""PRAGMA user_version=1;
+CREATE TABLE sessions(id INTEGER PRIMARY KEY,name,goal,branch,primary_metric,metric_unit,direction,current_segment,max_iterations,notes,closed_at,baseline_commit);
+INSERT INTO sessions VALUES(1,'Fixture optimization','Optimize fixture',NULL,'latency','ms','lower',0,3,'Recorded notes',NULL,NULL);
+CREATE TABLE runs(id INTEGER PRIMARY KEY,session_id,segment,started_at,completed_at,duration_ms,exit_code,timed_out,status,description,metric,parsed_primary,commit_hash,flagged,flagged_reason,abandoned_at,log_path);
+INSERT INTO runs VALUES(1,1,0,100,200,100,0,0,'keep','Baseline implementation',10,10,NULL,0,NULL,NULL,'/outside/refused');
+INSERT INTO runs VALUES(2,1,0,200,300,100,0,0,'discard','Alternative loop',12,12,NULL,0,NULL,NULL,'/outside/refused');""")
+c.commit();c.close()`, path.join(storage, key + '.db')]);
+  });
+  await ui.evaluate(`promptText.value = 'desktop round trip'; promptText.dispatchEvent(new Event('input', { bubbles: true }));`);
+  await ui.click('#send-prompt');
+  await until(() => ui.evaluate('turns.querySelector("[data-role=assistant]") && !turnBusy'));
+  await ui.click('[data-workspace-tool="autoresearch"]');
+  await until(() => ui.evaluate('document.querySelector("#autoresearch-panel ol").textContent.includes("Alternative loop")'));
+  await ui.click('#autoresearch-panel ol li:nth-child(2) button');
+  await until(() => ui.evaluate('document.querySelector("#autoresearch-panel article").textContent.includes("Log unavailable")'));
+  assert.match(await ui.evaluate('document.querySelector("#autoresearch-panel article").textContent'), /Alternative loop/);
+  assert.equal(await ui.evaluate('document.querySelectorAll(".research-trend circle").length'), 2);
+  const captures = process.env.OMP_DESKTOP_RESEARCH_SCREENSHOTS;
+  if (captures && path.isAbsolute(captures)) {
+    await fs.mkdir(captures, { recursive: true });
+    const { data } = await ui.cdp.send('Page.captureScreenshot', { format: 'png' });
+    await fs.writeFile(path.join(captures, 'autoresearch-journal.png'), Buffer.from(data, 'base64'));
+  }
+  await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width: 560, height: 850, deviceScaleFactor: 1, mobile: false });
+  await until(() => ui.evaluate('innerWidth === 560'));
+  if (!await ui.evaluate('document.querySelector("#autoresearch-panel").checkVisibility()')) await ui.click('#toggle-workspace');
+  await ui.key('#autoresearch-panel [data-back]', 'Enter');
+  await until(() => ui.evaluate('document.activeElement.closest("ol")?.getAttribute("aria-label") === "Iterations"'));
+  assert.equal(await ui.evaluate('document.activeElement.closest("ol")?.getAttribute("aria-label")'), 'Iterations');
+  await ui.cdp.send('Emulation.clearDeviceMetricsOverride');
 });

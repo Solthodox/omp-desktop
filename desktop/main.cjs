@@ -1,3 +1,4 @@
+const { inspectAutoresearch } = require('./features/autoresearch/host.cjs');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const net = require('node:net');
@@ -1827,6 +1828,22 @@ function createWorkspace(initialTarget) {
         helper: maintenanceHelper('omp-pin.mjs'), isCurrent: () => owner === generation,
       });
     }));
+    ipcMain.handle('omp:autoresearch-control', (event, owner, action, objective = '') =>
+      withOwner(event, owner, writer => writer.surface === 'interactive' &&
+        ['state', 'start', 'stop'].includes(action) && typeof objective === 'string' && objective.length <= 10000 ?
+        writer.autoresearch(action, objective) : { status: 'unavailable', message: 'Open an interactive OMP session to control autoresearch.' }));
+    ipcMain.handle('omp:autoresearch-read', async (event, selection) => {
+      trusted(event);
+      const generationBefore = generation;
+      const resolved = await panels.resolve(panelRequest(selection));
+      if (resolved.status !== 'ready') return resolved;
+      try {
+        const result = await inspectAutoresearch({ cwd: resolved.cwd, executable: selectedExecutable,
+          version: selectedVersion, profile: resolved.profile || connection?.effectiveProfile || catalog.currentScope()?.request?.profile || { mode: 'inherited' },
+          env: process.env, helper: unpacked('autoresearch', 'read-bridge.mjs'), request: selection?.query || {} });
+        return resolved.current() && generationBefore === generation ? result : stale();
+      } catch { return { status: 'unavailable', message: 'Autoresearch history is unavailable. Retry after reconnecting OMP.' }; }
+    });
     ipcMain.handle('omp:inspect-git', async (event, selection) => {
       trusted(event);
       return panels.inspect(panelRequest(selection), { file: selection?.file, review: selection?.review === true }, inspectGit);
