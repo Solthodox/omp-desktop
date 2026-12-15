@@ -14,7 +14,8 @@ const { writeModelFixture } = require('../../test/helpers/model-fixture.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 const options = { skip: !omp || process.platform !== 'linux' || process.env.OMP_DESKTOP_UI_TEST !== '1', timeout: 90000 };
-const builtin = ['/plan', '/goal', '/model', '/effort', '/advisor on', '/advisor off', '/compact', '/mcp'];
+const builtin = ['/autoresearch', '/plan', '/vibe', '/goal', '/guided-goal', '/btw', '/model', '/effort',
+  '/advisor on', '/advisor off', '/compact', '/mcp'];
 const q = JSON.stringify;
 const digest = data => createHash('sha256').update(data).digest('hex');
 const journal = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -185,7 +186,15 @@ test('Electron curates scoped commands and invokes the same OMP writer in ordina
   }
   await ui.cdp.send('Page.setInterceptFileChooserDialog', { enabled: true });
   await point('#composer-plus');
-  assert.deepEqual(await read('Array.from(addMenu.querySelectorAll("button"), button => button.textContent)'), ['Plan', 'Goal']);
+  assert.deepEqual(await read('Array.from(addMenu.querySelectorAll("button"), button => button.textContent)'),
+    ['Plan', 'Vibe', 'Autoresearch', 'Goal', 'Guided goal']);
+  assert.deepEqual(await read(`Array.from(addMenu.querySelectorAll('button'), button => [
+    button.dataset.mode, button.querySelector('use')?.getAttribute('href'), button.querySelector('span')?.textContent,
+  ])`), [
+    ['plan', '#i-plan', 'Plan'], ['vibe', '#i-layers', 'Vibe'],
+    ['autoresearch', '#i-autoresearch', 'Autoresearch'], ['goal', '#i-goal', 'Goal'],
+    ['guided-goal', '#i-compass', 'Guided goal'],
+  ]);
   assert.equal(ui.events.some(event => event.method === 'Page.fileChooserOpened'), false);
   await point('#composer-plus');
   await attachPng();
@@ -212,7 +221,14 @@ test('Electron curates scoped commands and invokes the same OMP writer in ordina
   assert.deepEqual(await rows('Commands'), builtin);
   assert.deepEqual(await read(`Array.from(modeSuggestions.querySelector('[aria-label="Commands"]').querySelectorAll('button'),
     button => [button.textContent, Boolean(button.querySelector('svg'))])`),
-  ['Plan', 'Goal', 'Model', 'Effort', 'Advisor on', 'Advisor off', 'Compact', 'MCP'].map(label => [label, true]));
+  ['Autoresearch', 'Plan', 'Vibe', 'Goal', 'Guided goal', 'Side chat (btw)', 'Model', 'Effort',
+    'Advisor on', 'Advisor off', 'Compact', 'MCP'].map(label => [label, true]));
+  assert.deepEqual(await read(`Array.from(modeSuggestions.querySelector('[aria-label="Commands"]').querySelectorAll('button[data-mode]'),
+    button => [button.dataset.command, button.dataset.mode, button.querySelector('use')?.getAttribute('href')])`), [
+    ['/autoresearch', 'autoresearch', '#i-autoresearch'], ['/plan', 'plan', '#i-plan'],
+    ['/vibe', 'vibe', '#i-layers'], ['/goal', 'goal', '#i-goal'],
+    ['/guided-goal', 'guided-goal', '#i-compass'],
+  ]);
   await key('ArrowDown', 'ArrowDown');
   await check(async () => (await rows('Skills')).length === expectedNorth.length, 'North skills not loaded');
   assert.deepEqual(await rows('Skills'), expectedNorth);

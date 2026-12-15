@@ -3,6 +3,11 @@ const http = require('node:http');
 const LONG_LINE_COUNT = 17000;
 const LONG_BODY_LENGTH = LONG_LINE_COUNT * 65;
 const toolPrompts = new Map([
+  ['fixture research init', [['init_experiment', { name: 'Fixture optimization', primary_metric: 'latency', metric_unit: 'ms', direction: 'lower', max_iterations: 10 }]]],
+  ['fixture research run', [['run_experiment', { timeout_seconds: 5 }]]],
+  ['fixture research keep', [['log_experiment', { metric: 10, status: 'keep', description: 'Baseline retained' }]]],
+  ['fixture research discard', [['log_experiment', { metric: 12, status: 'discard', description: 'Slower variant discarded' }]]],
+  ['fixture research notes', [['update_notes', { body: 'Measured two fixture iterations' }]]],
   ['fixture image', [['read', { path: 'fixture.png' }]]],
   ['fixture ask form', [['ask', { html: '<form><fieldset><legend>Choose a drink</legend><label><input type="radio" name="drink" value="tea" checked>Tea</label><label><input type="radio" name="drink" value="coffee">Coffee</label></fieldset><label>Cups <input type="number" name="cups" value="1"></label><img src="https://example.invalid/sample.png" alt="Optional example"></form>' }]]],
   ['fixture read', [['read', { path: 'marker.txt' }]]],
@@ -40,7 +45,7 @@ const dateReminder = /^<system-reminder>\nToday: [^\n]+; current working directo
 function fixturePrompt(content) {
   const match = text => {
     const candidate = text.replace(dateReminder, '');
-    return toolPrompts.has(candidate) || workspaceReplies.has(candidate) || generatedSiteReply(candidate) !== undefined ?
+    return candidate === 'fixture autoresearch sequence' || toolPrompts.has(candidate) || workspaceReplies.has(candidate) || generatedSiteReply(candidate) !== undefined ?
       candidate : undefined;
   };
   if (typeof content === 'string') return match(content);
@@ -166,6 +171,26 @@ function createServer(models = ['test-local']) {
       const workspaceReply = workspaceReplies.get(prompt) ?? generatedSiteReply(prompt);
       if (workspaceReply) {
         chunk({ role: 'assistant', content: workspaceReply }, 'stop');
+        response.end('data: [DONE]\n\n');
+        return;
+      }
+      if (prompt === 'fixture autoresearch sequence') {
+        const steps = ['init', 'run', 'keep', 'run', 'discard', 'notes'].map(step => toolPrompts.get('fixture research ' + step)[0]);
+        const results = messages.slice(lastUser + 1).filter(message => message.role === 'tool');
+        for (const result of results) if (!receipts.some(receipt => receipt.id === result.tool_call_id))
+          receipts.push({ prompt, id: result.tool_call_id, content: userText(result) });
+        const step = steps[results.length];
+        if (!step) chunk({ role: 'assistant', content: 'AUTORESEARCH-SEQUENCE-COMPLETE' }, 'stop');
+        else {
+          const [name, args] = step;
+          const definition = tools?.find(tool => tool.function?.name === name)?.function;
+          if (!definition) chunk({ role: 'assistant', content: 'Fixture tool not advertised: ' + name }, 'stop');
+          else {
+            chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `research_${calls}_${results.length}`, type: 'function',
+              function: { name, arguments: JSON.stringify(definition.parameters?.required?.includes('i') ? { i: 'Fixture experiment iteration', ...args } : args) } }] });
+            chunk({}, 'tool_calls');
+          }
+        }
         response.end('data: [DONE]\n\n');
         return;
       }

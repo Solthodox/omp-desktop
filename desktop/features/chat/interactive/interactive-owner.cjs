@@ -570,6 +570,10 @@ function createInteractiveOwner({
     if (record(result) && result.goal) result.goal = normalizeGoalState(result.goal);
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the mode change.' };
   }
+  async function autoresearch(action, objective = '') {
+    await requireVerified();
+    return request('autoresearch', { sessionId, sessionFile, cwd, action, objective }, 30000);
+  }
   async function startGuidedGoal(roughObjective = '') {
     await requireVerified();
     if (activeTurn || pendingReview || reviewBusy)
@@ -838,7 +842,7 @@ function createInteractiveOwner({
       await requireVerified();
       return activeTurn || question ? request('abortTurn') : { status: 'idle' };
     },
-    start, send, steer, recoverQuestion, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
+    start, send, steer, autoresearch, recoverQuestion, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
     settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listComposerSkills, invokeComposerSkill, setComposerAdvisor,
     compactComposerContext, listComposerMcp, btwAsk, btwCancel, btwHistory,
     get settingsEnabled() {

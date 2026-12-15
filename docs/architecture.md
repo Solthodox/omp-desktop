@@ -13,6 +13,7 @@ A **feature is a durable user capability**, not a PR, an upstream command, a pla
 | [models](../desktop/features/models/) | Model and reasoning-effort menus and validation of OMP's advertised choices | Search, per-model levels, RPC confirmation |
 | [attachments](../desktop/features/attachments/) | Composer image selection and validated PNG input/output | `desktop-live-png-attachments`, `desktop-input-images` |
 | [tools](../desktop/features/tools/) | Tool feed, host-side dialog projection and native approval decisions | `desktop-tool-feed`, per-call approve/deny |
+| [autoresearch](../desktop/features/autoresearch/) | OMP experiment controls and read-only iteration history, metrics, logs and retained diffs | `autoresearch-experiment` |
 | [git](../desktop/features/git/) | Read-only worktree changes and staged/unstaged diffs | `desktop-git-panel` |
 | [files](../desktop/features/files/) | Read-only directory listing and bounded file previews | `desktop-project-files`, `desktop-file-panel` |
 | [browser](../desktop/features/browser/) | Per-chat isolated embedded browser tab, chat-link routing, opt-in `browser-use` skill installer, and loopback agent cursor bridge | `desktop-browser-panel` |

@@ -24,7 +24,8 @@ test('composer stays anchored when Workspace closes and picker rows accept point
   const rect = selector => read(`${node(selector)}.getBoundingClientRect().toJSON()`);
   const hit = async selector => {
     const { x, y, visible } = await read(`(() => {
-      const option = ${node(selector)}, r = option.getBoundingClientRect();
+      const option = ${node(selector)}; option.scrollIntoView({ block: 'nearest' });
+      const r = option.getBoundingClientRect();
       const x = r.x + r.width / 2, y = r.y + r.height / 2;
       return { x, y, visible: option.contains(document.elementFromPoint(x, y)) };
     })()`);
@@ -39,12 +40,22 @@ test('composer stays anchored when Workspace closes and picker rows accept point
   const input = value => read(`(() => { const e=document.querySelector('#prompt-text'); e.focus(); e.value=${JSON.stringify(value)}; e.dispatchEvent(new Event('input',{bubbles:true})); })()`);
   const menus = async () => {
     await input('/'); await frame();
-    await hit('#mode-suggestions [data-mode=plan]'); await hit('#mode-suggestions [data-mode=goal]');
+    await hit('#mode-suggestions [data-mode=autoresearch]'); await hit('#mode-suggestions [data-mode=plan]');
+    await hit('#mode-suggestions [data-mode=vibe]'); await hit('#mode-suggestions [data-mode=goal]');
+    await hit('#mode-suggestions [data-mode=guided-goal]');
     await input('/pl'); await frame(); await hit('#mode-suggestions [data-mode=plan]');
     await input('');
     await click('#composer-plus');
-    await hit('#add-menu [data-mode=plan]'); await hit('#add-menu [data-mode=goal]'); await hit('#add-menu [data-mode=guided-goal]');
-    assert.deepEqual(await read('Array.from(document.querySelectorAll("#add-menu button"), b => b.textContent)'), ['Plan', 'Goal', 'Guided goal']);
+    await hit('#add-menu [data-mode=plan]'); await hit('#add-menu [data-mode=vibe]');
+    await hit('#add-menu [data-mode=autoresearch]'); await hit('#add-menu [data-mode=goal]');
+    await hit('#add-menu [data-mode=guided-goal]');
+    assert.deepEqual(await read('Array.from(document.querySelectorAll("#add-menu button"), b => b.textContent)'),
+      ['Plan', 'Vibe', 'Autoresearch', 'Goal', 'Guided goal']);
+    assert.deepEqual(await read(`Array.from(document.querySelectorAll('#add-menu button'), b =>
+      [b.dataset.mode, b.querySelector('use')?.getAttribute('href')])`), [
+      ['plan', '#i-plan'], ['vibe', '#i-layers'], ['autoresearch', '#i-autoresearch'],
+      ['goal', '#i-goal'], ['guided-goal', '#i-compass'],
+    ]);
     await click('#composer-plus');
     assert.equal(await read('document.querySelector("#add-menu").hidden'), true);
   };
@@ -57,7 +68,8 @@ test('composer stays anchored when Workspace closes and picker rows accept point
       const before = await rect('.composer-surface');
       await click('#toggle-workspace');
       const after = await rect('.composer-surface');
-      assert.ok(Math.abs(before.x - after.x) < 1 && Math.abs(before.width - after.width) < 1, `composer shifted at ${width}px`);
+      assert.ok(Math.abs(before.x - after.x) < 1 && Math.abs(before.width - after.width) < 1,
+        `composer shifted at ${width}px: ${JSON.stringify({ before, after })}`);
     }
     await menus();
   }

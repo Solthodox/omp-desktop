@@ -42,6 +42,8 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   selectSession: request => ipcRenderer.invoke('omp:select-session', request),
   resumeSession: request => ipcRenderer.invoke('omp:resume-session', request),
   acceptContinuation: generation => ipcRenderer.invoke('omp:accept-continuation', generation),
+  readAutoresearch: selection => ipcRenderer.invoke('omp:autoresearch-read', selection),
+  controlAutoresearch: (owner, action, objective) => ipcRenderer.invoke('omp:autoresearch-control', owner, action, objective),
   inspectGit: (selection) => ipcRenderer.invoke('omp:inspect-git', selection),
   projectFiles: (selection) => ipcRenderer.invoke('omp:project-files', selection),
   openGeneratedHtml: request => ipcRenderer.invoke('omp:open-generated-html', request),

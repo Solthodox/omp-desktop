@@ -678,11 +678,16 @@ label { display: block; font-size: .9rem; font-weight: 550; }
 #turns details pre { margin: .25rem 0; padding: .6rem .8rem; border-radius: .45rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .composer {
+  --composer-inline-pad: max(clamp(.75rem,
+    calc(2.2cqi - var(--closed-inspector-width, 0px) / 45.4545), 1.5rem),
+    calc((100% - var(--closed-inspector-width, 0px) - var(--measure)) / 2));
   position: relative;
   z-index: 2;
   width: 100%;
   min-height: 0;
-  padding: .55rem max(clamp(.75rem, 2.2cqi, 1.5rem), calc((100% - var(--measure)) / 2)) .75rem;
+  padding-block: .55rem .75rem;
+  padding-inline-start: var(--composer-inline-pad);
+  padding-inline-end: calc(var(--closed-inspector-width, 0px) + var(--composer-inline-pad));
   overflow: visible;
 }
 .file-mentions { margin-bottom: .45rem; padding: .45rem; background: var(--surface); border: 1px solid var(--edge); border-radius: .85rem; box-shadow: 0 8px 24px #0006; }

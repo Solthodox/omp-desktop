@@ -1,5 +1,6 @@
 (() => {
   const builtins = [
+    { text: '/autoresearch', label: 'Autoresearch', action: 'autoresearch', description: 'Optimize with OMP and review the iteration journal' },
     { text: '/plan', label: 'Plan', action: 'plan', description: 'Enter or exit planning mode' },
     { text: '/vibe', label: 'Vibe', action: 'vibe', description: 'Enter or exit Vibe mode (persistent fast/good workers)' },
     { text: '/goal', label: 'Goal', action: 'goal', description: 'Set, pause, resume, or drop a goal for this chat' },
@@ -22,6 +23,8 @@
     const normalized = lower(draft).replace(/[^\S\r\n]+/gu, ' ');
     const builtin = builtins.find(row => row.text === (normalized === '/mcp list' ? '/mcp' : normalized));
     if (builtin) return builtin;
+    const research = /^\/autoresearch(?:\s+([\s\S]*))?$/iu.exec(draft);
+    if (research) return research[1]?.trim() === 'off' ? { action: 'autoresearch', stop: true } : { action: 'autoresearch', objective: research[1]?.trim() };
     const guidedMatch = /^\/guided-goal(?:\s+([\s\S]*))?$/iu.exec(draft);
     if (guidedMatch) return { action: 'guided-goal', objective: (guidedMatch[1] || '').trim() };
     const btwMatch = /^\/btw(?:\s+([\s\S]*))?$/iu.exec(draft);
@@ -105,7 +108,8 @@
       }
     } else {
       const glyph = svg('use');
-      glyph.setAttribute('href', `#i-${action === 'guided-goal' ? 'compass' : action === 'btw' ? 'chat' : action === 'vibe' ? 'layers' : action}`);
+      const iconName = { 'guided-goal': 'compass', btw: 'chat', vibe: 'layers', autoresearch: 'autoresearch' }[action] || action;
+      glyph.setAttribute('href', `#i-${iconName}`);
       icon.append(glyph);
     }
     return icon;
@@ -238,7 +242,7 @@
           button.id = `composer-command-${buttons.length}`;
           button.setAttribute('role', 'option');
           button.dataset.command = row.text;
-          if (row.action === 'plan' || row.action === 'goal' || row.action === 'guided-goal') button.dataset.mode = row.action;
+          if (['plan', 'vibe', 'autoresearch', 'goal', 'guided-goal'].includes(row.action)) button.dataset.mode = row.action;
           label.textContent = row.label ?? row.name;
           button.append(optionIcon(row.action), label);
           if (row.action === 'compact') {
