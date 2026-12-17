@@ -25,6 +25,7 @@
   <link rel="stylesheet" href="../../chat/vibe-worker-panel.css">
   <link rel="stylesheet" href="../../chat/todo-card.css">
   <link rel="stylesheet" href="../../audit/audit-panel.css">
+  <link rel="stylesheet" href="../../llama/llama-panel.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/vendor/marked.umd.js"></script>
   <script defer src="../../chat/render-markdown.js"></script>
@@ -67,6 +68,7 @@
   <link rel="stylesheet" href="../../autoresearch/renderer.css">
   <script defer src="../../autoresearch/journal.js"></script>
   <script defer src="../../autoresearch/renderer.js"></script>
+  <script defer src="../../llama/llama-panel.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -80,6 +82,7 @@
     <symbol id="i-plan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></symbol>
     <symbol id="i-goal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/></symbol>
     <symbol id="i-model" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-llama" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h5"/></symbol>
     <symbol id="i-effort" viewBox="0 0 24 24"><path d="M4 19h16M6 15v-3m4 3V9m4 6V6m4 9V3"/></symbol>
     <symbol id="i-advisor" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm3 5 2 2 5-5"/></symbol>
     <symbol id="i-mcp" viewBox="0 0 24 24"><path d="m8 3 4 4m3-1 4 4M6 8l8-3 6 6-3 8-5 1-7-7 1-5Zm4 8-5 5M14 9l-4 4m7-1-4 4"/></symbol>
@@ -263,6 +266,11 @@
           <span class="stats-server-dot" aria-hidden="true"></span>
           <button id="audit-server-open" class="stats-server-open" type="button" title="Open Web3 Audit War Room">Audit War Room</button>
           <button id="audit-server-stop" class="stats-server-stop" type="button" title="Stop local Web3 Audit War Room server" aria-label="Stop local Web3 Audit War Room server">Stop</button>
+        </div>
+        <div id="llama-server-pill" class="stats-server-pill llama-server-pill" role="status" hidden>
+          <span class="stats-server-dot" aria-hidden="true"></span>
+          <button id="llama-server-open" class="stats-server-open" type="button" title="Open Llama utility">Llama</button>
+          <button id="llama-server-stop" class="stats-server-stop" type="button" title="Stop local llama model" aria-label="Stop local llama model">Stop</button>
         </div>
         <div id="profile-popover" class="profile-popover" popover="auto" role="menu" aria-label="Profile menu">
           <div class="profile-popover-head">
@@ -597,6 +605,11 @@
             <span class="workspace-choice-body"><span class="workspace-choice-label">Browser</span><span class="workspace-choice-desc">Embedded pages</span></span>
             <span class="workspace-choice-open" hidden>Open</span>
           </button>
+          <button data-workspace-tool="llama" type="button">
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-llama"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Llama</span><span class="workspace-choice-desc">Local model serving</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
           <button data-workspace-tool="audit" type="button">
             <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg></span>
             <span class="workspace-choice-body"><span class="workspace-choice-label">Web3 Audit</span><span class="workspace-choice-desc">Audit War Room</span></span>
@@ -719,6 +732,18 @@
         <ul id="subagents-list" aria-label="Subagents"></ul>
       </section>
       <section id="audit-panel" role="tabpanel" tabindex="0" hidden></section>
+      <section id="llama-panel" role="tabpanel" tabindex="0" hidden>
+        <div class="tool-heading">
+          <h3>Llama · local models</h3>
+          <span id="llama-summary-badge" class="scope-badge">Local</span>
+          <button id="llama-refresh" class="icon-button" type="button" aria-label="Refresh local llama models" title="Refresh local llama models"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
+        <p id="llama-status" role="status">Looking for local llama.cpp models…</p>
+        <p id="llama-root" class="llama-root" hidden></p>
+        <p id="llama-notice" role="status" hidden></p>
+        <ul id="llama-list" aria-label="Local llama models"></ul>
+        <p class="scope-note llama-panel-note">Serves the local llama.cpp models registered in OMP · binds to 127.0.0.1 only · one loaded model at a time.</p>
+      </section>
       <section id="terminal-panel" role="tabpanel" tabindex="0" hidden>
         <div id="workspace-terminal-slot" aria-label="Workspace shell"></div>
         <p id="workspace-terminal-status" role="status"></p>
@@ -805,6 +830,22 @@
       </template>
     </aside>
   </main>
+  <dialog id="llama-prompt-dialog" class="llama-prompt-dialog" aria-labelledby="llama-prompt-heading" aria-describedby="llama-prompt-message">
+    <div class="llama-prompt-head">
+      <span id="llama-prompt-icon" class="llama-prompt-icon" aria-hidden="true"><svg class="icon"><use href="#i-llama"/></svg></span>
+      <div>
+        <h2 id="llama-prompt-heading">Local model is not serving</h2>
+        <p id="llama-prompt-model" class="llama-prompt-model" hidden></p>
+      </div>
+    </div>
+    <p id="llama-prompt-message" class="llama-prompt-message"></p>
+    <p id="llama-prompt-detail" class="llama-prompt-detail" hidden></p>
+    <p id="llama-prompt-status" class="llama-prompt-status" role="status" hidden></p>
+    <div class="actions">
+      <button id="llama-prompt-cancel" type="button">Cancel</button>
+      <button id="llama-prompt-serve" class="primary" type="button">Serve model</button>
+    </div>
+  </dialog>
   <dialog id="omp-ask-dialog" aria-labelledby="omp-ask-heading">
     <h2 id="omp-ask-heading">OMP asks</h2>
     <form>

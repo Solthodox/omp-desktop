@@ -36,11 +36,11 @@ test('interactive child snapshots preserve safe progress and finished results wi
   ]);
 });
 
-test('interactive child projection withholds credential-like result text and rejects non-owner snapshots', () => {
+test('interactive child projection keeps credential-like result text and rejects non-owner snapshots', () => {
   const rows = asyncJobRows(context, [{
     type: 'task', id: 'job-1', ownerId: 'parent-agent', status: 'completed',
     label: 'Safe label', result: 'Authorization: Bearer private-value',
   }]);
-  assert.equal(rows.children[0].result, 'Sensitive preview withheld.');
+  assert.equal(rows.children[0].result, 'Authorization: Bearer private-value');
   assert.equal(asyncJobRows({ ...context, agent: { kind: 'child', id: 'child-agent' } }, []), null);
 });

@@ -9,7 +9,6 @@ const { historyProjection } = require('./session-history.cjs');
 const { authoredSkill } = require('./authored-skill.cjs');
 const { latestFailedAssistant } = require('./session-failure.cjs');
 const { messageSnippet } = require('./session-search.cjs');
-const { WITHHELD } = require('../tools/tool-feed.cjs');
 
 const MiB = 1024 * 1024;
 const MAX_RECORD = 16 * MiB;
@@ -444,7 +443,6 @@ async function searchSavedMessages(scope, row, query, check) {
   let work = 0;
   for (let i = history.length - 1; i >= 0; i--) {
     const message = history[i];
-    if (message.text === WITHHELD) continue;
     work += message.text.length;
     if (work >= MiB) { await yieldToWindow(); check(); work = 0; }
     const snippet = messageSnippet(message.text, query);

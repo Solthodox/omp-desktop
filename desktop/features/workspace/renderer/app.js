@@ -588,8 +588,13 @@ const researchViewAssigned = window.createAutoresearchView({ read: window.ompDes
     renderResearchCard();
   }, openFile: relative => { workspacePanels.selectFiles(); void filesView.openFile(relative); } });
 researchView = researchViewAssigned;
+const llamaPanel = window.createLlamaPanel({
+  api: window.ompDesktop,
+  onOpen: () => workspacePanels.openLlama(),
+});
 const workspacePanels = window.createWorkspacePanels({
   autoresearch: researchView,
+  llama: llamaPanel,
   git: gitView, files: filesView, changes: reportedChanges, subagents: {
     show: () => subagentsView.show(),
     setScope: (scope, available) => subagentsView.setScope(scope, available && Number.isSafeInteger(scope?.owner)),
@@ -699,6 +704,7 @@ const sessionInfo = window.createSessionInfo({
 });
 const modelOptions = window.createModelOptions({
   onChanging: changing => { changingOptions = changing; controls(); },
+  onBeforeSelect: choice => llamaPanel.ensureModelSelected(choice),
   onSelection: model => {
     writerModel = model;
     document.getElementById('connection-model').textContent = model;

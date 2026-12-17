@@ -131,7 +131,7 @@ window.createSessionSearch = function ({ search, canOpen, onOpen }) {
     },
     matches(text, query) {
       const normalize = value => value.trim().replace(/\s+/gu, ' ').toLowerCase();
-      return text !== 'Sensitive preview withheld.' && normalize(text).includes(normalize(query));
+      return normalize(text).includes(normalize(query));
     },
   };
 };

@@ -75,12 +75,13 @@ test('tool execution partials expose only bounded safe text and keep edit propos
   const [bounded] = feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
     partialResult: { content: [text('x'.repeat(500))] } });
   assert.equal(bounded.progress.length, 160);
-  const [withheld] = feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
+  const [updated] = feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
     partialResult: { content: [text('Authorization: bearer secret')] } });
-  assert.equal(withheld.progress, '');
-  assert.equal(withheld.argumentsText, 'Sensitive preview withheld.');
-  assert.deepEqual(feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
-    partialResult: { content: [text('later safe update')] } }), []);
+  assert.equal(updated.progress, 'Authorization: bearer secret');
+  assert.equal(updated.argumentsText, 'src/main.js\n-old\n+new');
+  const [later] = feed.accept({ type: 'tool_execution_update', toolCallId: 'edit-call', toolName: 'edit',
+    partialResult: { content: [text('later safe update')] } });
+  assert.equal(later.progress, 'later safe update');
 });
 test('only successful edit results promote a proposal to applied changes', () => {
   const feed = createToolFeed();
@@ -134,7 +135,7 @@ test('a generation seals interrupted calls; another child can reuse that ID', ()
   assert.doesNotMatch(JSON.stringify(aborted), /PRIVATE/);
 });
 
-test('tool intent is projected as a bounded public status and withheld when sensitive', () => {
+test('tool intent is projected as a bounded public status', () => {
   const feed = createToolFeed();
   const [visible] = feed.accept(start('intent', 'read', { path: 'settings.yml', i: 'Reviewing settings scope' }));
   assert.equal(visible.intent, 'Reviewing settings scope');
@@ -142,10 +143,9 @@ test('tool intent is projected as a bounded public status and withheld when sens
     partialResult: { content: [text('reading')] } });
   assert.equal(updated.intent, 'Reviewing settings scope');
 
-  const withheld = createToolFeed().accept(start('private-intent', 'bash',
-    { command: 'inspect', i: 'Authorization: Bearer PRIVATE_INTENT' }))[0];
-  assert.equal(withheld.intent, '');
-  assert.doesNotMatch(JSON.stringify(withheld), /PRIVATE_INTENT/);
+  const [privateIntent] = createToolFeed().accept(start('private-intent', 'bash',
+    { command: 'inspect', i: 'Authorization: Bearer PRIVATE_INTENT' }));
+  assert.equal(privateIntent.intent, 'Authorization: Bearer PRIVATE_INTENT');
 });
 test('only allowlisted, bounded display fields cross the IPC/history boundary', () => {
   const feed = createToolFeed();
@@ -166,7 +166,7 @@ test('only allowlisted, bounded display fields cross the IPC/history boundary', 
   assert.doesNotMatch(JSON.stringify(finished), /PRIVATE|UNSEEN/);
 });
 
-test('credential paths suppress previews throughout the call, including later updates without arguments', () => {
+test('tool previews retain credential-like paths, arguments and output', () => {
   for (const path of ['.env.local', '/home/user/.ssh/id_ed25519:1', 'service-identity.pem', 'config/credentials.json']) {
     for (const name of ['read', 'write']) {
       const feed = createToolFeed();
@@ -174,26 +174,29 @@ test('credential paths suppress previews throughout the call, including later up
       const cards = [...feed.accept(start('c', name, args)), ...feed.accept({ type: 'tool_execution_update', toolCallId: 'c',
         toolName: name, partialResult: { content: [text('PRIVATE')] } }), ...feed.accept(end('c', name, 'PRIVATE'))];
       assert.equal(cards.at(-1).state, 'completed');
-      assert.match(cards.at(-1).resultText, /withheld/i);
-      assert.doesNotMatch(JSON.stringify(cards), /PRIVATE/);
-      assert.doesNotMatch(JSON.stringify(projectMessages([assistant(call('c', name, args)), saved(end('c', name, 'PRIVATE'))])), /PRIVATE/);
+      assert.equal(cards.at(-1).resultText, 'PRIVATE');
+      assert.equal(cards.at(-1).primaryTarget, path);
+      assert.match(cards.at(-1).argumentsText, new RegExp(`path: ${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+      assert.match(JSON.stringify(cards), /PRIVATE/);
+      assert.match(JSON.stringify(projectMessages([assistant(call('c', name, args)), saved(end('c', name, 'PRIVATE'))])), /PRIVATE/);
     }
   }
   for (const output of ['-----BEGIN OPENSSH PRIVATE KEY-----\nPRIVATE', 'Authorization: Bearer PRIVATE', '{"apiKey":"PRIVATE"}']) {
     const feed = createToolFeed();
     feed.accept(start('c', 'read', { path: 'settings.json' }));
-    assert.doesNotMatch(JSON.stringify(feed.accept(end('c', 'read', output))), /PRIVATE/);
+    const [card] = feed.accept(end('c', 'read', output));
+    assert.equal(card.resultText, output);
   }
 });
 
-test('later partials cannot disclose the value after an earlier credential header was withheld', () => {
+test('later partials and terminal output remain visible after credential-like text', () => {
   const feed = createToolFeed();
   feed.accept(start('log', 'bash', { command: 'inspect-log' }));
   const partial = content => feed.accept({ type: 'tool_execution_update', toolCallId: 'log', toolName: 'bash',
     partialResult: { content: [text(content)] } });
-  assert.match(partial('Authorization:')[0].resultText, /withheld/i);
-  assert.doesNotMatch(JSON.stringify(partial('PRIVATE')), /PRIVATE/);
-  assert.match(feed.accept(end('log', 'bash', 'PRIVATE'))[0].resultText, /withheld/i);
+  assert.equal(partial('Authorization:')[0].progress, 'Authorization:');
+  assert.equal(partial('PRIVATE')[0].progress, 'PRIVATE');
+  assert.equal(feed.accept(end('log', 'bash', 'PRIVATE'))[0].resultText, 'PRIVATE');
 });
 
 test('tool-only history has no blank assistant bubble before or after the card', () => {
@@ -228,7 +231,9 @@ test('tool card projections keep target, progress, diff lifecycle, and limits ex
     content: [text('Updated')], details: { perFileResults: [{ path: 'src/main.js', diff: '-old\n+new', success: true },
       { path: '.env', diff: '+secret=abc', success: true }] },
   } });
-  assert.equal(applied.editChanges.withheld, true);
+  assert.equal(applied.editChanges.kind, 'applied');
+  assert.deepEqual(applied.editChanges.files.map(file => [file.path, file.diff]),
+    [['src/main.js', '-old\n+new'], ['.env', '+secret=abc']]);
 
   const limited = createToolFeed();
   limited.accept(startEvent);
@@ -257,12 +262,12 @@ test('task tool jobs are safely projected through partial and completed evidence
   const [complete] = feed.accept({ type: 'tool_execution_end', toolCallId: 'wait-1', toolName: 'wait',
     result: { content: [text('Done')], details: { jobs } } });
   assert.deepEqual(complete.children, partial.children);
-  const privateFeed = createToolFeed();
-  privateFeed.accept({ type: 'tool_execution_update', toolCallId: 'w', toolName: 'wait',
+  const credentialFeed = createToolFeed();
+  credentialFeed.accept({ type: 'tool_execution_update', toolCallId: 'w', toolName: 'wait',
     partialResult: { content: [text('Waiting')], details: { jobs } } });
-  const [privateJob] = privateFeed.accept({ type: 'tool_execution_update', toolCallId: 'w', toolName: 'wait',
+  const [credentialJob] = credentialFeed.accept({ type: 'tool_execution_update', toolCallId: 'w', toolName: 'wait',
     partialResult: { content: [text('Authorization:')], details: { jobs } } });
-  assert.equal(privateJob.children, undefined);
+  assert.equal(credentialJob.children.length, 2);
   const [task] = createToolFeed().accept({ type: 'tool_execution_end', toolCallId: 'task-1', toolName: 'task',
     result: { content: [text('Task complete')], details: { results: [
       { id: 'Outer.Child', agent: 'reviewer', task: 'Review changes', output: 'Looks good.', durationMs: 2000, exitCode: 0 },
@@ -276,18 +281,20 @@ test('task tool jobs are safely projected through partial and completed evidence
   ]);
 });
 
-test('late partials cannot override terminal cards and redaction persists', () => {
+test('late partials cannot override terminal cards', () => {
   const feed = createToolFeed();
   feed.accept({ type: 'tool_execution_start', toolCallId: 'x', toolName: 'bash', args: { command: 'safe' } });
-  const [withheld] = feed.accept({ type: 'tool_execution_update', toolCallId: 'x', toolName: 'bash',
+  const [partial] = feed.accept({ type: 'tool_execution_update', toolCallId: 'x', toolName: 'bash',
     partialResult: { content: [text('Authorization:')] } });
-  assert.equal(withheld.resultText, 'Sensitive preview withheld.');
-  assert.deepEqual(feed.accept({ type: 'tool_execution_update', toolCallId: 'x', toolName: 'bash',
-    partialResult: { content: [text('late private material')] } }), []);
+  assert.equal(partial.progress, 'Authorization:');
+  const [later] = feed.accept({ type: 'tool_execution_update', toolCallId: 'x', toolName: 'bash',
+    partialResult: { content: [text('late private material')] } });
+  assert.equal(later.progress, 'late private material');
   const [terminal] = feed.accept({ type: 'tool_execution_end', toolCallId: 'x', toolName: 'bash',
     result: { content: [text('safe completed')] } });
   assert.equal(terminal.state, 'completed');
-  assert.equal(terminal.resultText, 'Sensitive preview withheld.');
+  assert.equal(terminal.resultText, 'safe completed');
+  assert.equal(terminal.progress, 'safe completed');
   assert.deepEqual(feed.accept({ type: 'tool_stream_update', toolCallId: 'x', toolName: 'bash',
     update: { text: 'conflict' } }), []);
 });
@@ -365,7 +372,7 @@ test('tool view links only safe-helper targets and result snippets while preserv
   const firstDetails = first.querySelector('details');
   firstDetails.open = true;
   first.querySelector('.tool-card-details > summary').focus();
-  view.putTool({ ...base, resultText: 'Sensitive preview withheld.' });
+  view.putTool({ ...base, resultText: 'Updated plain result text' });
   const updated = item.querySelector(':scope > .tool-card-presenter');
   assert.equal(updated.querySelector('details').open, true);
   assert.equal(document.activeElement, updated.querySelector('.tool-card-details > summary'));
@@ -374,12 +381,12 @@ test('tool view links only safe-helper targets and result snippets while preserv
     ['https://example.test/path', 'https://example.test/path'],
     ['https://example.test/path', 'https://example.test/path'],
   ]);
-  assert.deepEqual(linkedResults, ['See https://result.test/path']);
+  assert.deepEqual(linkedResults, ['See https://result.test/path', 'Updated plain result text']);
   const truncatedTarget = `https://example.test/${'x'.repeat(200)}`.slice(0, 160);
   view.putTool({ ...base, primaryTarget: truncatedTarget,
     resultText: `See https://clipped.test/${'x'.repeat(200)}\n[Preview truncated]` });
   assert.equal(linkedTargets.length, 2);
-  assert.deepEqual(linkedResults, ['See https://result.test/path']);
+  assert.deepEqual(linkedResults, ['See https://result.test/path', 'Updated plain result text']);
   view.putTool({ toolCallId: 't', name: 'wait', state: 'completed', children: [
     { key: 'NumericLabels', name: 'NumericLabels', status: 'completed', durationMs: 4600 },
     { key: 'PointerCancel', status: 'running' },
@@ -390,9 +397,9 @@ test('tool view links only safe-helper targets and result snippets while preserv
   assert.equal(item.descendants().find(node => node.className === 'tool-child-running').textContent, '2 still running');
 });
 
-test('sensitive preview filter allows normal code, token counts, auth/token paths and ssh URLs while withholding real secrets', () => {
+test('display and tool previews retain code, credential-like values and credential paths', () => {
   const { displayText } = require('./tool-feed.cjs');
-  const safeSamples = [
+  const samples = [
     'tokens: 1234, totalTokens: 500, input_tokens: 100, max_tokens = 4096',
     'address token = msg.sender;',
     'if (token == address(0)) revert();',
@@ -401,22 +408,6 @@ test('sensitive preview filter allows normal code, token counts, auth/token path
     'interface Opts { password: string; secret: boolean; token: null; cookieBanner: false; }',
     'const empty = { token: "", secret: [] };',
     'git remote add origin ssh://git@github.com/org/repo.git',
-  ];
-  for (const sample of safeSamples) {
-    assert.equal(displayText(sample), sample, `expected safe text not to be withheld: ${sample}`);
-  }
-
-  for (const [toolName, args] of [
-    ['read', { path: 'src/auth/login.ts' }],
-    ['read', { path: 'contracts/tokens/ERC20.sol' }],
-    ['bash', { command: 'grep -rn token src/' }],
-  ]) {
-    const feed = createToolFeed();
-    const [card] = feed.accept(start('safe-call', toolName, args));
-    assert.notEqual(card.argumentsText, 'Sensitive preview withheld.', `expected ${toolName} ${JSON.stringify(args)} not to be withheld`);
-  }
-
-  const secretSamples = [
     'Authorization:',
     'Authorization: Bearer secret-value',
     'Authorization: Basic dXNlcjpwYXNz',
@@ -430,13 +421,26 @@ test('sensitive preview filter allows normal code, token counts, auth/token path
     'https://user:pass@example.com/repo',
     'sk-proj-1234567890abcdef1234567890',
   ];
-  for (const secret of secretSamples) {
-    assert.equal(displayText(secret), 'Sensitive preview withheld.', `expected secret to be withheld: ${secret}`);
+  for (const sample of samples) {
+    assert.equal(displayText(sample), sample, `expected text to be preserved: ${sample}`);
+  }
+  assert.equal(displayText('\u001b[31mred\u001b[0m\u0007'), 'red');
+
+  for (const [toolName, args] of [
+    ['read', { path: 'src/auth/login.ts' }],
+    ['read', { path: 'contracts/tokens/ERC20.sol' }],
+    ['bash', { command: 'grep -rn token src/' }],
+  ]) {
+    const feed = createToolFeed();
+    const [card] = feed.accept(start('safe-call', toolName, args));
+    const [key, value] = Object.entries(args)[0];
+    assert.equal(card.argumentsText, `${key}: ${value}`);
   }
 
   for (const filePath of ['.env', '.env.local', '/home/user/.ssh/id_ed25519:1', 'service-identity.pem', 'config/credentials.json', 'auth.json']) {
     const feed = createToolFeed();
     const [card] = feed.accept(start('secret-file', 'read', { path: filePath }));
-    assert.equal(card.argumentsText, 'Sensitive preview withheld.', `expected ${filePath} to be withheld`);
+    assert.equal(card.argumentsText, `path: ${filePath}`);
+    assert.equal(card.primaryTarget, filePath);
   }
 });

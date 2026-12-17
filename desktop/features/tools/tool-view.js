@@ -91,9 +91,7 @@
       if (stable.children?.length)
         next.append(childOutcomes(stable.children, card.state === 'running' || card.name === 'wait' ? 'still running' : 'started'));
       if (card.progress) text(next, 'p', 'tool-card-progress', card.progress);
-      if (card.editChanges?.withheld) {
-        text(next, 'p', 'tool-card-withheld', 'Sensitive change preview withheld.');
-      } else if (card.editChanges?.files?.length) {
+      if (card.editChanges?.files?.length) {
         text(next, 'strong', 'tool-card-diff-label',
           card.editChanges.kind === 'applied' ? 'Applied changes' : 'Proposed changes');
         const lines = [];
@@ -132,7 +130,7 @@
         next.append(button);
       }
       if (card.unavailableAttachments > 0) {
-        text(next, 'p', 'tool-card-withheld', 'Attachment unavailable.');
+        text(next, 'p', 'tool-card-note', 'Attachment unavailable.');
       }
       const details = document.createElement('details');
       details.open = expanded;
@@ -142,8 +140,7 @@
       if (card.resultText) {
         const result = document.createElement('pre');
         result.className = 'tool-card-result';
-        if (card.resultText !== 'Sensitive preview withheld.' &&
-            !card.resultText.endsWith('[Preview truncated]') &&
+        if (!card.resultText.endsWith('[Preview truncated]') &&
             typeof global.appendChatLinkedText === 'function') {
           global.appendChatLinkedText(result, card.resultText);
         } else {
