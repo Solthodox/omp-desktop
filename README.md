@@ -1,6 +1,6 @@
 # OMP desktop
 
-Unofficial Linux desktop client for the installed Oh My Pi CLI. Browse shared sessions, choose a chat’s model and effort, and inspect its Git changes and files. [Linux amd64 0.9.5](https://github.com/Solthodox/omp-desktop/releases/tag/v0.9.5) is the current release. The [feature ledger](#feature-ledger) tracks parity and human evidence separately.
+Unofficial Linux desktop client for the installed Oh My Pi CLI. Browse shared sessions, choose a chat’s model and effort, and inspect its Git changes and files. [Linux amd64 1.0.0](https://github.com/Solthodox/omp-desktop/releases/tag/v1.0.0) is the current release. The [feature ledger](#feature-ledger) tracks parity and human evidence separately.
 
 The target is the experience of using **your** `omp`, in a desktop window on Linux, macOS or Windows. If you signed in yesterday, installed a skill, changed a shortcut or branched a conversation in the CLI, those choices must be there when you open the app. Launching a second harness with similar features would not meet that goal.
 
