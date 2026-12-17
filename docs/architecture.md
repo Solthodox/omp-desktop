@@ -11,6 +11,7 @@ A **feature is a durable user capability**, not a PR, an upstream command, a pla
 | [sessions](../desktop/features/sessions/) | Catalog, navigator, read-only transcript, journal identity, resume, archive and delete | `desktop-session-nav`, `shared-preview`, `session-ownership`, `session-delete` |
 | [chat](../desktop/features/chat/) | Writer process, RPC framing, turn admission/settlement and message rendering | `host-rpc-connection`, `host-rpc-text-turn`, `host-rpc-v2` |
 | [models](../desktop/features/models/) | Model and reasoning-effort menus and validation of OMP's advertised choices | Search, per-model levels, RPC confirmation |
+| [llama](../desktop/features/llama/) | Local llama.cpp model discovery, loopback serving controls, footer serving chip and the model-picker serve/switch prompt | Local `llm` script adapter, one-model-at-a-time serving and Workspace Llama panel |
 | [attachments](../desktop/features/attachments/) | Composer image selection and validated PNG input/output | `desktop-live-png-attachments`, `desktop-input-images` |
 | [tools](../desktop/features/tools/) | Tool feed, host-side dialog projection and native approval decisions | `desktop-tool-feed`, per-call approve/deny |
 | [autoresearch](../desktop/features/autoresearch/) | OMP experiment controls and read-only iteration history, metrics, logs and retained diffs | `autoresearch-experiment` |

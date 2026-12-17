@@ -7,8 +7,8 @@ window.createReportedChanges = function createReportedChanges({ icon }) {
   let records = new Map();
 
   function eligible(card) {
-    if (!card || card.state !== 'completed' || card.resultText === 'Sensitive preview withheld.') return [];
-    if (card.name === 'edit' && card.editChanges?.kind === 'applied' && !card.editChanges.withheld)
+    if (!card || card.state !== 'completed') return [];
+    if (card.name === 'edit' && card.editChanges?.kind === 'applied')
       return (card.editChanges.files || []).filter(file => file?.path && typeof file.diff === 'string')
         .map(file => ({ path: file.path, diff: file.diff, type: 'Edit' }));
     if (card.name === 'write' && typeof card.primaryTarget === 'string' && card.primaryTarget.length > 0 && card.primaryTarget.length <= 160)

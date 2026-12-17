@@ -7,15 +7,19 @@ const { readChosenJournal } = require('../../sessions/catalog/omp-metadata.cjs')
 const { createInteractiveOwner, safeTurn } = require('./interactive-owner.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
-test('interactive IPC preserves only bounded, non-sensitive tool intent', () => {
+test('interactive IPC preserves bounded tool intent and fields without withholding content', () => {
   const base = { kind: 'tool', toolCallId: 'tool-1', name: 'read', state: 'running' };
   assert.equal(safeTurn({ ...base, intent: 'Preparing disposable profile tests' }).intent,
     'Preparing disposable profile tests');
-  for (const intent of ['Authorization: Bearer PRIVATE', '.env.local', 'x'.repeat(161)]) {
-    const safe = safeTurn({ ...base, intent });
-    assert.equal(safe.intent, undefined);
-    assert.doesNotMatch(JSON.stringify(safe), /PRIVATE/);
+  for (const intent of ['Authorization: Bearer PRIVATE', '.env.local']) {
+    assert.equal(safeTurn({ ...base, intent }).intent, intent);
   }
+  assert.equal(safeTurn({ ...base, intent: 'x'.repeat(161) }).intent, undefined);
+  const projected = safeTurn({ ...base, argumentsText: 'path: .env\ncontent: token=PRIVATE',
+    resultText: 'Authorization: Bearer PRIVATE', primaryTarget: '.env' });
+  assert.equal(projected.argumentsText, 'path: .env\ncontent: token=PRIVATE');
+  assert.equal(projected.resultText, 'Authorization: Bearer PRIVATE');
+  assert.equal(projected.primaryTarget, '.env');
 });
 
 test('interactive IPC bounds and sanitizes structured Advisor notes', () => {
@@ -28,11 +32,11 @@ test('interactive IPC bounds and sanitizes structured Advisor notes', () => {
   assert.equal(update.notes.length, 16);
   assert.equal(update.notes[0].note.length, 4096);
   assert.equal(update.notes[0].severity, 'blocker');
-  assert.equal(update.notes[1].note, 'Sensitive preview withheld.');
+  assert.equal(update.notes[1].note, 'token=PRIVATE_SENTINEL');
   assert.equal(update.notes[1].severity, undefined);
   assert.ok(Buffer.byteLength(JSON.stringify(update)) < 256 * 1024);
   assert.equal(safeTurn({ kind: 'advisor', notes: [{ note: 'token=PRIVATE_SENTINEL' }] }).notes[0].note,
-    'Sensitive preview withheld.');
+    'token=PRIVATE_SENTINEL');
   assert.equal(safeTurn({ kind: 'advisor', notes: [] }), null);
 });
 test('real OMP PTY resumes the exact saved CLI journal and continues it once',

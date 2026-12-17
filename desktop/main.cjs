@@ -1,4 +1,6 @@
 const { inspectAutoresearch } = require('./features/autoresearch/host.cjs');
+const { createLlamaManager } = require('./features/llama/llama-manager.cjs');
+const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const net = require('node:net');
@@ -66,6 +68,12 @@ let workspaceBrowsers;
 let browserBridge;
 let browserTabStore;
 let browserPrefs = { ...BROWSER_PREF_DEFAULTS };
+let llamaManager;
+
+function getLlamaManager() {
+  if (!llamaManager) llamaManager = createLlamaManager({ env: process.env, home: os.homedir() });
+  return llamaManager;
+}
 let management;
 let trayHost;
 let mascotHost;
@@ -1624,6 +1632,30 @@ function createWorkspace(initialTarget) {
       if (extra.length) return stale();
       stopStatsServer();
       return { status: 'stopped' };
+    });
+    ipcMain.handle('omp:llama-status', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      return getLlamaManager().snapshot();
+    });
+    ipcMain.handle('omp:llama-refresh', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      return getLlamaManager().refresh();
+    });
+    ipcMain.handle('omp:llama-start', async (event, key, options, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof key !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key)) return stale();
+      if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options) ||
+          Object.keys(options).some(option => option !== 'replace') || (options.replace !== undefined && typeof options.replace !== 'boolean'))) {
+        return stale();
+      }
+      return getLlamaManager().start(key, { replace: options?.replace === true });
+    });
+    ipcMain.handle('omp:llama-stop', async (event, key, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof key !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key)) return stale();
+      return getLlamaManager().stop(key);
     });
     ipcMain.handle('omp:report-chat-busy', (event, sessionId, busy, meta, ...extra) => {
       trusted(event);

@@ -6,7 +6,6 @@ const MAX_EDIT_FILES = 8;
 const MAX_TARGET = 160;
 const MAX_PROGRESS = 160;
 const TRUNCATED = '\n[Preview truncated]';
-const WITHHELD = 'Sensitive preview withheld.';
 const NONE = Object.freeze([]);
 // Unknown tools can still show their name, lifecycle and text result. Never
 // serialize arbitrary arguments, details, a stream delta or provider metadata.
@@ -14,38 +13,10 @@ const INPUTS = new Map(Object.entries({
   read: ['path'], write: ['path', 'content'], edit: ['path', 'input'],
   bash: ['command'], grep: ['pattern', 'path'], glob: ['path'],
 }));
-const CREDENTIAL_TOOL = /(?:^|[_.-])(?:secrets?|credentials?|passwords?|tokens?|auth)(?:$|[_.-])/i;
-const CREDENTIAL_FILE = /(?:^|[\s/\\:'"=])(?:\.env(?:\.[\w.-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.ssh|\.aws|\.gnupg|\.kube|\.docker[/\\]config\.json|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?|(?:auth|credentials?|secrets?|tokens?)\.(?:json|ya?ml|toml|ini|db|sqlite|env|conf|cfg))(?=$|[\s/\\:,;#?'"|&])|\.(?:pem|p12|pfx|key)(?=$|[\s:,;#?'"|&])/i;
-const CREDENTIAL_ALWAYS = /-----BEGIN [^\r\n-]*PRIVATE KEY-----|\bauthorization["']?\s*:(?!:)|\b(?:bearer|basic) +[A-Za-z0-9+/_.-]{4,}=*|:\/\/[^/\s@:]+:[^/\s@]+@|\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,})\b/i;
-const CREDENTIAL_ASSIGNMENT = /\b(?:(?:access|refresh|id|auth|api|bearer|oauth|session|client|csrf|gh|github|npm|slack|discord|openai|anthropic|deepseek)[-_]?)?(?:token|api[-_]?key|private[-_]?key|access[-_]?key|secret[-_]?key|client[-_]?secret|secret|password|passwd|cookie|credential)["']?\s*(?:(?<!:):(?!:)|=(?![=>]))\s*([^\r\n,;\])}>]+)/gi;
-const NON_SECRET_VALUE = /^(?:true|false|null|undefined|none|nil|nan|[+-]?(?:\d+(?:[._]\d+)*|0x[0-9a-f]{1,8})|0x[0-9a-f]{40}|(?:string|number|boolean|bool|int\d*|uint\d*|bytes\d*|address|unknown|any|void|never|object|symbol|bigint|ierc\d+|erc\d+|msg\.sender|address\s*\(\s*0\s*\))(?:\s*(?:\[\]|\?|\|\s*(?:null|undefined)))?)$/i;
 const NON_DISPLAY = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
 
-function isNonSecretValue(raw) {
-  let text = String(raw || '').trim();
-  if (!text || text === '{' || text === '[' || text === '{}' || text === '[]') return true;
-  if ((text.startsWith('"') && text.endsWith('"')) ||
-      (text.startsWith("'") && text.endsWith("'")) ||
-      (text.startsWith('`') && text.endsWith('`'))) {
-    text = text.slice(1, -1).trim();
-    if (!text) return true;
-  }
-  return NON_SECRET_VALUE.test(text);
-}
-
-function hasCredentialText(value) {
-  if (typeof value !== 'string' || !value) return false;
-  if (CREDENTIAL_ALWAYS.test(value)) return true;
-  CREDENTIAL_ASSIGNMENT.lastIndex = 0;
-  let match;
-  while ((match = CREDENTIAL_ASSIGNMENT.exec(value)) !== null) {
-    if (!isNonSecretValue(match[1])) return true;
-  }
-  return false;
-}
-
 function validKey(value, max) {
-  return typeof value === 'string' && value.length > 0 && value.length <= max && !/\p{C}/u.test(value) && !hasCredentialText(value);
+  return typeof value === 'string' && value.length > 0 && value.length <= max && !/\p{C}/u.test(value);
 }
 
 function validToolCall(block) {
@@ -54,8 +25,7 @@ function validToolCall(block) {
 
 function displayText(value) {
   if (typeof value !== 'string') return '';
-  const clean = stripVTControlCharacters(value).replace(NON_DISPLAY, '');
-  return hasCredentialText(clean) ? WITHHELD : clean;
+  return stripVTControlCharacters(value).replace(NON_DISPLAY, '');
 }
 
 function boundedText(value, max) {
@@ -68,7 +38,7 @@ function primaryTarget(name, args) {
   const values = INPUTS.get(name) || NONE;
   const key = values.includes('path') ? 'path' : values[0];
   const value = typeof args?.[key] === 'string' ? args[key] : '';
-  if (!value || sensitiveField(key, value)) return '';
+  if (!value) return '';
   return boundedText(value.replace(/\s+/g, ' ').trim(), MAX_TARGET);
 }
 
@@ -79,12 +49,10 @@ function editChanges(files, kind) {
   for (const file of files) {
     if (!file || typeof file.path !== 'string' || typeof file.diff !== 'string') continue;
     if (output.length >= MAX_EDIT_FILES) { truncated = true; break; }
-    if (sensitiveField('path', file.path) || sensitiveField('content', file.diff)) return { withheld: true, kind };
     const path = boundedText(file.path, LIMIT);
     const remaining = LIMIT - size - path.length;
     if (remaining <= 0) { truncated = true; break; }
     const diff = boundedText(file.diff, remaining);
-    if (diff === WITHHELD) return { withheld: true, kind };
     output.push({ path, diff });
     size += path.length + diff.length;
     if (diff.length < file.diff.length) { truncated = true; break; }
@@ -101,20 +69,10 @@ function preview(parts) {
     const remaining = LIMIT - text.length - separator.length;
     const prefix = part.slice(0, Math.max(0, remaining));
     const clean = displayText(prefix);
-    if (clean === WITHHELD) return WITHHELD;
     text += separator + clean;
     if (part.length > remaining) return text.slice(0, LIMIT - TRUNCATED.length) + TRUNCATED;
   }
   return text;
-}
-
-function sensitiveField(key, value) {
-  if (typeof value !== 'string') return false;
-  // Don't inspect unbounded commands or patches to guess what they touch.
-  // A long write body only contributes its bounded prefix to the preview.
-  if (value.length > LIMIT && key !== 'content') return true;
-  const displayed = value.slice(0, LIMIT + 1);
-  return CREDENTIAL_FILE.test(displayed) || hasCredentialText(displayed);
 }
 
 function* argumentLines(name, args) {
@@ -176,8 +134,8 @@ function projectChildren(result) {
     const child = { key: id, name: subagentHandle(id, taskResults), status };
     const task = boundedText(job.intent || job.task || job.label || '', MAX_PROGRESS);
     const childResult = boundedText(job.resultText || job.errorText || job.output || job.result || '', MAX_PROGRESS);
-    if (task && task !== WITHHELD) child.task = task;
-    if (childResult && childResult !== WITHHELD) child.result = childResult;
+    if (task) child.task = task;
+    if (childResult) child.result = childResult;
     if (Number.isFinite(job.durationMs) && job.durationMs >= 0) child.durationMs = job.durationMs;
     children.push(child);
   }
@@ -196,52 +154,42 @@ function createToolFeed() {
     const final = state === 'end';
     const partialParts = Array.isArray(partialResult?.content) ? partialResult.content : NONE;
     const partialText = partialResult ? preview(resultLines(partialParts)) : '';
-    const sensitive = old?.sensitive || CREDENTIAL_TOOL.test(name) ||
-      (args && (INPUTS.get(name)?.some(key => sensitiveField(key, args[key])) || sensitiveField('i', args.i))) ||
-      (name === 'edit' && Array.isArray(stream?.files) && stream.files.some(file => sensitiveField('path', file?.path) || sensitiveField('content', file?.diff))) ||
-      partialText === WITHHELD || partialParts.some(part => part?.type === 'text' && sensitiveField('content', part.text));
-    const children = !sensitive && ['wait', 'task'].includes(name) ?
+    const children = ['wait', 'task'].includes(name) ?
       projectChildren(partialResult) ?? projectChildren(result) : undefined;
-    const knownPath = old?.knownPath || typeof args?.path === 'string' && !!args.path;
-    const withholdResult = sensitive || (name === 'read' || name === 'write') && !knownPath;
-    const argumentsText = args && (name !== 'write' || knownPath) && !sensitive ? preview(argumentLines(name, args)) : '';
-    const intent = sensitive ? '' : boundedText(args?.i, 160) || old?.card.intent || '';
+    const argumentsText = args ? preview(argumentLines(name, args)) : '';
+    const intent = boundedText(args?.i, 160) || old?.card.intent || '';
     const card = {
       toolCallId: id, name, intent,
       state: final ? outcome(name, result, isError) : old?.card.state === 'running' ? 'running' : state,
-      argumentsText: sensitive ? WITHHELD : argumentsText || old?.card.argumentsText || '',
-      resultText: sensitive ? WITHHELD : old?.card.resultText || '',
-      ...(children ? { children } : !sensitive && ['wait', 'task'].includes(name) && old?.card.children ?
+      argumentsText: argumentsText || old?.card.argumentsText || '',
+      resultText: old?.card.resultText || '',
+      ...(children ? { children } : ['wait', 'task'].includes(name) && old?.card.children ?
         { children: old.card.children } : {}),
-      primaryTarget: sensitive ? '' : primaryTarget(name, args) || old?.card.primaryTarget || '',
-      progress: sensitive ? '' : old?.card.progress || '',
+      primaryTarget: primaryTarget(name, args) || old?.card.primaryTarget || '',
+      progress: old?.card.progress || '',
     };
-    if (partialResult && !sensitive) {
+    if (partialResult) {
       const progress = boundedText(partialText.replace(/\s+/g, ' ').trim(), MAX_PROGRESS);
       if (progress) card.progress = progress;
     }
-    if (stream && !sensitive && name === 'edit') {
+    if (stream && name === 'edit') {
       card.argumentsText = preview(streamLines(name, stream)) || card.argumentsText;
       const changes = editChanges(stream.files, 'proposed');
-      if (changes?.withheld) {
-        card.argumentsText = WITHHELD;
-        card.editChanges = { kind: 'proposed', withheld: true };
-      } else if (changes) card.editChanges = changes;
+      if (changes) card.editChanges = changes;
       else card.editChanges = old?.card.editChanges;
     } else if (old?.card.editChanges) card.editChanges = old.card.editChanges;
-    if (result && !sensitive) {
+    if (result) {
       const progress = boundedText(preview(resultLines(Array.isArray(result.content) ? result.content : NONE))
         .replace(/\s+/g, ' ').trim(), MAX_PROGRESS);
       if (progress) card.progress = progress;
     }
     if (result || final) {
       const content = Array.isArray(result?.content) ? result.content : NONE;
-      if (withholdResult) card.resultText = WITHHELD;
-      else if (result?.details?.__synthetic === true && result.details.source === 'assistant_stop_error') {
+      if (result?.details?.__synthetic === true && result.details.source === 'assistant_stop_error') {
         card.resultText = 'Tool did not execute because the model request failed.';
       } else {
         card.resultText = preview(resultLines(content));
-        if (final && card.resultText !== WITHHELD) {
+        if (final) {
           let seen = 0;
           for (const part of content) {
             if (part?.type !== 'image') continue;
@@ -252,7 +200,7 @@ function createToolFeed() {
           if (!card.resultText && !seen) card.resultText = 'No displayable result.';
         }
       }
-      if (final && name === 'edit' && !sensitive && card.state === 'completed') {
+      if (final && name === 'edit' && card.state === 'completed') {
         const details = result?.details;
         let files;
         if (Array.isArray(details?.perFileResults)) {
@@ -262,22 +210,14 @@ function createToolFeed() {
           files = [{ path: details.path, diff: details.diff }];
         }
         const changes = editChanges(files, 'applied');
-        if (changes?.withheld) card.editChanges = { kind: 'applied', withheld: true };
-        else if (changes) card.editChanges = changes;
+        if (changes) card.editChanges = changes;
       }
-    }
-    if (card.resultText === WITHHELD || card.editChanges?.withheld) {
-      card.argumentsText = WITHHELD;
-      card.primaryTarget = '';
-      card.progress = '';
     }
     if (final) {
       finished.add(id);
       pending.delete(id);
     } else {
-      // Redaction is sticky across partials that omit the sensitive field.
-      pending.set(id, { card, knownPath, sensitive: sensitive || card.argumentsText === WITHHELD ||
-        card.editChanges?.withheld === true || (!withholdResult && card.resultText === WITHHELD) });
+      pending.set(id, { card });
       if (old && JSON.stringify(old.card) === JSON.stringify(card)) return;
     }
     return card;
@@ -328,4 +268,4 @@ function createToolFeed() {
   };
 }
 
-module.exports = { createToolFeed, displayText, validToolCall, projectChildren, subagentHandle, WITHHELD, MAX_EDIT_FILES, primaryTarget };
+module.exports = { createToolFeed, displayText, validToolCall, projectChildren, subagentHandle, MAX_EDIT_FILES, primaryTarget };

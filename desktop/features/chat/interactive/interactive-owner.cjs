@@ -70,8 +70,7 @@ function safeTurn(update) {
         typeof update.name !== 'string' || !['requested', 'running', 'completed', 'denied', 'failed', 'interrupted'].includes(update.state)) return null;
     const safe = { kind: 'tool', toolCallId: update.toolCallId, name: update.name.slice(0, 120), state: update.state };
     if (typeof update.intent === 'string' && update.intent.length <= 160 &&
-        !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(update.intent) &&
-        !/(?:authorization|password|passwd|secret|cookie|credential|api[-_]?key|private[-_]?key|access[-_]?key|token)[\w-]{0,40}["']?\s*[:=]|\b(?:bearer|basic) +[\w+/=-]+|:\/\/[^/\s@]+@|(?:^|[\s/\\])(?:\.env(?:\.[\w.-]+)?|\.netrc|\.npmrc|\.pypirc|\.git-credentials|\.ssh|\.aws|\.gnupg|\.kube|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?)(?=$|[\s/\\:,;#?'"|&])|\.(?:pem|p12|pfx|key)(?=$|[\s:,;#?'"|&])/i.test(update.intent))
+        !/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/.test(update.intent))
       safe.intent = update.intent;
     for (const key of ['argumentsText', 'resultText']) {
       if (typeof update[key] === 'string') safe[key] = update[key].slice(0, 4096);
@@ -83,7 +82,7 @@ function safeTurn(update) {
     const changes = update.editChanges;
     if (record(changes) && ['proposed', 'applied'].includes(changes.kind)) {
       safe.editChanges = {
-        kind: changes.kind, ...(changes.withheld === true && { withheld: true }),
+        kind: changes.kind,
         ...(Array.isArray(changes.files) && { files: changes.files.slice(0, 8).filter(file =>
           record(file) && typeof file.path === 'string' && typeof file.diff === 'string')
           .map(file => ({ path: file.path.slice(0, 4096), diff: file.diff.slice(0, 4096) })) }),

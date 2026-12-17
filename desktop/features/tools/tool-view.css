@@ -51,4 +51,4 @@
 .tool-card-details summary { cursor: pointer; }
 .tool-card-details pre { max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-card-image img { display: block; max-height: 8rem; max-width: 12rem; object-fit: contain; }
-.tool-card-truncated, .tool-card-withheld { font-size: .85em; }
+.tool-card-truncated, .tool-card-note { font-size: .85em; }

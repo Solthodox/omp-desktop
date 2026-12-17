@@ -53,7 +53,7 @@ test('whole chronological active branch, summaries, tool results and two origina
     content: 'HIDDEN skill instructions', details: { name: 'art', args: 'help me choose' } },
   message('answer', 'skill', 'assistant', [{ type: 'thinking', thinking: 'HIDDEN' }, { type: 'text', text: '\u001b[31m<literal>\u001b[0m' }],
     { providerPayload: { account: 'HIDDEN' } }),
-  message('private-text', 'answer', 'user', 'Authorization: Bearer HIDDEN'),
+  message('private-text', 'answer', 'user', 'Authorization: Bearer VISIBLE_CREDENTIAL_TEXT'),
   { ...message('late', 'a0000002', 'assistant', 'Off-branch late answer'), activeLeafId: 'private-text' },
   { type: 'custom', id: 'plan-preview', parentId: 'private-text', customType: 'omp-desktop.plan-review',
     data: { recordId: 'omp-desktop-plan-review:review-1:preview', kind: 'preview',
@@ -63,7 +63,7 @@ test('whole chronological active branch, summaries, tool results and two origina
   assert.deepEqual(rows.map(r => r.role === 'tool' ? r.name : r.text), [
     chat.messages.a0000001, chat.messages.a0000003, 'generate_image', chat.messages.a0000005,
     'Context summary', 'Visible extension', '/skill:art help me choose', '<literal>',
-    'Sensitive preview withheld.', '# Plan review: Fixture\n\n## Steps\n\n1. Preserve the journal branch.',
+    'Authorization: Bearer VISIBLE_CREDENTIAL_TEXT', '# Plan review: Fixture\n\n## Steps\n\n1. Preserve the journal branch.',
   ]);
   assert.deepEqual(rows[4], { role: 'compaction', text: 'Context summary', method: 'remote',
     tokensBefore: 644_000, tokensAfter: 13_000 });

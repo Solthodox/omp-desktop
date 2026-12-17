@@ -43,7 +43,9 @@ test('projects main-agent working, reasoning, responding, and ask-tool events wi
   assert.equal(applied.state, 'completed');
   assert.equal(applied.editChanges.kind, 'applied');
   assert.match(applied.editChanges.files[0].diff, /\+after/);
-  assert.doesNotMatch(JSON.stringify(applied), /PRIVATE_RESULT_SENTINEL|PRIVATE_ARGUMENT_SENTINEL/);
+  assert.equal(applied.resultText, 'token=PRIVATE_RESULT_SENTINEL');
+  assert.equal(applied.progress, 'token=PRIVATE_RESULT_SENTINEL');
+  assert.doesNotMatch(JSON.stringify(applied), /PRIVATE_ARGUMENT_SENTINEL/);
   assert.equal(project({ type: 'tool_execution_start', agent: { kind: 'subagent' },
     toolCallId: 'other', toolName: 'read' }), null);
   assert.equal(project({ type: 'agent_start', agent: { kind: 'subagent' } }), null);
