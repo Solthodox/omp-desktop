@@ -17,9 +17,13 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
   fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\n');
   display = await privateDisplay(fixture.root, fixture.env);
   ui = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env), OMP_PROFILE: 'qa',
-    DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: fixture.project('composer') });
+    DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: path.dirname(fixture.project('composer')) });
   const read = ui.evaluate;
   const frame = () => read('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const resize = async (width, height) => {
+    await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+    await frame();
+  };
   const node = selector => `document.querySelector(${JSON.stringify(selector)})`;
   const rect = selector => read(`${node(selector)}.getBoundingClientRect().toJSON()`);
   const hit = async selector => {
@@ -40,6 +44,9 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
   const input = value => read(`(() => { const e=document.querySelector('#prompt-text'); e.focus(); e.value=${JSON.stringify(value)}; e.dispatchEvent(new Event('input',{bubbles:true})); })()`);
   const menus = async () => {
     await input('/'); await frame();
+    const picker = await rect('#mode-suggestions'), surface = await rect('.composer-surface');
+    assert.ok(picker.top >= 0 && picker.bottom <= surface.top, 'command list clears the composer');
+    assert.ok((await rect('.command-menu-hint')).bottom <= picker.bottom, 'keyboard help is visible without scrolling');
     assert.equal(await read('document.querySelector("#mode-suggestions [data-mode=plan]").dataset.description'), 'Enter or exit planning mode');
     assert.equal(await read('document.querySelector("#mode-suggestions .command-menu-hint").textContent'), '↑↓ Navigate · Enter Run · Esc Dismiss');
     await hit('#mode-suggestions [data-mode=autoresearch]'); await hit('#mode-suggestions [data-mode=plan]');
@@ -82,11 +89,21 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
     }
   };
   await until(() => read('connected && !cannotSwitch()'));
+  for (const [width, height] of [[480,350],[360,480]]) {
+    await resize(width, height);
+    const welcome = await rect('.welcome'), settings = await rect('#open-workspace-settings');
+    assert.ok(settings.height && settings.bottom <= welcome.bottom, 'welcome actions fit above the composer');
+    assert.ok((await rect('#welcome-title')).top >= welcome.top);
+  }
+  await resize(1024, 680);
+  assert.ok(await read('(() => { const name = document.querySelector("#chat-folder-name"); return name.clientWidth > 0 && name.scrollWidth <= name.clientWidth; })()'),
+    'a short project name is not truncated beside the New chat title');
   await input('Say fixture greeting'); await click('#send-prompt');
   await until(() => read('!turnBusy && document.querySelector("#turns").textContent.includes("Hello from OMP.")'));
+  await until(() => read('document.querySelector("[data-workspace-tool=side-chat]").checkVisibility()'));
+  assert.ok((await rect('[data-workspace-tool=side-chat]')).bottom <= 680, 'all available tools fit in a laptop rail');
   for (const [width,height] of [[1280,800],[1550,800],[961,650],[480,350]]) {
-    await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width,height,deviceScaleFactor:1,mobile:false });
-    await frame();
+    await resize(width, height);
     if (width > 960) {
       if (await read('document.querySelector("#toggle-workspace").ariaExpanded !== "true"')) await click('#toggle-workspace');
       await assertAligned(width, 'open');
@@ -100,7 +117,30 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
       await click('#toggle-workspace');
       await assertAligned(width, 'reopened');
     }
+    const initial = await rect('#prompt-text');
+    await input('One line.\n'.repeat(18)); await frame();
+    const expanded = await rect('#prompt-text');
+    assert.ok(expanded.height > initial.height && expanded.height <= height * .22 + 1,
+      `long draft grows within the available height at ${width}px`);
+    const send = await rect('#send-prompt');
+    assert.ok(send.bottom <= height && send.right <= width, 'send stays on screen');
+    await input('A short note'); await frame();
+    assert.ok(Math.abs((await rect('#prompt-text')).height - initial.height) < 1, 'composer shrinks again');
+    await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter',
+      windowsVirtualKeyCode: 13, text: '\r', autoRepeat: true });
+    await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    assert.equal(await read('promptText.value'), 'A short note', 'held Enter does not add a newline or send');
     await menus();
+  }
+  await resize(1366, 768);
+  for (const divider of ['#resize-workspace', '#resize-sessions']) {
+    await read(node(divider) + '.focus()');
+    for (const type of ['keyDown', 'keyUp']) await ui.cdp.send('Input.dispatchKeyEvent', { type, key: 'End', code: 'End' });
+    await frame();
+    const a = await alignment(), pane = await rect('.conversation');
+    assert.ok(a.composerWidth >= Math.min(440, pane.width - 55), 'wide rails leave room to read and write');
+    assert.ok(Math.abs(a.composerLeft - a.headerLeft) < 1 && Math.abs(a.composerRight - a.messageRight) < 1);
+    await hit('#send-prompt');
   }
   await menus();
 });

@@ -820,103 +820,6 @@ const chatDrafts = window.createChatDrafts({
   hasPendingQueue: key => followUps.hasRows(key),
   onDiscard: key => promptRecall.forget(key),
 });
-const searchDialog = document.getElementById('search-chats-dialog');
-const inlineSearchBtn = document.getElementById('search-chats');
-const inlineSearchBar = document.getElementById('sessions-inline-search-bar');
-const inlineSearchInput = document.getElementById('sessions-inline-search');
-const inlineSearchClose = document.getElementById('sessions-inline-search-close');
-const inlineSearchStatus = document.getElementById('sessions-inline-status');
-const inlineSearchResults = document.getElementById('sessions-inline-results');
-let inlineSearchTimer, inlineSearchEpoch = 0;
-
-function closeInlineSessionSearch() {
-  inlineSearchEpoch++;
-  clearTimeout(inlineSearchTimer);
-  inlineSearchBar.hidden = true;
-  inlineSearchStatus.hidden = true;
-  inlineSearchResults.hidden = true;
-  inlineSearchResults.replaceChildren();
-  inlineSearchInput.value = '';
-  inlineSearchBtn.setAttribute('aria-expanded', 'false');
-}
-
-async function runInlineSessionSearch() {
-  const query = inlineSearchInput.value.trim();
-  const epoch = ++inlineSearchEpoch;
-  if (!query) {
-    inlineSearchStatus.hidden = true;
-    inlineSearchResults.hidden = true;
-    inlineSearchResults.replaceChildren();
-    return;
-  }
-  inlineSearchStatus.hidden = false;
-  inlineSearchStatus.textContent = 'Searching…';
-  try {
-    const result = await window.ompDesktop.searchSessions({ query });
-    if (epoch !== inlineSearchEpoch) return;
-    inlineSearchResults.replaceChildren();
-    if (result?.status !== 'ready' || !Array.isArray(result.matches)) {
-      inlineSearchStatus.textContent = result?.message || 'Could not search saved chats.';
-      inlineSearchResults.hidden = true;
-      return;
-    }
-    if (!result.matches.length) {
-      inlineSearchStatus.textContent = 'No matching chats.';
-      inlineSearchResults.hidden = true;
-      return;
-    }
-    inlineSearchStatus.textContent = `${result.matches.length} ${result.matches.length === 1 ? 'match' : 'matches'}`;
-    inlineSearchResults.hidden = false;
-    for (const match of result.matches) {
-      const li = document.createElement('li');
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      const title = document.createElement('span');
-      title.className = 'search-title';
-      title.textContent = (match.session?.title || 'Untitled chat').replace(/^[\u2500-\u27BF\u2800-\u28FF\uE000-\uF8FF\uFE0F\u{F0000}-\u{FFFFD}\s]+/u, '');
-      const snippet = document.createElement('span');
-      snippet.className = 'search-snippet';
-      snippet.textContent = match.snippet || match.session?.cwd || '';
-      btn.append(title, snippet);
-      btn.addEventListener('click', () => {
-        closeInlineSessionSearch();
-        void navigate(match.session, match);
-      });
-      li.append(btn);
-      inlineSearchResults.append(li);
-    }
-  } catch {
-    if (epoch === inlineSearchEpoch) {
-      inlineSearchStatus.textContent = 'Could not search saved chats.';
-      inlineSearchResults.hidden = true;
-    }
-  }
-}
-
-inlineSearchBtn.addEventListener('click', event => {
-  event.stopImmediatePropagation();
-  if (!inlineSearchBar.hidden) { closeInlineSessionSearch(); return; }
-  inlineSearchBar.hidden = false;
-  inlineSearchBtn.setAttribute('aria-expanded', 'true');
-  inlineSearchInput.focus();
-  inlineSearchInput.select();
-}, { capture: true });
-inlineSearchInput.addEventListener('input', () => {
-  clearTimeout(inlineSearchTimer);
-  inlineSearchTimer = setTimeout(() => void runInlineSessionSearch(), 180);
-});
-inlineSearchInput.addEventListener('keydown', event => {
-  if (event.key === 'Escape') {
-    event.preventDefault();
-    closeInlineSessionSearch();
-    inlineSearchBtn.focus();
-  }
-});
-inlineSearchClose.addEventListener('click', () => {
-  closeInlineSessionSearch();
-  inlineSearchBtn.focus();
-});
-searchDialog.addEventListener('close', controls);
 const planCard = window.createPlanReviewCard({
   root: document.getElementById('plan-review-card'),
   onAnswer: async answer => {
@@ -1390,7 +1293,7 @@ const promptRecall = window.createPromptHistory({
   editor: promptText, drafts: chatDrafts, mentions: fileMentions, onChange: controls,
 });
 window.addEventListener('follow-up-menu-open', fileMentions.invalidate);
-for (const panel of [document.getElementById('model-options'), searchDialog, document.getElementById('session-info-dialog')]) {
+for (const panel of [document.getElementById('model-options'), document.getElementById('session-info-dialog')]) {
   panel.addEventListener('beforetoggle', fileMentions.invalidate);
 }
 function draftScope() {
@@ -1618,7 +1521,7 @@ function controls() {
   modelOptions.enable((connected || savedPreview) && canChangeModel);
   const inFlightQueue = connected && (Boolean(compaction) || (dailyWire || interactive) && turnBusy);
   chatDrafts.setEditorDisabled((!connected && !preview) || (!pendingPlanLabel && queueMutationBlocked()) ||
-    turnBusy && !inFlightQueue, searchDialog.open || document.getElementById('prompt-history-dialog').open);
+    turnBusy && !inFlightQueue, document.getElementById('prompt-history-dialog').open);
   document.getElementById('prompt-history').disabled = promptText.disabled || !draftKey;
   fileMentions.setScope(promptText.disabled ? undefined :
     connected && !identityBlocked ? { owner } : highlightedHandle ? { handle: highlightedHandle } : undefined);
@@ -4090,9 +3993,10 @@ async function dispatchComposer() {
 sendPrompt.addEventListener('click', dispatchComposer);
 promptText.addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.isComposing ||
-      event.keyCode === 229 || event.repeat || event.defaultPrevented) return;
+      event.keyCode === 229 || event.defaultPrevented) return;
+  // A held Enter must neither submit another turn nor insert a stray newline.
   event.preventDefault();
-  void dispatchComposer();
+  if (!event.repeat) void dispatchComposer();
 });
 
 retryReply.addEventListener('click', async () => {

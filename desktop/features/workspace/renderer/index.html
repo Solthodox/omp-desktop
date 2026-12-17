@@ -225,17 +225,20 @@
         <div class="rail-heading">
           <h2 id="sessions-heading">Sessions</h2>
           <div class="rail-heading-actions">
-            <button id="search-chats" class="icon-button" type="button" aria-expanded="false" aria-controls="sessions-inline-search-bar" aria-label="Search saved chats" title="Search saved chats" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+            <button id="search-chats" class="icon-button" type="button" aria-expanded="false" aria-controls="sessions-search" aria-label="Search saved chats" title="Search saved chats" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
             <button id="refresh-sessions" class="icon-button" type="button" aria-label="Refresh sessions" title="Refresh sessions" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
           </div>
         </div>
-        <div id="sessions-inline-search-bar" class="sessions-inline-search-bar" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-          <input id="sessions-inline-search" type="search" placeholder="Search chats…" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Search saved chats">
-          <button id="sessions-inline-search-close" class="icon-button" type="button" aria-label="Close search" title="Close search">×</button>
-        </div>
-        <p id="sessions-inline-status" role="status" hidden></p>
-        <ul id="sessions-inline-results" aria-label="Matching saved chats" hidden></ul>
+        <section id="sessions-search" role="search" aria-label="Saved chats" hidden>
+          <div id="sessions-inline-search-bar" class="sessions-inline-search-bar">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="sessions-inline-search" type="search" placeholder="Search chats…" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Search saved chats">
+            <button id="sessions-inline-search-close" class="icon-button" type="button" aria-label="Close search" title="Close search">×</button>
+          </div>
+          <p id="sessions-inline-status" role="status"></p>
+          <ul id="sessions-inline-results" aria-label="Matching saved chats"></ul>
+          <button type="button" id="session-search-more" hidden>Search more</button>
+        </section>
         <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
         <button id="return-to-other-chat" type="button" hidden aria-hidden="true" style="display:none"></button>
         <section id="unsent-section" aria-labelledby="unsent-heading" hidden>
@@ -357,7 +360,8 @@
         <div class="welcome-inner">
           <span class="welcome-emblem"><svg class="omp-icon welcome-mark" aria-hidden="true"><use href="#i-mark"/></svg></span>
           <h3 id="welcome-title">What would you like to work on?</h3>
-          <p>Message OMP or pick up a conversation from Sessions.</p>
+          <p class="welcome-guide">Type <kbd>/</kbd> for commands or <kbd>@</kbd> to mention a file.</p>
+          <p class="welcome-resume">Start a new chat or pick one from Sessions.</p>
           <button type="button" id="open-workspace-settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Workspace settings</button>
         </div>
       </section>
@@ -565,7 +569,7 @@
     <aside id="workspace-rail" class="rail git-panel" aria-label="Workspace">
       <div class="workspace-tab-bar">
         <div id="workspace-tablist" class="panel-tabs" role="tablist" aria-label="Workspace views"></div>
-        <button id="workspace-new-tab" class="icon-button" type="button" aria-label="New workspace tab" title="New workspace tab"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>New tab</button>
+        <button id="workspace-new-tab" class="icon-button" type="button" aria-label="New workspace tab" title="New workspace tab"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>New tab</span></button>
       </div>
       <section id="workspace-chooser" role="tabpanel" tabindex="0" hidden>
         <h3>Workspace tools</h3>
@@ -607,7 +611,7 @@
           </button>
           <button data-workspace-tool="llama" type="button">
             <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-llama"/></svg></span>
-            <span class="workspace-choice-body"><span class="workspace-choice-label">Llama</span><span class="workspace-choice-desc">Local model serving</span></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Llama</span><span class="workspace-choice-desc">Serve models</span></span>
             <span class="workspace-choice-open" hidden>Open</span>
           </button>
           <button data-workspace-tool="audit" type="button">
@@ -868,20 +872,9 @@
     <button id="first-run-existing" type="button">Use existing configuration</button>
     <p id="first-run-status" role="status"></p>
   </section>
-  <dialog id="search-chats-dialog" aria-labelledby="session-search-heading">
-    <h2 id="session-search-heading">Search saved chats</h2>
-    <label for="session-search-query">Search titles and messages</label>
-    <input id="session-search-query" type="search" maxlength="120" autocomplete="off" autofocus>
-    <p id="session-search-status" role="status"></p>
-    <ul id="session-search-results" aria-label="Saved chat search results"></ul>
-    <div class="actions">
-      <button id="session-search-close" type="button">Close</button>
-      <button id="session-search-more" type="button" hidden>Search more</button>
-    </div>
-  </dialog>
   <dialog id="discard-draft" aria-labelledby="discard-heading" aria-describedby="discard-message">
     <h2 id="discard-heading">Discard this draft?</h2>
-    <p id="discard-message">This action will discard the unsent message and any attached PNGs if it completes.</p>
+    <p id="discard-message">This action will discard the unsent message and its attachments if it completes.</p>
     <div class="actions">
       <button id="cancel-switch" type="button" autofocus>Keep editing</button>
       <button id="discard-switch" type="button">Discard and proceed</button>

@@ -69,7 +69,7 @@ async function setup(t, fixtureOptions) {
   async function search(value, chat, kind) {
     await openRail();
     await click('#search-chats');
-    const query = node('#session-search-query');
+    const query = node('#sessions-inline-search');
     await evaluate(`${query}.value = ${q(value)}; ${query}.dispatchEvent(new Event('input', { bubbles: true }));`);
     await click(`[data-search-session-id=${q(chat.id)}][data-match-kind=${q(kind)}]`);
     await ready(editor);
@@ -264,6 +264,56 @@ test('drafts restore text, selection and PNGs only for the original saved chat o
   assert.equal(await ui.prop('#prompt-text', 'value'), 'South only');
 });
 
+test('file-only drafts stay with their chat, display the filename in the queue and survive editing', options, async t => {
+  const ui = await setup(t), { fixture, north, south } = ui;
+  const file = path.join(ui.launch, 'roadmap.md'), saved = path.join(north.cwd, 'North notes.txt');
+  fs.writeFileSync(file, 'local fixture');
+  fs.writeFileSync(saved, 'saved-chat fixture');
+  const calls = fixture.server.completionCalls;
+  const attach = async file => {
+    await ui.attach(file);
+    await ui.text('#draft-images .file-tile-name', path.basename(file));
+    await ui.ready('#send-prompt');
+  };
+  await attach(file);
+  await ui.choose(north);
+  assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
+  await ui.text('#unsent-chats button', 'roadmap.md');
+  await attach(saved);
+  await ui.choose(south);
+  assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
+  await ui.choose(north);
+  assert.equal(await ui.prop('#draft-images .file-tile-name', 'textContent'), 'North notes.txt');
+  await ui.click('#unsent-chats button');
+  await ui.ready('#prompt-text');
+  assert.equal(await ui.prop('#draft-images .file-tile-name', 'textContent'), 'roadmap.md');
+  assert.equal(await ui.prop('#prompt-text', 'value'), '');
+  assert.equal(fixture.server.completionCalls, calls, 'parking a file never sends it');
+  await ui.click('#draft-images .file-tile-remove');
+  const running = fixture.server.holdNextReply();
+  try {
+    await ui.type('hold the file queue');
+    await ui.click('#send-prompt');
+    await running.entered;
+    await ui.ready('#prompt-text');
+    await attach(file);
+    await ui.click('#send-prompt');
+    await ui.text('.follow-up-text', 'File follow-up');
+    assert.equal(await ui.prop('.follow-up-images span', 'textContent'), 'roadmap.md');
+    await ui.click('.follow-up-row button[popovertarget]');
+    await ui.click('.follow-up-menu button');
+    assert.equal(await ui.prop('#save-follow-up', 'disabled'), false);
+    await ui.click('#save-follow-up');
+    await until(() => ui.evaluate("!document.getElementById('edit-follow-up').open"));
+    assert.equal(fixture.server.completionCalls, calls + 1);
+  } finally { running.release(); }
+  await until(() => fixture.server.completionCalls === calls + 2);
+  await ui.settled();
+  await ui.text('#turns .file-tile-name', 'roadmap.md');
+  assert.equal(await ui.prop('#follow-up-rows', 'childElementCount'), 0);
+  assert.equal(await ui.prop('#draft-images', 'childElementCount'), 0);
+});
+
 test('project file mentions expand only the verified chat file and retain refused drafts', options, async t => {
   const ui = await setup(t), { fixture, launch, north, south } = ui;
   const relative = 'nested/quoted ü test.txt', reference = `@"./${relative}" `;
@@ -286,7 +336,11 @@ test('project file mentions expand only the verified chat file and retain refuse
   async function insert() {
     await fill('file mention fixture @nested/quo');
     await ui.text('#file-mention-results', relative);
+    // A previous prompt can also match as a chat; round-trip the selection
+    // and verify which option is active before inserting it.
     await key('ArrowDown');
+    await key('ArrowUp');
+    assert.equal(await ui.prop('.mention-option[aria-selected="true"] .mention-option-label', 'textContent'), relative);
     await key('Enter');
     assert.equal(await ui.prop('#prompt-text', 'value'), `file mention fixture ${reference}`);
   }
@@ -298,6 +352,16 @@ test('project file mentions expand only the verified chat file and retain refuse
     assert.equal(await ui.evaluate(`Array.from(document.querySelectorAll('#turns .message-body')).at(-1).textContent`),
       `Fixture file context: MENTION-${marker}`);
   }
+  await fill('file mention fixture @nested/quo');
+  await ui.text('#file-mention-results', relative);
+  const stale = await ui.evaluate(`(() => {
+    const field = ${editor};
+    field.value = '@different-file';
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+    const consumed = !field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    return [consumed, field.value, field.getAttribute('aria-activedescendant')];
+  })()`);
+  assert.deepEqual(stale, [true, '@different-file', null], 'a stale option cannot be inserted into a new token');
   await insert();
   assert.equal(fixture.server.completionCalls, calls, 'accepting the autocomplete does not send');
   await sendAndCheck('LAUNCH', 1);
@@ -790,7 +854,9 @@ test('Session Info reports installed OMP context and priced usage for the curren
   await until(() => ui.evaluate(`!${node(dialog)}.open && document.activeElement === ${node(usage)}`));
   await ui.evaluate('disconnectChat()');
   await ui.text('#connection-status', 'Viewing saved conversation');
-  assert.equal(await ui.prop(usage, 'textContent'), 'Session Info');
+  // A passive preview exposes its last recorded token count without inheriting
+  // the old live writer's price or percentage.
+  assert.equal(await ui.prop(usage, 'textContent'), '512/?');
   assert.equal((await ui.evaluate(`window.ompDesktop.getChatSessionInfo(${q(originalOwner)})`)).status, 'unavailable');
 
   const root = path.join(ui.fixture.agent, 'sessions');
@@ -817,7 +883,10 @@ test('Session Info reports installed OMP context and priced usage for the curren
   else assert.ok(Number(shown.cost.slice(1)) > 0, 'the live writer reported its actual priced turn');
   assert.equal(compact, `${shown.percent}/16K · ${shown.cost}`);
   await ui.choose(ui.south);
-  assert.equal(await ui.prop(usage, 'textContent'), 'Session Info');
+  const passiveUsage = await ui.evaluate(`window.ompDesktop.previewSession(highlightedHandle).then(preview =>
+    preview.context ? window.formatSessionContextUsage(preview.context) : 'Session Info')`);
+  assert.equal(await ui.prop(usage, 'textContent'), passiveUsage);
+  assert.notEqual(await ui.prop(usage, 'textContent'), compact);
   assert.deepEqual(await ui.fixture.lease(ui.south.cwd, ui.south.id), { held: [], unknown: [] });
   const calls = ui.fixture.server.completionCalls;
   await ui.click(usage);

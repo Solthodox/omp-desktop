@@ -4,6 +4,7 @@ window.createFileMentions = function createFileMentions({ editor, complete }) {
   const list = document.getElementById('file-mention-results');
   const status = document.getElementById('file-mention-count');
   let scope, scopeKey, timer, serial = 0, token, items = [], focused = 0, composing = false;
+  let pending = false;
   let activeScope = 'all';
   let lastCounts = {};
 
@@ -62,6 +63,7 @@ window.createFileMentions = function createFileMentions({ editor, complete }) {
     ++serial;
     clearTimeout(timer);
     token = undefined;
+    pending = false;
     items = [];
     activeScope = 'all';
     box.hidden = true;
@@ -124,10 +126,19 @@ window.createFileMentions = function createFileMentions({ editor, complete }) {
     if (!next || !scope) return;
     const request = ++serial;
     clearTimeout(timer);
+    // The caret token changes immediately. Never insert an old option into it
+    // during the debounce or while the new scope is still loading.
+    pending = true;
+    items = [];
+    list.replaceChildren();
+    if (editor.getAttribute('aria-activedescendant')?.startsWith('file-mention-'))
+      editor.removeAttribute('aria-activedescendant');
+    if (!box.hidden) status.textContent = 'Finding mentions…';
     const exec = async () => {
       try {
         const result = await complete({ ...scope, query: next.query, scope: activeScope });
         if (request !== serial || !same(next, caretToken()) || document.activeElement !== editor) return;
+        pending = false;
         if (result?.status !== 'ready') { invalidate(); return; }
         // Support both unified `{ items, counts, scope }` and legacy `{ files }` responses.
         if (Array.isArray(result.items)) {
@@ -214,6 +225,8 @@ window.createFileMentions = function createFileMentions({ editor, complete }) {
       const step = event.shiftKey ? -1 : 1;
       activeScope = SCOPE_DEFS[(idx + step + SCOPE_DEFS.length) % SCOPE_DEFS.length].id;
       void runQuery(token, true);
+    } else if (pending && event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+      // Keep Enter in the visible picker instead of submitting a partial token.
     } else if (!items.length) {
       return;
     } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
