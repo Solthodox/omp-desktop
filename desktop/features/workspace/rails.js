@@ -22,7 +22,6 @@ window.createWorkspaceRails = function () {
       max = Math.max(min, max);
       width = Math.min(max, Math.max(min, preferred ?? Math.round(available * initial)));
       layout.style.setProperty(property, `${toggle.ariaExpanded === 'true' ? width : 0}px`);
-      if (side === 'workspace') layout.style.setProperty('--closed-inspector-width', `${toggle.ariaExpanded === 'true' ? 0 : width}px`);
       divider.setAttribute('aria-valuemax', max);
       divider.setAttribute('aria-valuenow', width);
       divider.setAttribute('aria-valuetext', `${width} pixels`);
@@ -59,7 +58,11 @@ window.createWorkspaceRails = function () {
   const sizeLeft = sizer('sessions', left, right, '--sessions-width', sessionsMin, 420, .38, .185, 1);
   const sizeRight = sizer('workspace', right, left, '--inspector-width', workspaceMin, 728, .62, .22, -1);
   function size() {
-    if (compact.matches) return;
+    if (compact.matches) {
+      layout.style.setProperty('--sessions-width', '0px');
+      layout.style.setProperty('--inspector-width', '0px');
+      return;
+    }
     const available = layout.clientWidth;
     sizeLeft(available);
     sizeRight(available);

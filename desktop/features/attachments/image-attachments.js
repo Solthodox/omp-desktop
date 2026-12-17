@@ -185,7 +185,17 @@ window.createImageComposer = function createImageComposer({ onChange, enabled, o
     view.append(picture);
     view.addEventListener('click', () => showImage(image));
     const label = document.createElement('span');
-    label.textContent = `${number}. ${image.name}${dimensions(image)}`;
+    label.className = 'image-tile-caption';
+    const name = document.createElement('span');
+    name.className = 'image-tile-name';
+    name.textContent = `${number}. ${image.name}`;
+    label.append(name);
+    if (Number.isSafeInteger(image.width) && Number.isSafeInteger(image.height)) {
+      const size = document.createElement('span');
+      size.className = 'image-tile-dims';
+      size.textContent = `${image.width} × ${image.height}`;
+      label.append(size);
+    }
     item.append(view, label);
     if (removable) {
       const remove = document.createElement('button');

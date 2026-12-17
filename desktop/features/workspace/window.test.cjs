@@ -308,7 +308,7 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     assert.ok(await evaluate(`${node('turns')}.scrollHeight - ${node('turns')}.clientHeight - ${node('turns')}.scrollTop <= 4`));
     await evaluate(pasteFile);
     await until(async () => await evaluate('document.querySelectorAll("#draft-images .image-tile").length === 2'));
-    await evaluate('document.querySelector("#disconnect-omp").click()');
+    await evaluate('disconnectChat()');
     await until(() => !fs.existsSync(`/proc/${writers()[1]}`));
     await enabled('new-chat');
     await enabled('prompt-text');

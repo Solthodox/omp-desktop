@@ -13,7 +13,6 @@ const profileName = document.getElementById('profile-name');
 const inspect = document.getElementById('inspect-workspace');
 const scopeStatus = document.getElementById('scope-status');
 const scopeDetails = document.getElementById('scope-details');
-const disconnectOmp = document.getElementById('disconnect-omp');
 const connectionStatus = document.getElementById('connection-status');
 const connectionDetails = document.getElementById('connection-details');
 const chatMode = document.getElementById('chat-mode');
@@ -31,6 +30,7 @@ const retryReply = document.getElementById('retry-reply');
 let retryOffer = false, savedRetryEntry;
 const jumpReply = document.getElementById('jump-reply');
 let timelineScroller;
+let turnRail;
 const turnMessages = new Map();
 const toolCards = new Map();
 let turnBusy = false;
@@ -144,6 +144,7 @@ const gitView = window.createGitView({
     void filesView.openFile(relative, { line, fromDiff: true });
   },
 });
+const reportedChanges = window.createReportedChanges({ icon: window.filePresentation.icon });
 const filesView = window.createFilesView({
   projectFiles: window.ompDesktop.projectFiles, openGeneratedHtml: window.ompDesktop.openGeneratedHtml,
   icon: explorerIcon, text: explorerText, onUnavailable: unbindUnavailableChat,
@@ -589,7 +590,7 @@ const researchViewAssigned = window.createAutoresearchView({ read: window.ompDes
 researchView = researchViewAssigned;
 const workspacePanels = window.createWorkspacePanels({
   autoresearch: researchView,
-  git: gitView, files: filesView, subagents: {
+  git: gitView, files: filesView, changes: reportedChanges, subagents: {
     show: () => subagentsView.show(),
     setScope: (scope, available) => subagentsView.setScope(scope, available && Number.isSafeInteger(scope?.owner)),
   },
@@ -1098,7 +1099,6 @@ const profilePopoverAvatar = document.getElementById('profile-popover-avatar');
 const profileLabel = document.getElementById('profile-label');
 const profilePopoverName = document.getElementById('profile-popover-name');
 const profilePopoverSub = document.getElementById('profile-popover-sub');
-const profileDisconnectBtn = document.getElementById('profile-disconnect-btn');
 const profileSwitcherList = document.getElementById('profile-switcher-list');
 
 async function switchToProfile(targetMode, targetName = '', { setupSecurity = false } = {}) {
@@ -1214,7 +1214,6 @@ function updateProfileFooter() {
   profileLabel.textContent = profilePopoverName.textContent = name;
   const ver = version.textContent ? `omp ${version.textContent}` : (cliReady ? 'OMP ready' : 'CLI not detected');
   profilePopoverSub.textContent = ver;
-  profileDisconnectBtn.hidden = !connected;
 }
 
 profilePopover?.addEventListener('beforetoggle', event => {
@@ -1316,10 +1315,6 @@ auditServerStop?.addEventListener('click', () => {
 });
 document.getElementById('profile-audit-btn')?.addEventListener('click', () => {
   void launchAuditWarroom();
-});
-profileDisconnectBtn.addEventListener('click', () => {
-  profilePopover?.hidePopover?.();
-  void disconnectChat();
 });
 const profileMascotHint = document.getElementById('profile-mascot-hint');
 function updateMascotMenuHint(state) {
@@ -1609,7 +1604,6 @@ function controls() {
   sessionNavigator.setControls(!canNavigate(), cliReady && project, Boolean(nextCursor));
   chatDrafts.setEnabled(canNavigate());
   searchView.setEnabled(cliReady && project && !catalogBusy && !busy);
-  disconnectOmp.disabled = busy || Boolean(compaction) || accepting || admitting || changingOptions || researchBusy() || !connected;
   const savedPreview = preview && Boolean(highlightedHandle);
   const canOpenControls = !busy && !accepting && !admitting && !turnBusy && !compaction && !identityBlocked &&
     !selectionProblem && !dialogWaiting && !reviewPending && !researchBusy();
@@ -1687,18 +1681,27 @@ function controls() {
     composerCommands.setUsage(savedPreview ? savedContext?.percent : undefined, true);
     if (savedPreview) {
       usageTrigger.textContent = savedContext ? window.formatSessionContextUsage(savedContext) : 'Session Info';
+      const percent = savedContext && Number.isFinite(savedContext.percent) ? savedContext.percent : undefined;
+      if (percent === undefined) {
+        usageTrigger.style.removeProperty('--usage-percent');
+        usageTrigger.dataset.usageLevel = 'unknown';
+      } else {
+        usageTrigger.style.setProperty('--usage-percent', String(Math.max(0, Math.min(100, percent))));
+        usageTrigger.dataset.usageLevel = percent >= 80 ? 'high' : percent >= 60 ? 'warn' : 'normal';
+      }
       usageTrigger.title = savedContext ? 'Last saved context usage. Click for live session info without sending a prompt.' :
         'Connect to this saved chat to see live usage without sending a prompt.';
       usageTrigger.ariaLabel = savedContext ? `Last saved context usage: ${usageTrigger.textContent}` : 'Session Info';
     }
   }
   usageTrigger.disabled = !connected && !canOpenControls;
-  declineContinuation.disabled = disconnectOmp.disabled;
+  declineContinuation.disabled = busy || Boolean(compaction) || accepting || admitting || changingOptions || researchBusy() || !connected;
   const state = connected ? identityBlocked ? 'Checking chat identity…'
     : turnBusy ? 'Waiting for the reply to settle…'
     : selectionProblem ? 'Chat unavailable' : ''
     : selected ? selectionProblem ? 'Read-only · unavailable' : 'Read-only · no writer' : 'No writer';
   if (chatState.textContent !== state) chatState.textContent = state;
+  chatState.dataset.connected = String(connected);
   chatState.hidden = !state;
 }
 
@@ -2407,6 +2410,7 @@ function addTurnMessage(label, text = '') {
   else content.textContent = text;
   item.append(title, content);
   turns.append(item);
+  if (label === 'You') turnRail?.refresh();
   return content;
 }
 
@@ -3074,6 +3078,7 @@ function putTool(update) {
   }
   card.update = update;
   setToolState(card, update.state);
+  reportedChanges.update(update);
   activity.tool(update, card.item);
   if (update.images?.length && update.name === 'generate_image') {
     activity.generated(update.images, `tool:${update.toolCallId}`);
@@ -3271,6 +3276,7 @@ function loadOlderHistoryChunk() {
       node = next;
     }
     timelineScroller.prependNodes(fragment);
+    turnRail?.refresh();
     if (savedActivity) { /* existing activity group remains untouched in DOM */ }
     return true;
   } finally {
@@ -3279,6 +3285,7 @@ function loadOlderHistoryChunk() {
 }
 
 function installHistory(history, match, leafId) {
+  reportedChanges.setHistory(history);
   const matched = match?.entryId && history.findLast(entry =>
     entry.entryId === match.entryId && searchView.matches(entry.text, match.query));
   const savedChildren = new Map();
@@ -3339,6 +3346,7 @@ function installHistory(history, match, leafId) {
   subagentsView.setHistory(selected?.id || document.getElementById('connection-session').textContent,
     [...savedChildren.values()]);
   timelineScroller.mount({ stickToBottom: !target, target });
+  turnRail?.refresh();
   return target;
 }
 
@@ -3541,6 +3549,15 @@ timelineScroller = window.createTimelineScroller({
   onLoadOlder: () => loadOlderHistoryChunk(),
   onJumpFocus: () => (promptText.disabled ? turns : promptText).focus({ preventScroll: true }),
 });
+turnRail = window.createTurnRail({
+  scroller: turns,
+  rail: document.getElementById('turn-rail'),
+  list: document.getElementById('turn-rail-list'),
+  preview: document.getElementById('turn-rail-preview'),
+  previewIndex: document.getElementById('turn-rail-preview-index'),
+  previewText: document.getElementById('turn-rail-preview-text'),
+  reduceMotion: () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true,
+});
 function atConversationEnd() { return timelineScroller.atEnd(); }
 function followConversation() { timelineScroller.follow(); }
 
@@ -3584,11 +3601,17 @@ async function refreshSettledHistory(current, epoch) {
   const result = await window.ompDesktop.verifiedChatHistory(current);
   if (current !== owner || epoch !== settlementEpoch || result.status !== 'ready' || selected?.id !== result.sessionId ||
       identityBlocked || selectionProblem) return;
-  const wasAtEnd = atConversationEnd(), previousScroll = turns.scrollTop;
+  const wasFollowing = timelineScroller.isFollowingTail();
+  const previousScroll = turns.scrollTop;
   setSelected(result.row);
   installHistory(result.history, undefined, result.leafId);
-  if (wasAtEnd) followConversation();
-  else turns.scrollTop = previousScroll;
+  if (wasFollowing) {
+    timelineScroller.setFollowTail(true);
+    followConversation();
+  } else {
+    timelineScroller.setFollowTail(false);
+    turns.scrollTop = previousScroll;
+  }
   return true;
 }
 function finishSettledHistory(current, epoch = settlementEpoch) {
@@ -5198,7 +5221,7 @@ function leaveUnfiledChat(projectScope) {
 }
 
 async function disconnectChat() {
-  if (disconnectOmp.disabled) return;
+  if (busy || compaction || accepting || admitting || changingOptions || researchBusy() || !connected) return;
   const unfiled = !filedDraft;
   if (interactive && connected && turnBusy &&
       !window.confirm('OMP is still working on this reply. Disconnect and lose the unfinished reply?')) return;
@@ -5216,7 +5239,6 @@ async function disconnectChat() {
     connectionStatus.textContent = 'Could not close the OMP connection.';
   } finally { busy = false; controls(); }
 }
-disconnectOmp.addEventListener('click', disconnectChat);
 declineContinuation.addEventListener('click', disconnectChat);
 let savedPreviewCost;
 window.ompDesktop.onPreviewContextReady?.(update => {

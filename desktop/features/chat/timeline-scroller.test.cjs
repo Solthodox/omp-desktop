@@ -90,6 +90,60 @@ test('mount lands at bottom and scroll-up triggers automatic non-destructive pre
   delete global.document;
 });
 
+test('programmatic scroll events after streaming growth keep following, while wheel-up disengages until the user returns to the tail', () => {
+  global.document = {
+    createElement: () => ({
+      className: '', textContent: '', setAttribute() {}, remove() {}, parentElement: null,
+    }),
+  };
+  const listeners = new Map();
+  let top = 0;
+  const scroller = {
+    scrollHeight: 2000,
+    clientHeight: 600,
+    dataset: {},
+    get scrollTop() { return top; },
+    set scrollTop(value) {
+      top = Math.max(0, Math.min(Number(value) || 0, this.scrollHeight - this.clientHeight));
+    },
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); },
+    emit(type, event = {}) { listeners.get(type)?.(event); },
+  };
+  const jumpButton = { hidden: true, addEventListener() {} };
+  const ctrl = createTimelineScroller({ scroller, jumpButton });
+
+  ctrl.mount({ stickToBottom: true });
+  assert.equal(scroller.scrollTop, 1400);
+  // A streaming delta grows content before the browser dispatches the scroll
+  // event caused by our own scrollTop update. It must not look like the user
+  // scrolled up and permanently disengage auto-follow.
+  scroller.scrollHeight = 2600;
+  scroller.emit('scroll');
+  assert.equal(ctrl.isFollowingTail(), true);
+  assert.equal(scroller.scrollTop, 2000);
+  assert.equal(jumpButton.hidden, true);
+
+  scroller.emit('wheel', { deltaY: -120 });
+  assert.equal(ctrl.isFollowingTail(), false, 'wheel-up disengages immediately');
+  scroller.scrollTop = 1000;
+  scroller.emit('scroll');
+  assert.equal(ctrl.isFollowingTail(), false);
+  assert.equal(jumpButton.hidden, false);
+  scroller.scrollHeight = 3200;
+  scroller.emit('scroll');
+  assert.equal(scroller.scrollTop, 1000, 'streaming does not pull a scrolled-up reader down');
+  assert.equal(ctrl.isFollowingTail(), false);
+
+  scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+  scroller.emit('scroll');
+  assert.equal(ctrl.isFollowingTail(), true);
+  assert.equal(jumpButton.hidden, true);
+
+  ctrl.dispose();
+  delete global.document;
+});
+
 test('viewport underfill automatically prepends older chunks so scrollbar becomes active', () => {
   global.document = {
     createElement: () => ({

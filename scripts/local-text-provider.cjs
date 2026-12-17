@@ -21,7 +21,7 @@ const workspaceReplies = new Map([
   ['desktop round trip', 'DESKTOP-ROUND-TRIP-REPLY'], ['new desktop chat', 'NEW-DESKTOP-CHAT-REPLY'],
   ['What should I review in this workspace?', 'Start with the changes in `split hunks.txt`.\n\n1. Open **Git** to compare the staged and unstaged hunks.\n2. Open **Files** to read the version in the working folder.\n\n> Both previews are read-only. Inspecting a change does not stage it.'],
   ['check literal markup', 'Examples stay **inert**:\n\n```html\n<img src=x onerror=alert(1)>\n```\n\n- A `code` span\n- Literal <script> text'],
-  ['copy markdown fixture', 'Keep **Unicode 世界** and `punctuation`.\n\n```js\n  const word = "λ";  \n\n```\n\n> A final line.'],
+  ['copy markdown fixture', 'Keep **Unicode 世界** and `punctuation`.\n\n```js\n  const word = "λ";  \n' + Array.from({ length: 20 }, (_, i) => 'const line' + i + ' = "' + 'x'.repeat(90) + '";').join('\n') + '\n\n```\n\n> A final line.'],
   ['fixture portrait reference', 'A current project image: [Portrait](./output/portrait.png)'],
   ['fixture portrait mixed reference', 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)\n\n~~~md\n[code](output/not-a-preview.png)\n~~~'],
   ['fixture links', '- [The Horse](https://example.test/horse)\n- Plain https://example.test/plain.\n\n`https://code.example/test`\n\n```txt\nhttps://fenced.example/test\n```\n\n<em>https://html.example/test</em>\n\n[unsafe](javascript:alert(1))\n\n**Size comparison**\n\n| Audit | Footprint | In-scope source | Code type |\n|---|---:|---|---|\n| **Site** | 548 KB | `SCOPE.md` | *HTML* |\n| App | 2 GB | 4 \\| 5 | ~~retired~~ |\n\n- Parent\n  - Child'],
@@ -226,6 +226,18 @@ function createServer(models = ['test-local']) {
           }
         }
         return end();
+      }
+      if (input.includes('scroll follow fixture')) {
+        chunk({ role: 'assistant', content: 'BEGIN-SCROLL\n\n' });
+        for (let i = 0; i < 36; i++) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          if (response.destroyed) return;
+          chunk({ content: `Paragraph ${i}: ` + 'scroll follow text '.repeat(16) + '\n\n' });
+        }
+        chunk({ content: 'END-SCROLL\n' });
+        chunk({}, 'stop');
+        response.end('data: [DONE]\n\n');
+        return;
       }
       if (input.includes('image check')) {
         const count = messages.flatMap(message => Array.isArray(message.content) ?

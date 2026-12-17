@@ -64,7 +64,7 @@ test('workspace tabs are lazy, singleton, keyboard-operable and closable in both
   assert.equal(await ui.evaluate(`${node('#workspace-tablist')}?.getAttribute('role')`), 'tablist');
   assert.deepEqual(await ids(), ['tab-new']);
   assert.deepEqual(await ui.evaluate(`Array.from(document.querySelectorAll('[data-workspace-tool]'), b => b.dataset.workspaceTool)`),
-    ['git', 'files', 'autoresearch', 'subagents', 'terminal', 'browser', 'audit', 'side-chat']);
+    ['git', 'changes', 'files', 'autoresearch', 'subagents', 'terminal', 'browser', 'audit', 'side-chat']);
   assert.equal(await ui.evaluate(`${node('#workspace-new-tab')}.getAttribute('aria-label')`), 'New workspace tab');
   assert.equal(ui.completionCalls, 0, 'painting the chooser must not invoke the model');
   const initialTargets = await (await fetch(`http://127.0.0.1:${ui.debugPort}/json/list`)).json();

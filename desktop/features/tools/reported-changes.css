@@ -1,0 +1,9 @@
+#reported-changes-list { list-style: none; padding: 0; }
+#reported-changes-list li + li { margin-block-start: .45rem; }
+#reported-changes-list summary { display: flex; gap: .5rem; align-items: center; min-width: 0; padding: .42rem .48rem;
+  cursor: pointer; border: 1px solid transparent; border-radius: .55rem; }
+#reported-changes-list summary:hover { background: var(--hover); border-color: var(--line); }
+#reported-changes-list .entry-name { min-width: 0; overflow-wrap: anywhere; }
+.reported-change-type { margin-inline-start: auto; color: var(--secondary); font-size: .73rem; }
+.reported-change-diff { overflow: auto; max-height: 28rem; padding: .65rem; border: 1px solid #243548;
+  border-radius: .55rem; background: #0a1118; color: #d2deea; font: .77rem/1.55 var(--mono); white-space: pre; }

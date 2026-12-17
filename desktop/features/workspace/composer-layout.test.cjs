@@ -8,7 +8,7 @@ const { privateDisplay } = require('../../test/helpers/private-display.cjs');
 const { pinnedCliEnvironment } = require('../../test/helpers/pinned-cli.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
-test('composer stays anchored when Workspace closes and picker rows accept pointer input above the composer', {
+test('composer stays aligned with chat messages when Workspace toggles and picker rows accept pointer input above the composer', {
   skip: !omp || process.platform !== 'linux' || process.env.OMP_DESKTOP_UI_TEST !== '1', timeout: 60000,
 }, async t => {
   const fixture = await createResumeFixture(omp);
@@ -40,6 +40,8 @@ test('composer stays anchored when Workspace closes and picker rows accept point
   const input = value => read(`(() => { const e=document.querySelector('#prompt-text'); e.focus(); e.value=${JSON.stringify(value)}; e.dispatchEvent(new Event('input',{bubbles:true})); })()`);
   const menus = async () => {
     await input('/'); await frame();
+    assert.equal(await read('document.querySelector("#mode-suggestions [data-mode=plan]").dataset.description'), 'Enter or exit planning mode');
+    assert.equal(await read('document.querySelector("#mode-suggestions .command-menu-hint").textContent'), '↑↓ Navigate · Enter Run · Esc Dismiss');
     await hit('#mode-suggestions [data-mode=autoresearch]'); await hit('#mode-suggestions [data-mode=plan]');
     await hit('#mode-suggestions [data-mode=vibe]'); await hit('#mode-suggestions [data-mode=goal]');
     await hit('#mode-suggestions [data-mode=guided-goal]');
@@ -51,6 +53,7 @@ test('composer stays anchored when Workspace closes and picker rows accept point
     await hit('#add-menu [data-mode=guided-goal]');
     assert.deepEqual(await read('Array.from(document.querySelectorAll("#add-menu button"), b => b.textContent)'),
       ['Plan', 'Vibe', 'Autoresearch', 'Goal', 'Guided goal']);
+    assert.equal(await read('document.querySelector("#add-menu [data-mode=plan]").dataset.description'), 'Plan before acting');
     assert.deepEqual(await read(`Array.from(document.querySelectorAll('#add-menu button'), b =>
       [b.dataset.mode, b.querySelector('use')?.getAttribute('href')])`), [
       ['plan', '#i-plan'], ['vibe', '#i-layers'], ['autoresearch', '#i-autoresearch'],
@@ -59,21 +62,45 @@ test('composer stays anchored when Workspace closes and picker rows accept point
     await click('#composer-plus');
     assert.equal(await read('document.querySelector("#add-menu").hidden'), true);
   };
+  const alignment = () => read(`(() => {
+    const li = Array.from(document.querySelectorAll('#turns > li[data-role="assistant"]')).at(-1).getBoundingClientRect();
+    const c = document.querySelector('.composer-surface').getBoundingClientRect();
+    const hr = document.querySelector('.conversation-heading').getBoundingClientRect();
+    return { messageLeft: li.left, messageRight: li.right, composerLeft: c.left, composerRight: c.right,
+      messageCenter: (li.left + li.right) / 2, composerCenter: (c.left + c.right) / 2, windowCenter: innerWidth / 2,
+      headerLeft: hr.left, headerRight: hr.right, composerWidth: c.width };
+  })()`);
+  const assertAligned = async (width, state) => {
+    const a = await alignment();
+    assert.ok(Math.abs(a.messageLeft - a.composerLeft) < 1 && Math.abs(a.messageRight - a.composerRight) < 1,
+      `composer aligns with chat messages at ${width}px (${state}): ${JSON.stringify(a)}`);
+    assert.ok(Math.abs(a.headerLeft - a.messageLeft) < 1 && Math.abs(a.headerRight - a.messageRight) < 1,
+      `chat header aligns with messages at ${width}px (${state}): ${JSON.stringify(a)}`);
+    for (const key of ['messageCenter', 'composerCenter']) {
+      assert.ok(Math.abs(a[key] - a.windowCenter) < 1,
+        `chat ${key} matches the window center at ${width}px (${state}): ${JSON.stringify(a)}`);
+    }
+  };
   await until(() => read('connected && !cannotSwitch()'));
+  await input('Say fixture greeting'); await click('#send-prompt');
+  await until(() => read('!turnBusy && document.querySelector("#turns").textContent.includes("Hello from OMP.")'));
   for (const [width,height] of [[1280,800],[1550,800],[961,650],[480,350]]) {
     await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width,height,deviceScaleFactor:1,mobile:false });
     await frame();
     if (width > 960) {
       if (await read('document.querySelector("#toggle-workspace").ariaExpanded !== "true"')) await click('#toggle-workspace');
-      const before = await rect('.composer-surface');
+      await assertAligned(width, 'open');
       await click('#toggle-workspace');
-      const after = await rect('.composer-surface');
-      assert.ok(Math.abs(before.x - after.x) < 1 && Math.abs(before.width - after.width) < 1,
-        `composer shifted at ${width}px: ${JSON.stringify({ before, after })}`);
+      await assertAligned(width, 'closed with activity');
+      if (await read('!document.querySelector("#activity-popover").hidden')) {
+        await click('#activity-popover .activity-dismiss');
+        await frame();
+        await assertAligned(width, 'closed without activity');
+      }
+      await click('#toggle-workspace');
+      await assertAligned(width, 'reopened');
     }
     await menus();
   }
-  await input('Say fixture greeting'); await click('#send-prompt');
-  await until(() => read('!turnBusy && document.querySelector("#turns").textContent.includes("Hello from OMP.")'));
   await menus();
 });

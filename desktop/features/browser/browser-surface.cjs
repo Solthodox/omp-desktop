@@ -271,6 +271,27 @@ const SNAPSHOT_SCRIPT = `(() => {
 })();`;
 
 const PERSISTENT_PARTITION = 'persist:omp-browser';
+const MAX_URL_LENGTH = 8192;
+
+function isAllowedPopupUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl.length > MAX_URL_LENGTH || /[\r\n\0]/.test(rawUrl)) return false;
+  const candidate = rawUrl.trim();
+  if (candidate.toLowerCase() === 'about:blank') return true;
+  try {
+    return isAllowedProtocol(new URL(candidate).protocol);
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedNavigation(rawUrl) {
+  if (typeof rawUrl !== 'string' || rawUrl.length > MAX_URL_LENGTH) return false;
+  try {
+    return isAllowedProtocol(new URL(rawUrl).protocol);
+  } catch {
+    return false;
+  }
+}
 
 async function clearPersistentBrowserData(kind = 'all') {
   const target = session.fromPartition(PERSISTENT_PARTITION);
@@ -314,7 +335,61 @@ function createBrowserSurface({ window, persist = true, onState = () => {}, onCr
   let shown = false;
   let lastCursor = null;
   let agentDriving = false;
+  const popups = new Set();
   let state = { url: '', title: '', canGoBack: false, canGoForward: false, loading: false, error: '' };
+
+  function popupOptions() {
+    return {
+      width: 960,
+      height: 720,
+      minWidth: 420,
+      minHeight: 360,
+      parent: window,
+      show: true,
+      autoHideMenuBar: true,
+      backgroundColor: '#18181b',
+      webPreferences: {
+        partition,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        webviewTag: false,
+      },
+    };
+  }
+
+  function guardPopupContents(popupContents) {
+    popupContents.on('will-attach-webview', event => event.preventDefault());
+    popupContents.on('will-navigate', (event, targetUrl) => {
+      if (!isAllowedPopupUrl(targetUrl)) event.preventDefault();
+    });
+    popupContents.on('will-redirect', (event, targetUrl) => {
+      if (!isAllowedPopupUrl(targetUrl)) event.preventDefault();
+    });
+    popupContents.setWindowOpenHandler(details => windowOpenResponse(details.url));
+    popupContents.on('did-create-window', popup => trackPopup(popup));
+  }
+
+  function trackPopup(popup) {
+    if (disposed || popup.isDestroyed()) {
+      if (!popup.isDestroyed()) popup.destroy();
+      return;
+    }
+    popups.add(popup);
+    popup.on('closed', () => popups.delete(popup));
+    guardPopupContents(popup.webContents);
+  }
+
+  function windowOpenResponse(targetUrl) {
+    if (disposed || contents.isDestroyed() || !isAllowedPopupUrl(targetUrl)) return { action: 'deny' };
+    return {
+      action: 'allow',
+      outlivesOpener: false,
+      overrideBrowserWindowOptions: popupOptions(),
+    };
+  }
 
   function emit(patch = {}) {
     if (disposed || contents.isDestroyed()) return;
@@ -334,20 +409,17 @@ function createBrowserSurface({ window, persist = true, onState = () => {}, onCr
 
   contents.on('will-attach-webview', event => event.preventDefault());
   contents.on('will-navigate', (event, targetUrl) => {
-    try {
-      const parsed = new URL(targetUrl);
-      if (isAllowedProtocol(parsed.protocol)) return;
-    } catch {}
+    if (isAllowedNavigation(targetUrl)) return;
     event.preventDefault();
     emit({ error: 'Only http:// and https:// pages can open in the workspace browser.' });
   });
-  contents.setWindowOpenHandler(({ url: targetUrl }) => {
-    const safe = normalizeBrowserUrl(targetUrl);
-    if (safe && !disposed && !contents.isDestroyed()) {
-      void contents.loadURL(safe).catch(() => {});
-    }
-    return { action: 'deny' };
+  contents.on('will-redirect', (event, targetUrl) => {
+    if (isAllowedNavigation(targetUrl)) return;
+    event.preventDefault();
+    emit({ error: 'Only http:// and https:// pages can open in the workspace browser.' });
   });
+  contents.setWindowOpenHandler(({ url: targetUrl }) => windowOpenResponse(targetUrl));
+  contents.on('did-create-window', popup => trackPopup(popup));
   contents.on('did-start-loading', () => emit({ loading: true, error: '' }));
   contents.on('did-stop-loading', () => emit({ loading: false }));
   contents.on('did-finish-load', () => {
@@ -611,6 +683,10 @@ function createBrowserSurface({ window, persist = true, onState = () => {}, onCr
       if (disposed) return;
       disposed = true;
       shown = false;
+      for (const popup of [...popups]) {
+        popups.delete(popup);
+        if (!popup.isDestroyed()) popup.destroy();
+      }
       if (!window.isDestroyed()) window.contentView.removeChildView(view);
       if (!contents.isDestroyed()) contents.close();
       if (!persistent) void isolatedSession.clearStorageData().catch(() => {});

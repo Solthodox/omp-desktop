@@ -145,7 +145,7 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   await evaluate(`if (${group}.getAttribute('aria-expanded') !== 'true') ${group}.click()`);
   await evaluate(`${row}.click()`);
   await until(async () => (await text('turns')).includes('NORTH-SAVED-REPLY'));
-  assert.equal(await prop('disconnect-omp', 'disabled'), true, 'passive preview does not open a writer');
+  assert.match(await text('chat-state'), /Read-only/, 'passive preview does not open a writer');
   const callsBeforeOptions = f.server.completionCalls;
   await click('model-options-trigger');
   await until(popupOpen);
@@ -251,9 +251,9 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   await enabled('model-options-trigger');
   assert.equal(f.server.lastCompletionModel, reasoning.id);
   assert.equal(await text('connection-session'), original);
-  await click('disconnect-omp');
+  await evaluate('disconnectChat()');
   await enabled('new-chat');
-  assert.equal(await prop('disconnect-omp', 'disabled'), true);
+  assert.equal(await evaluate(`!!document.querySelector('#disconnect-omp')`), false);
   assert.match(await text('chat-state'), /Read-only/);
   blocked(await bridge('getChatOptions', owner)); blocked(await bridge('setChatOption', owner, plain));
   await click('new-chat'); await click('new-chat-here');

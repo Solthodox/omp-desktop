@@ -56,6 +56,35 @@ async function readRecord(file, start, end, check) {
   return parseBuffer(buf);
 }
 
+// Branch entries are normally visited in journal order. Keep one bounded
+// read-ahead chunk so a long conversation does not issue one async syscall per
+// saved record, while large single records still use exact-size reads.
+function createRecordReader(file, fileSize, check, chunkSize = MiB) {
+  let cached, cachedStart = 0;
+  return {
+    async read(start, end) {
+      const size = end - start;
+      if (size > MAX_RECORD) throw new CatalogError('One saved record exceeds the 16 MiB passive preview limit. No partial history was shown.');
+      if (cached && start >= cachedStart && end <= cachedStart + cached.length) {
+        return parseBuffer(cached.subarray(start - cachedStart, end - cachedStart));
+      }
+      if (size > chunkSize) return readRecord(file, start, end, check);
+      check();
+      const length = Math.min(chunkSize, fileSize - start);
+      if (length < size) throw changed();
+      const buf = Buffer.allocUnsafe(length);
+      for (let offset = 0; offset < length;) {
+        const { bytesRead } = await file.read(buf, offset, length - offset, start + offset);
+        if (!bytesRead) throw changed();
+        offset += bytesRead;
+      }
+      cached = buf;
+      cachedStart = start;
+      return parseBuffer(buf.subarray(0, size));
+    },
+  };
+}
+
 // Stream the journal in 1 MiB chunks, indexing only byte ranges so arbitrarily
 // large journals never need to be buffered in full in RAM.
 async function streamActiveBranch(file, fileSize, row, check, checkpoint) {
@@ -239,13 +268,17 @@ function recordContextUsage(saved, message) {
   }
 }
 
-async function projectBranch(file, branch, blobs, check, textOnly = false, plan, savedContext) {
+async function projectBranch(reader, branch, blobs, check, textOnly = false, plan, savedContext, tailEntries) {
   const projection = historyProjection({ textOnly });
   let blocks = 0, nextYield = MiB, work = 0;
   for (const { start, end, id } of branch) {
     work += end - start;
     if (work >= nextYield) { await yieldToWindow(); check(); nextYield = work + MiB; }
-    const entry = await readRecord(file, start, end, check);
+    const entry = await reader.read(start, end);
+    if (tailEntries) {
+      tailEntries.push(entry);
+      if (tailEntries.length > 32) tailEntries.shift();
+    }
     let message;
     switch (entry.type) {
       case 'message':
@@ -378,8 +411,10 @@ async function readBranch(scope, row, check, project, checkpoint) {
       const before = await file.stat({ bigint: true });
       if (!before.isFile() || `${before.dev}:${before.ino}:${before.birthtimeNs}` !== row.identity) throw changed();
       check();
-      const branch = await streamActiveBranch(file, Number(before.size), row, check, checkpoint);
-      const result = await project(file, branch);
+      const fileSize = Number(before.size);
+      const branch = await streamActiveBranch(file, fileSize, row, check, checkpoint);
+      const reader = createRecordReader(file, fileSize, check);
+      const result = await project(file, branch, reader);
       const after = await file.stat({ bigint: true });
       if (after.size !== before.size || after.ctimeNs !== before.ctimeNs) throw changed();
       return result;
@@ -390,19 +425,12 @@ async function readBranch(scope, row, check, project, checkpoint) {
 async function readSessionPreview(scope, request, row, check, checkpoint) {
   const blobs = blobReader(scope, request, check);
   try {
-    return await readBranch(scope, row, check, async (file, branch) => {
-      const plan = {}, savedContext = {};
-      const history = await projectBranch(file, branch, blobs, check, false, plan, savedContext);
+    return await readBranch(scope, row, check, async (file, branch, reader) => {
+      const plan = {}, savedContext = {}, tailEntries = [];
+      const history = await projectBranch(reader, branch, blobs, check, false, plan, savedContext, tailEntries);
       if (checkpoint && !history.some(entry =>
         entry.planReceipt?.recordId === `omp-desktop-plan-review:${checkpoint.reviewId}:preview`)) throw changed();
-      // Read only the trailing entries needed to detect a failed latest assistant turn.
-      const tailEntries = [];
-      for (let i = branch.length - 1; i >= 0 && tailEntries.length < 32; i--) {
-        const rec = await readRecord(file, branch[i].start, branch[i].end, check);
-        tailEntries.push(rec);
-        if (rec?.type === 'message' && (rec.message?.role === 'user' || rec.message?.role === 'assistant')) break;
-      }
-      const failedEntryId = latestFailedAssistant(tailEntries);
+      const failedEntryId = latestFailedAssistant(tailEntries.reverse());
       return { history, leafId: branch.at(-1)?.id ?? null, ...(failedEntryId && { failedEntryId }),
         ...((savedContext.model || savedContext.tokens !== undefined) && { contextAnchor: savedContext }),
         ...(plan.origin && { planOrigin: plan.origin }),
@@ -412,7 +440,7 @@ async function readSessionPreview(scope, request, row, check, checkpoint) {
 }
 
 async function searchSavedMessages(scope, row, query, check) {
-  const history = await readBranch(scope, row, check, (file, branch) => projectBranch(file, branch, null, check, true));
+  const history = await readBranch(scope, row, check, (file, branch, reader) => projectBranch(reader, branch, null, check, true));
   let work = 0;
   for (let i = history.length - 1; i >= 0; i--) {
     const message = history[i];
