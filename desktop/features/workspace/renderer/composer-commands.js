@@ -243,7 +243,12 @@
           button.setAttribute('role', 'option');
           button.dataset.command = row.text;
           if (['plan', 'vibe', 'autoresearch', 'goal', 'guided-goal'].includes(row.action)) button.dataset.mode = row.action;
+          label.className = 'command-label';
           label.textContent = row.label ?? row.name;
+          if (row.description) {
+            button.dataset.description = row.description;
+            button.setAttribute('aria-description', row.description);
+          }
           button.append(optionIcon(row.action), label);
           if (row.action === 'compact') {
             compactButton = button;
@@ -275,6 +280,13 @@
         p.setAttribute('role', 'status');
         p.textContent = status;
         list.append(p);
+      }
+      if (buttons.length) {
+        const hint = document.createElement('p');
+        hint.className = 'command-menu-hint';
+        hint.setAttribute('aria-hidden', 'true');
+        hint.textContent = '↑↓ Navigate · Enter Run · Esc Dismiss';
+        list.append(hint);
       }
       select(buttons.find(option => option.row.text === active && !option.button.disabled), Boolean(active));
     }

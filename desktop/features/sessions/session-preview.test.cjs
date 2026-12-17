@@ -83,6 +83,26 @@ test('whole chronological active branch, summaries, tool results and two origina
   assert.deepEqual(await ready(catalog, handle), []);
 });
 
+test('long active branches preview correctly across buffered read-ahead chunks', async t => {
+  const f = corpus(t), catalog = new SessionCatalog();
+  let parent = f.chat.leaf;
+  const entries = [], expected = [];
+  for (let i = 0; i < 360; i++) {
+    const id = `long-${i}`, role = i % 2 ? 'assistant' : 'user';
+    const text = `LONG-${i}-` + 'x'.repeat(3000);
+    entries.push(message(id, parent, role, text, role === 'assistant' ? { stopReason: 'stop' } : {}));
+    expected.push(text);
+    parent = id;
+  }
+  append(f.file, ...entries);
+  assert.ok(fs.statSync(f.file).size > 1024 * 1024, 'journal spans multiple read-ahead chunks');
+  const handle = await select(catalog, f.options, f.chat.id);
+  const rows = await ready(catalog, handle);
+  assert.equal(rows.at(-1).text, expected.at(-1));
+  assert.equal(rows.filter(row => row.entryId?.startsWith('long-')).length, 360);
+  assert.doesNotMatch(JSON.stringify(rows), /HIDDEN|Off-branch/);
+});
+
 test('fresh execution previews the exact reviewed branch, or the native approved plan when its source cannot be verified', async t => {
   const f = corpus(t);
   const childId = 'fixture-fresh-execution';

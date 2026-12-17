@@ -448,7 +448,7 @@ test('Electron curates scoped commands and invokes the same OMP writer in ordina
     '/skill:manual-check Review', '/skill:north-check PLAN_ARGUMENT/part', '/skill:manual-check /north',
   ]);
   assert.equal(await read('turns.textContent.includes("SKILL_BODY_MARKER")'), false);
-  await click('#disconnect-omp');
+  await evaluate('disconnectChat()');
   await check(() => read('!connected && !busy'), 'interactive writer did not close');
   await openSaved(saved);
   assert.deepEqual(await authored(), live);

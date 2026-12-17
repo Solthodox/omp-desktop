@@ -9,6 +9,103 @@
       const seconds = Math.round(duration / 1000);
       return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
     };
+    const precisionElapsed = duration => {
+      if (!Number.isFinite(duration) || duration < 0) return '';
+      if (duration < 1000) return '<1s';
+      if (duration < 10000) return `${(duration / 1000).toFixed(1)}s`;
+      if (duration < 60000) return `${Math.round(duration / 1000)}s`;
+      return `${Math.floor(duration / 60000)}m ${String(Math.round(duration % 60000 / 1000)).padStart(2, '0')}s`;
+    };
+    const traceState = state => ({
+      requested: 'Queued', running: 'Running', completed: 'Done', denied: 'Denied',
+      failed: 'Failed', interrupted: 'Interrupted',
+    }[state] || state);
+    const terminalState = state => !['requested', 'running'].includes(state);
+    function traceTiming(entry) {
+      if (terminalState(entry.state)) return entry.duration;
+      return entry.timed ? Math.max(0, performance.now() - entry.startedAt) : undefined;
+    }
+    function paintTraceRow(group, entry) {
+      if (!entry?.stateNode) return;
+      const state = traceState(entry.state);
+      const timing = traceTiming(entry);
+      const detail = entry.target || entry.intent || '';
+      entry.nameNode.textContent = entry.name;
+      entry.targetNode.textContent = detail;
+      entry.targetNode.title = detail;
+      entry.targetNode.hidden = !detail;
+      entry.stateNode.textContent = state;
+      entry.stateNode.dataset.state = entry.state;
+      entry.timeNode.textContent = precisionElapsed(timing);
+      entry.timeNode.hidden = timing === undefined;
+      entry.button.dataset.state = entry.state;
+      entry.button.setAttribute('aria-label', `${entry.name}${detail ? ` · ${detail}` : ''}: ${state}${timing === undefined ? '' : ` in ${precisionElapsed(timing)}`}. Show in details`);
+      if (group.traceBox) group.traceBox.hidden = group.trace.size === 0;
+    }
+    function paintLiveTrace(group) {
+      for (const entry of group.trace.values()) {
+        if (!terminalState(entry.state) && entry.timed) paintTraceRow(group, entry);
+      }
+    }
+    function traceTool(group, card, node) {
+      if (!card?.toolCallId || !card.name || !group.traceBox) return;
+      let entry = group.trace.get(card.toolCallId);
+      if (!entry) {
+        const row = document.createElement('li');
+        row.className = 'tool-trace-item';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'tool-trace-row';
+        const marker = document.createElement('span');
+        marker.className = 'tool-trace-marker';
+        marker.setAttribute('aria-hidden', 'true');
+        const copy = document.createElement('span');
+        copy.className = 'tool-trace-copy';
+        const head = document.createElement('span');
+        head.className = 'tool-trace-head';
+        const name = document.createElement('span');
+        name.className = 'tool-trace-name';
+        const target = document.createElement('span');
+        target.className = 'tool-trace-target';
+        head.append(name, target);
+        const meta = document.createElement('span');
+        meta.className = 'tool-trace-meta';
+        const state = document.createElement('span');
+        state.className = 'tool-trace-state';
+        const time = document.createElement('span');
+        time.className = 'tool-trace-time';
+        meta.append(state, time);
+        copy.append(head, meta);
+        button.append(marker, copy);
+        row.append(button);
+        group.traceBox.append(row);
+        const recordedAt = Number.isFinite(card.at) ? card.at : undefined;
+        const terminal = terminalState(card.state);
+        entry = {
+          id: card.toolCallId, name: card.name, target: '', intent: '', state: card.state, node,
+          button, nameNode: name, targetNode: target, stateNode: state, timeNode: time,
+          duration: undefined, startedAt: performance.now(), startAt: recordedAt,
+          timed: !terminal && recordedAt === undefined,
+        };
+        button.addEventListener('click', () => {
+          if (!entry.node?.isConnected) return;
+          const focus = entry.node.querySelector?.('.tool-card-details > summary') || entry.node;
+          focus.scrollIntoView?.({ block: 'nearest' });
+          focus.focus?.({ preventScroll: true });
+        });
+        group.trace.set(card.toolCallId, entry);
+      }
+      entry.node = node || entry.node;
+      entry.name = card.name;
+      if (typeof card.primaryTarget === 'string') entry.target = card.primaryTarget;
+      if (typeof card.intent === 'string') entry.intent = card.intent;
+      entry.state = card.state;
+      if (terminalState(entry.state) && entry.duration === undefined) {
+        if (entry.startAt !== undefined && Number.isFinite(card.at)) entry.duration = Math.max(0, card.at - entry.startAt);
+        else if (entry.timed) entry.duration = Math.max(0, performance.now() - entry.startedAt);
+      }
+      paintTraceRow(group, entry);
+    }
     function label(group) {
       if (!group.root.isConnected) { stopClock(); return; }
       if (group.finished) {
@@ -19,6 +116,7 @@
         group.title.textContent = tool ? `${tool.name}${tool.primaryTarget ? ` · ${tool.primaryTarget}` : ''}` : group.phase;
         group.clock.textContent = ` · ${elapsed(performance.now() - group.started)}`;
       }
+      paintLiveTrace(group);
     }
     function disclosure(group) {
       if (group.details) return;
@@ -26,7 +124,7 @@
       details.className = 'processing-activity';
       const summary = document.createElement('summary');
       summary.append(group.title, group.clock);
-      details.append(summary, group.body);
+      details.append(summary, group.traceBox, group.body);
       group.line.replaceWith(details);
       group.details = details;
       group.body.hidden = false;
@@ -87,12 +185,16 @@
       const body = document.createElement('ul');
       body.className = 'activity-body';
       body.hidden = true;
+      const traceBox = document.createElement('ol');
+      traceBox.className = 'tool-trace';
+      traceBox.setAttribute('aria-label', 'Tool activity timeline');
+      traceBox.hidden = true;
       root.append(line, body);
       if (userNode) userNode.after(root);
       else turns.append(root);
       current = { root, line, body, title, clock, started: performance.now(), startedAt,
         duration: undefined, finished: false, tool: null, tools: new Map(), phase: 'Waiting',
-        lastAssistant: null, trailingEvents: [], images: new Set() };
+        trace: new Map(), traceBox, lastAssistant: null, trailingEvents: [], images: new Set() };
       label(current);
       timer = setInterval(() => label(current), 1000);
       return current;
@@ -116,6 +218,7 @@
         archiveTail(group);
         group.body.append(node);
       }
+      traceTool(group, card, node);
       if (['requested', 'running'].includes(card.state)) group.tools.set(card.toolCallId, card);
       else group.tools.delete(card.toolCallId);
       group.tool = null;
@@ -153,7 +256,10 @@
       current.duration = saved ? duration : duration ?? performance.now() - current.started;
       current.finished = true;
       if (current.body.childElementCount) disclosure(current);
-      else current.body.remove();
+      else {
+        current.body.remove();
+        current.traceBox.remove();
+      }
       current.tools.clear();
       current.tool = null;
       label(current);

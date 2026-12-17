@@ -343,7 +343,7 @@ test('edit and resend branches before the selected user turn without replaying t
   const messages = bytes => bytes.toString('utf8').trim().split('\n').map(line => JSON.parse(line))
     .filter(entry => entry.type === 'message').map(entry => [entry.id, entry.message?.role, entry.message?.content]);
   assert.deepEqual(messages(fs.readFileSync(source.file)), messages(before), 'the original conversation is unchanged');
-  await ui.click('#disconnect-omp');
+  await ui.evaluate('disconnectChat()');
   const candidates = fs.readdirSync(path.dirname(source.file)).filter(file => file.endsWith('.jsonl'))
     .map(file => path.join(path.dirname(source.file), file));
   const siblings = candidates.filter(file => fs.readFileSync(file, 'utf8').trim().split('\n')
@@ -387,7 +387,7 @@ test('middle prompt edit keeps the verified prefix and does not reuse a duplicat
   assert.equal(await ui.evaluate(`${node('#view-original-chat')}.hidden`), false,
     await ui.evaluate(`${node('#edit-resend-status')}.textContent`));
   const siblingId = await ui.evaluate(`${node('#connection-session')}.textContent`);
-  await ui.click('#disconnect-omp');
+  await ui.evaluate('disconnectChat()');
   const file = fs.readdirSync(path.dirname(source.file)).filter(name => name.endsWith('.jsonl'))
     .map(name => path.join(path.dirname(source.file), name))
     .find(file => fs.readFileSync(file, 'utf8').split('\n').some(line => {

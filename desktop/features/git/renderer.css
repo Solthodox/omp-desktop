@@ -23,17 +23,18 @@
 .review-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .65rem; margin-block: .5rem; }
 .review-tools label { display: flex; gap: .35rem; align-items: center; color: var(--secondary); }
 .review-tools :is(button, select, input), .review-back {
-  color: var(--ink); background: var(--surface); border: 1px solid var(--edge);
-  border-radius: .35rem; padding: .25rem .45rem; font: inherit;
+  color: var(--ink); background: var(--surface-raised); border: 1px solid var(--line-strong);
+  border-radius: .5rem; padding: .3rem .52rem; font: inherit; font-size: .82rem;
 }
 .review-tools :is(button, select):disabled { opacity: .55; }
 .review-tools p { margin: 0; color: var(--muted); }
 #git-file, #file-name { overflow-wrap: anywhere; }
+:is(#chat-title, #git-file, #file-name, #plan-review-title):focus { outline: none; }
 .git-file-count { margin-inline-start: auto; flex: none; font: .72rem var(--mono); color: var(--muted); }
 .diff-reader, #file-text {
   margin: 0; max-height: min(56vh, 48rem); overflow: auto;
-  font: .8rem/1.55 var(--mono); white-space: pre; tab-size: 4;
-  border: 1px solid var(--line); border-radius: .4rem; background: var(--canvas);
+  font: .79rem/1.58 var(--mono); white-space: pre; tab-size: 4;
+  border: 1px solid #243548; border-radius: .65rem; background: #0a1118; color: #d2deea;
 }
 .diff-metadata, .diff-hunk-heading, .diff-limit { display: block; padding-inline: .5rem; }
 .diff-hunk-heading { padding-block: .22rem; border-block: 1px solid var(--line); }

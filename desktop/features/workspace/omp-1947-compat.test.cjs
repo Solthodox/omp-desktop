@@ -60,7 +60,7 @@ test('OMP 19.4.7 default profile lists saved chats and creates and resumes exact
   await click('#send-prompt');
   await until(() => evaluate(`${node('#turns > li[data-role=assistant]:last-child .message-body')}?.textContent === 'DESKTOP-ROUND-TRIP-REPLY' && !turnBusy`), 30000);
   assert.equal(await evaluate(`${node('#connection-session')}.textContent`), saved.id);
-  await click('#disconnect-omp');
+  await evaluate('disconnectChat()');
   await until(() => evaluate(`${node('#connection-details')}.hidden`));
   const reader = await fixture.cliWriter(cwd, saved.file, 'default');
   try {

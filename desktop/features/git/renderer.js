@@ -49,7 +49,7 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable,
     button.title = `${path}\n${change}`;
     button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-pressed', 'false');
-    button.append(marker, text('entry-name', path));
+    button.append(marker, window.filePresentation.icon(document, item.path), text('entry-name', path));
     if (Number.isSafeInteger(item.additions) && Number.isSafeInteger(item.deletions))
       button.append(text('git-file-count', '+' + item.additions + ' / −' + item.deletions));
     button.addEventListener('click', () => void load(item.path, { focus: true }));

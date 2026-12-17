@@ -810,7 +810,7 @@ function createWorkspace(initialTarget) {
     if (!mainWindow || mainWindow.isDestroyed()) {
       mainWindow = foregroundWindow = new BrowserWindow({
         width: 1080, height: 750, minWidth: 520, minHeight: 510,
-        show: false, backgroundColor: '#18181b',
+        show: false, backgroundColor: '#0b1016',
         title: 'OMP desktop',
         icon: path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png'),
       });

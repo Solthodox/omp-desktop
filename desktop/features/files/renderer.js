@@ -51,7 +51,9 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.path = path;
-    button.append(icon(icons[kind]), text('entry-name', label));
+    if (kind === 'file') button.append(window.filePresentation.icon(document, label));
+    else button.append(icon(icons[kind]));
+    button.append(text('entry-name', label));
     button.title = kind === 'parent' ? `Parent directory: ${path || '.'}` : `${path} (${kind})`;
     button.setAttribute('aria-label', button.title);
     button.addEventListener('click', () => kind === 'directory' || kind === 'parent' ? load(path) : previewFile(path));
@@ -141,6 +143,10 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
 
   function paintLines() {
     const fragment = document.createDocumentFragment();
+    const language = window.filePresentation.classify(textPath).language;
+    const syntaxState = {};
+    for (let index = 0; index < firstLine; index++)
+      window.filePresentation.tokenizeLine(sourceLines[index], language, syntaxState);
     for (let index = firstLine; index < Math.min(sourceLines.length, firstLine + PAGE_LINES); index++) {
       const row = document.createElement('span');
       row.className = 'file-source-line';
@@ -151,7 +157,16 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
       number.dataset.number = String(index + 1);
       number.setAttribute('aria-hidden', 'true');
       const content = document.createElement('span');
-      appendText(content, sourceLines[index], textPath);
+      if (language === 'markdown') appendText(content, sourceLines[index], textPath);
+      else for (const token of window.filePresentation.tokenizeLine(sourceLines[index], language, syntaxState)) {
+        if (!token.kind) content.append(document.createTextNode(token.text));
+        else {
+          const span = document.createElement('span');
+          span.className = `syntax-${token.kind}`;
+          span.textContent = token.text;
+          content.append(span);
+        }
+      }
       content.append('\n');
       row.append(number, content);
       fragment.append(row);

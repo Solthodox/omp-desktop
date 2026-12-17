@@ -155,7 +155,7 @@ for (const saved of [false, true]) test(`a held writer stays live across another
       release();
       await ui.settled();
       assert.equal(await inSecond('document.hasFocus()'), true, 'background completion does not steal focus');
-      await inSecond('document.getElementById("disconnect-omp").click()');
+      await inSecond('disconnectChat()');
       await until(() => inSecond('!connected && !busy'));
       const group = `#sessions button[data-session-group=${q(south.cwd)}]`;
       const chat = `#sessions button[data-session-id=${q(south.id)}]`;
@@ -524,9 +524,91 @@ test('retry recovers a live or saved failed reply without replaying input or dra
   assert.equal(entries.some(entry => entry.message?.role === 'user' && JSON.stringify(entry.message.content).includes('/retry')), false);
 });
 
+test('streaming follows the tail while at bottom and leaves a scrolled-up reader in place until Jump to latest', options, async t => {
+  const ui = await setup(t);
+  await ui.choose(ui.north);
+  const state = () => ui.evaluate(`(() => {
+    const el = document.querySelector('#turns');
+    const replies = Array.from(document.querySelectorAll('#turns > li[data-role=assistant]'));
+    const last = replies.at(-1);
+    const jump = document.querySelector('#jump-reply');
+    return { scrollTop: el.scrollTop, distance: el.scrollHeight - el.clientHeight - el.scrollTop,
+      overflow: el.scrollHeight - el.clientHeight, jumpHidden: jump.hidden,
+      lastText: last?.textContent || '', replies: replies.length };
+  })()`);
+
+  const initial = await state();
+  await ui.type('scroll follow fixture');
+  await ui.click('#send-prompt');
+  await until(async () => {
+    const s = await state();
+    return s.replies > initial.replies && s.lastText.includes('Paragraph 3');
+  });
+  const samples = [];
+  let sawOverflow = false, stayedAtBottom = true;
+  const firstDeadline = Date.now() + 20000;
+  while (Date.now() < firstDeadline) {
+    const s = await state();
+    if (s.overflow > 24) {
+      sawOverflow = true;
+      if (s.distance > 24 || !s.jumpHidden) stayedAtBottom = false;
+      samples.push({ scrollTop: s.scrollTop, distance: s.distance, jumpHidden: s.jumpHidden, length: s.lastText.length });
+    }
+    if (s.lastText.includes('END-SCROLL') && await ui.evaluate('!busy && !turnBusy && !admitting')) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await ui.settled();
+  const finished = await state();
+  assert.ok(sawOverflow, 'streamed reply must overflow the viewport to test follow behavior');
+  assert.equal(stayedAtBottom, true, `streaming stayed at the bottom: ${q(samples.slice(0, 8))}`);
+  assert.ok(finished.distance <= 24, `settled reply remains at the bottom: ${q(finished)}`);
+  assert.equal(finished.jumpHidden, true);
+
+  await ui.type('scroll follow fixture');
+  await ui.click('#send-prompt');
+  await until(async () => {
+    const s = await state();
+    return s.replies > finished.replies && s.lastText.includes('Paragraph 6');
+  });
+  assert.equal((await state()).jumpHidden, true, 'a new response follows while the reader is at the bottom');
+  const box = await ui.evaluate(`(() => {
+    const r = document.querySelector('#turns').getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  await ui.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
+  await ui.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: box.x, y: box.y, deltaX: 0, deltaY: -1600 });
+  await until(() => ui.evaluate(`!${node('#jump-reply')}.hidden`));
+  const scrolledUp = await state();
+  assert.ok(scrolledUp.distance > 100, `wheel-up moved away from the tail: ${q(scrolledUp)}`);
+  await until(async () => (await state()).lastText.length > scrolledUp.lastText.length + 100);
+  const whileScrolled = await state();
+  assert.ok(Math.abs(whileScrolled.scrollTop - scrolledUp.scrollTop) <= 2,
+    `new deltas do not yank a scrolled-up reader down: ${q({ scrolledUp, whileScrolled })}`);
+  assert.equal(whileScrolled.jumpHidden, false);
+
+  await ui.click('#jump-reply');
+  await until(async () => {
+    const s = await state();
+    return s.jumpHidden && s.distance <= 24;
+  });
+  let resumedFollowing = true;
+  const secondDeadline = Date.now() + 20000;
+  while (Date.now() < secondDeadline) {
+    const s = await state();
+    if (s.overflow > 24 && (s.distance > 24 || !s.jumpHidden)) resumedFollowing = false;
+    if (s.lastText.includes('END-SCROLL') && await ui.evaluate('!busy && !turnBusy && !admitting')) break;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await ui.settled();
+  assert.equal(resumedFollowing, true, 'Jump to latest resumes following the streaming tail');
+  const finalState = await state();
+  assert.ok(finalState.distance <= 24, `settled streaming reply stays at the bottom: ${q(finalState)}`);
+});
+
 test('copy reply and code use the real clipboard for live and saved exact source text', options, async t => {
   const ui = await setup(t);
-  const body = '  const word = "λ";  \n\n';
+  const body = '  const word = "λ";  \n' +
+    Array.from({ length: 20 }, (_, i) => 'const line' + i + ' = "' + 'x'.repeat(90) + '";').join('\n') + '\n\n';
   const reply = 'Keep **Unicode 世界** and `punctuation`.\n\n```js\n' + body + '```\n\n> A final line.';
   const xdotool = promisify(execFile);
   const { DISPLAY, XAUTHORITY } = ui.display;
@@ -565,19 +647,72 @@ test('copy reply and code use the real clipboard for live and saved exact source
   await ui.type('copy markdown fixture');
   await ui.click('#send-prompt');
   await ui.settled();
-  const replyButton = `${liveRow} > .chat-copy-reply`, codeButton = `${liveRow} .fenced-code > .chat-copy-code`;
+  const replyButton = `${liveRow} .message-footer > .chat-copy-reply`, codeButton = `${liveRow} .fenced-code .chat-copy-code`;
+  const fencedCode = `${liveRow} .fenced-code`;
+  await until(() => ui.evaluate(`!!${node(replyButton)}`));
+  assert.equal(await ui.prop(`${liveRow} .fenced-code .fenced-code-head`, 'parentElement.classList.contains("fenced-code")'), true);
+  assert.equal(await ui.prop(`${liveRow} .fenced-code-language`, 'textContent'), 'js');
   assert.equal(await ui.prop(replyButton, 'ariaLabel'), 'Copy reply');
   assert.equal(await ui.prop(replyButton, 'textContent'), '');
+  assert.equal(await ui.prop(codeButton, 'ariaLabel'), 'Copy code');
+  assert.equal(await ui.prop(codeButton, 'textContent'), '');
+  assert.equal(await ui.evaluate(`${node(codeButton)}.querySelector('use')?.getAttribute('href')`), '#i-copy');
   assert.equal(await ui.prop(`${liveRow} pre code`, 'textContent'), body);
+  await ui.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  await ui.evaluate(`document.activeElement?.blur?.()`);
+  const codeLayout = await ui.evaluate(`(() => {
+    const wrap = ${node(fencedCode)}, pre = ${node(`${fencedCode} pre`)}, button = ${node(codeButton)};
+    const style = getComputedStyle(pre);
+    return { position: getComputedStyle(wrap).position, whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap,
+      scrollWidth: pre.scrollWidth, clientWidth: pre.clientWidth, buttonOpacity: getComputedStyle(button).opacity,
+      buttonPointerEvents: getComputedStyle(button).pointerEvents, hover: matchMedia('(hover: hover)').matches };
+  })()`);
+  assert.equal(codeLayout.position, 'relative');
+  assert.equal(codeLayout.whiteSpace, 'pre-wrap');
+  assert.equal(codeLayout.overflowWrap, 'anywhere');
+  assert.ok(codeLayout.scrollWidth <= codeLayout.clientWidth + 1, `code wrapped without lateral overflow: ${q(codeLayout)}`);
+  if (codeLayout.hover) {
+    await until(() => ui.evaluate(`getComputedStyle(${node(codeButton)}).opacity === '0' &&
+      getComputedStyle(${node(codeButton)}).pointerEvents === 'none'`));
+  }
+  await ui.evaluate(`${node(fencedCode)}.scrollIntoView({block: 'center'})`);
+  const codeBox = await ui.evaluate(`(() => { const r = ${node(fencedCode)}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  await ui.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: codeBox.x, y: codeBox.y });
+  await until(() => ui.evaluate(`getComputedStyle(${node(codeButton)}).opacity === '1'`));
+  assert.equal(await ui.evaluate(`getComputedStyle(${node(codeButton)}).pointerEvents`), 'auto');
+  await ui.evaluate(`(() => {
+    const turns = document.querySelector('#turns'), wrap = ${node(fencedCode)};
+    turns.scrollTop += wrap.getBoundingClientRect().top - turns.getBoundingClientRect().top + 90;
+  })()`);
+  const visibleCode = await ui.evaluate(`(() => {
+    const turns = document.querySelector('#turns').getBoundingClientRect(), wrap = ${node(fencedCode)}.getBoundingClientRect();
+    return { x: wrap.left + wrap.width / 2, y: Math.min(wrap.bottom - 20, Math.max(wrap.top + 80, turns.top + 80)) };
+  })()`);
+  await ui.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: visibleCode.x, y: visibleCode.y });
+  await until(() => ui.evaluate(`getComputedStyle(${node(codeButton)}).opacity === '1'`));
+  const stickyCode = await ui.evaluate(`(() => {
+    const turns = document.querySelector('#turns').getBoundingClientRect(), wrap = ${node(fencedCode)}.getBoundingClientRect();
+    const button = ${node(codeButton)}.getBoundingClientRect();
+    return { turnsTop: turns.top, turnsRight: turns.right, wrapTop: wrap.top, wrapRight: wrap.right,
+      buttonTop: button.top, buttonRight: button.right };
+  })()`);
+  assert.ok(stickyCode.wrapTop < stickyCode.turnsTop - 20, `long code scrolled under the viewport: ${q(stickyCode)}`);
+  assert.ok(stickyCode.buttonTop >= stickyCode.turnsTop && stickyCode.buttonTop <= stickyCode.turnsTop + 32,
+    `copy icon floats at the top of the scrolled code: ${q(stickyCode)}`);
+  assert.ok(stickyCode.buttonTop > stickyCode.wrapTop + 20, `copy icon followed the block top instead of floating: ${q(stickyCode)}`);
+  assert.ok(stickyCode.buttonRight <= stickyCode.turnsRight && stickyCode.buttonRight >= stickyCode.wrapRight - 40,
+    `copy icon stays in the top-right corner: ${q(stickyCode)}`);
   await copy(replyButton, 'reply', reply);
   await copy(codeButton, 'code', body);
+  assert.equal(await ui.evaluate(`${node(codeButton)}.querySelector('use')?.getAttribute('href')`), '#i-check');
+  assert.equal(await ui.prop(codeButton, 'ariaLabel'), 'Copied code');
 
-  await ui.click('#disconnect-omp');
+  await ui.evaluate('disconnectChat()');
   await ui.text('#connection-status', 'Viewing saved conversation');
   assert.equal(await ui.prop('#connection-details', 'hidden'), true);
   await copy(replyButton, 'reply', reply);
   await copy(codeButton, 'code', body);
-  assert.equal(await ui.evaluate(`!!document.querySelector('#turns [data-role=user] .chat-copy')`), false);
+  assert.equal(await ui.evaluate(`!!document.querySelector('#turns [data-role=user] .chat-copy-code')`), false);
 
   // Exercise an actual host refusal through the action on the same X display.
   // The input fits in fewer than MAX_LOGICAL JavaScript characters but not UTF-8 bytes.
@@ -653,7 +788,7 @@ test('Session Info reports installed OMP context and priced usage for the curren
   await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await ui.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
   await until(() => ui.evaluate(`!${node(dialog)}.open && document.activeElement === ${node(usage)}`));
-  await ui.click('#disconnect-omp');
+  await ui.evaluate('disconnectChat()');
   await ui.text('#connection-status', 'Viewing saved conversation');
   assert.equal(await ui.prop(usage, 'textContent'), 'Session Info');
   assert.equal((await ui.evaluate(`window.ompDesktop.getChatSessionInfo(${q(originalOwner)})`)).status, 'unavailable');

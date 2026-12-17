@@ -43,7 +43,12 @@ test('tool activity stays expandable while running and retains verified generate
     feed.tool({ toolCallId: 'edit-2', name: 'edit', intent: 'Preparing disposable profile tests', state: 'running', primaryTarget: 'two.txt' }, second);
     const disclosure = scratch.querySelector('.processing-activity'), status = scratch.querySelector('.activity-title');
     const before = { rows: scratch.children.length, title: status.textContent,
-      tools: disclosure.querySelectorAll('.activity-body > li').length, expanded: disclosure.open };
+      tools: disclosure.querySelectorAll('.activity-body > li').length, expanded: disclosure.open,
+      trace: Array.from(disclosure.querySelectorAll('.tool-trace-row'), row => [
+        row.querySelector('.tool-trace-name').textContent,
+        row.querySelector('.tool-trace-target').textContent,
+        row.querySelector('.tool-trace-state').textContent,
+      ]) };
     feed.phase('responding');
     feed.tool({ toolCallId: 'read-1', name: 'read', state: 'completed' }, first);
     const afterOtherTool = status.textContent;
@@ -51,6 +56,8 @@ test('tool activity stays expandable while running and retains verified generate
     const afterLastTool = status.textContent;
     feed.generated([{ mimeType: 'image/png', data: 'iVBORw0KGgo=' }], 'generated-1');
     feed.finish(3500);
+    const completedTrace = Array.from(disclosure.querySelectorAll('.tool-trace-row'), row =>
+      row.querySelector('.tool-trace-state').textContent);
     const generated = scratch.querySelector('.processing-activity .activity-vision > summary')?.textContent;
     feed.reset();
     scratch.replaceChildren();
@@ -71,13 +78,16 @@ test('tool activity stays expandable while running and retains verified generate
       .map(row => row.textContent);
     feed.discard();
     scratch.remove();
-    return { waiting, ...before, afterOtherTool, afterLastTool, generated, answerRemainsVisible, ordered };
+    return { waiting, ...before, afterOtherTool, afterLastTool, completedTrace, generated, answerRemainsVisible, ordered };
   })()`);
   assert.match(compact.waiting, /^Waiting/u, 'a newly admitted turn starts in a neutral phase');
   assert.equal(compact.rows, 1, 'overlapping tools share a single activity row');
   assert.equal(compact.title, 'edit · two.txt', 'the summary shows the current tool');
   assert.equal(compact.expanded, false, 'tool history is initially collapsed');
   assert.equal(compact.tools, 2, 'the collapsed history retains both tool cards');
+  assert.deepEqual(compact.trace, [['read', 'one.txt', 'Running'], ['edit', 'two.txt', 'Running']],
+    'the timeline records real tool names, targets and running states');
+  assert.deepEqual(compact.completedTrace, ['Done', 'Done'], 'completed tools update the timeline state');
   assert.equal(compact.afterOtherTool, 'edit · two.txt', 'a previous tool completing cannot displace the active tool');
   assert.equal(compact.afterLastTool, 'Responding', 'the completed tool clears its stale title');
   assert.equal(compact.generated, 'Generated 1 image', 'generated tool output is not labeled as input');

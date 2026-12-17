@@ -77,10 +77,19 @@
           }
           case 'code': {
             const wrap = element(parent, 'div'); wrap.className = 'fenced-code';
-            const code = element(element(wrap, 'pre'), 'code');
+            const language = typeof t.lang === 'string' ? t.lang.trim().split(/\s+/u)[0].toLowerCase() : '';
+            const label = /^[a-z0-9][a-z0-9+#._-]{0,23}$/u.test(language) ? language : 'code';
+            const head = element(wrap, 'div'); head.className = 'fenced-code-head';
+            element(head, 'span').className = 'fenced-code-language';
+            head.lastElementChild.textContent = label;
+            const pre = element(wrap, 'pre');
+            const code = element(pre, 'code');
             // Marked omits the delimiter newline for a nonempty, closed fence.
             code.textContent = t.text && !t.text.endsWith('\n') && /\n *(`{3,}|~{3,})[ \t]*\n*$/u.test(t.raw) ? t.text + '\n' : t.text;
-            if (code.textContent) wrap.append(window.createChatCopyButton(code.textContent, 'code'));
+            if (code.textContent) {
+              const actions = element(head, 'div'); actions.className = 'fenced-code-actions';
+              actions.append(window.createChatCopyButton(code.textContent, 'code'));
+            }
             break;
           }
           case 'text': case 'codespan': {

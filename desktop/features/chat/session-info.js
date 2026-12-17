@@ -68,6 +68,8 @@ window.createSessionInfo = function createSessionInfo({ read, copyJournal, onCon
     button.hidden = pct === undefined;
     button.textContent = window.formatCompactSessionUsage(active);
     button.dataset.usageLevel = usageLevel(pct);
+    if (pct === undefined) button.style.removeProperty('--usage-percent');
+    else button.style.setProperty('--usage-percent', String(Math.max(0, Math.min(100, pct))));
     onContextUsage?.(pct);
     button.title = !supported && !previewData ? 'Session usage requires a verified OMP chat.' :
       `${context?.tokens == null ? 'Unknown' : usageValue(context.tokens)} of ${context?.capacity == null ? 'unknown' : usageValue(context.capacity)} tokens · ${active?.stats?.cost == null ? 'Session cost unavailable' : 'OMP cost estimate'}`;

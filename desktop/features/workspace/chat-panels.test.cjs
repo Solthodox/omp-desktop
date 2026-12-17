@@ -86,6 +86,7 @@ async function panelFixture(t) {
     assert.equal(await text('#chat-model'), 'localfixture/test-local');
     assert.equal(await evaluate(`!!${node('#connect-omp')}`), false);
     return { cdp: window.cdp, evaluate, text, see, ready, click, set, select, sendFirst, openTool, bridge,
+      disconnect: () => evaluate('disconnectChat()'),
       native: (title, label, press) => display.button(window.pid, title, label, press) };
   }
   async function seed(cwd, marker) { return { ...await f.seedChat(cwd, { text: marker }), marker }; }
@@ -170,7 +171,7 @@ test('Git follows the selected journal and writer, never the picker or a previou
   const primaryNames = ['split hunks.txt', 'new-name.txt', 'removed.txt', 'untracked.txt', magic, decoy];
   // Boot is already a configured-tools chat, but has not yet written a journal to authorize Git.
   assertRejected(await inspect({}));
-  await ui.click('#disconnect-omp'); await ui.see('#connection-status', 'Disconnected');
+  await ui.disconnect(); await ui.see('#connection-status', 'Disconnected');
   await ui.openTool('git');
   await ui.click('#refresh-git');
   await expectRoot(linked, ['linked-only.txt']); await ui.see('#git-heading', 'project');
@@ -190,8 +191,8 @@ test('Git follows the selected journal and writer, never the picker or a previou
   await ui.click('#refresh-git');
   await expectRoot(linked, ['linked-only.txt']);
   assertRejected(await inspect({ cwd: linked }));
-  await ui.click('#disconnect-omp'); await ui.ready('#refresh-sessions');
-  assert.equal(await ui.evaluate(`${node('#disconnect-omp')}.disabled`), true);
+  await ui.disconnect(); await ui.ready('#refresh-sessions');
+  assert.equal(await ui.evaluate(`!!document.querySelector('#disconnect-omp')`), false);
   assert.match(await ui.text('#chat-state'), /Read-only/);
 
   const scope = { profile: { mode: 'inherited' } };
@@ -333,6 +334,7 @@ test('Files follows the recorded chat directory and discards old reads and image
   for (const [name, cwd] of [['North project', north], ['South project', south]]) {
     fs.renameSync(path.join(corpus, name, 'nested'), path.join(cwd, 'nested'));
   }
+  fs.writeFileSync(path.join(north, 'nested/app.ts'), 'const answer = 42; // <script>NOT-EXECUTED</script>\n');
   // The recorded North cwd is a subdirectory, not the Git worktree root.
   execFileSync('git', ['init', '-q'], { cwd: path.dirname(north), env: f.env });
   fs.writeFileSync(path.join(path.dirname(north), 'worktree-root-only'), 'not in the recorded cwd');
@@ -387,7 +389,7 @@ test('Files follows the recorded chat directory and discards old reads and image
   };
 
   assertRejected(await inspect({}));
-  await ui.click('#disconnect-omp'); await ui.see('#connection-status', 'Disconnected');
+  await ui.disconnect(); await ui.see('#connection-status', 'Disconnected');
   await ui.openTool('files'); await entry('picker.txt'); await ui.see('#file-text', 'PRE-CHAT-PICKER');
   await ui.see('#files-heading', 'project');
   assert.equal((await inspect({})).root, picker);
@@ -420,6 +422,13 @@ test('Files follows the recorded chat directory and discards old reads and image
     } finally { fs.chmodSync(northGuide, 0o600); }
   }
   await guide('NORTH'); await tile([255, 0, 0, 255, 0, 0, 0, 0]);
+  assert.equal(await ui.evaluate(`${fileButton('nested/app.ts')}.querySelector('.file-type-typescript')?.textContent`), 'TS');
+  await entry('nested/app.ts');
+  await ui.see('#file-text', 'NOT-EXECUTED');
+  assert.equal(await ui.evaluate(`${node('#file-text')}.querySelector('.syntax-keyword')?.textContent`), 'const');
+  assert.equal(await ui.evaluate(`${node('#file-text')}.querySelector('.syntax-number')?.textContent`), '42');
+  assert.equal(await ui.evaluate(`${node('#file-text')}.querySelector('script')`), null);
+  assert.match(await ui.text('#file-text'), /<script>NOT-EXECUTED<\/script>/);
 
   await ui.sendFirst(a); await rootListing(north);
   // Observe the real capability issued to this renderer on resume, solely to

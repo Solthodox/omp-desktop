@@ -1,4 +1,4 @@
-window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, sideChat, audit, autoresearch, createDetail, createVibeWorker, save }) {
+window.createWorkspacePanels = function createWorkspacePanels({ git, files, changes, subagents, terminal, browser, sideChat, audit, autoresearch, createDetail, createVibeWorker, save }) {
   const tabs = document.getElementById('workspace-tablist');
   const add = document.getElementById('workspace-new-tab');
   const chooser = document.getElementById('workspace-chooser');
@@ -6,6 +6,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
   const rail = tabs.closest('aside');
   const tools = {
     git: { label: 'Git', panel: document.getElementById('git-panel'), view: git },
+    changes: { label: 'Changes', panel: document.getElementById('reported-changes-panel'), view: changes },
     files: { label: 'Files', panel: document.getElementById('files-panel'), view: files },
     subagents: { label: 'Subagents', panel: document.getElementById('subagents-panel'), view: subagents },
     terminal: { label: 'Terminal', panel: document.getElementById('terminal-panel'), view: terminal },
@@ -161,6 +162,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       queuedOpen = undefined;
       autoresearch?.setScope(scope, available);
       git.setScope(scope, available);
+      changes.setScope(scope, available);
       files.setScope(scope, available);
       subagents.setScope(scope, available);
     },
@@ -201,7 +203,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       if (openOnBind) openOnBind();
     },
     openTab(kind) {
-      if (!['git', 'new', 'autoresearch'].includes(kind)) return;
+      if (!['git', 'changes', 'new', 'autoresearch'].includes(kind)) return;
       const selectTab = () => open({ kind }, { replace: kind !== 'new' && active?.descriptor.kind === 'new' });
       if (pending) queuedOpen = selectTab;
       else selectTab();

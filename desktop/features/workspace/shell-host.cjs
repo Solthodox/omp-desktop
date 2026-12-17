@@ -11,7 +11,7 @@ const noWorkspace = 'This chat’s terminal workspace is unavailable.';
 const unsupported = 'Workspace terminals are available on Linux only.';
 const unavailable = (message = noWorkspace) => ({ status: 'unavailable', state: 'unavailable', message });
 const unsafeKernel = 'Workspace terminals need Linux pidfds and Python pidfd support to close shell jobs safely.';
-const tools = new Set(['new', 'git', 'files', 'subagents', 'terminal', 'browser', 'side-chat', 'audit', 'autoresearch']);
+const tools = new Set(['new', 'git', 'changes', 'files', 'subagents', 'terminal', 'browser', 'side-chat', 'audit', 'autoresearch']);
 const isLive = shell => shell?.state === 'starting' || shell?.state === 'running';
 const descriptorId = ({ kind, key }) => (kind === 'child' || kind === 'vibe-worker') ? `${kind}:${key}` : kind;
 
