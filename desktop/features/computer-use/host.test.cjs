@@ -322,3 +322,28 @@ test('actual controller refuses an observation when confirmation is declined', a
   assert.equal(confirms, 1);
   assert.equal(calls, 0);
 });
+
+test('host refuses Computer Use on Darwin without probing or creating a backend', async () => {
+  let probes = 0, creates = 0;
+  const host = createComputerUseHost({
+    env: {}, platform: 'darwin',
+    probeBackend: async () => { probes += 1; return ok(); },
+    probeBackendImpl: async () => { probes += 1; return ok(); },
+    createBackendImpl: () => { creates += 1; throw new Error('must not create backend on Darwin'); },
+  });
+  try {
+    assert.equal(host.supported, false);
+    assert.equal(host.restorePersistedEnabled(true), false);
+    assert.equal(host.enabled, false);
+    const checked = await host.check();
+    assert.equal(checked.status, 'unavailable');
+    assert.match(checked.diagnostic, /Linux/i);
+    const enabled = await host.setEnabled(true);
+    assert.equal(enabled.status, 'unavailable');
+    assert.equal(enabled.enabled, false);
+    assert.equal(host.enabled, false);
+    assert.equal((await host.status()).state, 'unavailable');
+    assert.equal(probes, 0);
+    assert.equal(creates, 0);
+  } finally { await host.shutdown(); }
+});

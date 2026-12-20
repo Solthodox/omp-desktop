@@ -48,6 +48,15 @@ function inspectAppBundle(appPath, { expectedVersion = require('../package.json'
 
   assert.ok(files.includes('/desktop/main.cjs') && files.includes('/desktop/features/workspace/renderer/index.html'),
     'the packaged macOS bundle must contain its host and renderer');
+  for (const asset of [
+    'desktop/preload.cjs',
+    'desktop/features/workspace/renderer/app.js',
+    'desktop/features/platform/shell-env.cjs',
+    'desktop/features/computer-use/host.cjs',
+    'desktop/features/computer-use/preferences.cjs',
+  ]) {
+    assert.ok(files.includes(`/${asset}`), `the packaged macOS bundle must contain ${asset}`);
+  }
   for (const asset of ['vendor/marked.umd.js', 'vendor/marked-LICENSE.txt', 'vendor/NOTICE.txt', 'render-markdown.js']) {
     assert.ok(files.includes(`/desktop/features/chat/${asset}`), `missing offline Markdown asset: ${asset}`);
   }
@@ -56,6 +65,17 @@ function inspectAppBundle(appPath, { expectedVersion = require('../package.json'
     'attachments/image-input.cjs',
     'platform/pinned-dir.cjs',
     'platform/python-runtime.cjs',
+    'browser/browser-extension.mjs',
+    'chat/composer-commands.cjs',
+    'chat/composer-mcp.mjs',
+    'autoresearch/control.mjs',
+    'autoresearch/host.cjs',
+    'autoresearch/read-bridge.mjs',
+    'audit/audit-extension.mjs',
+    'audit/audit-schema.cjs',
+    'audit/solidity-verify.cjs',
+    'audit/web3-tools.cjs',
+    'audit/bounty-report.cjs',
     'sessions/omp-manage.mjs',
     'sessions/omp-restore.mjs',
     'sessions/omp-pin.mjs',

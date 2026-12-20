@@ -4,6 +4,8 @@ Start with the [feature ledger](README.md#feature-ledger) and [architecture boun
 
 Start implementation in the owning folder in the [architecture and feature map](docs/architecture.md). A folder groups a capability across contributions; it is not a directory per issue or PR. Keep behavior tests beside the feature and note both folder and roadmap ID when requesting review.
 
+For macOS developer setup, the current port checklist (including the native Codex for Mac Computer Use requirement) and the unsigned human QA recipe, see the [macOS native build and contributor guide](docs/qa/macos-native-recipe.md). Start macOS feature branches from an up-to-date `macos-development` and target that branch.
+
 ## Take an issue
 
 1. Choose one stable README ID. `host-detect` is the first independent issue. Look for an existing open issue/PR for the ID; claim it with a comment before coding. If none exists, file the [parity feature template](.github/ISSUE_TEMPLATE/parity-feature.md). An ID is not an issue number. Propose a new row first if an independently shippable behavior is missing.

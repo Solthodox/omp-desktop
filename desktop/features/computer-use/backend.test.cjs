@@ -11,6 +11,7 @@ const { blobSizedPng } = require('../../test/helpers/png-fixture.cjs');
 
 const load = () => import('./plugin/backend.mjs');
 const PNG = blobSizedPng('computer-use-backend');
+const linuxOnly = { skip: process.platform !== 'linux' };
 
 function pinnedTools() {
   const t = (name, props = [], required = []) => ({ name, inputSchema: { type: 'object', properties: Object.fromEntries(props.map(p => [p, { type: 'string' }])), ...(required.length && { required }) } });
@@ -165,7 +166,7 @@ function makeFixture({ mode = 'ok', tools = pinnedTools(), extraEnv = {} } = {})
   return { root, runtime, home, helper, log, env, cleanup, readLog };
 }
 
-test('helper path validation rejects unsafe overrides and missing files', async () => {
+test('helper path validation rejects unsafe overrides and missing files', linuxOnly, async () => {
   const { resolveHelper } = await load();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-cu-path-'));
   try {
@@ -228,7 +229,7 @@ test('runtime directory and lock file must be uid-owned and private', async () =
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('probeBackend handshakes, runs doctor, sanitizes diagnostics and releases the lock', async () => {
+test('probeBackend handshakes, runs doctor, sanitizes diagnostics and releases the lock', linuxOnly, async () => {
   const { probeBackend } = await load();
   const fixture = makeFixture();
   try {
@@ -254,7 +255,7 @@ test('probeBackend handshakes, runs doctor, sanitizes diagnostics and releases t
   } finally { fixture.cleanup(); }
 });
 
-test('probeBackend reports legacy limitations, unsupported servers and doctor errors without leaking paths', async () => {
+test('probeBackend reports legacy limitations, unsupported servers and doctor errors without leaking paths', linuxOnly, async () => {
   const { probeBackend } = await load();
   const legacy = makeFixture({ mode: 'legacy', tools: legacyTools() });
   try {
@@ -276,7 +277,7 @@ test('probeBackend reports legacy limitations, unsupported servers and doctor er
   }
 });
 
-test('probeBackend reports busy while another owner holds the lock', async () => {
+test('probeBackend reports busy while another owner holds the lock', linuxOnly, async () => {
   const { probeBackend, resolveLock } = await load();
   const fixture = makeFixture();
   fs.writeFileSync(resolveLock(fixture.env).path, '', { mode: 0o600 });
@@ -291,7 +292,7 @@ test('probeBackend reports busy while another owner holds the lock', async () =>
   }
 });
 
-test('backend rejects invalid protocol frames, oversized replies and unexpected responses', async () => {
+test('backend rejects invalid protocol frames, oversized replies and unexpected responses', linuxOnly, async () => {
   const { createBackend } = await load();
   for (const mode of ['bad-json', 'oversized', 'server-request']) {
     const fixture = makeFixture({ mode });
@@ -310,7 +311,7 @@ test('backend rejects invalid protocol frames, oversized replies and unexpected 
   } finally { await backend.close(); fixture.cleanup(); }
 });
 
-test('backend enforces action timeout, abort and EOF without replaying input', async () => {
+test('backend enforces action timeout, abort and EOF without replaying input', linuxOnly, async () => {
   const { createBackend } = await load();
   const timeoutFixture = makeFixture({ mode: 'stuck' });
   const timeoutBackend = createBackend({ env: timeoutFixture.env, startupTimeoutMs: 1500, actionTimeoutMs: 250 });
@@ -348,7 +349,7 @@ test('backend enforces action timeout, abort and EOF without replaying input', a
   } finally { await eofBackend.close(); eofFixture.cleanup(); }
 });
 
-test('an interrupted input releases its lock even while a detached indicator survives', { timeout: 7000 }, async () => {
+test('an interrupted input releases its lock even while a detached indicator survives', { ...linuxOnly, timeout: 7000 }, async () => {
   const { createBackend } = await load();
   const fixture = makeFixture({ mode: 'detached-indicator' });
   const first = createBackend({ env: fixture.env });
@@ -386,7 +387,7 @@ test('an interrupted input releases its lock even while a detached indicator sur
   }
 });
 
-test('backend validates unlisted actions and fields before sending them', async () => {
+test('backend validates unlisted actions and fields before sending them', linuxOnly, async () => {
   const { createBackend } = await load();
   const tools = pinnedTools().filter(tool => tool.name !== 'click');
   const fixture = makeFixture({ tools });
@@ -401,7 +402,7 @@ test('backend validates unlisted actions and fields before sending them', async 
   } finally { await backend.close(); fixture.cleanup(); }
 });
 
-test('backend propagates MCP errors and isError results without raw paths, and validates images', async () => {
+test('backend propagates MCP errors and isError results without raw paths, and validates images', linuxOnly, async () => {
   const { createBackend } = await load();
   for (const [mode, code] of [['mcp-error', 'mcp-error']]) {
     const fixture = makeFixture({ mode });
@@ -455,7 +456,7 @@ test('backend propagates MCP errors and isError results without raw paths, and v
   } finally { await partialBackend.close(); partialFixture.cleanup(); }
 });
 
-test('legacy tool schemas expose fewer capabilities than the pinned helper', async () => {
+test('legacy tool schemas expose fewer capabilities than the pinned helper', linuxOnly, async () => {
   const { createBackend } = await load();
   const fixture = makeFixture({ mode: 'legacy', tools: legacyTools() });
   const backend = createBackend({ env: fixture.env, startupTimeoutMs: 1500, actionTimeoutMs: 1500 });

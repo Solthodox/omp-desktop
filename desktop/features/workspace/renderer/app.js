@@ -1261,7 +1261,7 @@ document.getElementById('voice-prompt')?.addEventListener('click', () => {
 
 // Global shortcuts: Ctrl+, / ⌘, (Settings) and Ctrl+F / ⌘F (Find in chat)
 if (/mac/iu.test(navigator.platform || '')) {
-  const hint = document.querySelector('.profile-menu-hint');
+  const hint = document.querySelector('#profile-settings-btn .profile-menu-hint');
   if (hint && hint.textContent === 'Ctrl+,') hint.textContent = '⌘,';
   const findBtn = document.getElementById('chat-find-trigger');
   if (findBtn) findBtn.title = findBtn.title.replace('Ctrl+F', '⌘F');

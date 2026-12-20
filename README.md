@@ -4,7 +4,7 @@ Unofficial Linux desktop client for the installed Oh My Pi CLI. Browse shared se
 
 The target is the experience of using **your** `omp`, in a desktop window on Linux, macOS or Windows. If you signed in yesterday, installed a skill, changed a shortcut or branched a conversation in the CLI, those choices must be there when you open the app. Launching a second harness with similar features would not meet that goal.
 
-[Desktop workspace](#essential-desktop-workspace) · [Architecture and feature folders](docs/architecture.md) · [Pick a first issue](#pick-a-first-issue) · [Feature ledger](#feature-ledger) · [Named catalogs](#named-catalogs) · [Docs coverage](#docs-coverage) · [Contributing](CONTRIBUTE.md) · [Agent guide](AGENTS.md)
+[Desktop workspace](#essential-desktop-workspace) · [Architecture and feature folders](docs/architecture.md) · [macOS build and contributor guide](docs/qa/macos-native-recipe.md) · [Pick a first issue](#pick-a-first-issue) · [Feature ledger](#feature-ledger) · [Named catalogs](#named-catalogs) · [Docs coverage](#docs-coverage) · [Contributing](CONTRIBUTE.md) · [Agent guide](AGENTS.md)
 
 **Changes and Files review.** The **Git** tab shows staged and unstaged worktree changes with Unified/Split diffs and numbered-line links into **Files**. The separate **Changes** workspace tab shows only completed edits and writes reported by OMP in the selected chat, including non-Git projects; it is not a filesystem watcher. Files provides file-type icons, read-only source coloring, line numbers, search and supported image previews. The Browser tab handles generated HTML. [Review checks and fixture recipe](docs/qa/changes-files-review-linux.md) · [1.0.0 candidate evidence](docs/qa/file-visualization-linux-1.0.0.md).
 

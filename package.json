@@ -12,6 +12,7 @@
     "package:linux": "electron-builder --config electron-builder.config.cjs --linux deb --publish never",
     "test:package-linux": "node scripts/check-linux-package.cjs",
     "package:mac": "electron-builder --config electron-builder.config.cjs --mac --publish never",
+    "package:mac-native": "electron-builder --config electron-builder.config.cjs --mac dmg zip --publish never",
     "package:mac-dir": "electron-builder --config electron-builder.config.cjs --mac dir --arm64 --x64 --publish never",
     "test:package-mac": "node scripts/check-mac-package.cjs",
     "launcher:install-linux": "node desktop/features/linux-integration/linux-launcher.cjs --install",

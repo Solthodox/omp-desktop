@@ -59,7 +59,8 @@ async function fixtureWindow(env, { DISPLAY = process.env.DISPLAY, XAUTHORITY = 
   const executable = binary ?? process.env.OMP_DESKTOP_TEST_BINARY;
   const appPath = entrypoint ? path.resolve(root, entrypoint) : executable ? null : path.resolve(root, '.');
   const child = spawn(executable ?? require('electron'), [`--remote-debugging-port=${number}`,
-    `--user-data-dir=${path.join(env.HOME, 'electron')}`, '--no-sandbox', ...(appPath ? [appPath] : [])], {
+    `--user-data-dir=${path.join(env.HOME, 'electron')}`,
+    ...(process.platform === 'linux' ? ['--no-sandbox'] : []), ...(appPath ? [appPath] : [])], {
     cwd, env: { ...env, DISPLAY, XAUTHORITY }, stdio: observeLog ? ['ignore', 'pipe', 'pipe'] : 'ignore',
   });
   if (observeLog) {

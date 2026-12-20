@@ -83,6 +83,7 @@ let management;
 let trayHost;
 let mascotHost;
 let explicitQuit = false;
+let startupComplete = false;
 const busyChatViews = new Set();
 const allWorkspaceViews = new Set();
 const viewChatMeta = new WeakMap();
@@ -117,6 +118,7 @@ function broadcastMascotVisibility() {
 }
 
 function showMainWindow() {
+  if (!startupComplete || explicitQuit) return;
   if (foregroundWindow && !foregroundWindow.isDestroyed()) {
     if (foregroundWindow.isMinimized()) foregroundWindow.restore();
     foregroundWindow.show();
@@ -2796,10 +2798,19 @@ function createWorkspace(initialTarget) {
 
 app.whenReady().then(async () => {
   await loadLoginShellEnv();
+  if (explicitQuit) return;
   if (process.platform === 'darwin' && app.dock?.setMenu) {
     try {
       app.dock.setMenu(Menu.buildFromTemplate([
-        { label: 'New chat', click: () => { showMainWindow(); createWorkspace(); } },
+        { label: 'New chat', click: () => {
+          if (!startupComplete || explicitQuit) return;
+          if (foregroundWindow && !foregroundWindow.isDestroyed()) {
+            showMainWindow();
+            createWorkspace();
+          } else {
+            showMainWindow();
+          }
+        } },
       ]));
     } catch { /* ignore */ }
   }
@@ -2807,8 +2818,10 @@ app.whenReady().then(async () => {
     const prefs = await readComputerUsePreferences(app.getPath('userData'));
     computerUseHost.restorePersistedEnabled(prefs.enabled);
   } catch { /* fall back to off when preferences cannot be read */ }
+  if (explicitQuit) return;
   ensureBackgroundHosts();
   createWorkspace();
+  startupComplete = true;
 });
 
 let quitting, drained = false;

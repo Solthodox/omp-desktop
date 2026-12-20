@@ -125,7 +125,7 @@ test('shared registration exposes one closed tool with dynamic approval and main
 });
 
 test('real OMP interactive CLI: plugin link, consent deny/allow, control deny/allow, busy lock, fresh turns and real effect',
-  { skip: !omp || !helperSource, timeout: 150000 }, async () => {
+  { skip: !omp || !helperSource || process.platform !== 'linux', timeout: 150000 }, async () => {
   let fixture, resume, transport, lockHolder;
   try {
     fixture = await createComputerUseFixture({ wm: 'auto' });
