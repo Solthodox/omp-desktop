@@ -87,6 +87,9 @@ window.createSettingsPage = function createSettingsPage({
     return set.has(id.split('.')[0]);
   };
   const isSettingsListSection = section => section === 'all' || Boolean(CATEGORY_PREFIXES[section]);
+  const computerUseAvailable = typeof api.computerUseStatus === 'function' &&
+    typeof api.checkComputerUse === 'function' && typeof api.setComputerUseEnabled === 'function' &&
+    typeof api.stopComputerUse === 'function' && typeof window.createComputerUseSettingsCard === 'function';
 
   const navGroups = isModelsModal ? [] : [
     {
@@ -110,6 +113,7 @@ window.createSettingsPage = function createSettingsPage({
       label: 'Integrations',
       items: [
         ['browser', 'Browser', 'globe'],
+        ...(computerUseAvailable ? [['computer-use', 'Computer Use', 'computer']] : []),
         ['skills', 'Skills', 'skill'],
         ['mcp', 'MCP Servers', 'mcp'],
       ],
@@ -136,6 +140,7 @@ window.createSettingsPage = function createSettingsPage({
     memory: 'Memory & Context',
     security: 'Security & Auth',
     browser: 'Browser',
+    'computer-use': 'Computer Use',
     skills: 'Skills',
     mcp: 'MCP Servers',
     all: 'All settings',
@@ -395,6 +400,7 @@ window.createSettingsPage = function createSettingsPage({
     text('h3', 'Links & controls', 'omp-settings-group-label'), routingCard,
     text('h3', 'Sessions & privacy', 'omp-settings-group-label'), privacyCard,
   );
+  const computerUseCard = computerUseAvailable ? window.createComputerUseSettingsCard({ api }) : null;
 
   async function saveBrowserPatch(patch) {
     if (typeof api.updateBrowserPrefs !== 'function') return;
@@ -490,12 +496,14 @@ window.createSettingsPage = function createSettingsPage({
     const isList = isSettingsListSection(selectedSection);
     const isModels = selectedSection === 'models';
     const isBrowser = selectedSection === 'browser';
+    const isComputerUse = selectedSection === 'computer-use';
     const isWorkspace = selectedSection === 'workspace';
     const isArchived = selectedSection === 'archived';
     const isSkills = selectedSection === 'skills';
     const isMcp = selectedSection === 'mcp';
     roles.hidden = !isModels;
     browserCard.hidden = !isBrowser;
+    if (computerUseCard) computerUseCard.element.hidden = !isComputerUse;
     workspaceHost.hidden = !isWorkspace;
     archiveHost.hidden = !isArchived;
     skillsCard.hidden = !isSkills;
@@ -554,6 +562,7 @@ window.createSettingsPage = function createSettingsPage({
           selectedSection = id;
           syncSectionVisibility();
           if (selectedSection === 'browser') { void loadBrowserSkill(); return; }
+          if (selectedSection === 'computer-use') { void computerUseCard?.load(); return; }
           if (selectedSection === 'skills') { void loadSkillsRoster(); invalidate(); void load(); return; }
           if (selectedSection === 'mcp') { void loadMcpRoster(); invalidate(); void load(); return; }
           if (isSettingsListSection(selectedSection)) { invalidate(); void load(); }
@@ -571,14 +580,17 @@ window.createSettingsPage = function createSettingsPage({
     const headerRow = document.createElement('header');
     headerRow.className = 'omp-settings-main-header';
     headerRow.append(sectionTitleEl, scopeSelect);
-    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, skillsCard, mcpCard, archiveHost, body, more);
+    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, ...(computerUseCard ? [computerUseCard.element] : []), skillsCard, mcpCard, archiveHost, body, more);
     mainPane.append(mainInner);
     root.append(sidebar, mainPane);
   }
 
   container.replaceChildren(root);
   syncSectionVisibility();
-  if (!isModelsModal) void loadBrowserSkill();
+  if (!isModelsModal) {
+    if (selectedSection === 'computer-use') void computerUseCard?.load();
+    else void loadBrowserSkill();
+  }
   if (selectedSection === 'all') {
     status.textContent = 'Loading settings…';
     renderPreview();
@@ -1042,6 +1054,7 @@ window.createSettingsPage = function createSettingsPage({
     if (validSections.includes(section)) selectedSection = section;
     syncSectionVisibility();
     if (selectedSection === 'browser') return loadBrowserSkill();
+    if (selectedSection === 'computer-use') return computerUseCard?.load();
     if (selectedSection === 'skills') { void loadSkillsRoster(); invalidate(); return load(true); }
     if (selectedSection === 'mcp') { void loadMcpRoster(); invalidate(); return load(true); }
     if (isSettingsListSection(selectedSection) || selectedSection === 'models') {

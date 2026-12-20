@@ -43,6 +43,7 @@ const { clearPersistentBrowserData } = require('./features/browser/browser-surfa
 const { getBrowserPrefs, updateBrowserPrefs, setBrowserPersist, createBrowserTabStore, DEFAULTS: BROWSER_PREF_DEFAULTS } = require('./features/browser/browser-prefs.cjs');
 const { createBrowserBridge } = require('./features/browser/browser-bridge.cjs');
 const { getBrowserSkillStatus, setBrowserSkillEnabled } = require('./features/browser/browser-skill.cjs');
+const { createComputerUseHost } = require('./features/computer-use/host.cjs');
 const { readScope: readAuditScope, writeScope: writeAuditScope, readFindings: readAuditFindings, postLead: postAuditLead } = require('./features/audit/audit-schema.cjs');
 const { citeCheckFinding } = require('./features/audit/solidity-verify.cjs');
 const { detectWeb3Tools, runSlither, runForgePoc } = require('./features/audit/web3-tools.cjs');
@@ -62,6 +63,7 @@ const page = path.join(__dirname, 'features', 'workspace', 'renderer', 'index.ht
 const pageUrl = pathToFileURL(page).href;
 const appIconPath = path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png');
 const chatWindows = require('./features/workspace/chat-windows.cjs').createChatWindows();
+const computerUseHost = createComputerUseHost();
 let foregroundWindow;
 let workspaceShells;
 let workspaceBrowsers;
@@ -180,6 +182,7 @@ function createWorkspace(initialTarget) {
   let panels;
   let previewChatImage;
   let connection;
+  let activeComputerUseWriter = null;
   let generation = 0;
   let highlightedHandle;
   let project, proposedFolder, bootPending;
@@ -422,6 +425,7 @@ function createWorkspace(initialTarget) {
     trusted(event);
     let browserSession;
     let activeCandidate;
+    let computerUseWriter = null;
     if (selection.mode === 'tools' && browserBridge) {
       try {
         const meta = await resolveMetadataScope({
@@ -440,11 +444,57 @@ function createWorkspace(initialTarget) {
       browserSession?.revoke();
       return stale();
     }
+    const computerUseEligible = process.platform === 'linux' && computerUseHost.enabled &&
+      selection.mode === 'tools' && supportsNativeDesktopFeatures(selectedVersion);
+    const isComputerUseLive = sessionId => {
+      if (owner !== generation || !activeCandidate || connection !== activeCandidate) return false;
+      if (activeCandidate.stopping || activeCandidate.closed) return false;
+      if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return false;
+      if (!contents || contents.isDestroyed() || contents.mainFrame.url !== pageUrl) return false;
+      if (chatWindows.active !== view) return false;
+      if (!activeCandidate.activeTurn || activeCandidate.activeTurn.aborting) return false;
+      if (sessionId && activeCandidate.target?.id && activeCandidate.target.id !== sessionId) return false;
+      return true;
+    };
+    if (computerUseEligible) {
+      computerUseWriter = computerUseHost.openWriter({
+        isCurrent: isComputerUseLive,
+        confirm: async (dialog, { sessionId } = {}) => {
+          if (!isComputerUseLive(sessionId)) return false;
+          const { response } = await workspaceMessageBox({
+            type: 'question',
+            title: typeof dialog?.title === 'string' ? dialog.title : 'Allow Linux computer use?',
+            message: typeof dialog?.message === 'string' ? dialog.message : '',
+            buttons: Array.isArray(dialog?.buttons) && dialog.buttons.length === 2 ? dialog.buttons : ['Cancel', 'Allow'],
+            defaultId: 0, cancelId: 0, noLink: true,
+          });
+          if (!isComputerUseLive(sessionId)) return false;
+          return response === 1;
+        },
+        publish: state => {
+          if (!contents || contents.isDestroyed() || contents.mainFrame.url !== pageUrl) return;
+          contents.send('omp:computer-use-state', state);
+        },
+      });
+    }
+    if (activeComputerUseWriter && activeComputerUseWriter !== computerUseWriter) {
+      const previous = activeComputerUseWriter;
+      activeComputerUseWriter = null;
+      void previous.close();
+    }
+    const writerEnv = {
+      ...(options.env || process.env),
+      OMP_DESKTOP_COMPUTER_USE: 'managed',
+      ...(browserSession && { OMP_DESKTOP_BROWSER_URL: browserSession.url, OMP_DESKTOP_BROWSER_TOKEN: browserSession.token }),
+    };
     const candidate = activeCandidate = new RpcConnection(selectedExecutable, selection, {
       ...options,
+      env: writerEnv,
       ...(browserSession && {
-        env: { ...process.env, OMP_DESKTOP_BROWSER_URL: browserSession.url, OMP_DESKTOP_BROWSER_TOKEN: browserSession.token },
         browserExtension: unpacked('browser', 'browser-extension.mjs'),
+      }),
+      ...(computerUseWriter && {
+        computerUse: { extension: unpacked('computer-use/plugin', 'desktop.mjs'), writer: computerUseWriter },
       }),
       isOwner: () => current() && !candidate.stopping,
       settingsExtension: selection.mode === 'tools' && supportsNativeDesktopFeatures(selectedVersion) ?
@@ -472,10 +522,15 @@ function createWorkspace(initialTarget) {
       }),
     });
     connection = candidate;
+    if (computerUseWriter) activeComputerUseWriter = computerUseWriter;
     const current = () => connection === candidate && owner === generation &&
       mainWindow && !mainWindow.isDestroyed() && contents.mainFrame.url === pageUrl;
     candidate.onClose = message => {
       browserSession?.revoke();
+      if (computerUseWriter && activeComputerUseWriter === computerUseWriter) {
+        activeComputerUseWriter = null;
+        void computerUseWriter.close();
+      }
       for (const ask of pendingAsks.values()) if (ask.candidate === candidate) ask.finish({ cancelled: true });
       if (current()) {
         if (candidate.mode !== 'startup') panels.block();
@@ -484,6 +539,10 @@ function createWorkspace(initialTarget) {
       if (connection === candidate) connection = undefined;
     };
     candidate.onTurn = update => {
+      if (update.kind === 'identity-error' || update.kind === 'error' ||
+          update.kind === 'settled' || (update.kind === 'result' && update.settled === true)) {
+        void activeComputerUseWriter?.release();
+      }
       if (!current()) return;
       if (update.kind === 'subagents') {
         contents.send('omp:subagents', { generation: owner, sessionId: candidate.target?.id, children: update.children });
@@ -501,9 +560,17 @@ function createWorkspace(initialTarget) {
         const panelHandle = result.mode === 'startup' ? null : writerPanels(candidate, result);
         return { ...result, generation: owner, panelHandle, draftKey: writerDraftKey(candidate, result) };
       }
+      if (computerUseWriter && activeComputerUseWriter === computerUseWriter) {
+        activeComputerUseWriter = null;
+        void computerUseWriter.close();
+      }
       await candidate.stop();
       return stale();
     } catch (error) {
+      if (computerUseWriter && activeComputerUseWriter === computerUseWriter) {
+        activeComputerUseWriter = null;
+        void computerUseWriter.close();
+      }
       if (connection === candidate) connection = undefined;
       return { status: 'error', message: error.message };
     }
@@ -542,6 +609,11 @@ function createWorkspace(initialTarget) {
     revokeWorkspace();
     compatibilityShown = false;
     const surface = terminalSurface;
+    const computerUseWriter = activeComputerUseWriter;
+    if (computerUseWriter) {
+      activeComputerUseWriter = null;
+      void computerUseWriter.close();
+    }
     try {
       if (writer.surface === 'interactive') await writer.close();
       else await writer.stop();
@@ -706,7 +778,7 @@ function createWorkspace(initialTarget) {
       await terminalSurface.ready;
       candidate = createInteractiveOwner({
         executable: selectedExecutable, selection, resume: newSession ? undefined : scope, newSession,
-        version: selectedVersion, env: process.env,
+        version: selectedVersion, env: { ...process.env, OMP_DESKTOP_COMPUTER_USE: 'managed' },
         extensionEntry: unpacked('chat/interactive', 'bridge.mjs'),
         isOwner: current, validateIdentity,
         showForm: request => showOwnedForm(owner, current, request),
@@ -852,9 +924,12 @@ function createWorkspace(initialTarget) {
         const { width, height } = mainWindow.contentView.getBounds();
         chatWindows.resize({ x: 0, y: 0, width, height });
       });
+      mainWindow.on('minimize', () => { void computerUseHost.releaseAll(); });
+      mainWindow.on('hide', () => { void computerUseHost.releaseAll(); });
       mainWindow.on('close', event => {
         if (!explicitQuit && trayHost?.isActive()) {
           event.preventDefault();
+          void computerUseHost.releaseAll();
           mainWindow.hide();
           return;
         }
@@ -902,6 +977,11 @@ function createWorkspace(initialTarget) {
         terminalSurface = undefined;
       }
       invalidateScope();
+      if (activeComputerUseWriter) {
+        const computerUseWriter = activeComputerUseWriter;
+        activeComputerUseWriter = null;
+        void computerUseWriter.close();
+      }
       if (connection) {
         const writer = connection;
         connection = undefined;
@@ -935,6 +1015,7 @@ function createWorkspace(initialTarget) {
       revokeWorkspace();
       compatibilityShown = false;
       terminalSurface?.hide();
+      void activeComputerUseWriter?.release();
     }, isActive => {
       if (isActive) workspaceShells?.relayout(contents);
       if (!terminalSurface) return;
@@ -1430,7 +1511,8 @@ function createWorkspace(initialTarget) {
         });
         await terminalSurface.ready;
         holder.transport = await createPtyTransport({
-          executable: selectedExecutable, cwd: project, args, env: process.env, rows: 28, cols: 90,
+          executable: selectedExecutable, cwd: project, args,
+          env: { ...process.env, OMP_DESKTOP_COMPUTER_USE: 'managed' }, rows: 28, cols: 90,
         });
         if (setupProcess !== holder || owner !== generation) throw new Error('Setup scope changed.');
         const streams = [holder.transport.stdout, holder.transport.stderr];
@@ -2585,10 +2667,115 @@ function createWorkspace(initialTarget) {
           return response === 1 && connection === writer && owner === generation;
         });
       }));
+    ipcMain.handle('omp:computer-use-status', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      try {
+        const status = await computerUseHost.status(activeComputerUseWriter);
+        trusted(event);
+        return {
+          ...status,
+          connected: Boolean(connection),
+          instrumented: Boolean(activeComputerUseWriter && status.instrumented),
+        };
+      } catch {
+        return { enabled: false, supported: false, state: 'unavailable', generation: 0, diagnostic: 'Could not read Computer Use availability.', connected: Boolean(connection), instrumented: false };
+      }
+    });
+    ipcMain.handle('omp:computer-use-check', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      if (process.platform !== 'linux') return { status: 'unavailable', diagnostic: 'Linux Computer Use is available only on Linux.', readiness: null, limitations: [] };
+      try {
+        const result = await computerUseHost.check();
+        trusted(event);
+        return result;
+      } catch {
+        return { status: 'unavailable', diagnostic: 'Could not check the Linux Computer Use helper.', readiness: null, limitations: [] };
+      }
+    });
+    ipcMain.handle('omp:computer-use-enabled', async (event, enabled, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof enabled !== 'boolean') return stale();
+      if (process.platform !== 'linux') {
+        return { status: 'unavailable', state: 'unavailable', enabled: false, supported: false, diagnostic: 'Linux Computer Use is available only on Linux.' };
+      }
+      if (enabled) {
+        if (computerUseHost.enabled) {
+          const status = await computerUseHost.status(activeComputerUseWriter);
+          trusted(event);
+          return {
+            ...status, status: status.state, enabled: true, connected: Boolean(connection),
+            instrumented: Boolean(activeComputerUseWriter && status.instrumented),
+          };
+        }
+        const { response } = await workspaceMessageBox({
+          type: 'question',
+          title: 'Enable Linux computer use?',
+          message: 'Enable Computer Use for new tool-enabled chats?',
+          detail: 'Loads the Linux Computer Use plugin into newly started tool-enabled chats using the external installed helper. Enabling does not observe the screen or control input; each user turn asks separately. OMP tool approvals and OS prompts still apply.',
+          buttons: ['Cancel', 'Enable Computer Use'], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        trusted(event);
+        if (response !== 1) return { status: 'canceled', state: 'off', enabled: false };
+        const result = await computerUseHost.setEnabled(true);
+        trusted(event);
+        const status = await computerUseHost.status(activeComputerUseWriter);
+        const connected = Boolean(connection);
+        const instrumented = Boolean(activeComputerUseWriter && status.instrumented);
+
+        const diagnostic = result.status === 'ready' && connected && !activeComputerUseWriter
+          ? 'Computer Use is enabled. Start a new connection to arm it in this chat.'
+          : result.diagnostic || status.diagnostic;
+        const payload = {
+          ...status, ...result,
+          status: result.status,
+          state: result.status === 'ready' ? 'ready' : result.status === 'off' ? 'off' : 'unavailable',
+          enabled: computerUseHost.enabled, supported: true, connected, instrumented,
+          ...(diagnostic ? { diagnostic } : {}),
+        };
+        if (result.status === 'ready' && connected && !activeComputerUseWriter) payload.btnNote = diagnostic;
+        if (!contents.isDestroyed() && contents.mainFrame.url === pageUrl) {
+          contents.send('omp:computer-use-state', {
+            state: payload.state, enabled: payload.enabled, supported: true,
+            generation: status.generation, instrumented, connected,
+            ...(diagnostic ? { diagnostic } : {}),
+          });
+        }
+        return payload;
+      }
+      const result = await computerUseHost.setEnabled(false);
+      trusted(event);
+      const status = await computerUseHost.status(null);
+      const payload = {
+        ...status, ...result,
+        status: 'off', state: 'off', enabled: false, supported: true,
+        connected: Boolean(connection), instrumented: false,
+      };
+      if (!contents.isDestroyed() && contents.mainFrame.url === pageUrl) {
+        contents.send('omp:computer-use-state', {
+          state: 'off', enabled: false, supported: true, generation: status.generation,
+          connected: Boolean(connection), instrumented: false, diagnostic: 'Computer Use is disabled.',
+        });
+      }
+      return payload;
+    });
+    ipcMain.handle('omp:computer-use-stop', async (event, expected, ...extra) => {
+      trusted(event);
+      if (extra.length || !Number.isSafeInteger(expected) || expected < 0 || chatWindows.active !== view) return stale();
+      try {
+        const result = await computerUseHost.stop(expected);
+        trusted(event);
+        return result;
+      } catch {
+        return { status: 'error', message: 'Could not stop Computer Use.' };
+      }
+    });
     ipcMain.handle('omp:abort-turn', async (event, owner) => {
       trusted(event);
       if (owner !== generation) return stale();
       if (!connection) return { status: 'idle' };
+      void activeComputerUseWriter?.release();
       try { return await connection.abortTurn(); }
       catch (error) {
         if (owner !== generation) return stale();
@@ -2614,6 +2801,7 @@ app.on('before-quit', event => {
   if (drained) return;
   event.preventDefault();
   if (!quitting) {
+    void computerUseHost.releaseAll();
     if (foregroundWindow && !foregroundWindow.isDestroyed()) {
       try { foregroundWindow.destroy(); } catch { /* ignore */ }
     }
@@ -2621,7 +2809,7 @@ app.on('before-quit', event => {
     workspaceBrowsers?.shutdown();
     void browserBridge?.close();
     management?.abort();
-    const drainWork = Promise.allSettled([chatWindows.shutdown(), management?.finished]);
+    const drainWork = Promise.allSettled([chatWindows.shutdown(), management?.finished, computerUseHost.shutdown()]);
     const deadline = new Promise(resolve => {
       const t = setTimeout(resolve, 2500);
       t.unref?.();

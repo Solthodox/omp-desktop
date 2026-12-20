@@ -1,0 +1,81 @@
+# Linux Computer Use plugin (`computer-use-linux`)
+
+Status: **Not working** for ledger promotion. Scripted evidence exists for the boundaries below; the human acceptance recipe has not been performed by a real tester on a packaged build, and live GNOME/Wayland OS permission prompts were not exercised.
+
+This is an **opt-in Linux host plugin** that registers the OMP tool `computer_use_linux` for the main agent. It is separate from OMP's native `computer-control` eval surface and `computer-clipboard`. It does not implement a shell, REPL, batch runner, clipboard, file operation, installer, daemon, HTTP listener, or settings writer.
+
+## Provenance and installed helper
+
+- OMP contract pin: `can1357/oh-my-pi@cb67fc9fe65eda84e9c237e872c14e61d941cfcc` (19.4.4); plugin API exercised on installed `omp 19.6.1`. The pin itself was not installed or run here (OMP is not installed/updated by this work).
+- Community helper: `ilysenko/codex-desktop-linux@2af0cb7995a80304814c9cfade6e48540ae9271a`, package `codex-computer-use-linux` `0.7.67` (MIT, © 2025 ilysenko). `desktop/features/computer-use/plugin/NOTICE` records the license and adaptation. No wrapper source is copied or vendored; only the documented MCP JSON-RPC/tool contract is spoken.
+- Standalone pinned helper build for tests: exported with `git archive` into a temporary directory and built with `CARGO_TARGET_DIR` outside `/tmp` (`cargo build --locked --manifest-path .../Cargo.toml --package codex-computer-use-linux --bin codex-computer-use-linux`). It was not installed into the system or user's Codex package.
+- During this work the installed Codex Desktop Linux app auto-updated and the opt-in feature was enabled by the user. The old installed helper `/opt/codex-desktop/resources/plugins/openai-bundled/plugins/computer-use/bin/codex-computer-use-linux` (`0.3.1-linux-alpha1`, source commit `e8003fcb8bb49ab61e8f5ba96504bf0d13c9b281`) disappeared. The new package staged:
+  `/opt/codex-desktop/resources/plugins/openai-bundled/plugins/unified-computer-use/bin/codex-computer-use-linux` (`0.7.72`), alongside a manifest-only `computer-use` plugin and a `unified-computer-use` `cua_repl` Node config. Only the native `mcp` helper at that new path is used by this plugin; the `cua_repl`/Codex app internals are not loaded.
+- Helper resolution: explicit absolute `OMP_COMPUTER_USE_LINUX_BIN` override, otherwise the old installed path, then the new `unified-computer-use` installed path. No `PATH` lookup, relative path, or CWD search. Existing files must be regular, executable, owned by the current user/root, and not group/world-writable. The legacy `0.3.1-linux-alpha1` binary no longer exists on this machine, so its real X11 run is not claimed; synthetic protocol/schema tests cover its flat fields and cropped-window fallback.
+
+## Install and activation
+
+### Standalone OMP CLI (interactive TUI only)
+
+```sh
+OMP_PROFILE=<profile> omp plugin link "$PWD/desktop/features/computer-use/plugin"
+omp --profile <profile>          # start a fresh interactive TUI session
+```
+
+The plugin registers `computer_use_linux` for the **main agent only**, on a new tool-enabled session. It is not exposed in `--no-tools`, RPC-only, or subagent sessions. Required per-call consent uses `ctx.ui.confirm`; `ctx.mode` must be `tui` with `ctx.hasUI`, and `ctx.ui.setStatus` reports Observing/Controlling. Denial or abort is the default-safe path; Stop is the Desktop composer control; Ctrl-C/Escape on the consent selector declines.
+
+### OMP Desktop
+
+- Launch the Desktop build; **Computer Use starts off every launch**.
+- Open **Settings → Integrations → Computer Use**. `Check setup` runs the helper's bounded `doctor` summary (sanitized; no raw command lines, environment or paths from diagnostics) and does not change OS settings or install anything. Opening Settings alone does not probe.
+- Enabling requires a native confirmation dialog and a successful helper handshake. It then applies to newly started tool-enabled writers. An already connected chat is told to start a new connection; it is never silently reconnected and drafts are not discarded.
+- Pipes: `desktop/features/computer-use/plugin/desktop.mjs` is injected only by the Desktop main host with dedicated fds 5/6. RPC and embedded interactive writers set `OMP_DESKTOP_COMPUTER_USE=managed`, making a separately linked CLI `index.mjs` inert and preventing double registration.
+- Disabling immediately revokes all Desktop writers; already-loaded calls reply with a disabled refusal and the existing connection needs a new connection to re-arm. Tray hide/minimize/quit and chat deactivation release active turns.
+- Helper override: set `OMP_COMPUTER_USE_LINUX_BIN` to an absolute trusted executable path in Desktop's launch environment.
+
+## Consent, approvals and limits
+
+- **Observation** (`doctor`, `list_apps`, `list_windows`, `focused_window`, `get_app_state`, `screenshot`) asks `Allow Linux screen access?` once per user turn; denial is cached for that turn. The dialog states app names, accessibility text and screenshots reach the model/journal. Observation calls never raise or activate windows; `screenshot` sends `raise_window:false`; `get_app_state` asks for no screenshot.
+- **Control** (`activate_window`, `type_text`, `press_key`, `click`, `scroll`, `drag`, `perform_action`, `set_value`, `move_window`, `resize_window`) requires a separate `Allow Linux computer control?` dialog naming the action and target (or whole-desktop scope) before dispatch; denial is cached. Legacy whole-desktop drag requires explicit whole-desktop consent, a fresh desktop screenshot and verified foreground; a full-frame fallback crop is refused.
+- OMP's own tool approval policy and OS/compositor prompts still apply. `tools.approvalMode: yolo` plus `tools.approval.computer_use_linux: deny` refuses the call without screen/control dialogs or fixture changes (tested).
+- Cross-turn/process exclusion uses `/usr/bin/flock` on a private uid-owned lock under the trusted runtime directory; a second owner is refused with busy. External helper ownership is never relayed.
+- Observations/changes invalidate old accessibility indexes and coordinate observations; coordinate input uses one conversion from image pixels, requires a fresh screenshot, and is bounds-checked. PNG output must be valid, ≤2 MiB, and at most 1920 px per side; window captures require confirmed cropping.
+- Standalone CLI helpers are not supported; GNOME Shell extension/KWin/Hyprland setup actions, `run_batch`, `get_tree_page`, `setup_*`, `reset_portal_session` and arbitrary tools are not exposed. Input is foreground-verified; there is no background keyboard/mouse injection.
+- TUI/Desktop dialogs are the only consent UI; renderer receives only bounded availability/state/generation/action label/safe diagnostic. Helper stderr is not a UI surface.
+
+## Scripted evidence (2026-12-20)
+
+Test fixture: `desktop/test/helpers/computer-use-fixture.cjs` creates a private root/runtime, Xvfb display with its own Xauthority, private D-Bus session bus, private dconf/AT-SPI registry, two named GTK windows with entries/buttons and synthetic marker pixels, and a temporary extracted Openbox + `wmctrl` (from distro `.deb` packages, not system-installed). The real helper is copied into the fixture root (0700) and run inside `bwrap` with private PID/IPC/UTS/net namespaces, a minimal `/dev`, only the private display socket and fixture paths, and read-only system/runtime dependencies. It never uses the live display, session bus, input devices or personal profile. Missing fixture dependencies fail explicitly.
+
+Commands and observed results (all exit 0 unless noted):
+
+- `node --test desktop/features/computer-use/host.test.cjs desktop/features/computer-use/backend.test.cjs desktop/features/computer-use/controller.test.cjs` — **30 pass** (11 host boundary, 11 backend, 8 controller). Host tests use synthetic plugin modules/JS streams (no helper/display): fragmented ready handshake, bad/oversized frames, disabled writer after re-enable, stop generation binding and idempotent release/close, `releaseAll` backend close, post-confirm session recheck, passive status/busy diagnostics reuse, late-enable-vs-disable intent race, at-most-once terminal reply after `failWriter`, and actual-controller decline. Backend/controller tests cover helper path parent/owner/mode/set-id and 0600 single-link lock validation; bounded MCP frames, strict JSON-RPC result/error envelope, deadlines, abort/EOF/close without replay; protocol errors, oversized replies, bad images, unsupported tools/fields, legacy capabilities; consent caching, denial revokes turn/backend/observation state, second control consent, verified AX scope/indices/snapshot, stale refs, coordinate conversion with consistent dimensions/origin, crop fallback refusal, whole-desktop drag requirements, concurrent calls, late approvals, Stop, stale epochs, missing screenshot refusal, sanitized doctor/list_apps.
+- `OMP_DESKTOP_TEST_CLI="$(command -v omp)" OMP_COMPUTER_USE_LINUX_BIN=/abs/pinned/0.7.67/helper node --test desktop/features/computer-use/plugin.test.cjs` — **3 pass**, 41.2s. Actual `omp plugin link` in the disposable profile, interactive PTY main session, real screenshots/AX and effects: screen deny/allow, control deny/allow, fresh-turn re-asks, busy lock second owner, `set_value` only Alpha (`OMP-CU-42`), coordinate click + keyboard `type_text` (`TYPED-BY-CLICK`), `move_window`/`resize_window` (420×240), `perform_action` clicked Alpha button, OMP policy deny, `--no-tools` no capture, missing helper no capture.
+- `OMP_DESKTOP_TEST_CLI="$(command -v omp)" OMP_COMPUTER_USE_LINUX_BIN=/opt/codex-desktop/resources/plugins/openai-bundled/plugins/unified-computer-use/bin/codex-computer-use-linux node --test desktop/features/computer-use/plugin.test.cjs` — **3 pass**, 39.7s. Same suite against the newly installed 0.7.72 helper.
+- `npm run package:linux` — exit 0; produced `dist/omp-desktop-1.0.0-amd64.deb`, SHA-256 `ba003f3cb5a28503ad256808c2955ccfb622f241a41c66b8211bfb3ecbe13401`.
+- `npm run test:package-linux` — exit 0; verified root-owned Chromium helper, AppArmor userns policy, sandboxed menu entry, unpacked plugin manifest/entrypoints/self-contained imports and feature presenter assets.
+- `OMP_DESKTOP_TEST_CLI=... OMP_COMPUTER_USE_LINUX_BIN=/abs/pinned/0.7.67/helper OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_BINARY=$PWD/dist/linux-unpacked/omp-desktop node --test desktop/features/computer-use/desktop.test.cjs` — **1 pass**, 17.9s. Packaged Linux Electron build, CLI plugin also linked in profile (no double registration), Computer Use Settings shows source/version without auto probe, Check setup doctor readiness, enable native confirm Cancel then Enable, existing uninstrumented chat message, native screen deny/allow, composer Observing chip + accessible Stop via CDP keyboard, narrow 540px layout with screenshot capture, no helper/secret leak in chat/composer, control deny then allow (`OMP-CU-42` only Alpha, Beta untouched), disable revokes without consent dialog, re-enable tells existing chat to start a new connection.
+- `OMP_DESKTOP_TEST_CLI=... OMP_COMPUTER_USE_LINUX_BIN=/opt/.../unified-computer-use/bin/codex-computer-use-linux OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_BINARY=$PWD/dist/linux-unpacked/omp-desktop node --test desktop/features/computer-use/desktop.test.cjs` — **1 pass**, 17.2s (packaged build with 0.7.72 helper).
+
+Additional existing consumer tests were run with `OMP_DESKTOP_UI_TEST=1 node --test --test-concurrency=1` for `rpc-connection`, `rpc-tools`, `generated-image`, `settings-ui`, `composer-layout`, `plan-ui`, `live-settings-workflow` and `package`. The package, settings, composer/layout and rpc-connection checks passed; `generated-image.test.cjs` and `plan-ui.test.cjs` timed out waiting for OMP-tool/plan-card UI expectations (the generated-image timeline did show the read completed), and `rpc-tools.test.cjs` failed after its body in fixture cleanup with `ENOTEMPTY`; none of those files are changed by this contribution. The new computer-use test files pass individually (30 unit/host tests, 3 CLI tests, 1 packaged Desktop test) and were not run in the same process as those unrelated UI files.
+
+Offline roadmap checks: `python3 -B scripts/check_parity.py` (exit 0; 393 distinct features, 19 Working, 374 Not working, 59 docs pages), `python3 -B scripts/test_check_parity.py` (8 tests, OK), `python3 -B scripts/test_check_upstream.py` (11 tests, OK).
+
+### Not run / remaining gap
+
+- Real GNOME Wayland/portal permission dialog, compositor-specific capture permission and setup UI were not available or run; only the synthetic X11/EWMH + AT-SPI fixture was exercised.
+- Legacy installed `0.3.1-linux-alpha1` real binary is no longer present after the Codex Desktop update; its schema/capability behavior is tested synthetically (including missing screenshot and crop-fallback refusal), not against a real legacy child.
+- The human recipe below is **not signed off** and no reviewer has promoted the ledger row.
+- Automated CLI `--resume` of the exact Desktop-written journal was explored with a fresh CLI profile (the standalone fixture probe asked for screen consent and read the AX marker when given a copy of the journal), but the in-test resume harness was not retained as a stable automated assertion; the Desktop test instead verifies Desktop's own close/cleanup and standalone CLI/Desktop flows separately. A human should verify same-profile CLI resume after a normal Desktop quit before promotion.
+
+## Human recipe (not sign-off)
+
+1. Use a disposable Linux user/VM with a disposable OMP profile (`qa`) and an empty project directory. Install a packaged `omp-desktop` build; do not use personal transcripts, keys or your real Codex profile. Install/enable a trusted `codex-computer-use-linux` helper or build pinned `0.7.67` from `ilysenko/codex-desktop-linux@2af0cb7995a80304814c9cfade6e48540ae9271a` and set `OMP_COMPUTER_USE_LINUX_BIN` to its absolute path.
+2. Open a terminal/editor and a second throwaway app/window with two differently named controls. Record the helper path/version, build hash, OMP CLI version and OS/session type (X11 or Wayland/compositor).
+3. Start the packaged app; open Settings → Integrations → Computer Use. Confirm the page shows the helper source/path without running `doctor`. Click **Check setup** and record each readiness row/message; confirm no OS setting or helper install changed.
+4. Enable the plugin; accept the native confirmation. Confirm the card says it applies to new connections; if a chat is already connected, confirm it tells you to start a new connection and does not discard a draft. Disable, confirm the chip/status disappears, and re-enable.
+5. In a new tool-enabled chat, ask to observe the target window. Accept `Allow Linux screen access?`; record the AX text and screenshot that reach the model/journal. Start a fresh turn and decline (`Escape`/Cancel); confirm no observation/input occurs and no repeated dialog appears in that turn.
+6. Ask for a control action and decline the control dialog; verify the target is unchanged. In a new turn allow both dialogs; use a harmless `set_value`/button click, then a coordinate click plus typed text and window move/resize. Observe Observing/Controlling in the composer, use the focused **Stop** control; verify the active turn stops and a fresh turn asks for consent again.
+7. Switch chats or hide/minimize the window during a pending consent/action; verify the pending turn is revoked. Restart the app; confirm Computer Use is off. Repeat with a missing helper path and with OMP tool policy `tools.approval.computer_use_linux: deny`; confirm no consent UI, capture or input happens when the tool is unavailable/denied.
+8. Close the app normally, then resume the same saved chat with the installed CLI (with the plugin linked in the same profile if testing the standalone CLI). Verify the journal opens and the CLI asks for its own screen/control consent before touching the target. If on GNOME Wayland, record any OS/portal consent dialogs or denial and note limitations.
+9. Record exact revision/deb hash, OMP version, tester, dates and redacted observations. Do not promote the README row to Working until scripted and human gates are both reviewed.

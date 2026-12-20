@@ -37,6 +37,7 @@ module.exports = {
     'desktop/features/audit/solidity-verify.cjs',
     'desktop/features/audit/web3-tools.cjs',
     'desktop/features/audit/bounty-report.cjs',
+    'desktop/features/computer-use/plugin/**/*',
   ],
   linux: {
     target: ['deb'],

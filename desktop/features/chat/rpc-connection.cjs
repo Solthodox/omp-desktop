@@ -145,7 +145,7 @@ class RpcConnection {
   // it NEVER supplies resume/new-session flags, an existing journal or a writer cwd.
   constructor(executable, selection, {
     env = process.env, launch = spawn, resume, newSession = false, version, showDialog, showAsk, isOwner = () => true,
-    settingsExtension, browserExtension, showForm,
+    settingsExtension, browserExtension, computerUse, showForm,
   } = {}) {
     this.executable = executable;
     this.selection = selection;
@@ -158,6 +158,8 @@ class RpcConnection {
     this.target = resume;
     this.settingsExtension = settingsExtension;
     this.browserExtension = browserExtension;
+    this.computerUse = computerUse;
+    this.computerUseEnabled = false;
     this.settingsRequests = new Map();
     this.settingsNextId = 0;
     this.settingsBuffer = '';
@@ -960,13 +962,22 @@ class RpcConnection {
       typeof this.settingsExtension === 'string' && path.isAbsolute(this.settingsExtension);
     const browserExt = mode === 'tools' && typeof this.browserExtension === 'string' && path.isAbsolute(this.browserExtension)
       ? this.browserExtension : null;
+    const computerUseExt = mode === 'tools' && this.computerUse &&
+      typeof this.computerUse.extension === 'string' && path.isAbsolute(this.computerUse.extension) &&
+      this.computerUse.writer && typeof this.computerUse.writer.attach === 'function'
+      ? this.computerUse.extension : null;
+    this.computerUseEnabled = Boolean(computerUseExt);
+    const stdio = computerUseExt
+      ? ['pipe', 'pipe', 'pipe', this.settingsEnabled ? 'pipe' : 'ignore', this.settingsEnabled ? 'pipe' : 'ignore', 'pipe', 'pipe']
+      : this.settingsEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'];
     this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui', ...(mode === 'text' ? ['--no-tools'] : []),
       ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(this.resume ? ['--resume', this.resume.path] : []),
       ...(this.settingsEnabled ? ['--extension', this.settingsExtension] : []),
-      ...(browserExt ? ['--extension', browserExt] : [])], {
-      cwd, env: this.env, shell: false, windowsHide: true,
-      stdio: this.settingsEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
+      ...(browserExt ? ['--extension', browserExt] : []),
+      ...(computerUseExt ? ['--extension', computerUseExt] : [])], {
+      cwd, env: this.env, shell: false, windowsHide: true, stdio,
     });
+    if (computerUseExt) this.computerUse.writer.attach(this.child);
     this.cwd = cwd;
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', chunk => this.output(chunk));
