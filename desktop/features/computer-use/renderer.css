@@ -1,0 +1,121 @@
+.computer-use-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 260px;
+  padding: 4px 6px 4px 9px;
+  border: 1px solid var(--border, #30404f);
+  border-radius: 999px;
+  background: var(--surface, #131c25);
+  color: var(--fg, #e8eef5);
+  font-size: 12px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.computer-use-chip[hidden] {
+  display: none;
+}
+
+.computer-use-chip[data-state="observing"] {
+  border-color: var(--accent, #ff7052);
+}
+
+.computer-use-chip[data-state="controlling"] {
+  border-color: var(--warning, #f5b942);
+}
+
+.computer-use-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent, #ff7052);
+  flex: 0 0 auto;
+}
+
+.computer-use-chip[data-state="controlling"] .computer-use-dot {
+  background: var(--warning, #f5b942);
+}
+
+#computer-use-state-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.computer-use-stop {
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--border, #30404f);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.computer-use-stop:hover {
+  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+}
+
+.computer-use-stop:focus-visible {
+  outline: 2px solid var(--accent, #ff7052);
+  outline-offset: 2px;
+}
+
+.computer-use-stop:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.omp-settings-computer-use-readiness {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+
+.omp-settings-computer-use-readiness-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 180px) minmax(80px, 110px) 1fr;
+  gap: 10px;
+  align-items: start;
+}
+
+.omp-settings-computer-use-readiness-row dt {
+  font-weight: 600;
+}
+
+.omp-settings-computer-use-readiness-row dd {
+  margin: 0;
+}
+
+.omp-settings-computer-use-readiness-row dd[data-state="ready"] {
+  color: var(--success, #34d399);
+}
+
+.omp-settings-computer-use-readiness-row dd[data-state="unavailable"] {
+  color: var(--error, #f87171);
+}
+
+.omp-settings-computer-use-readiness-row dd[data-state="unknown"] {
+  color: var(--muted, #94a3b8);
+}
+
+.omp-settings-computer-use-readiness-row p {
+  margin: 0;
+}
+
+@media (max-width: 720px) {
+  .computer-use-chip {
+    max-width: 180px;
+  }
+
+  .computer-use-stop {
+    padding: 2px 6px;
+  }
+
+  .omp-settings-computer-use-readiness-row {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}

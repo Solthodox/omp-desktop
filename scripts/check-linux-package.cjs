@@ -75,6 +75,26 @@ function inspect(file) {
       assert.ok(files.includes(`/desktop/features/settings/${asset}`),
         `isolated one-setting credential editor must be packaged: ${asset}`);
     }
+    for (const asset of ['renderer.js', 'renderer.css']) {
+      assert.ok(files.includes(`/desktop/features/computer-use/${asset}`),
+        `computer-use feature presenter must be packaged: ${asset}`);
+    }
+    const computerUsePlugin = path.join(`${asar}.unpacked`, 'desktop', 'features', 'computer-use', 'plugin');
+    const computerUseManifest = JSON.parse(fs.readFileSync(path.join(computerUsePlugin, 'package.json'), 'utf8'));
+    assert.equal(computerUseManifest.name, 'computer-use-linux');
+    assert.equal(computerUseManifest.version, '0.1.0');
+    assert.deepEqual(computerUseManifest.omp?.extensions, ['./index.mjs']);
+    for (const entry of ['index.mjs', 'desktop.mjs', 'backend.mjs', 'tool.mjs', 'controller.mjs', 'helper-supervisor.py', 'NOTICE']) {
+      assert.ok(fs.statSync(path.join(computerUsePlugin, entry)).isFile(),
+        `the self-contained computer-use plugin must ship outside ASAR: ${entry}`);
+    }
+    for (const entry of ['index.mjs', 'desktop.mjs', 'backend.mjs', 'tool.mjs', 'controller.mjs']) {
+      const source = fs.readFileSync(path.join(computerUsePlugin, entry), 'utf8');
+      for (const match of source.matchAll(/(?:^|\n)\s*import\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g)) {
+        assert.ok(match[1].startsWith('./') || match[1].startsWith('node:'),
+          `computer-use plugin must be self-contained with node builtins only: ${entry} imports ${match[1]}`);
+      }
+    }
     assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'interactive', 'bridge.mjs')).isFile(),
       'installed OMP must open the plan extension outside ASAR');
     assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'interactive', 'event-projection.cjs')).isFile(),

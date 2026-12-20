@@ -864,6 +864,12 @@ function makeSettingsApi() {
     setRole: request => window.ompDesktop.setRole({ ...request, profile: currentProfile() }),
     browserSkillStatus: () => window.ompDesktop.browserSkillStatus(),
     setBrowserSkillEnabled: enabled => window.ompDesktop.setBrowserSkillEnabled(enabled),
+    ...(/linux/i.test(navigator.platform || '') && typeof window.ompDesktop.computerUseStatus === 'function' ? {
+      computerUseStatus: () => window.ompDesktop.computerUseStatus(),
+      checkComputerUse: () => window.ompDesktop.checkComputerUse(),
+      setComputerUseEnabled: enabled => window.ompDesktop.setComputerUseEnabled(enabled),
+      stopComputerUse: generation => window.ompDesktop.stopComputerUse(generation),
+    } : {}),
     getBrowserPrefs: () => window.ompDesktop.getBrowserPrefs(),
     updateBrowserPrefs: patch => window.ompDesktop.updateBrowserPrefs(patch),
     clearBrowserData: kind => window.ompDesktop.clearBrowserData(kind),
@@ -1388,6 +1394,10 @@ function showSummary() {
   chatModel.textContent = writerModel || (selected ? 'Verified when sending' : 'No model selected');
 }
 
+const computerUseComposer = typeof window.createComputerUseComposer === 'function'
+  ? window.createComputerUseComposer({ api: window.ompDesktop }) : null;
+computerUseComposer?.start();
+window.addEventListener('focus', () => { void computerUseComposer?.refresh?.(); });
 const advisorChip = document.getElementById('advisor-chip');
 const advisorChipLabel = document.getElementById('advisor-chip-label');
 const clearAdvisorChip = document.getElementById('clear-advisor-chip');
