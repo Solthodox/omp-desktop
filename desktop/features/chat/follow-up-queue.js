@@ -40,15 +40,20 @@ window.createFollowUpQueue = function createFollowUpQueue({ onSteer, onResume, o
 
   function focusRow(id) { list.querySelector(`[data-queue-id="${id}"]`)?.focus(); }
 
+  function updateSave() {
+    const snapshot = edit?.row.snapshot;
+    save.disabled = !editor.value.trim() && !snapshot?.images.length && !snapshot?.files?.length;
+  }
+
   function editRow(row) {
     edit = { key, row };
     editor.value = row.snapshot.text;
-    save.disabled = !editor.value.trim() && !row.snapshot.images.length;
+    updateSave();
     dialog.showModal();
     editor.focus();
     onChange();
   }
-  editor.addEventListener('input', () => { save.disabled = !editor.value.trim() && !edit?.row.snapshot.images.length; });
+  editor.addEventListener('input', updateSave);
   dialog.querySelector('form').addEventListener('submit', event => {
     if (event.submitter !== save || !edit || save.disabled) return;
     edit.row.snapshot = { ...edit.row.snapshot, text: editor.value };
@@ -101,14 +106,16 @@ window.createFollowUpQueue = function createFollowUpQueue({ onSteer, onResume, o
       });
       const body = document.createElement('div'), preview = document.createElement('p');
       preview.className = 'follow-up-text';
-      preview.textContent = row.snapshot.text || 'Image follow-up';
+      const files = row.snapshot.files ?? [];
+      preview.textContent = row.snapshot.text.trim() ? row.snapshot.text : files.length ? 'File follow-up' : 'Image follow-up';
       body.append(preview);
-      if (row.snapshot.images.length) {
+      if (row.snapshot.images.length || files.length) {
         const chips = document.createElement('div');
         chips.className = 'follow-up-images';
-        for (const image of row.snapshot.images) {
+        for (const attachment of [...row.snapshot.images, ...files]) {
           const chip = document.createElement('span');
-          chip.textContent = image.name;
+          chip.textContent = attachment.name;
+          chip.title = attachment.name;
           chips.append(chip);
         }
         body.append(chips);

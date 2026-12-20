@@ -1,0 +1,21 @@
+{
+  "name": "computer-use-linux",
+  "version": "0.1.0",
+  "description": "Opt-in OMP plugin exposing the external Linux computer-use MCP helper as the Linux Computer Use tool.",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "omp": {
+    "extensions": [
+      "./index.mjs"
+    ]
+  },
+  "files": [
+    "index.mjs",
+    "desktop.mjs",
+    "backend.mjs",
+    "tool.mjs",
+    "controller.mjs",
+    "NOTICE"
+  ]
+}

@@ -80,8 +80,7 @@ exec ${shellQuote(omp)} "$@"
     assert.equal(await text('#connection-project'), north.cwd);
     assert.equal(await text('#chat-model'), 'localfixture/test-local');
     assert.equal(await evaluate(`!!${node('#connect-omp')}`), false);
-    await ready('#disconnect-omp');
-    await click('#disconnect-omp');
+    await evaluate('disconnectChat()');
     await until(() => projectChildren(window.pid, f.root).size === 0);
     await see('#connection-status', 'Disconnected');
     await ready('#refresh-sessions');
@@ -251,7 +250,7 @@ test('grouped keyboard navigation, unseen page and stale catalog results stay re
   const handle = oldPage.sessions[0].handle;
   // Scope input races a real pending metadata refresh. Consume the new profile's
   // empty listing before testing stale opaque credentials against the host.
-  await ui.click('#settings-summary');
+  await ui.evaluate('openSettings("workspace")');
   await ui.evaluate(`${node('#refresh-sessions')}.click(); ${input('#profile-mode', 'named', 'change')}`);
   await until(() => ui.evaluate('!busy'));
   await until(async () => await ui.enabled('#profile-name') && await ui.prop('#profile-mode', 'value') === 'named');

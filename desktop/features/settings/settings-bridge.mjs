@@ -240,6 +240,8 @@ export default async function settingsBridge(api) {
     }
   } catch (cause) { answer = { status: 'unavailable', failure: { stage, name: String(cause?.name || 'Error'), code: String(cause?.code || '') } }; }
   const frame = JSON.stringify({ status: answer?.status === 'ok' ? 'ok' : answer?.status || 'unavailable', result: answer });
-  if (Buffer.byteLength(frame) <= MAX_INPUT) fs.writeSync(4, frame + '\n');
+  const response = Buffer.byteLength(frame) < MAX_INPUT ? frame :
+    JSON.stringify({ status: 'too-large', result: { status: 'too-large', failure: 'response-limit' } });
+  fs.writeSync(4, response + '\n');
   if (exitAfterResponse) process.exit(0);
 }

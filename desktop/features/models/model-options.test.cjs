@@ -145,7 +145,7 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   await evaluate(`if (${group}.getAttribute('aria-expanded') !== 'true') ${group}.click()`);
   await evaluate(`${row}.click()`);
   await until(async () => (await text('turns')).includes('NORTH-SAVED-REPLY'));
-  assert.equal(await prop('disconnect-omp', 'disabled'), true, 'passive preview does not open a writer');
+  assert.match(await text('chat-state'), /Read-only/, 'passive preview does not open a writer');
   const callsBeforeOptions = f.server.completionCalls;
   await click('model-options-trigger');
   await until(popupOpen);
@@ -237,10 +237,8 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
     evaluate('new Promise(resolve => window.ompDesktop.onTurn(event => resolve(event.generation)))'), send('slow reply'),
   ]);
   await until(() => f.server.lastCompletionModel === reasoning.id);
-  assert.equal(await prop('model-options-trigger', 'disabled'), true);
-  await pointer('model-options-trigger');
-  assert.equal(await popupOpen(), false, 'a busy writer cannot open the menu');
-  blocked(await bridge('getChatOptions', owner)); blocked(await bridge('setChatOption', owner, plain));
+  assert.equal(await prop('model-options-trigger', 'disabled'), false, 'model picker stays enabled mid-turn');
+  assert.equal(ready(await bridge('getChatOptions', owner), reasoning).effort, effort);
   await click('stop-prompt'); await enabled('model-options-trigger');
   for (const choice of [{ ...reasoning, id: 'MISSING_MODEL_SENTINEL' }, { effort: 'unsupported' }, { ...plain, effort }]) {
     blocked(await bridge('setChatOption', owner, choice));
@@ -253,9 +251,9 @@ test('Electron model and effort menus apply offered choices, preserve the draft,
   await enabled('model-options-trigger');
   assert.equal(f.server.lastCompletionModel, reasoning.id);
   assert.equal(await text('connection-session'), original);
-  await click('disconnect-omp');
+  await evaluate('disconnectChat()');
   await enabled('new-chat');
-  assert.equal(await prop('disconnect-omp', 'disabled'), true);
+  assert.equal(await evaluate(`!!document.querySelector('#disconnect-omp')`), false);
   assert.match(await text('chat-state'), /Read-only/);
   blocked(await bridge('getChatOptions', owner)); blocked(await bridge('setChatOption', owner, plain));
   await click('new-chat'); await click('new-chat-here');

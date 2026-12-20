@@ -77,12 +77,13 @@ auth:
     const env = { HOME: home, XDG_CONFIG_HOME: xdgConfig, XDG_DATA_HOME: xdgData, XDG_STATE_HOME: xdgState, XDG_CACHE_HOME: xdgCache, TMPDIR: tmp, PI_CONFIG_FILES: overlay, OMP_SKIP_SETUP: '0' };
     const childEnv = { ...env, PATH: process.env.PATH || '/usr/bin:/bin', OMP_OFFLINE: '1', OMP_SKIP_SETUP: '1' };
     const versionText = execFileSync(executable, ['--version'], { cwd: project, env: childEnv, timeout: 15000, encoding: 'utf8' });
-    assert.match(versionText, /19\.4\.7/);
+    const version = versionText.trim().split('/').at(-1);
+    assert.ok(require('../installation/version-compat.cjs').supportsNativeDesktopFeatures(version));
     const protectedPaths = [home, xdgConfig, xdgData, xdgState, xdgCache, project, overlay, tmp];
     const before = snapshot(protectedPaths);
     const token = 'fixture-profile-generation';
     const adapter = createSettingsHostAdapter({
-      resolveScope: async () => ({ token, executable, version: '19.4.7', cwd: project, agentDir, configFiles: [], profile: { mode: 'named', name: 'fixture' }, profileArgs: ['--profile', 'fixture'], readEnv: env, home }),
+      resolveScope: async () => ({ token, executable, version, cwd: project, agentDir, configFiles: [], profile: { mode: 'named', name: 'fixture' }, profileArgs: ['--profile', 'fixture'], readEnv: env, home }),
     });
     const coverage = await adapter.coverage();
     assert.equal(coverage.status, 'ok', JSON.stringify(coverage).slice(0, 300));

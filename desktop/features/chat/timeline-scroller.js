@@ -14,6 +14,7 @@
     let followTail = true;
     let prepending = false;
     let programmatic = false;
+    let expectedScrollTop = null;
     let loadScheduled = false;
     let fillScheduled = false;
     let sentinel = null;
@@ -32,6 +33,7 @@
       if (!scroller || prepending) return;
       programmatic = true;
       scroller.scrollTop = scroller.scrollHeight;
+      expectedScrollTop = scroller.scrollTop;
       programmatic = false;
       updateJump();
     }
@@ -113,6 +115,7 @@
         } else if (delta > 0) {
           scroller.scrollTop = prevTop + delta;
         }
+        expectedScrollTop = scroller.scrollTop;
         programmatic = false;
       } finally {
         if (scroller.dataset) delete scroller.dataset.prepending;
@@ -123,6 +126,7 @@
 
     function mount({ stickToBottom = true, target = null } = {}) {
       syncSentinel();
+      expectedScrollTop = null;
       followTail = Boolean(stickToBottom && !target);
       if (target && typeof target.scrollIntoView === 'function') {
         programmatic = true;
@@ -148,6 +152,15 @@
 
     function onScroll() {
       if (prepending || programmatic) return;
+      if (expectedScrollTop !== null && Math.abs(scroller.scrollTop - expectedScrollTop) <= 1) {
+        if (followTail && !atEnd()) scrollToBottom();
+        else {
+          expectedScrollTop = null;
+          updateJump();
+        }
+        return;
+      }
+      expectedScrollTop = null;
       followTail = atEnd();
       updateJump();
       if (hasOlder() && scroller.scrollTop < TOP_THRESHOLD) {
@@ -156,7 +169,7 @@
     }
 
     function onWheel(event) {
-      if (event.deltaY < 0 && followTail && !atEnd()) {
+      if (event.deltaY < 0 && followTail) {
         followTail = false;
         updateJump();
       }

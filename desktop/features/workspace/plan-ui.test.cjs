@@ -66,7 +66,7 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     t.after(async () => { try { await window?.close(); } finally { try { await display?.close(); } finally {
       try { await provider?.close(); } finally { await fixture.close(); }
     } } });
-    if (fixture.version !== '19.4.7') return t.skip('Requires standalone OMP 19.4.7.');
+    if (!require('../installation/version-compat.cjs').supportsNativeDesktopFeatures(fixture.version)) return t.skip('Requires OMP native desktop features.');
     const project = fixture.project('plan-ui');
     fs.writeFileSync(path.join(project, 'composer-attachment.txt'), 'project file attachment');
     const responder = planModel();
@@ -102,10 +102,7 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     assert.equal(await read('document.querySelector("#add-menu").hidden'), true);
     await read(`document.querySelector("#composer-plus").click();
       document.querySelector('#add-menu [data-mode="plan"]').click();`);
-    const dialog = await until(() => window.events.find(event => event.method === 'Page.javascriptDialogOpening'), 5000);
-    assert.ok((await foregroundWindows()).includes(foregroundId), 'Plan handoff confirmation does not replace the native window');
-    assert.match(dialog.message, /separate new Plan chat/i);
-    await window.cdp.send('Page.handleJavaScriptDialog', { accept: true });
+    assert.ok((await foregroundWindows()).includes(foregroundId), 'Plan handoff keeps the native workspace window');
     await until(() => read('!document.querySelector("#active-mode").hidden && document.querySelector("#active-mode-label").textContent === "Plan mode"'), 15000);
     assert.equal(await read('document.querySelector("#active-mode").hidden'), false);
     assert.equal(await read('document.querySelector("#clear-active-mode").getAttribute("aria-label")'), 'Exit active mode');
@@ -114,12 +111,15 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     await read(`document.querySelector('#prompt-text').value='/goal';
       document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));
       document.querySelector('#prompt-text').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));`);
-    await until(() => read('document.querySelector("#goal-objective-dialog").open'), 5000);
-    assert.equal(await read('document.querySelector("#prompt-text").value'), '/goal');
+    await until(() => read("pendingGoalDraft === 'enter' && !goalBudgetChip.hidden"), 5000);
+    assert.equal(await read('document.querySelector("#prompt-text").value'), '');
     const objective = 'Keep this project chat focused on reviewing the existing workspace and its attached project files.';
-    await read(`document.querySelector("#goal-objective").value=${JSON.stringify(objective)};
-      document.querySelector("#goal-objective-dialog button[value=enter]").click();`);
-    await until(() => read(`document.querySelector("#active-mode-label").textContent === ${JSON.stringify(`Goal mode: ${objective}`)}`), 10000);
+    await read(`promptText.value=${JSON.stringify(objective)};
+      promptText.dispatchEvent(new Event('input',{bubbles:true}));
+      promptText.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));`);
+    await until(() => read(`activeMode === 'goal' && !busy && document.querySelector("#active-mode").title === ${JSON.stringify(objective)}`), 10000).catch(async error => {
+      throw new Error(error.message + '; ' + await read('JSON.stringify({activeMode, activeGoalObjective, status:turnStatus.textContent, identityBlocked, pendingGoalDraft})'));
+    });
     assert.equal(await read('document.querySelector("#prompt-text").value'), '');
     assert.equal(await read('document.querySelector("#prompt-text").placeholder'), `Message for goal: ${objective}`);
     await read('document.querySelector("#clear-active-mode").click()');

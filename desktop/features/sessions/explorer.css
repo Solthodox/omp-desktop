@@ -1,20 +1,29 @@
 .rail li button {
   width: 100%;
   min-width: 0;
-  min-height: 1.95rem;
+  min-height: 2rem;
   justify-content: flex-start;
-  gap: .5rem;
-  padding: .28rem .5rem;
+  gap: .48rem;
+  padding: .3rem .55rem;
   border: 1px solid transparent;
-  border-radius: .45rem;
+  border-radius: .55rem;
   background: transparent;
   color: var(--secondary);
+  font-size: .865rem;
+  font-weight: 450;
   text-align: start;
+  box-shadow: none;
 }
-.rail li button:enabled:hover { color: var(--ink); }
+.rail li button:enabled:hover { color: var(--ink); background: rgba(255, 255, 255, .035); border-color: transparent; }
 .rail li button:is([aria-current="true"], [aria-pressed="true"]) { background: transparent; color: var(--ink); }
-.session-line:has([aria-current="true"], [aria-pressed="true"]) { background: var(--surface); }
-.rail li button .icon { width: 1rem; height: 1rem; color: var(--muted); }
+#sessions-rail .session-line > button:first-child { min-height: 2.3rem; font-size: .9rem; }
+#sessions-rail .session-line button:focus-visible { outline-offset: -2px; }
+.session-line:has([aria-current="true"], [aria-pressed="true"]) {
+  background: var(--active);
+  box-shadow: inset 3px 0 0 var(--accent-strong);
+}
+.session-line:has([aria-current="true"], [aria-pressed="true"]) > :first-child { font-weight: 550; }
+.rail li button .icon { width: .98rem; height: .98rem; color: var(--muted); }
 .project-name, .project-context, .session-title, .entry-name {
   min-width: 0;
   overflow: hidden;
@@ -26,7 +35,8 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  border-radius: .45rem;
+  border-radius: .55rem;
+  transition: background-color .12s ease;
 }
 .session-line:hover { background: var(--hover); }
 .session-line:hover > :first-child { color: var(--ink); }
@@ -45,6 +55,13 @@
   opacity: 1;
   pointer-events: auto;
 }
+/* Don't truncate the title to reserve room for buttons the reader can't see. */
+@media (hover: hover) {
+  .session-line:not(:hover, :focus-within) .row-hover-actions {
+    position: absolute;
+    inset-inline-end: 0;
+  }
+}
 @media (hover: none) {
   .row-hover-actions { opacity: 1; pointer-events: auto; }
 }
@@ -53,11 +70,12 @@
   min-height: 1.55rem;
   padding: 0;
   justify-content: center;
-  border-radius: .35rem;
+  border-radius: .42rem;
   color: var(--muted);
+  background: transparent;
 }
-.rail li .row-action-btn .icon { width: .88rem; height: .88rem; color: inherit; }
-.rail li .row-action-btn:enabled:hover { background: var(--surface); color: var(--ink); }
+.rail li .row-action-btn .icon { width: .86rem; height: .86rem; color: inherit; }
+.rail li .row-action-btn:enabled:hover { background: var(--surface); border-color: transparent; color: var(--ink); }
 .rail li .row-action-btn.is-pinned { color: var(--accent); }
 .rail li .row-action-btn.row-action-danger:enabled:hover { color: var(--negative); }
 .rail li .row-action-btn.row-action-new:enabled:hover { color: var(--ink); }
@@ -96,19 +114,24 @@
 }
 @keyframes omp-spin { to { transform: rotate(360deg); } }
 
-#management-status:not(:empty) { margin: .65rem .35rem; font-size: .84rem; overflow-wrap: anywhere; }
+#management-status:not(:empty) { margin: .65rem .35rem; font-size: .82rem; overflow-wrap: anywhere; }
 .rename-form, .rename-form label { display: grid; gap: .7rem; }
-#sessions [data-session-group] { color: var(--secondary); font-weight: 530; }
+#sessions [data-session-group] { color: var(--ink); font-weight: 550; }
 #sessions [data-session-group][aria-expanded="true"] .icon { color: var(--accent); }
 .sessions-inline-search-bar {
   display: flex;
   align-items: center;
-  gap: .25rem;
+  gap: .28rem;
   margin: 0 0 .55rem;
-  padding: .2rem .35rem .2rem .55rem;
-  border: 1px solid var(--edge);
-  border-radius: .5rem;
-  background: var(--surface);
+  padding: .2rem .35rem .2rem .58rem;
+  border: 1px solid var(--line-strong);
+  border-radius: .6rem;
+  background: #0c141d;
+  transition: border-color .14s ease, box-shadow .14s ease;
+}
+.sessions-inline-search-bar:focus-within {
+  border-color: color-mix(in srgb, var(--accent-strong) 55%, var(--line-strong));
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .sessions-inline-search-bar .icon { width: .92rem; height: .92rem; color: var(--muted); flex: none; }
 .sessions-inline-search-bar input {
@@ -117,14 +140,18 @@
   padding: .2rem .25rem;
   border: 0;
   background: transparent;
-  font-size: .85rem;
-  outline: none;
+  font-size: .84rem;
+  box-shadow: none;
 }
+.sessions-inline-search-bar input:focus { box-shadow: none; }
+.sessions-inline-search-bar input::-webkit-search-cancel-button { display: none; }
 .sessions-inline-search-bar .icon-button { width: 1.5rem; min-height: 1.5rem; font-size: 1rem; }
 #sessions-inline-status { margin: 0 .35rem .4rem; font-size: .78rem; color: var(--muted); }
 #sessions-inline-results { display: grid; gap: .18rem; margin-bottom: .75rem; }
 #sessions-inline-results button {
-  display: block;
+  display: grid;
+  gap: .16rem;
+  grid-template-columns: minmax(0, 1fr);
   width: 100%;
   padding: .38rem .5rem;
   border: 0;
@@ -134,26 +161,47 @@
   text-align: start;
 }
 #sessions-inline-results button:hover { background: var(--hover); }
-#sessions-inline-results .search-title { display: block; font-size: .86rem; font-weight: 520; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sessions-inline-results .search-title {
+  display: -webkit-box;
+  font-size: .9rem;
+  font-weight: 550;
+  line-height: 1.4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
 #sessions-inline-results .search-snippet { display: block; font-size: .76rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-name { flex: 0 1 auto; }
 .project-context { flex: 0 3 auto; color: var(--muted); font-size: .78rem; font-weight: 400; }
 .project-context:empty { display: none; }
-#sessions ul { margin: .04rem 0 .45rem .98rem; padding-inline-start: .47rem; border-inline-start: 1px solid var(--line); }
+#sessions ul { margin: .04rem 0 .5rem 1rem; padding-inline-start: .45rem; border-inline-start: 1px solid #263547; }
 :is(#sessions, #pinned-sessions) [data-session-id] { display: block; padding-inline: .55rem; font-weight: 420; }
 .session-title, .entry-problem { display: block; }
-.entry-problem { margin-top: .14rem; color: var(--negative); font-size: .78rem; line-height: 1.4; }
-.pin-context { display: block; margin-top: .1rem; }
-.pinned-note { padding: .3rem .55rem; color: var(--muted); font-size: .78rem; }
+.session-title { line-height: 1.45; }
+.entry-problem { margin-top: .14rem; color: var(--negative); font-size: .77rem; line-height: 1.4; }
+.pin-context { display: block; margin-top: .08rem; color: var(--muted); font-size: .72rem; }
+.pinned-note { padding: .3rem .55rem; color: var(--muted); font-size: .76rem; }
 
-#search-chats-dialog { width: min(90vw, 34rem); max-width: none; }
-#session-search-query { display: block; width: 100%; margin-top: .35rem; }
-#session-search-results { max-height: 52dvh; overflow: auto; padding: .2rem; }
-#session-search-results:empty { display: none; }
-#session-search-results li + li { margin-top: .35rem; }
-#session-search-results button { display: block; width: 100%; text-align: start; overflow-wrap: anywhere; }
-#session-search-results span { display: block; }
-.search-context, .search-snippet { color: var(--secondary); font-size: .82rem; }
+#sessions-inline-status:empty, #sessions-inline-results:empty { display: none; }
+#sessions-inline-results {
+  max-height: 45dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  grid-template-columns: minmax(0, 1fr);
+  scrollbar-width: thin;
+}
+#sessions-inline-results button:focus-visible { background: var(--hover); outline-offset: -2px; }
+#sessions-inline-results .search-context {
+  display: block;
+  color: var(--muted);
+  font-size: .75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#sessions-inline-results .search-snippet { color: var(--secondary); }
+#session-search-more { width: 100%; margin-bottom: .7rem; font-size: .82rem; }
 
 @media (forced-colors: active) {
   .rail li button:is([aria-current="true"], [aria-pressed="true"]) { border-color: Highlight; }

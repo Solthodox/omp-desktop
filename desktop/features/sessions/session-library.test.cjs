@@ -20,8 +20,12 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 
 // Shared by the later capability cases in this file: each test gets an isolated
 // CLI profile, private X server, Electron window, and real DOM/native controls.
-async function createLibraryFixture(t) {
-  const f = await createResumeFixture(omp);
+async function createLibraryFixture(t, options) {
+  const f = await createResumeFixture(omp, options);
+  if (options?.testRuntime === false) {
+    fs.appendFileSync(path.join(f.agent, 'config.yml'), 'setupVersion: 3\n');
+    f.env.CI = 'true';
+  }
   let display, win;
   t.after(async () => {
     try { await win?.close(); }
@@ -34,7 +38,11 @@ async function createLibraryFixture(t) {
   const evaluate = win.evaluate;
   const click = async selector => {
     const enabled = `${node(selector)}?.checkVisibility() && !${node(selector)}.disabled`;
-    await until(() => evaluate(enabled));
+    await until(() => evaluate(enabled)).catch(async error => {
+      const current = await evaluate(`[document.activeElement?.id, firstRun.hidden, connected, busy, catalogBusy,
+        ${node(selector)}?.checkVisibility(), ${node(selector)}?.disabled]`);
+      throw new Error(`${error.message}: ${selector}; focus/setupHidden/connected/busy/catalogBusy/visible/disabled: ${JSON.stringify(current)}`);
+    });
     await evaluate(`${node(selector)}.click()`);
   };
   const present = selector => evaluate(`Boolean(${node(selector)})`);
@@ -322,7 +330,11 @@ function activeEntries(entries) {
 
 test('saved-chat search pages titles and active-branch messages without writers, and rejects stale navigation',
   { skip: !enabled, timeout: 180000 }, async t => {
-    const ui = await createLibraryFixture(t), { f } = ui;
+    // Real lease checks: OMP 19.6.1 skips ownership in PI_TEST_RUNTIME.
+    const ui = await createLibraryFixture(t, { testRuntime: false }), { f } = ui;
+    await until(() => ui.evaluate('connected && !busy && !catalogBusy'), 30000).catch(async error => {
+      throw new Error(`${error.message}: ${await ui.evaluate("connectionStatus.textContent")}`);
+    });
     const target = await f.seedChat(f.project('search target'), {
       text: 'Seed a searchable active conversation', title: 'Explicit Saved Search Title', branched: true,
     });
@@ -363,14 +375,14 @@ test('saved-chat search pages titles and active-branch messages without writers,
     });
     await ui.click('#refresh-sessions');
     await until(() => ui.evaluate(`${node('#refresh-sessions')}.disabled === false`));
-    const resultButtons = () => ui.evaluate(`${node('#session-search-results')}.querySelectorAll('button').length`);
+    const resultButtons = () => ui.evaluate(`${node('#sessions-inline-results')}.querySelectorAll('button').length`);
     const setQuery = async (query, runNow = false) => ui.evaluate(`(() => {
-      const input = ${node('#session-search-query')};
+      const input = ${node('#sessions-inline-search')};
       input.value = ${q(query)};
       input.dispatchEvent(new Event('input', { bubbles: true }));
       if (${runNow}) input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     })()`);
-    const resultButton = (id, kind) => `#session-search-results [data-search-session-id=${q(id)}][data-match-kind=${q(kind)}]`;
+    const resultButton = (id, kind) => `#sessions-inline-results [data-search-session-id=${q(id)}][data-match-kind=${q(kind)}]`;
     const titleResult = id => resultButton(id, 'title');
 
     const openSearch = async () => {
@@ -378,15 +390,15 @@ test('saved-chat search pages titles and active-branch messages without writers,
       await ui.click('#search-chats');
     };
     await openSearch();
-    assert.equal(await ui.present('#search-chats-dialog'), true);
-    await until(() => ui.evaluate(`document.activeElement === ${node('#session-search-query')}`));
+    assert.equal(await ui.evaluate(`${node('#sessions-search')}.checkVisibility()`), true);
+    await until(() => ui.evaluate(`document.activeElement === ${node('#sessions-inline-search')}`));
     const writerState = await ui.evaluate(`${node('#chat-state')}.textContent`);
     const filesBeforeSearch = inventory();
     await setQuery('Pagination');
     await until(async () => await resultButtons() === 24);
     await ui.click('#session-search-more');
     await until(async () => await resultButtons() > 24);
-    assert.ok(await ui.evaluate(`${node('#session-search-results')}.innerText.includes('Pagination fixture')`));
+    assert.ok(await ui.evaluate(`${node('#sessions-inline-results')}.innerText.includes('Pagination fixture')`));
 
     // A replacement query must not leave any title result from the old query.
     await setQuery('Pagination fixture 00', true);
@@ -394,11 +406,22 @@ test('saved-chat search pages titles and active-branch messages without writers,
     await until(() => ui.present(titleResult(target.id)));
     assert.equal(await resultButtons(), 2);
     assert.ok(await ui.present(titleResult(other.id)));
-    assert.doesNotMatch(await ui.evaluate(`${node('#session-search-results')}.innerText`), /Pagination fixture/);
+    for (const [key, code, target] of [['ArrowDown', 40, '#sessions-inline-results button'], ['ArrowUp', 38, '#sessions-inline-search']]) {
+      for (const type of ['keyDown', 'keyUp']) {
+        await ui.win.cdp.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code });
+      }
+      assert.equal(await ui.evaluate(`document.activeElement === ${node(target)}`), true, key);
+    }
+    assert.doesNotMatch(await ui.evaluate(`${node('#sessions-inline-results')}.innerText`), /Pagination fixture/);
     assert.equal(await ui.evaluate(`${node('#chat-state')}.textContent`), writerState, 'search does not close or open the current writer');
     assert.deepEqual(inventory(), filesBeforeSearch);
     await ui.click(titleResult(target.id));
-    await until(async () => await ui.evaluate(`${node('#chat-title')}.textContent.includes('Explicit Saved Search Title')`));
+    await until(() => ui.evaluate(`${node('#chat-title')}.textContent.includes('Explicit Saved Search Title')`), 20000)
+      .catch(async error => {
+        const state = await ui.evaluate(`[chatTitle.textContent, connectionStatus.textContent, busy, connected,
+          ${node('#sessions-inline-status')}.textContent, ${node('#sessions-search')}.hidden]`);
+        throw new Error(`${error.message}: expected a title hit to open, got ${JSON.stringify(state)}`);
+      });
     await until(() => ui.evaluate(`${node('#turns')}.textContent.includes('Markdown Needle [now].')`));
     const treeBefore = inventory();
 
@@ -461,7 +484,7 @@ test('saved-chat search pages titles and active-branch messages without writers,
     await setQuery('Pagination', true);
     await ui.win.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await ui.win.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    await until(() => ui.evaluate(`!${node('#search-chats-dialog')}.open`));
+    await until(() => ui.evaluate(`${node('#sessions-search')}.hidden && document.activeElement === ${node('#search-chats')}`));
 
     // Exercise an expired cursor against the narrow preload API after another
     // query has replaced it. Neither call touches the selected conversation.
@@ -604,7 +627,7 @@ test('session pins are shared with CLI across concurrent changes, pagination, an
     assert.equal(digest(fs.readFileSync(archive)), hash);
     assert.ok(await ui.present(pinnedRow(old.id)));
     await ui.click('#search-chats');
-    await ui.evaluate(`${node('#session-search-query')}.value = 'NORTH-SAVED-REPLY'; ${node('#session-search-query')}.dispatchEvent(new Event('input', { bubbles: true }))`);
+    await ui.evaluate(`${node('#sessions-inline-search')}.value = 'NORTH-SAVED-REPLY'; ${node('#sessions-inline-search')}.dispatchEvent(new Event('input', { bubbles: true }))`);
     await ui.click(`[data-search-session-id=${q(old.id)}][data-match-kind=message]`);
     await until(() => ui.evaluate(`document.activeElement.matches('#turns > li') && document.activeElement.textContent.includes('NORTH-SAVED-REPLY')`));
     assert.equal(await ui.evaluate(`${node('#chat-folder-name')}.title`), restoredCwd);

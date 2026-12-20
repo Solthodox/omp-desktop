@@ -108,7 +108,7 @@ test('plan review projection preserves OMP choices and disabled reasons', () => 
   assert.equal(safeReview({ ...review, options: [{ id: 'execute', label: 'Approve' }] }), null);
 });
 
-test('interactive turn projection excludes reasoning and tool arguments', () => {
+test('interactive turn projection excludes private reasoning and keeps bounded tool arguments', () => {
   assert.equal(projectBridgeEvent({ type: 'message_update', agent: { kind: 'main' }, channel: 'reasoning', text: 'private' }), null);
   assert.deepEqual(projectBridgeEvent({
     type: 'message_end', agent: { kind: 'main' }, message: { role: 'assistant', content: [
@@ -122,9 +122,9 @@ test('interactive turn projection excludes reasoning and tool arguments', () => 
   assert.equal(tool.toolCallId, 'call-1');
   assert.equal(tool.name, 'write');
   assert.equal(tool.state, 'running');
-  assert.equal(tool.argumentsText, 'Sensitive preview withheld.');
-  assert.equal(JSON.stringify(tool).includes('token=secret'), false);
-  assert.equal(JSON.stringify(tool).includes('change.txt'), false);
+  assert.equal(tool.argumentsText, 'path: change.txt\ncontent: token=secret');
+  assert.equal(tool.primaryTarget, 'change.txt');
+  assert.equal(JSON.stringify(tool).includes('Never expose.'), false);
 });
 
 for (const choice of ['execute', 'compact', 'keep']) {
@@ -143,7 +143,7 @@ for (const choice of ['execute', 'compact', 'keep']) {
     let owner, terminalOutput = '', childExit;
     const turns = [];
     try {
-      assert.equal(fixture.version, '19.4.7');
+      assert.ok(require('../installation/version-compat.cjs').supportsNativeDesktopFeatures(fixture.version));
       owner = createInteractiveOwner({
         executable: omp, selection: { cwd: project, profile: fixture.profile, mode: 'tools' },
         newSession: true, version: fixture.version, env: fixture.env,

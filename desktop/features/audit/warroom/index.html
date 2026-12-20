@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OMP Web3 Audit War Room</title>
+  <link rel="stylesheet" href="/warroom.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">◆</span>
+        <div class="brand-text">
+          <div class="brand-title">Web3 Audit War Room</div>
+          <div class="brand-sub" id="project-subtitle">Connecting…</div>
+        </div>
+        <span class="badge badge-profile" id="profile-badge">security</span>
+        <span class="sse-pill" id="sse-pill"><span class="sse-dot"></span><span id="sse-label">Live</span></span>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="War Room views">
+        <button class="tab is-active" data-view="overview" role="tab" aria-selected="true">War Room</button>
+        <button class="tab" data-view="findings" role="tab" aria-selected="false">
+          Findings <span class="tab-count" id="tab-findings-count">0</span>
+        </button>
+        <button class="tab" data-view="scope" role="tab" aria-selected="false">Scope &amp; Tools</button>
+        <button class="tab" data-view="reports" role="tab" aria-selected="false">
+          Reports <span class="tab-count" id="tab-reports-count">0</span>
+        </button>
+      </nav>
+
+      <div class="topbar-actions">
+        <div class="tool-chips" id="topbar-tools"></div>
+        <button class="btn btn-ghost" id="btn-refresh" title="Refresh state">↻</button>
+        <button class="btn btn-ghost" id="btn-popout" title="Open in system browser">Pop out ↗</button>
+        <button class="btn btn-danger" id="btn-stop" title="Stop local War Room server">Stop</button>
+      </div>
+    </header>
+
+    <div class="toast" id="toast" hidden role="status"></div>
+
+    <main class="main">
+      <!-- VIEW 1: WAR ROOM OVERVIEW -->
+      <section class="view is-active" id="view-overview" data-view="overview">
+        <div class="kpi-grid" id="kpi-grid"></div>
+
+        <div class="overview-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>Audit Pipeline Playbooks</h2>
+              <span class="muted">Dispatches to active OMP chat or runs locally</span>
+            </div>
+            <div class="pipeline-list">
+              <div class="pipeline-row">
+                <div class="pipeline-info">
+                  <div class="pipeline-title">1. Recon &amp; Invariants</div>
+                  <div class="pipeline-desc">Map actors, external calls, trust boundaries, and core value-conservation invariants.</div>
+                </div>
+                <button class="btn btn-primary" data-prompt="recon">Run in OMP</button>
+              </div>
+              <div class="pipeline-row">
+                <div class="pipeline-info">
+                  <div class="pipeline-title">2. Scoped Slither Scan</div>
+                  <div class="pipeline-desc">Run local Slither filtered to <code>.omp-audit/scope.json</code> and merge into PackBoard.</div>
+                </div>
+                <button class="btn btn-secondary" id="btn-run-slither-overview">Run Slither</button>
+              </div>
+              <div class="pipeline-row">
+                <div class="pipeline-info">
+                  <div class="pipeline-title">3. Multi-Lane Vibe Hunt</div>
+                  <div class="pipeline-desc">Parallel Access Control, Accounting/Rounding, Oracle/Flash-Loan, and Reentrancy lanes sharing <code>audit_situation_report</code>.</div>
+                </div>
+                <button class="btn btn-primary" data-prompt="vibe-hunt">Run in OMP</button>
+              </div>
+              <div class="pipeline-row">
+                <div class="pipeline-info">
+                  <div class="pipeline-title">4. Adversarial Refutation &amp; Cite-Check</div>
+                  <div class="pipeline-desc">Try to disprove active leads and verify every claimed guard deterministically against executable Solidity.</div>
+                </div>
+                <button class="btn btn-primary" data-prompt="refute">Run in OMP</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Live Activity Feed</h2>
+              <span class="muted" id="activity-count">0 events</span>
+            </div>
+            <div class="activity-feed" id="activity-feed">
+              <div class="empty-state">Waiting for audit activity…</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Top Active Leads</h2>
+            <button class="btn btn-ghost btn-sm" id="btn-view-all-findings">Open full Findings Board →</button>
+          </div>
+          <div class="mini-findings" id="overview-findings"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: FINDINGS & EVIDENCE INSPECTOR -->
+      <section class="view" id="view-findings" data-view="findings" hidden>
+        <div class="filter-bar">
+          <input type="search" id="filter-search" class="input" placeholder="Search title, file, vulnClass, contract…" />
+          <select id="filter-severity" class="select">
+            <option value="">All severities</option>
+            <option value="critical">Critical</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+            <option value="info">Info</option>
+          </select>
+          <select id="filter-provenance" class="select">
+            <option value="">All provenance</option>
+            <option value="poc-proven">PoC Proven</option>
+            <option value="poc-compiled">PoC Compiled</option>
+            <option value="survived">Survived</option>
+            <option value="source-anchored">Source-Anchored</option>
+            <option value="hypothesis">Hypothesis</option>
+            <option value="refuted">Refuted</option>
+          </select>
+          <button class="btn btn-secondary" id="btn-run-slither-findings">Run Slither</button>
+        </div>
+
+        <div class="split-pane">
+          <div class="findings-list-pane" id="findings-list"></div>
+          <div class="finding-detail-pane" id="finding-detail">
+            <div class="empty-state">Select a finding to inspect source context, enclosing modifiers, cite-check, fork PoC, and bounty export.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: SCOPE & TOOLS -->
+      <section class="view" id="view-scope" data-view="scope" hidden>
+        <div class="scope-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>Audit Scope &amp; Fork Configuration</h2>
+              <span class="muted"><code>.omp-audit/scope.json</code> (git-excluded)</span>
+            </div>
+            <form id="scope-form" class="form-stack">
+              <label class="field">
+                <span>Include paths / globs (comma-separated)</span>
+                <input type="text" id="scope-include" class="input" placeholder="src/**, contracts/**" />
+              </label>
+              <label class="field">
+                <span>Exclude paths / globs (comma-separated)</span>
+                <input type="text" id="scope-exclude" class="input" placeholder="test/**, lib/**, node_modules/**" />
+              </label>
+              <label class="field">
+                <span>Fork RPC URL (local fork-only tests; never broadcast)</span>
+                <input type="text" id="scope-fork-url" class="input" placeholder="https://eth-mainnet.g.alchemy.com/v2/..." />
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span>Fork Block</span>
+                  <input type="number" id="scope-fork-block" class="input" placeholder="e.g. 21000000" />
+                </label>
+                <label class="field">
+                  <span>Chain ID</span>
+                  <input type="number" id="scope-chain-id" class="input" placeholder="e.g. 1" />
+                </label>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Save Scope</button>
+                <button type="button" class="btn btn-secondary" id="btn-run-slither-scope">Run Scoped Slither</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Detected Local Web3 Toolchain</h2>
+              <button class="btn btn-ghost btn-sm" id="btn-refresh-tools">Re-detect</button>
+            </div>
+            <div class="tools-table" id="tools-detail"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: BOUNTY REPORTS -->
+      <section class="view" id="view-reports" data-view="reports" hidden>
+        <div class="split-pane">
+          <div class="reports-list-pane" id="reports-list"></div>
+          <div class="report-preview-pane" id="report-preview">
+            <div class="empty-state">Select a saved draft in <code>.omp-audit/reports/</code> or export one from the Findings tab.</div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/warroom.js"></script>
+</body>
+</html>

@@ -1,7 +1,7 @@
 window.createSubagentsView = function createSubagentsView({
   listChildren, readChild, steerChild, stopChild, onOpenChild = () => {},
   onRemoveChild = () => {}, onPlanOpen = () => {}, onSourceOpen = () => {},
-  onOpenVibeWorker = () => {}, onKillVibeWorker = () => {},
+  onWorkspaceTab = () => {}, onOpenVibeWorker = () => {}, onKillVibeWorker = () => {},
 }) {
   const status = document.getElementById('subagents-status');
   const list = document.getElementById('subagents-list');
@@ -9,6 +9,8 @@ window.createSubagentsView = function createSubagentsView({
   const floatTrigger = document.getElementById('activity-trigger');
   const float = document.getElementById('activity-popover');
   const floatSummary = document.getElementById('activity-summary');
+  const environment = document.getElementById('activity-environment');
+  const agentsHeading = document.getElementById('activity-subagents-heading');
   const floatList = document.getElementById('activity-list');
   const dismiss = float?.querySelector('.activity-dismiss');
   let scope, available = false, rosterReady = false, revision = 0, rows = [], historyRows = [],
@@ -56,7 +58,8 @@ window.createSubagentsView = function createSubagentsView({
     timeline.classList.toggle('activity-gutter', open && !compact);
   }
   new ResizeObserver(([entry]) => {
-    compact = entry.borderBoxSize[0].inlineSize < 900;
+    compact = entry.borderBoxSize[0].inlineSize < 1000;
+    float.style.setProperty('--activity-height', Math.max(0, entry.contentRect.height - 24) + 'px');
     syncFloat();
   }).observe(timeline, { box: 'border-box' });
   syncFloat();
@@ -70,50 +73,64 @@ window.createSubagentsView = function createSubagentsView({
     svg.append(use);
     return svg;
   };
+  function reference(icon, label, action) {
+    const button = element('button', 'activity-reference');
+    button.type = 'button';
+    button.title = label;
+    button.append(svgIcon(icon), element('span', 'activity-ref-label', label));
+    button.addEventListener('click', () => {
+      if (compact) { narrowOpen = false; syncFloat(); }
+      action();
+    });
+    return button;
+  }
+  function disclosure(key, label, icon) {
+    const group = element('details');
+    group.dataset.section = key;
+    const heading = element('summary', 'activity-reference');
+    heading.append(svgIcon(icon), element('span', 'activity-ref-label', label));
+    group.append(heading);
+    return group;
+  }
   function paintSummary() {
-    if (!floatSummary) return;
+    const scroll = float.scrollTop;
+    const expanded = [...float.querySelectorAll('details[open]')].map(group => group.dataset.section);
+    const focus = document.activeElement;
+    const focusIndex = [...float.querySelectorAll('.activity-reference')].indexOf(focus);
+    environment.replaceChildren();
     floatSummary.replaceChildren();
-    function section(label, count) {
-      const h = element('h4', 'activity-section');
-      h.append(element('span', '', label));
-      if (count !== undefined) h.append(element('span', 'activity-section-count', String(count)));
-      floatSummary.append(h);
+    if (summary.branch) {
+      const changes = reference('layers', 'Changes', () => onWorkspaceTab('git'));
+      changes.id = 'activity-changes';
+      changes.title = summary.changedFiles + ' changed files · Tracked lines compared with HEAD';
+      if (Number.isSafeInteger(summary.additions) && Number.isSafeInteger(summary.deletions)) {
+        changes.append(element('span', 'activity-added', '+' + summary.additions.toLocaleString()),
+          element('span', 'activity-removed', '-' + summary.deletions.toLocaleString()));
+      } else changes.append(element('span', '', String(summary.changedFiles)));
+      environment.append(changes);
     }
-    if (summary.project || summary.branch) section('Workspace');
     if (summary.project) {
-      const p = element('p', 'activity-meta-row');
-      p.append(svgIcon('folder'), element('span', 'activity-project', summary.project));
-      floatSummary.append(p);
+      const local = disclosure('local', 'Local', 'terminal');
+      local.append(element('p', 'activity-meta-row', summary.project));
+      environment.append(local);
     }
     if (summary.branch) {
-      const p = element('p', 'activity-meta-row');
-      p.append(svgIcon('git'), element('span', '', `${summary.branch} · ${summary.changedFiles ?? 0} changed`));
-      floatSummary.append(p);
+      const branch = disclosure('branch', summary.branch, 'git');
+      branch.append(reference('folder', summary.changedFiles + ' changed files', () => onWorkspaceTab('git')));
+      environment.append(branch);
     }
-    if (summary.plan?.title) {
-      section('Plan');
-      const button = element('button', 'activity-reference');
-      button.type = 'button';
-      button.append(svgIcon('plan'), element('span', 'activity-ref-label', `${summary.plan.title} · ${summary.plan.status}`));
-      button.addEventListener('click', onPlanOpen);
-      floatSummary.append(button);
+    if (summary.plan?.title) floatSummary.append(reference('plan',
+      summary.plan.title + ' · ' + summary.plan.status, onPlanOpen));
+    for (const [key, name, icon] of [['sources', 'Sources', 'file'], ['results', 'Results', 'layers']]) {
+      const items = summary[key];
+      if (!items?.length) continue;
+      const group = disclosure(key, name + ' · ' + items.length, icon);
+      for (const item of items) group.append(reference(icon, item.label, item.onOpen || (() => onSourceOpen(item.target))));
+      floatSummary.append(group);
     }
-    for (const [key, name, iconId] of [['sources', 'Sources', 'file'], ['results', 'Results', 'layers']]) {
-      if (!summary[key]?.length) continue;
-      section(name, summary[key].length);
-      for (const item of summary[key]) {
-        const button = element('button', 'activity-reference');
-        button.type = 'button';
-        button.title = item.label;
-        button.append(svgIcon(iconId), element('span', 'activity-ref-label', item.label));
-        button.addEventListener('click', () => {
-          if (compact) { narrowOpen = false; syncFloat(); }
-          if (typeof item.onOpen === 'function') item.onOpen();
-          else onSourceOpen(item.target);
-        });
-        floatSummary.append(button);
-      }
-    }
+    for (const group of float.querySelectorAll('details')) group.open = expanded.includes(group.dataset.section);
+    if (focusIndex >= 0) float.querySelectorAll('.activity-reference')[focusIndex]?.focus({ preventScroll: true });
+    float.scrollTop = scroll;
   }
   function detailRow(key) { return rows.find(row => rowKey(row) === key); }
   function refreshDetailData(previous, next) {
@@ -397,8 +414,8 @@ window.createSubagentsView = function createSubagentsView({
     });
     const activeVibe = vibeWorkers.filter(w => w.state === 'running' || w.state === 'starting').length;
     const active = regularRows.filter(row => !terminal.has(row.status)).length + activeVibe;
-    if (floatTrigger) floatTrigger.textContent = `Activity · ${active}`;
-    paintSummary();
+    agentsHeading.hidden = !regularRows.length && !vibeWorkers.length;
+    floatTrigger.textContent = active ? 'Activity · ' + active : 'Activity';
     if (!regularRows.length && !vibeWorkers.length) announce(available ? 'No background tasks for this chat.' :
       unavailableReason || 'Background tasks are unavailable.');
     else if (vibeWorkers.length && !regularRows.length) announce(`${vibeWorkers.length} Vibe ${vibeWorkers.length === 1 ? 'worker' : 'workers'} (${activeVibe} running).`);
@@ -446,6 +463,13 @@ window.createSubagentsView = function createSubagentsView({
     dismissed = true; narrowOpen = false; syncFloat(); floatTrigger.focus();
   }
   dismiss.addEventListener('click', closeFloat);
+  document.getElementById('activity-add').addEventListener('click', () => onWorkspaceTab('new'));
+  document.addEventListener('pointerdown', event => {
+    if (compact && narrowOpen && !float.parentElement.contains(event.target)) {
+      narrowOpen = false;
+      syncFloat();
+    }
+  });
   float.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); closeFloat(); }
   });
@@ -491,6 +515,10 @@ window.createSubagentsView = function createSubagentsView({
       listRequestSerial++;
       unavailableReason = typeof reason === 'string' ? reason : '';
       if (!sameParent) {
+        narrowOpen = false;
+        syncFloat();
+        environment.replaceChildren();
+        floatSummary.replaceChildren();
         rows = [];
         historyRows = [];
         vibeWorkers = [];

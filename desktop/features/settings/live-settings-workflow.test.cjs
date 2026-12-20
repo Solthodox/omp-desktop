@@ -14,16 +14,19 @@ const executable = process.env.OMP_DESKTOP_TEST_CLI;
 test('installed RPC settings bridge persists OMP setting/role API changes and refuses same-key races', { skip: !executable }, async () => {
   const binary = path.resolve(executable);
   const version = execFileSync(binary, ['--version'], { encoding: 'utf8', timeout: 15000 });
-  assert.match(version, /19\.4\.7/);
+  const installed = version.trim().split('/').at(-1);
+  assert.ok(require('../installation/version-compat.cjs').supportsNativeDesktopFeatures(installed));
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-live-settings-'));
   const home = path.join(root, 'home'), project = path.join(root, 'project');
   const agentDir = path.join(home, '.omp', 'profiles', 'fixture', 'agent');
   fs.mkdirSync(agentDir, { recursive: true }); fs.mkdirSync(project, { recursive: true });
+  const models = require('../../test/helpers/model-fixture.cjs').writeModelFixture(root, 1, { vision: true });
+  fs.copyFileSync(path.join(models, 'models.yml'), path.join(agentDir, 'models.yml'));
   const configPath = path.join(agentDir, 'config.yml');
   const sentinel = 'unrelatedSentinel: leave-this-exactly';
-  fs.writeFileSync(configPath, `setupVersion: 3\nstartup:\n  setupWizard: false\nadvisor:\n  enabled: false\nmodelRoles:\n  task: '@vision'\n${sentinel}\n`);
+  fs.writeFileSync(configPath, `setupVersion: 3\nstartup:\n  setupWizard: false\nadvisor:\n  enabled: false\nmodelRoles:\n  default: localfixture/test-local\n  task: '@vision'\n${sentinel}\n`);
   const env = {
-    ...process.env, HOME: home, OMP_PROFILE: 'fixture', OMP_OFFLINE: '1', OMP_SKIP_SETUP: '1',
+    PATH: '/usr/bin:/bin', HOME: home, OMP_PROFILE: 'fixture', OMP_OFFLINE: '1', OMP_SKIP_SETUP: '1',
     XDG_CONFIG_HOME: path.join(root, 'xdg-config'), XDG_DATA_HOME: path.join(root, 'xdg-data'),
     XDG_STATE_HOME: path.join(root, 'xdg-state'), XDG_CACHE_HOME: path.join(root, 'xdg-cache'), TMPDIR: path.join(root, 'tmp'),
   };
@@ -63,7 +66,7 @@ test('installed RPC settings bridge persists OMP setting/role API changes and re
       child.stdio[3].write(JSON.stringify({ id, ...message }) + '\n', error => { if (error) { clearTimeout(timer); pending.delete(id); reject(error); } });
     });
   } };
-  const scope = { token: 'fixture-root-generation', executable: binary, version: '19.4.7', cwd: project, agentDir, configFiles: [], sessionId: undefined, profile: { mode: 'named', name: 'fixture' }, readEnv: env, home };
+  const scope = { token: 'fixture-root-generation', executable: binary, version: installed, cwd: project, agentDir, configFiles: [], sessionId: undefined, profile: { mode: 'named', name: 'fixture' }, readEnv: env, home };
   const adapter = createSettingsHostAdapter({ resolveScope: async () => scope, bridge });
   const offlineAdapter = createSettingsHostAdapter({ resolveScope: async () => scope });
   try {
@@ -87,7 +90,8 @@ test('installed RPC settings bridge persists OMP setting/role API changes and re
     assert.equal((await adapter.applySetting({ token: startAgain.token, edit: { kind: 'unset' } })).status, 'saved');
 
     const advisor = await get('advisor.enabled');
-    assert.equal((await adapter.applySetting({ token: advisor.token, edit: { kind: 'set', value: true } })).status, 'saved');
+    const enabled = await adapter.applySetting({ token: advisor.token, edit: { kind: 'set', value: true } });
+    assert.equal(enabled.status, 'saved', JSON.stringify(enabled));
     const advisorOn = await get('advisor.enabled'); assert.equal(advisorOn.value, true);
     assert.equal((await adapter.applySetting({ token: advisorOn.token, edit: { kind: 'set', value: false } })).status, 'saved');
 

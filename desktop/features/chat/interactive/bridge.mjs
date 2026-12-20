@@ -1,3 +1,4 @@
+import { controlAutoresearch } from '../../autoresearch/control.mjs';
 import { createReadStream, writeSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -72,6 +73,15 @@ async function publishVibeWorkers(ctx) {
 
 let runningBtw = null;
 const memoryBtwRecords = new Map();
+let btwSessionId;
+function bindBtwSession(ctx) {
+  const id = ctx.sessionManager?.getSessionId?.();
+  if (btwSessionId === id) return;
+  btwSessionId = id;
+  runningBtw?.abort.abort();
+  runningBtw = null;
+  memoryBtwRecords.clear();
+}
 
 function renderBtwPrompt(question, inject) {
   const injectBlock = inject ? [
@@ -141,7 +151,9 @@ async function writeBtwRecordDisk(dir, record) {
 
 async function listInteractiveBtwRecords(mainSession) {
   const dir = btwHistoryDir(mainSession);
+  const sessionId = btwSessionId;
   const disk = await readBtwHistoryDisk(dir);
+  if (sessionId !== btwSessionId) throw new Error('Side chat session changed.');
   const byId = new Map();
   for (const r of disk) byId.set(r.id, r);
   for (const [id, r] of memoryBtwRecords.entries()) byId.set(id, r);
@@ -171,6 +183,7 @@ async function handleBtwAsk(args) {
   const question = typeof args.question === 'string' ? args.question.trim() : '';
   if (!question) return { status: 'error', message: 'Enter a side question first.' };
   const inject = Boolean(args.inject);
+  const sessionId = btwSessionId;
   const records = await listInteractiveBtwRecords(mainSession);
   const requestedId = typeof args.recordId === 'string' && args.recordId.trim() ? args.recordId.trim() : undefined;
   const previous = requestedId ? records.find(r => r.id === requestedId) : undefined;
@@ -178,6 +191,7 @@ async function handleBtwAsk(args) {
     return { status: 'error', message: `Unknown /btw topic: ${requestedId}` };
   }
   try { await mainSession.sessionManager?.ensureOnDisk?.(); } catch { /* ok if unmaterialized */ }
+  if (sessionId !== btwSessionId || runningBtw) return { status: 'error', message: 'Side chat changed. Try again.' };
   const now = Date.now();
   const turn = { question, answer: '', status: 'running', createdAt: now, updatedAt: now };
   const record = previous
@@ -217,6 +231,7 @@ async function handleBtwAsk(args) {
   runningBtw = state;
   memoryBtwRecords.set(record.id, record);
   await writeBtwRecordDisk(dir, record);
+  if (runningBtw !== state) return { status: 'error', message: 'Side question interrupted.' };
   emitBtwRecord(record);
 
   const conversationKey = `btw:${record.id}:${priorTurns.length}`;
@@ -295,27 +310,60 @@ const safeString = (value, limit = 200000) => typeof value === 'string' ? value.
 function safeModel(model) {
   return chatOptions.modelOf(model) ? { provider: model.provider, id: model.id } : null;
 }
+function currentModel(ctx) {
+  return piRef.getModel?.() ?? ctx.model;
+}
+
+function currentEffort(ctx) {
+  try {
+    const configured = typeof ctx.configuredThinkingLevel === 'function' ?
+      ctx.configuredThinkingLevel() : ctx.configuredThinkingLevel;
+    return chatOptions.effortOf(piRef.getThinkingLevel?.() ?? configured ?? ctx.thinkingLevel) ?? null;
+  } catch { return null; }
+}
+
 async function currentChatOptions(ctx, query = '') {
-  if (typeof ctx.modelRegistry?.getAvailable !== 'function') throw new Error('OMP model catalog unavailable.');
-  const models = await ctx.modelRegistry.getAvailable('chat');
-  if (!Array.isArray(models)) throw new Error('OMP model catalog unavailable.');
-  const current = safeModel(typeof piRef.getModel === 'function' ? piRef.getModel() : ctx.model);
-  if (!current) throw new Error('OMP did not report the current session model.');
-  const search = chatOptions.pickerQuery(query).toLocaleLowerCase();
-  const matches = models.filter(model => chatOptions.modelOf(model) &&
-    (!search || `${model.provider}/${model.id} ${model.name || ''}`.toLocaleLowerCase().includes(search)));
-  const rows = matches.slice(0, chatOptions.PICKER_LIMIT)
-    .map(model => ({ provider: model.provider, id: model.id, name: typeof model.name === 'string' ? model.name : model.id }));
-  const selected = models.find(model => chatOptions.sameModel(model, current));
-  const availableLevels = typeof ctx.getAvailableThinkingLevels === 'function' ?
-    ctx.getAvailableThinkingLevels() : selected?.thinking?.efforts || selected?.reasoningLevels || ['off'];
-  const levels = chatOptions.pickerLevels({ levels: availableLevels });
-  const configuredEffort = typeof ctx.configuredThinkingLevel === 'function' ?
-    ctx.configuredThinkingLevel() : ctx.configuredThinkingLevel;
-  const effort = chatOptions.effortOf(typeof piRef.getThinkingLevel === 'function' ?
-    piRef.getThinkingLevel() ?? configuredEffort ?? ctx.thinkingLevel : configuredEffort ?? ctx.thinkingLevel);
-  if (effort === undefined) throw new Error('OMP did not report the current thinking level.');
-  return { status: 'ready', current, effort, levels, models: rows, total: matches.length };
+  const model = currentModel(ctx);
+  const current = safeModel(model);
+  if (!current) return { status: 'unavailable', message: 'OMP has no active model. Check provider setup.' };
+  const effort = currentEffort(ctx);
+  let levels = [], catalog = { models: [], total: 0 };
+  let catalogUnavailable = false;
+  try {
+    const models = await ctx.modelRegistry.getAvailable('chat');
+    catalog = chatOptions.interactiveCatalog(models, query);
+  } catch { catalogUnavailable = true; }
+  try {
+    const available = await ctx.getAvailableThinkingLevels?.();
+    levels = chatOptions.interactiveLevels(available ?? model.thinking?.efforts ?? model.reasoningLevels);
+  } catch { /* The model picker remains usable without an effort selector. */ }
+  return { status: 'ready', current, effort, levels, ...catalog, ...(catalogUnavailable && { catalogUnavailable }) };
+}
+
+async function changeChatOption(ctx, args) {
+  const choice = chatOptions.optionChoice(args.choice);
+  const modelPick = Object.hasOwn(choice, 'id');
+  const refused = message => ({ status: 'refused', message });
+  let selected;
+  if (modelPick) {
+    const models = await ctx.modelRegistry.getAvailable('chat');
+    selected = models.find(model => chatOptions.sameModel(model, choice));
+    if (!selected) return refused('This model is no longer offered. Refresh the model list.');
+    if (typeof piRef.setModel !== 'function') return refused('This OMP version cannot switch models here.');
+  } else {
+    const before = await currentChatOptions(ctx);
+    if (!before.levels?.includes(choice.effort) || typeof piRef.setThinkingLevel !== 'function')
+      return refused('This effort is unavailable for the active model.');
+  }
+  const { ctx: active } = await verifiedRootSession(args);
+  if (active.getPendingPlanReview?.()) return refused('Resolve the current plan review before changing model options.');
+  if (modelPick) {
+    if (await piRef.setModel(selected) === false) return refused('OMP declined this model. Check provider availability.');
+  } else await piRef.setThinkingLevel(choice.effort);
+  const after = await currentChatOptions((await verifiedRootSession(args)).ctx);
+  if (after.status !== 'ready' || (modelPick ? !chatOptions.sameModel(after.current, choice) : after.effort !== choice.effort))
+    return { status: 'uncertain', message: 'OMP did not confirm this selection. Refresh before sending.' };
+  return after;
 }
 
 const skillUpdate = frame => frame.type === 'turn' && frame.update?.kind === 'user' && frame.update.skill === true;
@@ -555,8 +603,9 @@ async function handle(message) {
   try {
     let result;
     if (method === 'answerAskForm') {
-      await rootContextOf();
-      result = { status: answerAskForm(args.id, args.data) ? 'answered' : 'refused' };
+      const ctx = await rootContextOf();
+      result = { status: args.sessionId === ctx.sessionManager?.getSessionId() &&
+        answerAskForm(args.id, args.data) ? 'answered' : 'refused' };
     } else if (method === 'abortTurn') {
       const ctx = await rootContextOf();
       if (ctx.isIdle()) result = { status: 'idle' };
@@ -564,20 +613,22 @@ async function handle(message) {
         await ctx.abort();
         result = { status: 'aborting' };
       }
+    } else if (method === 'autoresearch') {
+      result = await controlAutoresearch(await verifiedRootSession(args), args.action, args.objective);
     } else if (method === 'settings') {
       const ctx = await rootContextOf();
       result = await handleLiveSettingsRequest(ctx, ctx.settings || piRef.pi?.settings, args);
     } else if (method === 'getSessionInfo') {
       const ctx = await rootContextOf();
       const journal = ctx.sessionManager;
-      const model = piRef.getModel?.() ?? ctx.model;
+      const model = currentModel(ctx);
       const context = ctx.getContextUsage?.();
       const usage = journal.getUsageStatistics?.();
       result = {
         sessionId: journal.getSessionId(), sessionFile: journal.getSessionFile(),
         sessionName: safeString(journal.getSessionName?.(), 256),
         model: model && { ...safeModel(model), contextWindow: model.contextWindow },
-        effort: chatOptions.effortOf(piRef.getThinkingLevel?.()),
+        effort: currentEffort(ctx),
         contextUsage: context && { tokens: context.tokens, contextWindow: context.contextWindow, percent: context.percent },
         ...(usage && { stats: { cost: usage.cost, premiumRequests: usage.premiumRequests,
           tokens: { input: usage.input, output: usage.output, cacheRead: usage.cacheRead,
@@ -587,26 +638,7 @@ async function handle(message) {
       const ctx = await rootContextOf();
       result = await currentChatOptions(ctx, args.query || '');
     } else if (method === 'setChatOption') {
-      let ctx = await rootContextOf();
-      const choice = chatOptions.optionChoice(args.choice);
-      if (!ctx.isIdle?.() || ctx.getPendingPlanReview?.()) throw new Error('Wait for the current OMP work to settle.');
-      const before = await currentChatOptions(ctx);
-      if (Object.hasOwn(choice, 'id')) {
-        const offered = await currentChatOptions(ctx, `${choice.provider}/${choice.id}`);
-        if (!offered.models.some(model => chatOptions.sameModel(model, choice))) throw new Error('Model is not offered.');
-        const selected = (await ctx.modelRegistry.getAvailable()).find(model => chatOptions.sameModel(model, choice));
-        if (!selected || typeof piRef.setModel !== 'function') throw new Error('OMP model selection unavailable.');
-        await piRef.setModel(selected);
-      } else {
-        if (!before.levels.includes(choice.effort) || typeof piRef.setThinkingLevel !== 'function')
-          throw new Error('Effort is not offered.');
-        await piRef.setThinkingLevel(choice.effort);
-      }
-      ctx = await rootContextOf();
-      const after = await currentChatOptions(ctx);
-      if (Object.hasOwn(choice, 'id') ? !chatOptions.sameModel(after.current, choice) :
-          after.effort !== choice.effort) throw new Error('OMP did not confirm the model or effort change.');
-      result = after;
+      result = await changeChatOption(await rootContextOf(), args);
     } else if (method === 'listComposerSkills') {
       await verifiedRootSession(args);
       result = { status: 'ready', skills: projectSkillCommands(piRef.getCommands()) };
@@ -811,7 +843,7 @@ async function handle(message) {
     } else if (method === 'btwHistory') {
       await rootContextOf();
       const records = await listInteractiveBtwRecords(getMainSession());
-      result = { status: 'ready', records };
+      result = { status: 'ready', records, runningRecordId: runningBtw?.record.id };
     } else if (method === 'pendingPlan') {
       const ctx = await rootContextOf();
       result = { review: typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null };
@@ -844,9 +876,22 @@ async function handle(message) {
         }
       }
     } else result = { status: 'refused', message: 'OMP bridge operation unavailable.' };
-    send({ type: 'response', id, result: result ?? null });
+    if (!send({ type: 'response', id, result: result ?? null })) {
+      send({ type: 'response', id, result: { status: 'too-large',
+        message: 'OMP returned more data than this view can display. Narrow the request.' } });
+    }
   } catch {
-    send({ type: 'response', id, result: { status: 'refused', message: 'OMP refused the bridge operation.' } });
+    const messages = {
+      getChatOptions: 'Could not read the current OMP model. Reopen the picker to refresh.',
+      setChatOption: 'Could not verify this model change. Check the current selection before sending.',
+      settings: 'OMP could not read this settings scope. Refresh the selected profile.',
+      send: 'OMP could not confirm the prompt. Check the chat before retrying.',
+      steer: 'OMP could not confirm this steering message. Check the chat before retrying.',
+      setMode: 'OMP could not change modes. Check for a pending question or plan review.',
+    };
+    const uncertain = ['setChatOption', 'send', 'steer', 'answerPlan'].includes(method);
+    send({ type: 'response', id, result: { status: uncertain ? 'uncertain' : 'refused',
+      message: messages[method] || 'OMP could not confirm this action. Refresh the chat and check its state.' } });
   }
 }
 
@@ -910,6 +955,7 @@ export default function registerInteractiveBridge(pi) {
   pi.on('session_start', async (_event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
     rootContext = ctx;
+    bindBtwSession(ctx);
     sendSession(ctx);
     publishMode(ctx.sessionModes?.getState?.());
     void publishAsyncJobs(ctx);
@@ -923,6 +969,7 @@ export default function registerInteractiveBridge(pi) {
   pi.on('session_switch', async (event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
     rootContext = ctx;
+    bindBtwSession(ctx);
     const origin = nextPlanOrigin;
     nextPlanOrigin = undefined;
     if (origin && event?.reason === 'new' && event.previousSessionFile === origin.sourceFile &&

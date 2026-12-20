@@ -17,3 +17,29 @@
   #files-panel:has(#file-preview:not([hidden])) #files-list { margin-block: 0; }
   #files-panel #file-preview { padding: .28rem 0 .3rem .85rem; border-block-start: none; border-inline-start: 1px solid var(--line); }
 }
+
+.file-source-line { grid-template-columns: 6ch minmax(max-content, 1fr); }
+.file-source-line > :last-child { padding-inline: .6ch; }
+.file-line-target { background: color-mix(in srgb, var(--accent) 19%, var(--canvas)); }
+.file-line-match { outline: 1px solid var(--accent); outline-offset: -1px; }
+#file-search { min-width: 6rem; max-width: 15ch; }
+.file-type-icon { flex: none; display: inline-grid; place-items: center; width: 1.65rem; height: 1.65rem;
+  border-radius: .3rem; background: color-mix(in srgb, currentColor 14%, transparent);
+  color: var(--secondary); font: 700 .68rem/1 var(--mono); }
+.file-type-javascript, .file-type-typescript { color: #d9bc62; }
+.file-type-json, .file-type-yaml, .file-type-toml { color: #cba6e6; }
+.file-type-css, .file-type-html, .file-type-xml { color: #e7a173; }
+.file-type-python, .file-type-ruby { color: #8abfed; }
+.file-type-go, .file-type-rust, .file-type-c, .file-type-cpp { color: #78cfc0; }
+.file-type-markdown, .file-type-text { color: #9eb9d6; }
+.file-type-image { color: #d592bf; }
+.file-type-git, .file-type-lock, .file-type-license { color: #9bcb8d; }
+#file-text .syntax-keyword { color: #c8a0f5; }
+#file-text .syntax-string { color: #b3d88a; }
+#file-text .syntax-number { color: #e7b77e; }
+#file-text .syntax-comment { color: #819489; font-style: italic; }
+#file-text .syntax-function { color: #89c7e3; }
+#file-text .syntax-tag { color: #e69f8a; }
+#file-text .syntax-add { color: var(--positive); }
+#file-text .syntax-remove { color: var(--negative); }
+#file-text .syntax-meta { color: var(--muted); }

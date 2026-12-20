@@ -47,7 +47,7 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
     try { await window?.close(); }
     finally { try { await display?.close(); } finally { try { await provider?.close(); } finally { await fixture.close(); } } }
   });
-  if (fixture.version !== '19.4.7') return t.skip('Requires standalone OMP 19.4.7.');
+  if (!require('../installation/version-compat.cjs').supportsNativeDesktopFeatures(fixture.version)) return t.skip('Requires OMP native desktop features.');
   const project = fixture.project('interactive-ask');
   const responder = askModel();
   provider = await createPlanProvider({ respond: responder.respond });
@@ -63,11 +63,7 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   await window.cdp.send('Page.enable');
   await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000);
   await until(() => read('document.querySelector("#composer-plus").disabled === false'), 10000);
-  const clickPlan = read('document.querySelector("#composer-plus").click(); document.querySelector("#add-menu [data-mode=plan]").click()');
-  const dialog = await until(() => window.events.find(event => event.method === 'Page.javascriptDialogOpening'), 5000);
-  assert.match(dialog.message, /separate new Plan chat/i);
-  await window.cdp.send('Page.handleJavaScriptDialog', { accept: true });
-  await clickPlan;
+  await read('document.querySelector("#composer-plus").click(); document.querySelector("#add-menu [data-mode=plan]").click()');
   await until(() => read('!document.querySelector("#active-mode").hidden && document.querySelector("#active-mode-label").textContent === "Plan mode"'), 15000).catch(async error => {
     throw new Error(`${error.message}; active=${await read('JSON.stringify({hidden:document.querySelector("#active-mode").hidden, connected, cannotSwitch:cannotSwitch(), activeMode, modesDisabled:document.querySelector("#composer-plus").disabled, text:document.querySelector("#connection-status").textContent})')}`);
   });
@@ -123,6 +119,10 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   assert.ok(pending.every(result => result.status === 'error' && /settle/.test(result.message)));
   assert.equal(await read('promptText.disabled && sendPrompt.disabled && addTrigger.disabled'), true);
   assert.equal(provider.requests.length, pendingCalls);
+  await read('openSettings("all")');
+  await until(() => read('!settingsView.hidden && !workspaceLayout.checkVisibility()'));
+  await read('closeFullSettings()');
+  await until(() => read('document.querySelector("#answer-pending-question").checkVisibility()'));
   await read('document.querySelector("#answer-pending-question").click()');
   await until(() => field('document.hasFocus()'));
   assert.equal(await field(`document.querySelector('input[type=text][required]').value`), 'Señal del norte');

@@ -101,7 +101,8 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer }) 
     if (choice === 'refine') render({ ...original, status: 'revising', options: [] });
     try {
       const result = await onAnswer?.({ reviewId, choice, ...(role ? { role } : {}), ...(feedback !== undefined ? { feedback } : {}) });
-      if (!result || result.status === 'refused' || result.status === 'error') {
+      if (current && current.reviewId !== reviewId) return;
+      if (!['resolved', 'uncertain'].includes(result?.status)) {
         busy = false;
         if (current?.reviewId === reviewId) render(original);
         setStatus(result?.message || 'OMP did not accept this choice. Review the current plan and try again.');
@@ -119,7 +120,7 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer }) 
       }
     } catch {
       busy = false;
-      if (current?.reviewId === reviewId) { current.status = undefined; render(current); }
+      if (current?.reviewId === reviewId) render(original);
       setStatus('Could not confirm your choice. Check the current review before trying again.');
     }
   }
@@ -145,10 +146,8 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer }) 
         }
         return;
       }
-      if (update?.type === 'plan_review_failed' && current) {
-        busy = true;
-        options.replaceChildren();
-        setStatus('OMP could not finish the request. This is the previous plan; no new review is available yet.');
+      if (update?.type === 'plan_review_failed' && current?.reviewId === update.reviewId) {
+        render(null);
       }
       if ((update?.type === 'closed' || update?.type === 'bridge-error') && current) {
         busy = true;

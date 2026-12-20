@@ -1,3 +1,6 @@
+const { inspectAutoresearch } = require('./features/autoresearch/host.cjs');
+const { createLlamaManager } = require('./features/llama/llama-manager.cjs');
+const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const net = require('node:net');
@@ -21,9 +24,10 @@ const { inspectGit } = require('./features/git/git-panel.cjs');
 const { RpcConnection } = require('./features/chat/rpc-connection.cjs');
 const { MAX_LOGICAL } = require('./features/chat/rpc-frame.cjs');
 const { externalUrl, siteFavicon, faviconBytes } = require('./features/chat/external-links.cjs');
-const { inspectProjectFiles } = require('./features/files/project-files.cjs');
+const { inspectProjectFiles, resolveProjectEntryPath } = require('./features/files/project-files.cjs');
 const { openGeneratedHtmlFromSelection } = require('./features/files/open-generated-html.cjs');
 const { completeProjectFiles, FILE_ERROR } = require('./features/files/file-mentions.cjs');
+const { VALID_SCOPES, parseMentionQuery, listGitMentions, buildMentionPalette } = require('./features/chat/composer-mentions.cjs');
 const { SKILLS_UNAVAILABLE } = require('./features/chat/composer-commands.cjs');
 const { createChatImagePreview } = require('./features/files/chat-image-preview.cjs');
 const { validatePngImages } = require('./features/attachments/image-input.cjs');
@@ -39,6 +43,14 @@ const { clearPersistentBrowserData } = require('./features/browser/browser-surfa
 const { getBrowserPrefs, updateBrowserPrefs, setBrowserPersist, createBrowserTabStore, DEFAULTS: BROWSER_PREF_DEFAULTS } = require('./features/browser/browser-prefs.cjs');
 const { createBrowserBridge } = require('./features/browser/browser-bridge.cjs');
 const { getBrowserSkillStatus, setBrowserSkillEnabled } = require('./features/browser/browser-skill.cjs');
+const { createComputerUseHost } = require('./features/computer-use/host.cjs');
+const { readComputerUsePreferences, writeComputerUsePreferences } = require('./features/computer-use/preferences.cjs');
+const { readScope: readAuditScope, writeScope: writeAuditScope, readFindings: readAuditFindings, postLead: postAuditLead } = require('./features/audit/audit-schema.cjs');
+const { citeCheckFinding } = require('./features/audit/solidity-verify.cjs');
+const { detectWeb3Tools, runSlither, runForgePoc } = require('./features/audit/web3-tools.cjs');
+const { exportBountyReport } = require('./features/audit/bounty-report.cjs');
+const { listOmpProfiles, getSecurityProfileStatus, setupSecurityProfile, removeSecurityPlugin, detectSolidityWorkspace } = require('./features/audit/audit-profile.cjs');
+const { createAuditWarroomServer } = require('./features/audit/audit-server.cjs');
 const { manageSessions } = require('./features/sessions/session-management.cjs');
 const { restoreSessionArchive } = require('./features/sessions/session-restore.cjs');
 const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
@@ -54,12 +66,19 @@ const page = path.join(__dirname, 'features', 'workspace', 'renderer', 'index.ht
 const pageUrl = pathToFileURL(page).href;
 const appIconPath = path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png');
 const chatWindows = require('./features/workspace/chat-windows.cjs').createChatWindows();
+const computerUseHost = createComputerUseHost();
 let foregroundWindow;
 let workspaceShells;
 let workspaceBrowsers;
 let browserBridge;
 let browserTabStore;
 let browserPrefs = { ...BROWSER_PREF_DEFAULTS };
+let llamaManager;
+
+function getLlamaManager() {
+  if (!llamaManager) llamaManager = createLlamaManager({ env: process.env, home: os.homedir() });
+  return llamaManager;
+}
 let management;
 let trayHost;
 let mascotHost;
@@ -166,6 +185,7 @@ function createWorkspace(initialTarget) {
   let panels;
   let previewChatImage;
   let connection;
+  let activeComputerUseWriter = null;
   let generation = 0;
   let highlightedHandle;
   let project, proposedFolder, bootPending;
@@ -173,6 +193,20 @@ function createWorkspace(initialTarget) {
   let faviconInFlight = new Map();
   const capacityCache = new Map();
   let statsServer = null;
+  let auditWarroomServer = null;
+
+  function broadcastAuditServerState() {
+    const st = auditWarroomServer ? auditWarroomServer.getState() : { running: false };
+    const payload = st.running ? { running: true, url: st.url, port: st.port, cwd: st.cwd } : { running: false };
+    if (!contents.isDestroyed()) contents.send('omp:audit-server-state', payload);
+  }
+  async function stopAuditWarroomServer() {
+    if (!auditWarroomServer) return;
+    const srv = auditWarroomServer;
+    auditWarroomServer = null;
+    try { await srv.stop(); } catch {}
+    broadcastAuditServerState();
+  }
 
   function broadcastStatsState() {
     const running = Boolean(statsServer && statsServer.child && !statsServer.child.killed && statsServer.child.exitCode === null);
@@ -381,10 +415,10 @@ function createWorkspace(initialTarget) {
   }
 
   function showOwnedForm(owner, current, request) {
-    const id = randomUUID();
+    const id = request.id || randomUUID();
     const forms = require('./features/tools/form-window.cjs');
     return workspaceOverlay(() => forms.showForm(mainWindow, contents, request, current, id, active => {
-      if (current()) contents.send('omp:form-state', { generation: owner, id, active });
+      if (current() && (active || !request.id)) contents.send('omp:form-state', { generation: owner, id, active });
     }, () => chatWindows.active === view));
   }
 
@@ -394,6 +428,7 @@ function createWorkspace(initialTarget) {
     trusted(event);
     let browserSession;
     let activeCandidate;
+    let computerUseWriter = null;
     if (selection.mode === 'tools' && browserBridge) {
       try {
         const meta = await resolveMetadataScope({
@@ -412,11 +447,57 @@ function createWorkspace(initialTarget) {
       browserSession?.revoke();
       return stale();
     }
+    const computerUseEligible = process.platform === 'linux' && computerUseHost.enabled &&
+      selection.mode === 'tools' && supportsNativeDesktopFeatures(selectedVersion);
+    const isComputerUseLive = sessionId => {
+      if (owner !== generation || !activeCandidate || connection !== activeCandidate) return false;
+      if (activeCandidate.stopping || activeCandidate.closed) return false;
+      if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return false;
+      if (!contents || contents.isDestroyed() || contents.mainFrame.url !== pageUrl) return false;
+      if (chatWindows.active !== view) return false;
+      if (!activeCandidate.activeTurn || activeCandidate.activeTurn.aborting) return false;
+      if (sessionId && activeCandidate.target?.id && activeCandidate.target.id !== sessionId) return false;
+      return true;
+    };
+    if (computerUseEligible) {
+      computerUseWriter = computerUseHost.openWriter({
+        isCurrent: isComputerUseLive,
+        confirm: async (dialog, { sessionId } = {}) => {
+          if (!isComputerUseLive(sessionId)) return false;
+          const { response } = await workspaceMessageBox({
+            type: 'question',
+            title: typeof dialog?.title === 'string' ? dialog.title : 'Allow Linux computer use?',
+            message: typeof dialog?.message === 'string' ? dialog.message : '',
+            buttons: Array.isArray(dialog?.buttons) && dialog.buttons.length === 2 ? dialog.buttons : ['Cancel', 'Allow'],
+            defaultId: 0, cancelId: 0, noLink: true,
+          });
+          if (!isComputerUseLive(sessionId)) return false;
+          return response === 1;
+        },
+        publish: state => {
+          if (!contents || contents.isDestroyed() || contents.mainFrame.url !== pageUrl) return;
+          contents.send('omp:computer-use-state', state);
+        },
+      });
+    }
+    if (activeComputerUseWriter && activeComputerUseWriter !== computerUseWriter) {
+      const previous = activeComputerUseWriter;
+      activeComputerUseWriter = null;
+      void previous.close();
+    }
+    const writerEnv = {
+      ...(options.env || process.env),
+      OMP_DESKTOP_COMPUTER_USE: 'managed',
+      ...(browserSession && { OMP_DESKTOP_BROWSER_URL: browserSession.url, OMP_DESKTOP_BROWSER_TOKEN: browserSession.token }),
+    };
     const candidate = activeCandidate = new RpcConnection(selectedExecutable, selection, {
       ...options,
+      env: writerEnv,
       ...(browserSession && {
-        env: { ...process.env, OMP_DESKTOP_BROWSER_URL: browserSession.url, OMP_DESKTOP_BROWSER_TOKEN: browserSession.token },
         browserExtension: unpacked('browser', 'browser-extension.mjs'),
+      }),
+      ...(computerUseWriter && {
+        computerUse: { extension: unpacked('computer-use/plugin', 'desktop.mjs'), writer: computerUseWriter },
       }),
       isOwner: () => current() && !candidate.stopping,
       settingsExtension: selection.mode === 'tools' && supportsNativeDesktopFeatures(selectedVersion) ?
@@ -444,10 +525,15 @@ function createWorkspace(initialTarget) {
       }),
     });
     connection = candidate;
+    if (computerUseWriter) activeComputerUseWriter = computerUseWriter;
     const current = () => connection === candidate && owner === generation &&
       mainWindow && !mainWindow.isDestroyed() && contents.mainFrame.url === pageUrl;
     candidate.onClose = message => {
       browserSession?.revoke();
+      if (computerUseWriter && activeComputerUseWriter === computerUseWriter) {
+        activeComputerUseWriter = null;
+        void computerUseWriter.close();
+      }
       for (const ask of pendingAsks.values()) if (ask.candidate === candidate) ask.finish({ cancelled: true });
       if (current()) {
         if (candidate.mode !== 'startup') panels.block();
@@ -456,6 +542,10 @@ function createWorkspace(initialTarget) {
       if (connection === candidate) connection = undefined;
     };
     candidate.onTurn = update => {
+      if (update.kind === 'identity-error' || update.kind === 'error' ||
+          update.kind === 'settled' || (update.kind === 'result' && update.settled === true)) {
+        void activeComputerUseWriter?.release();
+      }
       if (!current()) return;
       if (update.kind === 'subagents') {
         contents.send('omp:subagents', { generation: owner, sessionId: candidate.target?.id, children: update.children });
@@ -473,9 +563,17 @@ function createWorkspace(initialTarget) {
         const panelHandle = result.mode === 'startup' ? null : writerPanels(candidate, result);
         return { ...result, generation: owner, panelHandle, draftKey: writerDraftKey(candidate, result) };
       }
+      if (computerUseWriter && activeComputerUseWriter === computerUseWriter) {
+        activeComputerUseWriter = null;
+        void computerUseWriter.close();
+      }
       await candidate.stop();
       return stale();
     } catch (error) {
+      if (computerUseWriter && activeComputerUseWriter === computerUseWriter) {
+        activeComputerUseWriter = null;
+        void computerUseWriter.close();
+      }
       if (connection === candidate) connection = undefined;
       return { status: 'error', message: error.message };
     }
@@ -514,6 +612,11 @@ function createWorkspace(initialTarget) {
     revokeWorkspace();
     compatibilityShown = false;
     const surface = terminalSurface;
+    const computerUseWriter = activeComputerUseWriter;
+    if (computerUseWriter) {
+      activeComputerUseWriter = null;
+      void computerUseWriter.close();
+    }
     try {
       if (writer.surface === 'interactive') await writer.close();
       else await writer.stop();
@@ -532,17 +635,7 @@ function createWorkspace(initialTarget) {
     if (!id || !file || !scope.cwd) return false;
     const journal = await readChosenJournal(file, selectedVersion);
     if (journal.status !== 'ready' || journal.id !== id || journal.cwd !== scope.cwd) return false;
-    if (scope.identity && scope.identity !== journal.identity) {
-      // OMP's interactive session manager can atomically rewrite its active journal
-      // (e.g. mode/vibe/title slot persistence) while keeping the same session ID & path.
-      const active = connection?.surface === 'interactive' ? connection.currentSession : null;
-      if (active && active.sessionId === id && active.sessionFile === file) {
-        scope.identity = journal.identity;
-        return true;
-      }
-      return false;
-    }
-    return true;
+    return !scope.identity || scope.identity === journal.identity;
   }
 
   async function writerHandle(writer) {
@@ -595,14 +688,20 @@ function createWorkspace(initialTarget) {
       agentDir: resolved.agentConfig.root, profile: selectedProfile, profileArgs: args,
       env, readEnv: env, configFiles, expectedConfigFiles, sessionId };
   }
+  let settingsWriter;
   function settingsFor(profile) {
-    const key = JSON.stringify([generation, profile, connection?.surface, connection?.settingsEnabled === true]);
+    if (settingsWriter !== connection) {
+      settingsAdapters.clear();
+      settingsWriter = connection;
+    }
+    const writer = connection;
+    const live = writer?.settingsEnabled === true && (writer.surface === 'interactive' || writer.validated && writer.mode === 'tools');
+    const key = JSON.stringify([generation, profile, writer?.surface, live]);
     let adapter = settingsAdapters.get(key);
     if (adapter) return adapter;
-    const writer = connection;
     adapter = createSettingsHostAdapter({
       resolveScope: requested => resolveSettingsScope(requested, profile),
-      bridge: writer?.settingsEnabled === true && (writer.surface === 'interactive' || writer.validated && writer.mode === 'tools') ? {
+      bridge: live ? {
         request: (_namespace, payload) => writer === connection ?
           writer.settingsRequest(payload.operation, payload) : { status: 'stale' },
       } : null,
@@ -640,7 +739,7 @@ function createWorkspace(initialTarget) {
     try {
       const result = await adapter[method]?.(operation);
       trusted(event);
-      return generation === owner ? result ?? { status: 'unavailable' } : stale();
+      return generation === owner && adapter === settingsFor(profile) ? result ?? { status: 'unavailable' } : stale();
     } catch { return { status: 'unavailable', message: 'OMP could not verify these settings.' }; }
   }
 
@@ -682,7 +781,7 @@ function createWorkspace(initialTarget) {
       await terminalSurface.ready;
       candidate = createInteractiveOwner({
         executable: selectedExecutable, selection, resume: newSession ? undefined : scope, newSession,
-        version: selectedVersion, env: process.env,
+        version: selectedVersion, env: { ...process.env, OMP_DESKTOP_COMPUTER_USE: 'managed' },
         extensionEntry: unpacked('chat/interactive', 'bridge.mjs'),
         isOwner: current, validateIdentity,
         showForm: request => showOwnedForm(owner, current, request),
@@ -696,9 +795,11 @@ function createWorkspace(initialTarget) {
         },
         onEvent: update => {
           if (!current()) return;
-          if (update.type === 'subagents' && update.sessionId === candidate.target?.id) {
+          if (update.type === 'question') {
+            contents.send('omp:form-state', { generation: owner, ...update });
+          } else if (update.type === 'subagents' && update.sessionId === candidate.target?.id) {
             contents.send('omp:subagents', { generation: owner, sessionId: update.sessionId, children: update.children });
-          } else if (update.type === 'plan_review_requested' || update.type === 'plan_review_resolved' ||
+          } else if (update.type === 'plan_review_failed' || update.type === 'plan_review_requested' || update.type === 'plan_review_resolved' ||
               update.type === 'plan_review_receipt') {
             contents.send('omp:plan-review', { ...update, generation: owner });
           } else if (update.type === 'mode') {
@@ -719,7 +820,8 @@ function createWorkspace(initialTarget) {
             contents.send('omp:turn-event', { kind: 'identity-check', generation: owner,
               message: 'Verifying the OMP journal…' });
             void (async () => {
-              const expected = materialized ? same && previous.newSession :
+              // Recheck the journal reported by the owning OMP process before exposing panels.
+              const expected = materialized ? same :
                 update.previous?.sessionId === previous.id && (update.status === 'plan-fresh' ||
                   update.status === 'continued' && [update.continuationOf, update.parentSession].includes(previous.id));
               const verified = expected && await verifiedInteractive(update.identity);
@@ -791,7 +893,7 @@ function createWorkspace(initialTarget) {
     if (!mainWindow || mainWindow.isDestroyed()) {
       mainWindow = foregroundWindow = new BrowserWindow({
         width: 1080, height: 750, minWidth: 520, minHeight: 510,
-        show: false, backgroundColor: '#18181b',
+        show: false, backgroundColor: '#0b1016',
         title: 'OMP desktop',
         icon: path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png'),
       });
@@ -825,9 +927,12 @@ function createWorkspace(initialTarget) {
         const { width, height } = mainWindow.contentView.getBounds();
         chatWindows.resize({ x: 0, y: 0, width, height });
       });
+      mainWindow.on('minimize', () => { void computerUseHost.releaseAll(); });
+      mainWindow.on('hide', () => { void computerUseHost.releaseAll(); });
       mainWindow.on('close', event => {
         if (!explicitQuit && trayHost?.isActive()) {
           event.preventDefault();
+          void computerUseHost.releaseAll();
           mainWindow.hide();
           return;
         }
@@ -875,6 +980,11 @@ function createWorkspace(initialTarget) {
         terminalSurface = undefined;
       }
       invalidateScope();
+      if (activeComputerUseWriter) {
+        const computerUseWriter = activeComputerUseWriter;
+        activeComputerUseWriter = null;
+        void computerUseWriter.close();
+      }
       if (connection) {
         const writer = connection;
         connection = undefined;
@@ -908,6 +1018,7 @@ function createWorkspace(initialTarget) {
       revokeWorkspace();
       compatibilityShown = false;
       terminalSurface?.hide();
+      void activeComputerUseWriter?.release();
     }, isActive => {
       if (isActive) workspaceShells?.relayout(contents);
       if (!terminalSurface) return;
@@ -1029,6 +1140,246 @@ function createWorkspace(initialTarget) {
       const result = await setBrowserSkillEnabled(agentDir, enabled);
       if (!enabled) browserBridge?.revokeAll();
       return result;
+    });
+    ipcMain.handle('omp:list-profiles', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      try {
+        const res = await listOmpProfiles({ env: process.env });
+        return { status: 'ready', ...res };
+      } catch {
+        return { status: 'unavailable', profiles: [], security: { name: 'security', status: 'needs-setup', installed: false, hasAgentDb: false } };
+      }
+    });
+    ipcMain.handle('omp:audit-profile-status', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      try {
+        const security = await getSecurityProfileStatus({ env: process.env });
+        return { status: 'ready', security };
+      } catch {
+        return { status: 'unavailable', message: 'Could not inspect the security profile.' };
+      }
+    });
+    ipcMain.handle('omp:audit-setup-security-profile', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      try {
+        return await setupSecurityProfile({ env: process.env });
+      } catch (err) {
+        return { ok: false, status: 'error', message: err?.message || 'Could not set up the security profile.' };
+      }
+    });
+    ipcMain.handle('omp:audit-remove-security-plugin', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      try {
+        return await removeSecurityPlugin({ env: process.env });
+      } catch (err) {
+        return { ok: false, status: 'error', message: err?.message || 'Could not remove the Web3 audit plugin.' };
+      }
+    });
+    function activeAuditCwd() {
+      const row = connection?.target || catalog.currentScope()?.byHandle.get(highlightedHandle) || requestedJournal;
+      if (typeof row?.cwd === 'string' && path.isAbsolute(row.cwd)) return row.cwd;
+      return project;
+    }
+    ipcMain.handle('omp:audit-inspect', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length > 1) return stale();
+      const cwd = activeAuditCwd();
+      if (!cwd) return { status: 'unavailable', message: 'No project directory selected.' };
+      try {
+        const [scopeRes, findingsRes, tools, workspace, security] = await Promise.all([
+          readAuditScope(cwd),
+          readAuditFindings(cwd),
+          detectWeb3Tools(process.env),
+          detectSolidityWorkspace(cwd),
+          getSecurityProfileStatus({ env: process.env }),
+        ]);
+        return {
+          status: 'ready',
+          cwd,
+          scope: scopeRes.scope,
+          scopeExists: scopeRes.exists,
+          findings: findingsRes.findings,
+          findingsUpdatedAt: findingsRes.updatedAt,
+          tools,
+          workspace,
+          security,
+        };
+      } catch (err) {
+        return { status: 'unavailable', message: err?.message || 'Could not inspect audit workspace.' };
+      }
+    });
+    ipcMain.handle('omp:audit-save-scope', async (event, request, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd || !request || typeof request !== 'object') return stale();
+      try {
+        const scope = await writeAuditScope(cwd, request.scope || request);
+        return { status: 'ready', scope };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Could not save audit scope.' };
+      }
+    });
+    ipcMain.handle('omp:audit-run-slither', async (event, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length > 1 || !cwd) return stale();
+      try {
+        const { scope } = await readAuditScope(cwd);
+        const result = await runSlither(cwd, scope, { env: process.env });
+        if (!result.ok) return { status: 'error', message: result.error || 'Slither failed.' };
+        let created = 0;
+        let updated = 0;
+        for (const lead of result.leads) {
+          const res = await postAuditLead(cwd, lead);
+          if (res.action === 'created') created++;
+          else updated++;
+        }
+        const { findings } = await readAuditFindings(cwd);
+        return { status: 'ready', totalDetectors: result.totalDetectors, inScopeLeads: result.leads.length, created, updated, findings };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Slither execution failed.' };
+      }
+    });
+    ipcMain.handle('omp:audit-cite-check', async (event, request, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd || !request || typeof request !== 'object') return stale();
+      try {
+        const { findings } = await readAuditFindings(cwd);
+        const existing = request.findingId ? findings.find(f => f.id === request.findingId) : null;
+        const file = request.file || existing?.file;
+        const line = request.line ?? existing?.line ?? 1;
+        if (!file) return { status: 'error', message: 'No file path on this finding to cite-check.' };
+        const result = await citeCheckFinding(cwd, { file, line, claimedGuard: request.claimedGuard || '' });
+        if (existing) {
+          await postAuditLead(cwd, {
+            id: existing.id,
+            title: existing.title,
+            file: existing.file,
+            line: existing.line,
+            vulnClass: existing.vulnClass,
+            enclosing: result.enclosing,
+            citeCheck: result,
+            provenance: result.verified && existing.provenance === 'hypothesis' ? 'source-anchored' : existing.provenance,
+            incrementSmoke: false,
+          });
+        }
+        const refreshed = await readAuditFindings(cwd);
+        return { status: 'ready', result, findings: refreshed.findings };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Cite-check failed.' };
+      }
+    });
+    ipcMain.handle('omp:audit-run-poc', async (event, request, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd || !request || typeof request !== 'object') return stale();
+      try {
+        const { scope } = await readAuditScope(cwd);
+        const result = await runForgePoc(cwd, {
+          testPath: request.testPath,
+          testName: request.testName,
+          forkUrl: request.forkUrl || scope.forkUrl || '',
+          forkBlock: request.forkBlock ?? scope.forkBlock ?? null,
+        }, { env: process.env });
+        if (request.findingId) {
+          const { findings } = await readAuditFindings(cwd);
+          const existing = findings.find(f => f.id === request.findingId);
+          if (existing) {
+            await postAuditLead(cwd, {
+              id: existing.id,
+              title: existing.title,
+              file: existing.file,
+              line: existing.line,
+              vulnClass: existing.vulnClass,
+              provenance: result.passed ? 'poc-proven' : (result.ok ? 'poc-compiled' : existing.provenance),
+              poc: {
+                testPath: request.testPath || existing.poc?.testPath || '',
+                testName: request.testName || existing.poc?.testName || '',
+                command: result.command,
+                passed: result.passed,
+                output: result.output,
+                ranAt: result.ranAt,
+              },
+              incrementSmoke: false,
+            });
+          }
+        }
+        const refreshed = await readAuditFindings(cwd);
+        return { status: 'ready', result, findings: refreshed.findings };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Forge PoC execution failed.' };
+      }
+    });
+    ipcMain.handle('omp:audit-export-report', async (event, request, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd || !request || typeof request !== 'object') return stale();
+      try {
+        const [{ scope }, { findings }] = await Promise.all([readAuditScope(cwd), readAuditFindings(cwd)]);
+        const finding = findings.find(f => f.id === request.findingId);
+        if (!finding) return { status: 'error', message: 'Finding not found.' };
+        const exported = await exportBountyReport(cwd, finding, scope, request.format || scope.platform || 'immunefi');
+        return { status: 'ready', ...exported };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Report export failed.' };
+      }
+    });
+    ipcMain.handle('omp:audit-server-start', async (event, profile, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      const cwd = activeAuditCwd();
+      if (!cwd) return { status: 'unavailable', message: 'Open a project folder first to launch the Web3 Audit War Room.' };
+      const profileName = typeof profile === 'string' && profile.trim()
+        ? profile.trim()
+        : (profile && typeof profile === 'object' && profile.mode === 'named' && profile.name ? profile.name : 'security');
+      const current = auditWarroomServer?.getState();
+      if (current?.running && current.cwd === cwd && current.profile === profileName) {
+        broadcastAuditServerState();
+        return { status: 'ready', url: current.url, port: current.port, cwd: current.cwd };
+      }
+      await stopAuditWarroomServer();
+      try {
+        const srv = createAuditWarroomServer({
+          cwd,
+          profile: profileName,
+          env: process.env,
+          onDispatchPrompt: payload => {
+            if (!contents.isDestroyed()) contents.send('omp:audit-warroom-prompt', payload);
+          },
+          onOpenExternal: targetUrl => {
+            if (typeof targetUrl === 'string' && targetUrl.startsWith('http://127.0.0.1:')) {
+              void shell.openExternal(targetUrl);
+            }
+          },
+          onRequestStop: () => {
+            void stopAuditWarroomServer();
+          },
+        });
+        const started = await srv.start();
+        auditWarroomServer = srv;
+        broadcastAuditServerState();
+        return { status: 'ready', url: started.url, port: started.port, cwd: started.cwd };
+      } catch (err) {
+        await stopAuditWarroomServer();
+        return { status: 'error', message: err?.message || 'Could not start Web3 Audit War Room server.' };
+      }
+    });
+    ipcMain.handle('omp:audit-server-stop', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      await stopAuditWarroomServer();
+      return { status: 'stopped' };
+    });
+    ipcMain.handle('omp:audit-server-status', (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      const st = auditWarroomServer ? auditWarroomServer.getState() : { running: false };
+      return st.running ? { running: true, url: st.url, port: st.port, cwd: st.cwd } : { running: false };
     });
     ipcMain.handle('omp:browser-prefs', async (event, ...extra) => {
       trusted(event);
@@ -1163,7 +1514,8 @@ function createWorkspace(initialTarget) {
         });
         await terminalSurface.ready;
         holder.transport = await createPtyTransport({
-          executable: selectedExecutable, cwd: project, args, env: process.env, rows: 28, cols: 90,
+          executable: selectedExecutable, cwd: project, args,
+          env: { ...process.env, OMP_DESKTOP_COMPUTER_USE: 'managed' }, rows: 28, cols: 90,
         });
         if (setupProcess !== holder || owner !== generation) throw new Error('Setup scope changed.');
         const streams = [holder.transport.stdout, holder.transport.stderr];
@@ -1312,6 +1664,7 @@ function createWorkspace(initialTarget) {
       trusted(event);
       if (extra.length) return stale();
       stopStatsServer();
+      void stopAuditWarroomServer();
       if (!window.isDestroyed()) window.close();
       return { status: 'closing' };
     });
@@ -1364,6 +1717,30 @@ function createWorkspace(initialTarget) {
       if (extra.length) return stale();
       stopStatsServer();
       return { status: 'stopped' };
+    });
+    ipcMain.handle('omp:llama-status', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      return getLlamaManager().snapshot();
+    });
+    ipcMain.handle('omp:llama-refresh', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      return getLlamaManager().refresh();
+    });
+    ipcMain.handle('omp:llama-start', async (event, key, options, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof key !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key)) return stale();
+      if (options !== undefined && (options === null || typeof options !== 'object' || Array.isArray(options) ||
+          Object.keys(options).some(option => option !== 'replace') || (options.replace !== undefined && typeof options.replace !== 'boolean'))) {
+        return stale();
+      }
+      return getLlamaManager().start(key, { replace: options?.replace === true });
+    });
+    ipcMain.handle('omp:llama-stop', async (event, key, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof key !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(key)) return stale();
+      return getLlamaManager().stop(key);
     });
     ipcMain.handle('omp:report-chat-busy', (event, sessionId, busy, meta, ...extra) => {
       trusted(event);
@@ -1568,9 +1945,25 @@ function createWorkspace(initialTarget) {
         helper: maintenanceHelper('omp-pin.mjs'), isCurrent: () => owner === generation,
       });
     }));
+    ipcMain.handle('omp:autoresearch-control', (event, owner, action, objective = '') =>
+      withOwner(event, owner, writer => writer.surface === 'interactive' &&
+        ['state', 'start', 'stop'].includes(action) && typeof objective === 'string' && objective.length <= 10000 ?
+        writer.autoresearch(action, objective) : { status: 'unavailable', message: 'Open an interactive OMP session to control autoresearch.' }));
+    ipcMain.handle('omp:autoresearch-read', async (event, selection) => {
+      trusted(event);
+      const generationBefore = generation;
+      const resolved = await panels.resolve(panelRequest(selection));
+      if (resolved.status !== 'ready') return resolved;
+      try {
+        const result = await inspectAutoresearch({ cwd: resolved.cwd, executable: selectedExecutable,
+          version: selectedVersion, profile: resolved.profile || connection?.effectiveProfile || catalog.currentScope()?.request?.profile || { mode: 'inherited' },
+          env: process.env, helper: unpacked('autoresearch', 'read-bridge.mjs'), request: selection?.query || {} });
+        return resolved.current() && generationBefore === generation ? result : stale();
+      } catch { return { status: 'unavailable', message: 'Autoresearch history is unavailable. Retry after reconnecting OMP.' }; }
+    });
     ipcMain.handle('omp:inspect-git', async (event, selection) => {
       trusted(event);
-      return panels.inspect(panelRequest(selection), { file: selection?.file }, inspectGit);
+      return panels.inspect(panelRequest(selection), { file: selection?.file, review: selection?.review === true }, inspectGit);
     });
     ipcMain.handle('omp:open-generated-html', async (event, request, ...extra) => {
       trusted(event);
@@ -1607,6 +2000,22 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:project-files', async (event, selection) => {
       trusted(event);
       return panels.inspect(panelRequest(selection), { relative: selection?.relative, action: selection?.action }, inspectProjectFiles);
+    });
+    ipcMain.handle('omp:reveal-project-file', async (event, request, ...extra) => {
+      trusted(event);
+      if (extra.length || !request || typeof request !== 'object' ||
+          typeof request.relative !== 'string' || !request.relative.trim()) return { status: 'unavailable' };
+      const owner = generation;
+      let resolved;
+      if (typeof request.handle === 'string' && request.handle) {
+        resolved = await panels.inspect(panelRequest({ handle: request.handle }), { relative: request.relative }, resolveProjectEntryPath);
+      } else if (project) {
+        resolved = await resolveProjectEntryPath({ cwd: project, relative: request.relative });
+      }
+      trusted(event);
+      if (owner !== generation || resolved?.status !== 'ready' || !resolved.fullPath) return { status: 'unavailable' };
+      shell.showItemInFolder(resolved.fullPath);
+      return { status: 'done' };
     });
     ipcMain.handle('omp:preview-chat-image', async (event, request, ...extra) => {
       trusted(event);
@@ -1671,6 +2080,91 @@ function createWorkspace(initialTarget) {
       const result = await completeProjectFiles({ cwd: writer.cwd, query: request.query });
       return writer === connection && request.owner === generation && writer.hasVerifiedProject() &&
         revision === writer.verifiedRevision ? result : unavailable;
+    });
+    let mentionMcpCache = { owner: -1, at: 0, servers: [] };
+    let mentionModelsCache = { owner: -1, at: 0, models: [] };
+    ipcMain.handle('omp:complete-mentions', async (event, request, ...extra) => {
+      trusted(event);
+      const unavailable = { status: 'unavailable', message: FILE_ERROR };
+      if (!supportsDailyChat(selectedVersion, process.platform) || extra.length ||
+          !request || typeof request !== 'object' || Array.isArray(request) ||
+          typeof request.query !== 'string' || request.query.length > 120) return unavailable;
+      const reqScope = typeof request.scope === 'string' && VALID_SCOPES.has(request.scope) ? request.scope : 'all';
+      const parsed = parseMentionQuery(request.query, reqScope);
+      const wantAll = parsed.scope === 'all';
+      const ownerAtStart = generation;
+      const writer = connection;
+
+      let cwd;
+      let isInteractive = false;
+      if (isHandle(request.handle) && !writer) {
+        const resolved = await catalog.resolve(request.handle);
+        if (ownerAtStart !== generation || connection || resolved.status !== 'ready') return unavailable;
+        cwd = resolved.cwd;
+      } else if (writer?.surface === 'interactive' && request.owner === generation && !switching) {
+        cwd = writer.cwd;
+        isInteractive = true;
+      } else if (Number.isSafeInteger(request.owner) && request.owner === generation && writer?.hasVerifiedProject()) {
+        cwd = writer.cwd;
+      } else {
+        return unavailable;
+      }
+
+      const now = Date.now();
+      const loadFiles = async () => {
+        if (!wantAll && parsed.scope !== 'files') return [];
+        try {
+          const res = isInteractive
+            ? await writer.completeFiles(parsed.query)
+            : await completeProjectFiles({ cwd, query: parsed.query });
+          return res?.status === 'ready' && Array.isArray(res.files) ? res.files : [];
+        } catch { return []; }
+      };
+      const loadGit = async () => {
+        if (!wantAll && parsed.scope !== 'git') return [];
+        return listGitMentions(cwd, parsed.query);
+      };
+      const loadChats = () => {
+        if (!wantAll && parsed.scope !== 'chat') return [];
+        const records = catalog.currentScope()?.recencyRecords || [];
+        return records.slice(0, 60).map(r => ({ id: r.id, title: r.title, cwd: r.cwd, unavailableReason: r.unavailableReason }));
+      };
+      const loadMcp = async () => {
+        if (!wantAll && parsed.scope !== 'mcp') return [];
+        if (!writer || typeof writer.listComposerMcp !== 'function') return [];
+        if (mentionMcpCache.owner === ownerAtStart && now - mentionMcpCache.at < 8000) return mentionMcpCache.servers;
+        try {
+          const res = await writer.listComposerMcp();
+          const servers = res?.status === 'ready' && Array.isArray(res.servers) ? res.servers : [];
+          mentionMcpCache = { owner: ownerAtStart, at: Date.now(), servers };
+          return servers;
+        } catch { return []; }
+      };
+      const loadModels = async () => {
+        if (!wantAll && parsed.scope !== 'models') return [];
+        if (!writer || typeof writer.getChatOptions !== 'function') return [];
+        if (mentionModelsCache.owner === ownerAtStart && now - mentionModelsCache.at < 15000) return mentionModelsCache.models;
+        try {
+          const res = await writer.getChatOptions('');
+          const models = res?.status === 'ready' && Array.isArray(res.models) ? res.models : [];
+          mentionModelsCache = { owner: ownerAtStart, at: Date.now(), models };
+          return models;
+        } catch { return []; }
+      };
+
+      const [files, git, mcp, models] = await Promise.all([loadFiles(), loadGit(), loadMcp(), loadModels()]);
+      const chats = loadChats();
+      if (ownerAtStart !== generation || writer !== connection) return unavailable;
+      const palette = buildMentionPalette({
+        query: request.query,
+        scope: reqScope,
+        files,
+        git,
+        chats,
+        mcp,
+        models,
+      });
+      return { status: 'ready', ...palette };
     });
     ipcMain.handle('omp:list-composer-skills', async (event, request, ...extra) => {
       trusted(event);
@@ -1789,6 +2283,9 @@ function createWorkspace(initialTarget) {
           message: 'OMP stopped before the new Plan chat opened. Open a saved chat or retry New chat.' });
       }
     });
+    ipcMain.handle('omp:recover-question', (event, owner, id, action) => withOwner(event, owner, writer =>
+      writer.surface === 'interactive' && chatWindows.active === view && typeof id === 'string' &&
+      writer.recoverQuestion(id, action)));
     ipcMain.handle('omp:reopen-question', (event, owner, id) => withOwner(event, owner, () =>
       typeof id === 'string' && require('./features/tools/form-window.cjs').reopenForm(contents, id)));
     ipcMain.handle('omp:show-interactive', (event, owner, bounds) =>
@@ -2089,12 +2586,25 @@ function createWorkspace(initialTarget) {
         } else if (kind === 'project-html' && typeof payload.path === 'string') {
           template.push(
             { label: 'Open in embedded browser', click: () => choose('open-embedded') },
+            { label: 'Open in file explorer', click: () => choose('reveal-in-explorer') },
+            { type: 'separator' },
+            { label: 'Copy path', click: () => { clipboard.writeText(payload.path); choose('copied'); } },
+          );
+        } else if (kind === 'project-file' && typeof payload.path === 'string') {
+          template.push(
+            { label: 'Open in Files panel', click: () => choose('open-files') },
+            { label: 'Open in file explorer', click: () => choose('reveal-in-explorer') },
+            { type: 'separator' },
             { label: 'Copy path', click: () => { clipboard.writeText(payload.path); choose('copied'); } },
           );
         } else if (kind === 'image') {
           template.push(
             { label: 'Copy image', click: () => choose('copy-image') },
             { label: 'Open full size', click: () => choose('open-image') },
+            ...(payload.canReveal ? [
+              { type: 'separator' },
+              { label: 'Open in file explorer', click: () => choose('reveal-in-explorer') },
+            ] : []),
           );
         } else if (kind === 'editable') {
           if (payload.hasSelection) {
@@ -2160,10 +2670,120 @@ function createWorkspace(initialTarget) {
           return response === 1 && connection === writer && owner === generation;
         });
       }));
+    ipcMain.handle('omp:computer-use-status', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      try {
+        const status = await computerUseHost.status(activeComputerUseWriter);
+        trusted(event);
+        return {
+          ...status,
+          connected: Boolean(connection),
+          instrumented: Boolean(activeComputerUseWriter && status.instrumented),
+        };
+      } catch {
+        return { enabled: false, supported: false, state: 'unavailable', generation: 0, diagnostic: 'Could not read Computer Use availability.', connected: Boolean(connection), instrumented: false };
+      }
+    });
+    ipcMain.handle('omp:computer-use-check', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      if (process.platform !== 'linux') return { status: 'unavailable', diagnostic: 'Linux Computer Use is available only on Linux.', readiness: null, limitations: [] };
+      try {
+        const result = await computerUseHost.check();
+        trusted(event);
+        return result;
+      } catch {
+        return { status: 'unavailable', diagnostic: 'Could not check the Linux Computer Use helper.', readiness: null, limitations: [] };
+      }
+    });
+    ipcMain.handle('omp:computer-use-enabled', async (event, enabled, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof enabled !== 'boolean') return stale();
+      if (process.platform !== 'linux') {
+        return { status: 'unavailable', state: 'unavailable', enabled: false, supported: false, diagnostic: 'Linux Computer Use is available only on Linux.' };
+      }
+      if (enabled) {
+        if (computerUseHost.enabled) {
+          const status = await computerUseHost.status(activeComputerUseWriter);
+          trusted(event);
+          return {
+            ...status, status: status.state, enabled: true, connected: Boolean(connection),
+            instrumented: Boolean(activeComputerUseWriter && status.instrumented),
+          };
+        }
+        const { response } = await workspaceMessageBox({
+          type: 'question',
+          title: 'Enable Linux computer use?',
+          message: 'Enable Computer Use for new tool-enabled chats?',
+          detail: 'This preference is remembered across Desktop launches and loads the plugin into newly started tool-enabled chats using the external installed helper. Enabling does not observe the screen or control input; the first Computer Use request in each Desktop launch asks once for combined screen and control permission until Stop, Disable or quit. OMP tool approvals and OS prompts still apply.',
+          buttons: ['Cancel', 'Enable Computer Use'], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        trusted(event);
+        if (response !== 1) return { status: 'canceled', state: 'off', enabled: false };
+        const result = await computerUseHost.setEnabled(true);
+        if (result.status === 'ready') {
+          try { await writeComputerUsePreferences(app.getPath('userData'), { enabled: true }); } catch { /* preference persistence is best-effort */ }
+        }
+        trusted(event);
+        const status = await computerUseHost.status(activeComputerUseWriter);
+        const connected = Boolean(connection);
+        const instrumented = Boolean(activeComputerUseWriter && status.instrumented);
+
+        const diagnostic = result.status === 'ready' && connected && !activeComputerUseWriter
+          ? 'Computer Use is enabled. Start a new connection to arm it in this chat.'
+          : result.diagnostic || status.diagnostic;
+        const payload = {
+          ...status, ...result,
+          status: result.status,
+          state: result.status === 'ready' ? 'ready' : result.status === 'off' ? 'off' : 'unavailable',
+          enabled: computerUseHost.enabled, supported: true, connected, instrumented,
+          ...(diagnostic ? { diagnostic } : {}),
+        };
+        if (result.status === 'ready' && connected && !activeComputerUseWriter) payload.btnNote = diagnostic;
+        if (!contents.isDestroyed() && contents.mainFrame.url === pageUrl) {
+          contents.send('omp:computer-use-state', {
+            state: payload.state, enabled: payload.enabled, supported: true,
+            generation: status.generation, instrumented, connected,
+            ...(diagnostic ? { diagnostic } : {}),
+          });
+        }
+        return payload;
+      }
+      const result = await computerUseHost.setEnabled(false);
+      try { await writeComputerUsePreferences(app.getPath('userData'), { enabled: false }); } catch { /* preference persistence is best-effort */ }
+      trusted(event);
+      const status = await computerUseHost.status(null);
+      const payload = {
+        ...status, ...result,
+        status: 'off', state: 'off', enabled: false, supported: true,
+        connected: Boolean(connection), instrumented: false,
+      };
+      if (!contents.isDestroyed() && contents.mainFrame.url === pageUrl) {
+        contents.send('omp:computer-use-state', {
+          state: 'off', enabled: false, supported: true, generation: status.generation,
+          connected: Boolean(connection), instrumented: false, diagnostic: 'Computer Use is disabled.',
+        });
+      }
+      return payload;
+    });
+    ipcMain.handle('omp:computer-use-stop', async (event, expected, ...extra) => {
+      trusted(event);
+      if (extra.length || !Number.isSafeInteger(expected) || expected < 0 || chatWindows.active !== view) return stale();
+      try {
+        const result = await computerUseHost.stop(expected);
+        trusted(event);
+        return result;
+      } catch {
+        return { status: 'error', message: 'Could not stop Computer Use.' };
+      }
+    });
     ipcMain.handle('omp:abort-turn', async (event, owner) => {
       trusted(event);
       if (owner !== generation) return stale();
       if (!connection) return { status: 'idle' };
+      activeComputerUseWriter?.revokeSessionConsent?.('Computer Use was stopped for this turn.');
+      void activeComputerUseWriter?.release();
       try { return await connection.abortTurn(); }
       catch (error) {
         if (owner !== generation) return stale();
@@ -2183,6 +2803,10 @@ app.whenReady().then(async () => {
       ]));
     } catch { /* ignore */ }
   }
+  try {
+    const prefs = await readComputerUsePreferences(app.getPath('userData'));
+    computerUseHost.restorePersistedEnabled(prefs.enabled);
+  } catch { /* fall back to off when preferences cannot be read */ }
   ensureBackgroundHosts();
   createWorkspace();
 });
@@ -2197,6 +2821,7 @@ app.on('before-quit', event => {
   if (drained) return;
   event.preventDefault();
   if (!quitting) {
+    void computerUseHost.releaseAll();
     if (foregroundWindow && !foregroundWindow.isDestroyed()) {
       try { foregroundWindow.destroy(); } catch { /* ignore */ }
     }
@@ -2204,7 +2829,7 @@ app.on('before-quit', event => {
     workspaceBrowsers?.shutdown();
     void browserBridge?.close();
     management?.abort();
-    const drainWork = Promise.allSettled([chatWindows.shutdown(), management?.finished]);
+    const drainWork = Promise.allSettled([chatWindows.shutdown(), management?.finished, computerUseHost.shutdown()]);
     const deadline = new Promise(resolve => {
       const t = setTimeout(resolve, 2500);
       t.unref?.();

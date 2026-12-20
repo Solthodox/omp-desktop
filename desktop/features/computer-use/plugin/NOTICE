@@ -1,0 +1,42 @@
+OMP Desktop Linux Computer Use plugin
+=====================================
+
+This plugin adapts the public MCP protocol and flat tool schemas of the
+community Linux backend `codex-computer-use-linux` from:
+
+  Repository: https://github.com/ilysenko/codex-desktop-linux
+  Pinned commit: 2af0cb7995a80304814c9cfade6e48540ae9271a
+  Pinned crate: computer-use-linux 0.7.67
+  Installed baseline source commit: e8003fcb8bb49ab61e8f5ba96504bf0d13c9b281
+  Installed baseline server blob (same as 89a11cd8d50a68f31ab45e34cd98a565498fb10b):
+    computer-use-linux/src/server.rs 0.3.1-linux-alpha1
+  Updated installed helper tested after Codex Desktop auto-update and opt-in enable:
+    /opt/codex-desktop/resources/plugins/openai-bundled/plugins/unified-computer-use/bin/codex-computer-use-linux 0.7.72
+
+No Rust source, binary, manifest, icon or proprietary Codex asset is bundled
+or copied. `backend.mjs`, `tool.mjs` and `controller.mjs` are original
+JavaScript implementations of the documented JSON-RPC/MCP contract, written
+against the pinned source to preserve the upstream MIT notice for any adapted
+schema or protocol documentation:
+
+MIT License
+
+Copyright (c) 2025 ilysenko
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

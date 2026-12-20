@@ -12,10 +12,11 @@
   display: flex;
   align-items: center;
   gap: .28rem;
-  padding: .25rem .3rem;
-  border-radius: .65rem;
-  background: #14161b;
+  padding: .28rem .34rem;
+  border-radius: .7rem;
+  background: var(--surface-soft);
   border: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .025);
 }
 
 .browser-nav-btn {
@@ -53,21 +54,23 @@
 .browser-url-input {
   width: 100%;
   min-width: 0;
-  height: 1.8rem;
+  height: 1.85rem;
   padding: 0 .65rem;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: #0d0f13;
+  border-radius: .55rem;
+  border: 1px solid var(--line-strong);
+  background: #0b131c;
   color: var(--ink);
-  font-size: .8rem;
+  font-size: .79rem;
   font-family: inherit;
   outline: none;
-  transition: border-color 140ms ease, background-color 140ms ease;
+  box-shadow: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
 
 .browser-url-input:focus {
-  border-color: rgba(129, 140, 248, 0.65);
-  background: #10131a;
+  border-color: color-mix(in srgb, var(--accent-strong) 55%, var(--line-strong));
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  background: #0d1722;
 }
 
 .browser-url-input::placeholder {
@@ -78,24 +81,24 @@
   display: inline-flex;
   align-items: center;
   gap: .3rem;
-  padding: .15rem .5rem;
-  border-radius: 999px;
-  background: rgba(99, 102, 241, 0.18);
-  border: 1px solid rgba(129, 140, 248, 0.45);
-  color: #c7d2fe;
-  font-size: .72rem;
-  font-weight: 560;
+  padding: .15rem .48rem;
+  border-radius: .48rem;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-strong) 38%, transparent);
+  color: var(--accent);
+  font-size: .7rem;
+  font-weight: 600;
   white-space: nowrap;
   flex: 0 0 auto;
 }
 
 .browser-agent-badge::before {
   content: '';
-  width: .42rem;
-  height: .42rem;
+  width: .4rem;
+  height: .4rem;
   border-radius: 999px;
-  background: #818cf8;
-  box-shadow: 0 0 8px rgba(129, 140, 248, 0.9);
+  background: var(--accent-strong);
+  box-shadow: 0 0 8px rgba(255, 123, 92, 0.7);
   animation: omp-browser-pulse 1.2s ease-in-out infinite;
 }
 
@@ -107,7 +110,7 @@
 .browser-progress {
   height: 2px;
   border-radius: 999px;
-  background: rgba(129, 140, 248, 0.15);
+  background: var(--accent-soft);
   overflow: hidden;
   position: relative;
 }
@@ -117,7 +120,7 @@
   position: absolute;
   inset: 0;
   width: 40%;
-  background: linear-gradient(90deg, transparent, #818cf8, #38bdf8, transparent);
+  background: linear-gradient(90deg, transparent, var(--accent-strong), var(--link), transparent);
   animation: omp-browser-progress 1.1s linear infinite;
 }
 
@@ -130,9 +133,9 @@
   position: relative;
   flex: 1 1 0;
   min-height: 0;
-  border-radius: .55rem;
+  border-radius: .65rem;
   overflow: hidden;
-  background: #0d0f13;
+  background: #0a1118;
   border: 1px solid var(--line);
   display: flex;
   flex-direction: column;
@@ -144,11 +147,11 @@
   justify-content: space-between;
   gap: .5rem;
   padding: .45rem .6rem;
-  border-radius: .55rem;
-  background: rgba(99, 102, 241, 0.12);
-  border: 1px solid rgba(129, 140, 248, 0.34);
-  font-size: .78rem;
-  color: #e0e7ff;
+  border-radius: .6rem;
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-strong) 26%, var(--line));
+  font-size: .77rem;
+  color: #ffd6c8;
   line-height: 1.35;
 }
 
@@ -174,16 +177,18 @@
   padding: .24rem .6rem;
   min-height: 1.65rem;
   border-radius: .45rem;
-  border: 1px solid rgba(129, 140, 248, 0.65);
-  background: rgba(99, 102, 241, 0.28);
-  color: #eef2ff;
-  font-size: .76rem;
-  font-weight: 560;
+  border: 1px solid transparent;
+  background: var(--accent-strong);
+  color: #1a0d09;
+  font-size: .74rem;
+  font-weight: 650;
   white-space: nowrap;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22);
 }
 
 .browser-skill-install-btn:hover:not(:disabled) {
-  background: rgba(99, 102, 241, 0.42);
+  background: #ff947b;
+  color: #1a0d09;
 }
 
 .omp-settings-browser-row {
@@ -369,10 +374,10 @@ body.browser-fullscreen #browser-panel:not([hidden]) {
 .browser-reply-popup {
   width: 100%;
   max-width: 52rem;
-  border: 1px solid var(--edge);
+  border: 1px solid var(--line-strong);
   border-radius: .85rem;
   background: color-mix(in srgb, var(--surface) 94%, var(--canvas));
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-popover);
   overflow: hidden;
 }
 .browser-reply-popup-head {

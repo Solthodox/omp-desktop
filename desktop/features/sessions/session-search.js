@@ -1,9 +1,9 @@
 window.createSessionSearch = function ({ search, canOpen, onOpen }) {
   const trigger = document.getElementById('search-chats');
-  const dialog = document.getElementById('search-chats-dialog');
-  const input = document.getElementById('session-search-query');
-  const status = document.getElementById('session-search-status');
-  const results = document.getElementById('session-search-results');
+  const panel = document.getElementById('sessions-search');
+  const input = document.getElementById('sessions-inline-search');
+  const status = document.getElementById('sessions-inline-status');
+  const results = document.getElementById('sessions-inline-results');
   const more = document.getElementById('session-search-more');
   let serial = 0, timer, query, cursor, requested = false, count = 0;
 
@@ -24,7 +24,10 @@ window.createSessionSearch = function ({ search, canOpen, onOpen }) {
 
   function close() {
     reset('');
-    dialog.close();
+    input.value = '';
+    panel.hidden = true;
+    trigger.ariaExpanded = 'false';
+    trigger.focus({ preventScroll: true });
   }
 
   function label(parent, className, value) {
@@ -40,8 +43,10 @@ window.createSessionSearch = function ({ search, canOpen, onOpen }) {
     button.type = 'button';
     button.dataset.searchSessionId = hit.row.id;
     button.dataset.matchKind = hit.kind;
-    label(button, 'search-title', hit.row.title || 'Untitled chat');
-    label(button, 'search-context', hit.row.cwd || 'Project unavailable');
+    const title = hit.row.title || 'Untitled chat';
+    button.title = [title, hit.row.cwd, hit.snippet].filter(Boolean).join('\n');
+    label(button, 'search-title', title);
+    label(button, 'search-context', hit.row.cwd?.split('/').filter(Boolean).slice(-2).join('/') || hit.row.cwd || 'Project unavailable');
     if (hit.snippet) label(button, 'search-snippet', hit.snippet);
     button.addEventListener('click', () => {
       if (!canOpen()) {
@@ -64,11 +69,11 @@ window.createSessionSearch = function ({ search, canOpen, onOpen }) {
     const wasMore = document.activeElement === more;
     more.disabled = true;
     status.textContent = 'Searching saved chats…';
-    const visible = () => serial === current && dialog.open;
+    const visible = () => serial === current && !panel.hidden;
     try {
       const response = await search({ query: text, ...(next && { cursor: next }) });
       if (!visible()) return;
-      if (response.status === 'ready') {
+      if (response.status === 'ready' && Array.isArray(response.hits)) {
         let firstNew;
         for (const hit of response.hits) {
           const button = addHit(hit, text);
@@ -77,9 +82,9 @@ window.createSessionSearch = function ({ search, canOpen, onOpen }) {
         count += response.hits.length;
         cursor = response.nextCursor;
         more.hidden = more.disabled = !cursor;
-        const summary = count ? `${count} ${count === 1 ? 'match' : 'matches'}.` : 'No matches found.';
+        const summary = count ? `${count} ${count === 1 ? 'match' : 'matches'}.` : cursor ? 'No matches yet.' : 'No matches found.';
         status.textContent = summary +
-          `${cursor ? ' More saved chats can be searched.' : ''}` +
+          `${cursor ? ' More chats available.' : ''}` +
           `${response.skipped ? ` Skipped ${response.skipped} unreadable or unavailable ${response.skipped === 1 ? 'chat' : 'chats'}.` : ''}`;
         if (wasMore && (document.activeElement === more || document.activeElement === document.body)) {
           (cursor ? more : firstNew ?? input).focus();
@@ -98,40 +103,51 @@ window.createSessionSearch = function ({ search, canOpen, onOpen }) {
   }
 
   trigger.addEventListener('click', () => {
-    if (dialog.open) return;
-    input.value = '';
-    reset('Search titles and saved messages in this profile.');
-    dialog.showModal();
+    if (!panel.hidden) return close();
+    panel.hidden = false;
+    trigger.ariaExpanded = 'true';
+    input.focus();
   });
   input.addEventListener('input', () => {
-    reset('Search titles and saved messages in this profile.');
+    reset('');
     query = input.value.trim();
     if (query) timer = setTimeout(() => void run(), 200);
   });
   input.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || event.isComposing || timer === undefined) return;
+    if (event.isComposing || event.repeat || event.key !== 'Enter') return;
     event.preventDefault();
-    void run();
+    if (timer !== undefined) void run();
+    else results.querySelector('button')?.click();
   });
   more.addEventListener('click', () => { if (cursor && !more.disabled) void run(cursor); });
-  document.getElementById('session-search-close').addEventListener('click', close);
-  dialog.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.isComposing) return;
+  document.getElementById('sessions-inline-search-close').addEventListener('click', close);
+  panel.addEventListener('keydown', event => {
+    if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      close();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    const stops = [input, ...results.querySelectorAll('button')];
+    if (!more.hidden && !more.disabled) stops.push(more);
+    const index = stops.indexOf(document.activeElement);
+    if (index < 0 || stops.length === 1) return;
     event.preventDefault();
-    close();
-  }, { capture: true });
-  dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+    stops[Math.max(0, Math.min(stops.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)))].focus();
+  });
   return {
     setEnabled(enabled) { trigger.disabled = !enabled; },
     invalidate() {
-      if (!dialog.open) return;
+      if (panel.hidden) return;
+      const focused = panel.contains(document.activeElement);
       input.value = '';
       reset('Sessions changed. Search again.');
-      input.focus();
+      if (focused) input.focus({ preventScroll: true });
     },
     matches(text, query) {
       const normalize = value => value.trim().replace(/\s+/gu, ' ').toLowerCase();
-      return text !== 'Sensitive preview withheld.' && normalize(text).includes(normalize(query));
+      return normalize(text).includes(normalize(query));
     },
   };
 };

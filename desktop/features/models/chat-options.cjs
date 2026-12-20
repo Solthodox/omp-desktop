@@ -60,4 +60,16 @@ function optionChoice(choice) {
   throw new Error('Choose one model or one effort offered by this OMP session.');
 }
 
-module.exports = { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice };
+// A model can report a current effort without exposing any adjustable levels.
+function interactiveLevels(value) {
+  return Array.isArray(value) ? [...new Set(value.filter(level => EFFORTS.has(level)))] : [];
+}
+
+function interactiveCatalog(models, query) {
+  const search = pickerQuery(query).toLocaleLowerCase();
+  const matches = models.filter(model => modelOf(model) &&
+    (!search || [model.provider + '/' + model.id, model.name].join(' ').toLocaleLowerCase().includes(search)));
+  return pickerCatalog({ rows: matches.slice(0, PICKER_LIMIT), total: matches.length });
+}
+
+module.exports = { interactiveLevels, interactiveCatalog, PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice };

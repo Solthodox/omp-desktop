@@ -39,7 +39,7 @@ test('read-only panel compares staged and unstaged changes in independent worktr
     assert.equal(first.cwd, nested, 'the selected chat cwd is not the worktree root');
     assert.equal(first.status, 'ready');
     assert.equal(first.root, primary);
-    assert.deepEqual(first.summary, { project: 'Primary project', branch: 'main', changedFiles: 4 });
+    assert.deepEqual(first.summary, { project: 'Primary project', branch: 'main', changedFiles: 4, additions: 2, deletions: 3 });
     assert.deepEqual(new Set(first.files.map(file => file.path)),
       new Set(['split hunks.txt', 'new-name.txt', 'removed.txt', 'untracked.txt']));
     assert.equal(first.files.find(file => file.path === 'new-name.txt').previousPath, 'old-name.txt');
@@ -82,5 +82,59 @@ test('a filename containing Git pathspec magic selects only its own diff', async
     assert.match(diff.staged, /^\+staged literal path$/m);
     assert.match(diff.unstaged, /^\+unstaged literal path$/m);
     for (const patch of [diff.staged, diff.unstaged]) assert.doesNotMatch(patch, /unrelated/);
+  });
+});
+
+test('review reports rename and line counts and translates file opens into the selected project', async () => {
+  await fixture(async (_root, corpus) => {
+    const cwd = path.join(corpus, 'Primary project');
+    const review = await inspectGit({ cwd, file: 'split hunks.txt', review: true });
+    assert.equal(review.projectRelative, 'split hunks.txt');
+    assert.deepEqual(review.oversized, { staged: false, unstaged: false });
+    const row = review.files.find(file => file.path === 'split hunks.txt');
+    assert.equal(row.additions, 2);
+    assert.equal(row.deletions, 2);
+    assert.equal((await inspectGit({ cwd, file: 'new-name.txt', review: true })).projectRelative, 'new-name.txt');
+    assert.equal((await inspectGit({ cwd, file: 'removed.txt', review: true })).projectRelative, undefined);
+    assert.equal((await inspectGit({ cwd, file: 'untracked.txt', review: true })).projectRelative, 'untracked.txt');
+    const nested = path.join(cwd, 'nested');
+    fs.mkdirSync(nested);
+    assert.equal((await inspectGit({ cwd: nested, file: 'split hunks.txt', review: true })).projectRelative, undefined);
+    fs.writeFileSync(path.join(cwd, 'large.txt'), 'long line\n'.repeat(225000));
+    execFileSync('git', ['add', 'large.txt'], { cwd });
+    const large = await inspectGit({ cwd, file: 'large.txt', review: true });
+    assert.equal(large.status, 'ready');
+    assert.equal(large.oversized.staged, true);
+    assert.equal(large.staged, null);
+    assert.equal(large.projectRelative, 'large.txt');
+  });
+});
+
+test('binary and unmerged entries remain inspectable without changing the index', async () => {
+  await fixture(async (_root, corpus) => {
+    const cwd = path.join(corpus, 'Primary project');
+    const git = (...args) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+    const binary = 'opaque.bin', conflict = 'conflict.txt';
+    fs.writeFileSync(path.join(cwd, binary), Buffer.from([0, 1, 2, 3]));
+    git('add', '--', binary);
+    const original = git('hash-object', '-w', '--stdin');
+    const other = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd, input: 'other\n' });
+    const indexInfo = '100644 ' + original.toString().trim() + ' 2\t' + conflict + '\n' +
+      '100644 ' + other.toString().trim() + ' 3\t' + conflict + '\n';
+    execFileSync('git', ['update-index', '--index-info'], { cwd, input: indexInfo });
+    fs.writeFileSync(path.join(cwd, conflict), 'working conflict text\n');
+    const indexPath = git('rev-parse', '--git-path', 'index').toString().trim();
+    const before = fs.readFileSync(path.resolve(cwd, indexPath));
+    const opaque = await inspectGit({ cwd, file: binary, review: true });
+    assert.equal(opaque.status, 'ready');
+    assert.match(opaque.staged, /Binary files/);
+    assert.equal(opaque.files.find(entry => entry.path === binary).additions, undefined);
+    const unmerged = await inspectGit({ cwd, file: conflict, review: true });
+    assert.equal(unmerged.status, 'ready');
+    assert.deepEqual([unmerged.files.find(entry => entry.path === conflict).index,
+      unmerged.files.find(entry => entry.path === conflict).worktree], ['A', 'A']);
+    assert.equal(unmerged.projectRelative, conflict);
+    assert.deepEqual(fs.readFileSync(path.resolve(cwd, indexPath)), before);
+    assert.equal(fs.readFileSync(path.join(cwd, conflict), 'utf8'), 'working conflict text\n');
   });
 });

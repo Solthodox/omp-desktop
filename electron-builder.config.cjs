@@ -8,6 +8,8 @@ module.exports = {
   directories: { output: 'dist' },
   files: ['desktop/**/*', '!desktop/test/**/*', '!desktop/features/**/*.test.cjs', '!desktop/features/linux-integration/**/*', '!node_modules/@xterm/**', 'package.json', 'LICENSE'],
   asarUnpack: [
+    'desktop/features/autoresearch/*.mjs',
+    'desktop/features/autoresearch/*.cjs',
     'desktop/features/sessions/omp-manage.mjs',
     'desktop/features/sessions/omp-restore.mjs',
     'desktop/features/sessions/omp-pin.mjs',
@@ -32,6 +34,12 @@ module.exports = {
     'desktop/features/browser/browser-extension.mjs',
     'desktop/features/platform/pinned-dir.cjs',
     'desktop/features/platform/python-runtime.cjs',
+    'desktop/features/audit/audit-extension.mjs',
+    'desktop/features/audit/audit-schema.cjs',
+    'desktop/features/audit/solidity-verify.cjs',
+    'desktop/features/audit/web3-tools.cjs',
+    'desktop/features/audit/bounty-report.cjs',
+    'desktop/features/computer-use/plugin/**/*',
   ],
   mac: {
     target: [

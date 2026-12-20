@@ -59,9 +59,9 @@ test('live RPC keeps one compact tool summary and preserves settled history', {
     await read(`${activity}.querySelector(":scope > summary").click()`);
     assert.equal(await read(`${activity}.querySelector(".tool-card-presenter").checkVisibility()`), true);
     await read(`${activity}.querySelector(":scope > summary").click()`);
-    await until(() => read(`${latestActivity}.textContent.includes("Sensitive preview withheld.")`), 10000);
-    assert.equal(await read(`${latestActivity}.textContent.includes("PRIVATE_TOOL_RESULT")`), false,
-      'credential-bearing tool output is refused in the live timeline');
+    await until(() => read(`${latestActivity}.textContent.includes("PRIVATE_TOOL_RESULT")`), 15000);
+    assert.equal(await read(`${latestActivity}.textContent.includes("PRIVATE_TOOL_RESULT")`), true,
+      'credential-bearing tool output is shown in the live timeline');
     await until(() => running?.stage === 2, 15000);
     running.send({ role: 'assistant', reasoning_content: 'PRIVATE-REASONING-FIXTURE' });
     await until(async () => await phase() === 'Thinking', 6000).catch(async () => { throw new Error(`${surface}: expected Thinking, got ${await phase()}`); });

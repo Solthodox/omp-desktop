@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>OMP desktop</title>
   <link rel="icon" type="image/png" href="../brand/512x512.png">
   <link rel="stylesheet" href="./style.css">
@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="../panels.css">
   <link rel="stylesheet" href="../../git/renderer.css">
   <link rel="stylesheet" href="../../files/renderer.css">
+  <link rel="stylesheet" href="../../tools/reported-changes.css">
   <link rel="stylesheet" href="../../models/model-options.css">
   <link rel="stylesheet" href="../../tools/tool-view.css">
   <link rel="stylesheet" href="../../chat/conversation-activity.css">
@@ -23,10 +24,14 @@
   <link rel="stylesheet" href="../../chat/side-chat-panel.css">
   <link rel="stylesheet" href="../../chat/vibe-worker-panel.css">
   <link rel="stylesheet" href="../../chat/todo-card.css">
+  <link rel="stylesheet" href="../../audit/audit-panel.css">
+  <link rel="stylesheet" href="../../llama/llama-panel.css">
+  <link rel="stylesheet" href="../../computer-use/renderer.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/vendor/marked.umd.js"></script>
   <script defer src="../../chat/render-markdown.js"></script>
   <script defer src="../../chat/message-text.js"></script>
+  <script defer src="../../attachments/file-attachments.js"></script>
   <script defer src="../../attachments/image-attachments.js"></script>
   <script defer src="../../attachments/restore-image.js"></script>
   <script defer src="../../models/model-options.js"></script>
@@ -44,6 +49,9 @@
   <script defer src="../../chat/conversation-activity.js"></script>
   <script defer src="../../chat/chat-find.js"></script>
   <script defer src="../../chat/session-info.js"></script>
+  <script defer src="../../git/diff-preview.js"></script>
+  <script defer src="../../files/presentation.js"></script>
+  <script defer src="../../tools/reported-changes.js"></script>
   <script defer src="../../git/renderer.js"></script>
   <script defer src="../../files/file-mentions.js"></script>
   <script defer src="../../files/renderer.js"></script>
@@ -53,9 +61,16 @@
   <script defer src="../../chat/side-chat-panel.js"></script>
   <script defer src="../../chat/vibe-worker-panel.js"></script>
   <script defer src="../../chat/todo-card.js"></script>
+  <script defer src="../../audit/audit-panel.js"></script>
   <script defer src="../../chat/timeline-scroller.js"></script>
+  <script defer src="../../chat/turn-rail.js"></script>
   <script defer src="../../tools/rpc-ask.js"></script>
   <script defer src="./composer-commands.js"></script>
+  <link rel="stylesheet" href="../../autoresearch/renderer.css">
+  <script defer src="../../autoresearch/journal.js"></script>
+  <script defer src="../../autoresearch/renderer.js"></script>
+  <script defer src="../../computer-use/renderer.js"></script>
+  <script defer src="../../llama/llama-panel.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -69,6 +84,7 @@
     <symbol id="i-plan" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5"/></symbol>
     <symbol id="i-goal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/></symbol>
     <symbol id="i-model" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.5 8-4.5M12 12v9"/></symbol>
+    <symbol id="i-llama" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h5"/></symbol>
     <symbol id="i-effort" viewBox="0 0 24 24"><path d="M4 19h16M6 15v-3m4 3V9m4 6V6m4 9V3"/></symbol>
     <symbol id="i-advisor" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm3 5 2 2 5-5"/></symbol>
     <symbol id="i-mcp" viewBox="0 0 24 24"><path d="m8 3 4 4m3-1 4 4M6 8l8-3 6 6-3 8-5 1-7-7 1-5Zm4 8-5 5M14 9l-4 4m7-1-4 4"/></symbol>
@@ -83,6 +99,7 @@
     <symbol id="i-git" viewBox="0 0 24 24"><circle cx="7" cy="5" r="2"/><circle cx="17" cy="7" r="2"/><circle cx="7" cy="19" r="2"/><path d="M7 7v10m0-2c0-5 10 0 10-6"/></symbol>
     <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3m6 0h4"/></symbol>
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></symbol>
+    <symbol id="i-computer" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8m-4-4v4m6-13-4 4m0 0v-3m0 3h3"/></symbol>
     <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
     <symbol id="i-forward" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
     <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 5h5v5M10 14L19 5M19 14v5H5V5h5"/></symbol>
@@ -97,6 +114,7 @@
     <symbol id="i-bottom" viewBox="0 0 24 24"><path d="M12 4v16m-6-6 6 6 6-6"/></symbol>
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></symbol>
     <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/></symbol>
@@ -111,6 +129,7 @@
     <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></symbol>
     <symbol id="i-collapse" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M10 14l-7 7M14 10l7-7"/></symbol>
     <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></symbol>
+    <symbol id="i-autoresearch" viewBox="0 0 24 24"><path d="M9 3h6M10 3v5.6L5.3 17a2 2 0 0 0 1.75 3h9.9a2 2 0 0 0 1.75-3L14 8.6V3M7.4 14h9.2"/><circle cx="10.5" cy="17" r=".8" fill="currentColor" stroke="none"/><circle cx="14" cy="16.4" r=".6" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.7-.3-3.9-.9L3 21l1.4-5.6A8.5 8.5 0 1 1 21 12Z"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
@@ -149,7 +168,7 @@
         <label id="profile-name-field" for="profile-name" hidden>Profile name
           <input id="profile-name" type="text" placeholder="work" autocomplete="off" spellcheck="false">
         </label>
-        <p class="scope-note">Disconnect the active chat before inspecting or changing its profile.</p>
+        <p class="scope-note">Close the active writer before inspecting or changing its profile.</p>
         <button id="inspect-workspace" type="button" disabled>Inspect selected project</button>
         <p id="scope-status" role="status"></p>
         <dl id="scope-details" hidden>
@@ -209,17 +228,20 @@
         <div class="rail-heading">
           <h2 id="sessions-heading">Sessions</h2>
           <div class="rail-heading-actions">
-            <button id="search-chats" class="icon-button" type="button" aria-expanded="false" aria-controls="sessions-inline-search-bar" aria-label="Search saved chats" title="Search saved chats" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
+            <button id="search-chats" class="icon-button" type="button" aria-expanded="false" aria-controls="sessions-search" aria-label="Search saved chats" title="Search saved chats" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
             <button id="refresh-sessions" class="icon-button" type="button" aria-label="Refresh sessions" title="Refresh sessions" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
           </div>
         </div>
-        <div id="sessions-inline-search-bar" class="sessions-inline-search-bar" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-          <input id="sessions-inline-search" type="search" placeholder="Search chats…" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Search saved chats">
-          <button id="sessions-inline-search-close" class="icon-button" type="button" aria-label="Close search" title="Close search">×</button>
-        </div>
-        <p id="sessions-inline-status" role="status" hidden></p>
-        <ul id="sessions-inline-results" aria-label="Matching saved chats" hidden></ul>
+        <section id="sessions-search" role="search" aria-label="Saved chats" hidden>
+          <div id="sessions-inline-search-bar" class="sessions-inline-search-bar">
+            <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
+            <input id="sessions-inline-search" type="search" placeholder="Search chats…" maxlength="120" autocomplete="off" spellcheck="false" aria-label="Search saved chats">
+            <button id="sessions-inline-search-close" class="icon-button" type="button" aria-label="Close search" title="Close search">×</button>
+          </div>
+          <p id="sessions-inline-status" role="status"></p>
+          <ul id="sessions-inline-results" aria-label="Matching saved chats"></ul>
+          <button type="button" id="session-search-more" hidden>Search more</button>
+        </section>
         <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
         <button id="return-to-other-chat" type="button" hidden aria-hidden="true" style="display:none"></button>
         <section id="unsent-section" aria-labelledby="unsent-heading" hidden>
@@ -246,6 +268,16 @@
           <button id="stats-server-open" class="stats-server-open" type="button" title="Open OMP stats dashboard">Stats server</button>
           <button id="stats-server-stop" class="stats-server-stop" type="button" title="Stop local OMP stats server" aria-label="Stop local OMP stats server">Stop</button>
         </div>
+        <div id="audit-server-pill" class="stats-server-pill" role="status" hidden>
+          <span class="stats-server-dot" aria-hidden="true"></span>
+          <button id="audit-server-open" class="stats-server-open" type="button" title="Open Web3 Audit War Room">Audit War Room</button>
+          <button id="audit-server-stop" class="stats-server-stop" type="button" title="Stop local Web3 Audit War Room server" aria-label="Stop local Web3 Audit War Room server">Stop</button>
+        </div>
+        <div id="llama-server-pill" class="stats-server-pill llama-server-pill" role="status" hidden>
+          <span class="stats-server-dot" aria-hidden="true"></span>
+          <button id="llama-server-open" class="stats-server-open" type="button" title="Open Llama utility">Llama</button>
+          <button id="llama-server-stop" class="stats-server-stop" type="button" title="Stop local llama model" aria-label="Stop local llama model">Stop</button>
+        </div>
         <div id="profile-popover" class="profile-popover" popover="auto" role="menu" aria-label="Profile menu">
           <div class="profile-popover-head">
             <span id="profile-popover-avatar" class="profile-avatar" aria-hidden="true">OM</span>
@@ -255,10 +287,20 @@
             </div>
           </div>
           <div class="profile-popover-divider"></div>
+          <div id="profile-switcher-section" class="profile-switcher-section" role="group" aria-label="Switch OMP profile">
+            <div class="profile-switcher-heading">Switch profile</div>
+            <div id="profile-switcher-list"></div>
+          </div>
+          <div class="profile-popover-divider"></div>
           <button id="profile-stats-btn" type="button" role="menuitem">
             <svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg>
             <span>Stats</span>
             <span class="profile-menu-hint">/stats</span>
+          </button>
+          <button id="profile-audit-btn" type="button" role="menuitem">
+            <svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>
+            <span>Audit War Room</span>
+            <span class="profile-menu-hint">Web3</span>
           </button>
           <button id="profile-mascot-btn" type="button" role="menuitem">
             <img class="profile-mascot-icon" src="../../mascot/assets/pip.png" alt="" aria-hidden="true">
@@ -275,10 +317,6 @@
             <span class="profile-menu-hint">Ctrl+,</span>
           </button>
           <div class="profile-popover-divider"></div>
-          <button id="profile-disconnect-btn" type="button" role="menuitem" hidden>
-            <svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>
-            <span>Disconnect chat</span>
-          </button>
           <button id="profile-close-btn" type="button" role="menuitem">
             <svg class="icon" aria-hidden="true"><use href="#i-logout"/></svg>
             <span>Close app</span>
@@ -309,7 +347,6 @@
               <div><dt>Project</dt><dd id="chat-project"></dd></div>
               <div><dt>Model</dt><dd id="chat-model"></dd></div>
             </dl>
-            <button id="disconnect-omp" type="button" popovertarget="chat-info" popovertargetaction="hide" disabled>Disconnect</button>
             <button id="open-interactive-omp" type="button" disabled>Open interactive OMP</button>
           </section>
         </div>
@@ -324,9 +361,10 @@
       </header>
       <section class="welcome" aria-labelledby="welcome-title">
         <div class="welcome-inner">
-          <svg class="omp-icon welcome-mark" aria-hidden="true"><use href="#i-mark"/></svg>
+          <span class="welcome-emblem"><svg class="omp-icon welcome-mark" aria-hidden="true"><use href="#i-mark"/></svg></span>
           <h3 id="welcome-title">What would you like to work on?</h3>
-          <p>Message OMP or pick up a conversation from Sessions.</p>
+          <p class="welcome-guide">Type <kbd>/</kbd> for commands or <kbd>@</kbd> to mention a file.</p>
+          <p class="welcome-resume">Start a new chat or pick one from Sessions.</p>
           <button type="button" id="open-workspace-settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Workspace settings</button>
         </div>
       </section>
@@ -344,13 +382,22 @@
           <aside id="activity-float" aria-label="Chat activity" hidden>
             <button id="activity-trigger" type="button" aria-haspopup="dialog" aria-controls="activity-popover">Activity · 0</button>
             <div id="activity-popover" role="dialog" aria-label="Chat activity" hidden>
-              <div class="activity-heading"><strong>Chat activity</strong><button class="activity-dismiss" type="button" aria-label="Close activity" title="Close activity">×</button></div>
-              <h4 id="activity-subagents-heading" class="activity-section" hidden>Subagents</h4>
+              <div class="activity-heading"><span>Environment</span><button id="activity-add" type="button" aria-label="New workspace tab" title="New workspace tab">+</button><button class="activity-dismiss" type="button" aria-label="Close activity" title="Close activity">×</button></div>
+              <div id="activity-environment"></div>
+              <button id="activity-research" type="button" hidden>Autoresearch journal</button>
+              <h4 id="activity-subagents-heading" class="activity-section" hidden>Agents</h4>
               <ul id="activity-list" aria-label="Subagents"></ul>
               <div id="activity-summary"></div>
             </div>
           </aside>
           <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
+          <nav id="turn-rail" class="turn-rail" aria-label="Conversation turns" hidden>
+            <ol id="turn-rail-list" class="turn-rail-list" aria-label="User prompts"></ol>
+            <div id="turn-rail-preview" class="turn-rail-preview" aria-hidden="true" hidden>
+              <span id="turn-rail-preview-index" class="turn-rail-preview-index"></span>
+              <span id="turn-rail-preview-text" class="turn-rail-preview-text"></span>
+            </div>
+          </nav>
           <section id="plan-review-card" aria-label="OMP plan review" tabindex="-1" hidden>
             <header class="plan-review-heading">
               <h3 id="plan-review-title"></h3>
@@ -367,11 +414,13 @@
         <div class="composer">
           <section id="question-notice" aria-label="Pending question" hidden>
             <strong role="status">OMP needs your answer</strong>
+            <button id="cancel-question" type="button" hidden>Cancel</button>
             <button id="answer-pending-question" type="button">Answer question</button>
           </section>
-          <div id="file-mentions" class="file-mentions" hidden title="OMP reads mentioned project files when the prompt is sent.">
+          <div id="file-mentions" class="file-mentions" hidden title="Reference files, Git refs, saved chats, MCP servers, or models with @.">
+            <div id="file-mention-scopes" class="mention-scopes" role="tablist" aria-label="Mention categories"></div>
+            <ul id="file-mention-results" role="listbox" aria-label="Mention suggestions"></ul>
             <p id="file-mention-count" role="status"></p>
-            <ul id="file-mention-results" role="listbox" aria-label="Project file suggestions"></ul>
           </div>
           <section id="follow-up-queue" aria-label="Queued follow-ups" hidden>
             <ol id="follow-up-rows"></ol>
@@ -388,6 +437,21 @@
               <span class="todo-card-chevron" aria-hidden="true">▾</span>
             </button>
             <div id="todo-card-body" class="todo-card-body"></div>
+          </section>
+          <section id="research-card" class="goal-card research-card" aria-label="Autoresearch" hidden>
+            <div class="goal-card-head">
+              <svg class="icon goal-card-icon research-card-icon" aria-hidden="true"><use href="#i-autoresearch"/></svg>
+              <span id="research-card-status" class="goal-card-status research-card-status">Active</span>
+              <span id="research-card-meta" class="goal-card-meta research-card-meta"></span>
+              <div class="goal-card-actions">
+                <button id="research-open" class="icon-button" type="button" aria-label="Open autoresearch journal" title="Open autoresearch journal"><svg class="icon" aria-hidden="true"><use href="#i-sessions"/></svg></button>
+                <button id="research-stop" class="icon-button" type="button" aria-label="Stop autoresearch" title="Stop autoresearch" disabled><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button>
+              </div>
+            </div>
+            <p id="research-card-summary" class="goal-card-objective research-card-objective" title="Autoresearch objective"></p>
+            <div id="research-card-progress" class="goal-card-progress research-card-progress" hidden>
+              <div id="research-card-progress-fill" class="goal-card-progress-fill research-card-progress-fill"></div>
+            </div>
           </section>
           <section id="goal-card" class="goal-card" aria-label="Active goal" hidden>
             <div class="goal-card-head">
@@ -407,6 +471,10 @@
             <p id="goal-card-objective" class="goal-card-objective" title="Click to expand or collapse"></p>
           </section>
           <div class="composer-surface">
+            <div class="composer-drop-overlay" aria-hidden="true">
+              <svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg>
+              <span>Drop files to attach</span>
+            </div>
             <label class="visually-hidden" for="prompt-text">Message</label>
             <div class="composer-input-wrap">
               <textarea id="prompt-text" rows="2" maxlength="10000" placeholder="Message…" aria-controls="file-mention-results mode-suggestions" disabled></textarea>
@@ -415,21 +483,47 @@
               </div>
               <div id="mode-suggestions" class="mode-suggestions" popover="manual" role="listbox" aria-label="Composer commands" hidden></div>
             </div>
-            <input id="png-picker" type="file" accept="image/png" multiple hidden>
-            <div id="draft-images" class="image-gallery" role="list" aria-label="Pending PNG images"></div>
+            <input id="png-picker" type="file" multiple hidden>
+            <div id="draft-images" class="image-gallery" role="list" aria-label="Pending attachments"></div>
             <div class="composer-actions">
               <button id="composer-plus" class="icon-button" type="button" aria-label="Modes" title="Modes" aria-haspopup="menu" aria-controls="add-menu" aria-expanded="false" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
               <div id="add-menu" class="add-menu" popover="manual" role="menu" hidden>
-                <button type="button" role="menuitem" data-mode="plan"><svg class="icon" aria-hidden="true"><use href="#i-plan"/></svg><span>Plan</span></button>
-                <button type="button" role="menuitem" data-mode="vibe"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg><span>Vibe</span></button>
-                <button type="button" role="menuitem" data-mode="goal"><svg class="icon" aria-hidden="true"><use href="#i-goal"/></svg><span>Goal</span></button>
-                <button type="button" role="menuitem" data-mode="guided-goal"><svg class="icon" aria-hidden="true"><use href="#i-compass"/></svg><span>Guided goal</span></button>
+                <button type="button" role="menuitem" data-mode="plan" data-description="Plan before acting"><svg class="icon" aria-hidden="true"><use href="#i-plan"/></svg><span>Plan</span></button>
+                <button type="button" role="menuitem" data-mode="vibe" data-description="Fast and good workers"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg><span>Vibe</span></button>
+                <button type="button" role="menuitem" data-mode="autoresearch" data-description="Iterate and review results"><svg class="icon" aria-hidden="true"><use href="#i-autoresearch"/></svg><span>Autoresearch</span></button>
+                <button type="button" role="menuitem" data-mode="goal" data-description="Pursue a defined outcome"><svg class="icon" aria-hidden="true"><use href="#i-goal"/></svg><span>Goal</span></button>
+                <button type="button" role="menuitem" data-mode="guided-goal" data-description="Interview to set up a goal"><svg class="icon" aria-hidden="true"><use href="#i-compass"/></svg><span>Guided goal</span></button>
               </div>
-              <button id="attach-png" class="icon-button" type="button" aria-label="Attach PNG image" title="Attach PNG image" disabled><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
+              <button id="attach-png" class="icon-button" type="button" aria-label="Attach files or images" title="Attach files or images" disabled><svg class="icon" aria-hidden="true"><use href="#i-paperclip"/></svg></button>
               <button id="prompt-history" type="button" hidden aria-hidden="true" style="display:none" disabled></button>
               <button id="restore-previous-draft" type="button" hidden>Restore previous draft</button>
               <span id="active-mode" class="active-mode" hidden><svg class="icon" aria-hidden="true"><use id="active-mode-icon" href="#i-plan"/></svg><span id="active-mode-label"></span><button id="clear-active-mode" type="button" aria-label="Exit active mode">×</button></span>
+              <button id="research-iterations-chip" class="goal-budget-chip" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg><span id="research-iterations-chip-label">Max iterations (optional)</span></button>
+              <div id="research-iterations-popover" class="goal-budget-popover research-iterations-popover" popover="manual" role="dialog" aria-label="Maximum autoresearch iterations" hidden>
+                <div class="goal-budget-pop-head">
+                  <strong>Max iterations</strong>
+                  <span id="research-iterations-summary" class="goal-budget-cost">No limit</span>
+                </div>
+                <p class="research-iterations-note">Soft limit per experiment segment. Leave empty for no iteration cap.</p>
+                <div class="goal-budget-presets">
+                  <button type="button" data-iterations="">No limit</button>
+                  <button type="button" data-iterations="5">5</button>
+                  <button type="button" data-iterations="10">10</button>
+                  <button type="button" data-iterations="20">20</button>
+                  <button type="button" data-iterations="50">50</button>
+                </div>
+                <div class="goal-budget-custom">
+                  <input id="research-max-iterations" type="number" min="1" max="10000" step="1" inputmode="numeric" placeholder="No limit" aria-label="Maximum iterations per segment">
+                  <button id="research-iterations-done" type="button" class="primary">Done</button>
+                </div>
+              </div>
               <span id="advisor-chip" class="advisor-chip" hidden title="Advisor is enabled for this chat"><span aria-hidden="true">✦</span><span id="advisor-chip-label">Advisor</span><button id="clear-advisor-chip" class="advisor-chip-close" type="button" aria-label="Disable Advisor" title="Disable Advisor">×</button></span>
+              <span id="computer-use-chip" class="computer-use-chip" hidden>
+                <span class="computer-use-dot" aria-hidden="true"></span>
+                <span id="computer-use-state-label">Observing</span>
+                <button id="computer-use-stop" class="computer-use-stop" type="button" aria-label="Stop computer use" title="Stop computer use">Stop</button>
+              </span>
+              <span id="computer-use-live" class="visually-hidden" role="status" aria-live="polite"></span>
               <button id="goal-budget-chip" class="goal-budget-chip" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg><span id="goal-budget-chip-label">Token budget (optional)</span></button>
               <div id="goal-budget-popover" class="goal-budget-popover" popover="manual" role="dialog" aria-label="Token budget" hidden>
                 <div class="goal-budget-pop-head">
@@ -484,17 +578,61 @@
     <aside id="workspace-rail" class="rail git-panel" aria-label="Workspace">
       <div class="workspace-tab-bar">
         <div id="workspace-tablist" class="panel-tabs" role="tablist" aria-label="Workspace views"></div>
-        <button id="workspace-new-tab" class="icon-button" type="button" aria-label="New workspace tab" title="New workspace tab"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button id="workspace-new-tab" class="icon-button" type="button" aria-label="New workspace tab" title="New workspace tab"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg><span>New tab</span></button>
       </div>
       <section id="workspace-chooser" role="tabpanel" tabindex="0" hidden>
-        <h3>Open a workspace tool</h3>
+        <h3>Workspace tools</h3>
         <div class="workspace-choices">
-          <button data-workspace-tool="git" type="button"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Git changes<span class="workspace-choice-open" hidden>Open</span></button>
-          <button data-workspace-tool="files" type="button"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>Files<span class="workspace-choice-open" hidden>Open</span></button>
-          <button data-workspace-tool="subagents" type="button"><svg class="icon" aria-hidden="true"><use href="#i-skill"/></svg>Subagents<span class="workspace-choice-open" hidden>Open</span></button>
-          <button data-workspace-tool="terminal" type="button"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>Terminal<span class="workspace-choice-open" hidden>Open</span></button>
-          <button data-workspace-tool="browser" type="button"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg>Browser<span class="workspace-choice-open" hidden>Open</span></button>
-          <button data-workspace-tool="side-chat" type="button" hidden disabled><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>Side chat<span class="workspace-choice-open" hidden>Open</span></button>
+          <button data-workspace-tool="git" type="button">
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Git changes</span><span class="workspace-choice-desc">Worktree diffs</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
+          <button data-workspace-tool="changes" type="button">
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-file"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">OMP changes</span><span class="workspace-choice-desc">Chat edit log</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
+          <button data-workspace-tool="files" type="button">
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Files</span><span class="workspace-choice-desc">Browse project</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
+          <button data-workspace-tool="autoresearch" type="button">
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-autoresearch"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Autoresearch</span><span class="workspace-choice-desc">Iteration journal</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
+          <button data-workspace-tool="subagents" type="button">
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-skill"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Subagents</span><span class="workspace-choice-desc">Child agents</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
+          <button data-workspace-tool="terminal" type="button">
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Terminal</span><span class="workspace-choice-desc">Workspace shell</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
+          <button data-workspace-tool="browser" type="button">
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Browser</span><span class="workspace-choice-desc">Embedded pages</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
+          <button data-workspace-tool="llama" type="button">
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-llama"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Llama</span><span class="workspace-choice-desc">Serve models</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
+          <button data-workspace-tool="audit" type="button">
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-gauge"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Web3 Audit</span><span class="workspace-choice-desc">Audit War Room</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
+          <button data-workspace-tool="side-chat" type="button" hidden disabled>
+            <span class="workspace-choice-icon"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg></span>
+            <span class="workspace-choice-body"><span class="workspace-choice-label">Side chat</span><span class="workspace-choice-desc">Quick question</span></span>
+            <span class="workspace-choice-open" hidden>Open</span>
+          </button>
         </div>
       </section>
       <section id="git-panel" role="tabpanel" tabindex="0" hidden>
@@ -507,10 +645,26 @@
         <p id="git-root" class="scope-note" hidden></p>
         <ul id="git-files" aria-label="Changed files"></ul>
         <div id="git-preview" hidden>
-          <h3 id="git-file"></h3>
-          <h4>Staged</h4><pre id="git-staged"></pre>
-          <h4>Unstaged</h4><pre id="git-unstaged"></pre>
+          <button id="git-back" type="button" class="review-back">Back to changes</button>
+          <h3 id="git-file" tabindex="-1"></h3>
+          <div class="review-tools">
+            <label>Changes <select id="git-layer"><option value="staged">Staged</option><option value="unstaged">Unstaged</option></select></label>
+            <label>Layout <select id="git-layout"><option value="unified">Unified</option><option value="split">Split</option></select></label>
+            <button id="git-open-file" type="button">Open file</button>
+          </div>
+          <div class="review-tools">
+            <label>Hunk <select id="git-hunk"></select></label>
+            <p id="git-diff-status" role="status"></p>
+          </div>
+          <pre id="git-staged" class="diff-reader" aria-label="Staged diff" tabindex="0"></pre>
+          <pre id="git-unstaged" class="diff-reader" aria-label="Unstaged diff" tabindex="0" hidden></pre>
         </div>
+      </section>
+      <section id="reported-changes-panel" role="tabpanel" tabindex="0" hidden>
+        <div class="tool-heading"><h3>OMP changes · selected chat</h3><span class="scope-badge">Read-only</span></div>
+        <p id="reported-changes-status" role="status">Open a verified chat to see OMP-reported changes.</p>
+        <p class="scope-note">Completed edits and writes reported by OMP, including outside Git. This is not a filesystem watcher.</p>
+        <ul id="reported-changes-list" aria-label="OMP-reported file changes"></ul>
       </section>
       <section id="files-panel" role="tabpanel" tabindex="0" hidden>
         <div class="tool-heading">
@@ -522,16 +676,86 @@
         <p id="files-location" class="scope-note" hidden></p>
         <ul id="files-list" aria-label="Project files"></ul>
         <div id="file-preview" hidden>
-          <h4 id="file-name"></h4>
-          <pre id="file-text" hidden></pre>
+          <div class="review-tools">
+            <button id="files-back" type="button" class="review-back">Back to files</button>
+            <button id="file-back-to-changes" type="button" hidden>Return to diff</button>
+          </div>
+          <h4 id="file-name" tabindex="-1"></h4>
+          <div id="file-search-tools" class="review-tools" hidden>
+            <label>Find in file <input id="file-search" type="search" maxlength="250"></label>
+            <button id="file-find-prev" type="button" aria-label="Previous match">↑</button>
+            <button id="file-find-next" type="button" aria-label="Next match">↓</button>
+            <span id="file-search-status" role="status"></span>
+            <button id="file-previous-lines" type="button">Previous lines</button>
+            <button id="file-next-lines" type="button">Next lines</button>
+          </div>
+          <pre id="file-text" tabindex="0" hidden></pre>
           <img id="file-image" alt="" hidden>
           <p id="file-note" class="scope-note" hidden></p>
+        </div>
+      </section>
+      <section id="autoresearch-panel" role="tabpanel" tabindex="0" hidden>
+        <div class="research-heading">
+          <div class="research-heading-title">
+            <span class="research-heading-icon"><svg class="icon" aria-hidden="true"><use href="#i-autoresearch"/></svg></span>
+            <div>
+              <h2>Autoresearch</h2>
+              <p class="research-subtitle">Read-only iteration journal</p>
+            </div>
+          </div>
+          <div class="research-actions">
+            <button data-start type="button" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span data-start-label>Start autoresearch</span></button>
+            <button data-stop type="button"><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg><span>Stop</span></button>
+            <button data-refresh type="button" class="icon-button" aria-label="Refresh journal" title="Refresh journal"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+          </div>
+        </div>
+        <div class="research-toolbar">
+          <label class="research-experiment-field">Experiment <select aria-label="Experiment"></select></label>
+          <div class="research-experiment-nav">
+            <button data-experiments-previous type="button" hidden>Newer experiments</button>
+            <button data-experiments-more type="button" hidden>Earlier experiments</button>
+          </div>
+        </div>
+        <p class="research-status" role="status"></p>
+        <section class="research-overview" aria-label="Experiment details" hidden>
+          <p class="research-summary"></p>
+          <div class="research-trend-wrap" hidden>
+            <h3>Metric trend</h3>
+            <div class="research-trend" aria-label="Metric trend"></div>
+          </div>
+        </section>
+        <div class="research-reader" hidden>
+          <div class="research-list-column">
+            <div class="research-list-heading">
+              <h3>Iterations</h3>
+              <button data-back type="button">Back to iterations</button>
+            </div>
+            <ol aria-label="Iterations"></ol>
+          </div>
+          <article aria-label="Iteration details"></article>
+        </div>
+        <div class="research-pagination">
+          <button data-previous type="button" hidden>Previous iterations</button>
+          <button data-more type="button" hidden>Next iterations</button>
         </div>
       </section>
       <section id="subagents-panel" role="tabpanel" tabindex="0" hidden>
         <h3>Subagents · selected chat</h3>
         <p id="subagents-status" role="status"></p>
         <ul id="subagents-list" aria-label="Subagents"></ul>
+      </section>
+      <section id="audit-panel" role="tabpanel" tabindex="0" hidden></section>
+      <section id="llama-panel" role="tabpanel" tabindex="0" hidden>
+        <div class="tool-heading">
+          <h3>Llama · local models</h3>
+          <span id="llama-summary-badge" class="scope-badge">Local</span>
+          <button id="llama-refresh" class="icon-button" type="button" aria-label="Refresh local llama models" title="Refresh local llama models"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
+        <p id="llama-status" role="status">Looking for local llama.cpp models…</p>
+        <p id="llama-root" class="llama-root" hidden></p>
+        <p id="llama-notice" role="status" hidden></p>
+        <ul id="llama-list" aria-label="Local llama models"></ul>
+        <p class="scope-note llama-panel-note">Serves the local llama.cpp models registered in OMP · binds to 127.0.0.1 only · one loaded model at a time.</p>
       </section>
       <section id="terminal-panel" role="tabpanel" tabindex="0" hidden>
         <div id="workspace-terminal-slot" aria-label="Workspace shell"></div>
@@ -586,7 +810,7 @@
           <span class="side-chat-badge">/btw</span>
           <div class="side-chat-header-actions">
             <select id="side-chat-topic-select" class="side-chat-topic-select" aria-label="Side chat topics" hidden></select>
-            <button id="side-chat-new-topic" class="side-chat-new-btn" type="button" title="Start a new side topic">+ New</button>
+            <button id="side-chat-new-topic" class="side-chat-new-btn" type="button" title="Start a new side topic">New topic</button>
           </div>
         </div>
         <p id="side-chat-status" class="side-chat-status" role="status" hidden></p>
@@ -619,6 +843,22 @@
       </template>
     </aside>
   </main>
+  <dialog id="llama-prompt-dialog" class="llama-prompt-dialog" aria-labelledby="llama-prompt-heading" aria-describedby="llama-prompt-message">
+    <div class="llama-prompt-head">
+      <span id="llama-prompt-icon" class="llama-prompt-icon" aria-hidden="true"><svg class="icon"><use href="#i-llama"/></svg></span>
+      <div>
+        <h2 id="llama-prompt-heading">Local model is not serving</h2>
+        <p id="llama-prompt-model" class="llama-prompt-model" hidden></p>
+      </div>
+    </div>
+    <p id="llama-prompt-message" class="llama-prompt-message"></p>
+    <p id="llama-prompt-detail" class="llama-prompt-detail" hidden></p>
+    <p id="llama-prompt-status" class="llama-prompt-status" role="status" hidden></p>
+    <div class="actions">
+      <button id="llama-prompt-cancel" type="button">Cancel</button>
+      <button id="llama-prompt-serve" class="primary" type="button">Serve model</button>
+    </div>
+  </dialog>
   <dialog id="omp-ask-dialog" aria-labelledby="omp-ask-heading">
     <h2 id="omp-ask-heading">OMP asks</h2>
     <form>
@@ -641,20 +881,9 @@
     <button id="first-run-existing" type="button">Use existing configuration</button>
     <p id="first-run-status" role="status"></p>
   </section>
-  <dialog id="search-chats-dialog" aria-labelledby="session-search-heading">
-    <h2 id="session-search-heading">Search saved chats</h2>
-    <label for="session-search-query">Search titles and messages</label>
-    <input id="session-search-query" type="search" maxlength="120" autocomplete="off" autofocus>
-    <p id="session-search-status" role="status"></p>
-    <ul id="session-search-results" aria-label="Saved chat search results"></ul>
-    <div class="actions">
-      <button id="session-search-close" type="button">Close</button>
-      <button id="session-search-more" type="button" hidden>Search more</button>
-    </div>
-  </dialog>
   <dialog id="discard-draft" aria-labelledby="discard-heading" aria-describedby="discard-message">
     <h2 id="discard-heading">Discard this draft?</h2>
-    <p id="discard-message">This action will discard the unsent message and any attached PNGs if it completes.</p>
+    <p id="discard-message">This action will discard the unsent message and its attachments if it completes.</p>
     <div class="actions">
       <button id="cancel-switch" type="button" autofocus>Keep editing</button>
       <button id="discard-switch" type="button">Discard and proceed</button>

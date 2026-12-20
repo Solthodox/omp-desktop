@@ -3,10 +3,11 @@ window.createChatCopyButton = function createChatCopyButton(text, label) {
   const status = document.getElementById('clipboard-status');
   button.type = 'button';
   button.className = `chat-copy chat-copy-${label}`;
-  if (label === 'reply') {
-    button.ariaLabel = button.title = 'Copy reply';
-    button.append(explorerIcon('copy'));
-  } else button.textContent = 'Copy code';
+  const defaultLabel = label === 'reply' ? 'Copy reply' : 'Copy code';
+  const copiedLabel = label === 'reply' ? 'Copied reply' : 'Copied code';
+  button.ariaLabel = button.title = defaultLabel;
+  button.append(explorerIcon('copy'));
+  const icon = button.querySelector('use');
   let pending = false, resetTimer;
   button.addEventListener('click', async () => {
     if (pending) return;
@@ -18,10 +19,12 @@ window.createChatCopyButton = function createChatCopyButton(text, label) {
         status.textContent = `Copied ${label}.`;
         clearTimeout(resetTimer);
         button.dataset.copied = 'true';
-        if (label !== 'reply') button.textContent = 'Copied';
+        button.ariaLabel = button.title = copiedLabel;
+        icon?.setAttribute('href', '#i-check');
         resetTimer = setTimeout(() => {
           delete button.dataset.copied;
-          if (label !== 'reply') button.textContent = 'Copy code';
+          button.ariaLabel = button.title = defaultLabel;
+          icon?.setAttribute('href', '#i-copy');
         }, 1400);
       } else {
         status.textContent = 'Could not copy text.';

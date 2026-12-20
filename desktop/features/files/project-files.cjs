@@ -96,17 +96,19 @@ async function inspectProjectFiles(selection) {
     }
     const root = await fs.realpath(selection.cwd);
     if (!(await fs.stat(root)).isDirectory()) throw new Error('Choose an existing project directory.');
-    if (selection.action === 'directories') {
+    if (['directories', 'references'].includes(selection.action)) {
       const paths = selection.relative;
       if (!Array.isArray(paths) || paths.length > 64) throw new Error('Choose a file action.');
-      const directories = [];
+      const directories = [], files = [];
       for (const name of paths) {
         if (typeof name !== 'string' || !name || name.length > 4096 || name.split('/').includes('.git')) continue;
         try {
-          if (await withProjectEntry(root, name, (_, stat) => stat.isDirectory())) directories.push(name);
+          const kind = await withProjectEntry(root, name, (_, stat) => stat.isDirectory() ? 'directory' : stat.isFile() ? 'file' : null);
+          if (kind === 'directory') directories.push(name);
+          if (kind === 'file') files.push(name);
         } catch { /* Missing, inaccessible and symlinked paths all stay plain text. */ }
       }
-      return { status: 'ready', directories };
+      return { status: 'ready', directories, ...(selection.action === 'references' && { files }) };
     }
     if (!['list', 'preview'].includes(selection.action)) throw new Error('Choose a file action.');
     const relative = selection.relative ?? '';
@@ -145,4 +147,30 @@ async function inspectProjectFiles(selection) {
   }
 }
 
-module.exports = { inspectProjectFiles, imageMime, withProjectEntry, readSnapshot };
+async function resolveProjectEntryPath({ cwd, relative }) {
+  try {
+    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) throw new Error('Choose an existing project directory.');
+    const root = await fs.realpath(cwd);
+    if (!(await fs.stat(root)).isDirectory()) throw new Error('Choose an existing project directory.');
+    if (typeof relative !== 'string' || !relative.trim()) throw new Error('Select a file inside the project.');
+    let rel = relative.trim();
+    if (rel.startsWith('file://')) {
+      try { rel = decodeURIComponent(new URL(rel).pathname); } catch { throw new Error('Select a file inside the project.'); }
+    }
+    if (path.isAbsolute(rel)) {
+      const normalizedRoot = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+      if (rel === root) rel = '';
+      else if (rel.startsWith(normalizedRoot)) rel = rel.slice(normalizedRoot.length);
+      else throw new Error('Select a file inside the project.');
+    }
+    rel = rel.replace(/^(?:\.\/)+/u, '');
+    return await withProjectEntry(root, rel, (_, stat) => {
+      if (!stat.isFile() && !stat.isDirectory()) throw new Error('Select a file inside the project.');
+      return { status: 'ready', fullPath: rel ? path.join(root, rel) : root };
+    });
+  } catch (error) {
+    return { status: 'error', message: error.message || 'Could not resolve this project path.' };
+  }
+}
+
+module.exports = { inspectProjectFiles, resolveProjectEntryPath, imageMime, withProjectEntry, readSnapshot };

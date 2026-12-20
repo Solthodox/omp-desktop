@@ -3,6 +3,11 @@ const http = require('node:http');
 const LONG_LINE_COUNT = 17000;
 const LONG_BODY_LENGTH = LONG_LINE_COUNT * 65;
 const toolPrompts = new Map([
+  ['fixture research init', [['init_experiment', { name: 'Fixture optimization', primary_metric: 'latency', metric_unit: 'ms', direction: 'lower', max_iterations: 10 }]]],
+  ['fixture research run', [['run_experiment', { timeout_seconds: 5 }]]],
+  ['fixture research keep', [['log_experiment', { metric: 10, status: 'keep', description: 'Baseline retained' }]]],
+  ['fixture research discard', [['log_experiment', { metric: 12, status: 'discard', description: 'Slower variant discarded' }]]],
+  ['fixture research notes', [['update_notes', { body: 'Measured two fixture iterations' }]]],
   ['fixture image', [['read', { path: 'fixture.png' }]]],
   ['fixture ask form', [['ask', { html: '<form><fieldset><legend>Choose a drink</legend><label><input type="radio" name="drink" value="tea" checked>Tea</label><label><input type="radio" name="drink" value="coffee">Coffee</label></fieldset><label>Cups <input type="number" name="cups" value="1"></label><img src="https://example.invalid/sample.png" alt="Optional example"></form>' }]]],
   ['fixture read', [['read', { path: 'marker.txt' }]]],
@@ -11,16 +16,27 @@ const toolPrompts = new Map([
   ['fixture missing', [['read', { path: 'missing-marker.txt' }]]],
   ['fixture pair', [['read', { path: 'marker.txt' }], ['read', { path: 'missing-marker.txt' }]]],
 ]);
+const computerPrompts = new Set([
+  'fixture computer observe',
+  'fixture computer observe again',
+  'fixture resume observe',
+  'fixture computer set value',
+  'fixture computer perform action',
+  'fixture computer screenshot',
+  'fixture computer coordinate type',
+  'fixture computer move resize',
+]);
 const workspaceReplies = new Map([
   ['seed north workspace', 'NORTH-SAVED-REPLY'], ['seed south workspace', 'SOUTH-SAVED-REPLY'],
   ['desktop round trip', 'DESKTOP-ROUND-TRIP-REPLY'], ['new desktop chat', 'NEW-DESKTOP-CHAT-REPLY'],
   ['What should I review in this workspace?', 'Start with the changes in `split hunks.txt`.\n\n1. Open **Git** to compare the staged and unstaged hunks.\n2. Open **Files** to read the version in the working folder.\n\n> Both previews are read-only. Inspecting a change does not stage it.'],
   ['check literal markup', 'Examples stay **inert**:\n\n```html\n<img src=x onerror=alert(1)>\n```\n\n- A `code` span\n- Literal <script> text'],
-  ['copy markdown fixture', 'Keep **Unicode 世界** and `punctuation`.\n\n```js\n  const word = "λ";  \n\n```\n\n> A final line.'],
+  ['copy markdown fixture', 'Keep **Unicode 世界** and `punctuation`.\n\n```js\n  const word = "λ";  \n' + Array.from({ length: 20 }, (_, i) => 'const line' + i + ' = "' + 'x'.repeat(90) + '";').join('\n') + '\n\n```\n\n> A final line.'],
   ['fixture portrait reference', 'A current project image: [Portrait](./output/portrait.png)'],
   ['fixture portrait mixed reference', 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)\n\n~~~md\n[code](output/not-a-preview.png)\n~~~'],
   ['fixture links', '- [The Horse](https://example.test/horse)\n- Plain https://example.test/plain.\n\n`https://code.example/test`\n\n```txt\nhttps://fenced.example/test\n```\n\n<em>https://html.example/test</em>\n\n[unsafe](javascript:alert(1))\n\n**Size comparison**\n\n| Audit | Footprint | In-scope source | Code type |\n|---|---:|---|---|\n| **Site** | 548 KB | `SCOPE.md` | *HTML* |\n| App | 2 GB | 4 \\| 5 | ~~retired~~ |\n\n- Parent\n  - Child'],
   ['fixture portrait alternatives', '![Portrait](output/portrait.png)\n`output/portrait.png`\n\n```md\n[Not a preview](./output/private.png)\n```\nhttps://example.test/remote.png'],
+  ['fixture changes review', 'Review [the replacement](changed.txt#L10) and `changed.txt:3`.'],
   ['edited first marker', 'EDITED-FIRST-REPLY'],
 ]);
 function generatedSiteReply(prompt) {
@@ -38,8 +54,9 @@ function generatedSiteReply(prompt) {
 const dateReminder = /^<system-reminder>\nToday: [^\n]+; current working directory: '[^\n]*'\. Do not repeat this information in your reply\.\n<\/system-reminder>\n\n/;
 function fixturePrompt(content) {
   const match = text => {
-    const candidate = text.replace(dateReminder, '');
-    return toolPrompts.has(candidate) || workspaceReplies.has(candidate) || generatedSiteReply(candidate) !== undefined ?
+    const candidate = text.replace(dateReminder, '').trimEnd();
+    return candidate === 'fixture autoresearch sequence' || computerPrompts.has(candidate) ||
+      toolPrompts.has(candidate) || workspaceReplies.has(candidate) || generatedSiteReply(candidate) !== undefined ?
       candidate : undefined;
   };
   if (typeof content === 'string') return match(content);
@@ -118,7 +135,8 @@ function createServer(models = ['test-local']) {
           const match = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(url);
           return match ? createHash('sha256').update(Buffer.from(match[2], 'base64')).digest('hex') : null;
         });
-      const observation = { markers, roles: messages.map(message => message.role), imageHashes };
+      const observation = { markers, roles: messages.map(message => message.role), imageHashes,
+        toolMessages: messages.slice(lastUser + 1).filter(message => message.role === 'tool').length };
       requestObservations.push(observation);
       lastImageHashes = imageHashes;
       const barrier = armedBarrier;
@@ -168,6 +186,160 @@ function createServer(models = ['test-local']) {
         response.end('data: [DONE]\n\n');
         return;
       }
+      const computerEntry = (() => {
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          if (messages[i]?.role !== 'user') continue;
+          const candidate = fixturePrompt(messages[i].content);
+          if (computerPrompts.has(candidate)) return { index: i, prompt: candidate };
+        }
+        return null;
+      })();
+      if (computerEntry) {
+        const computerPrompt = computerEntry.prompt;
+        const computerLastUser = computerEntry.index;
+        const end = () => response.end('data: [DONE]\n\n');
+        const fail = message => { chunk({ role: 'assistant', content: message }, 'stop'); return end(); };
+        const tail = messages.slice(computerLastUser + 1);
+        const toolMessages = tail.filter(message => message.role === 'tool');
+        const parseResult = message => {
+          const raw = userText(message);
+          const start = raw.indexOf('{');
+          if (start < 0) return { raw, parsed: null };
+          try { return { raw, parsed: JSON.parse(raw.slice(start)) }; } catch { return { raw, parsed: null }; }
+        };
+        const results = toolMessages.map(parseResult);
+        const lastCall = tail.findLast(message => message.role === 'assistant' && Array.isArray(message.tool_calls))?.tool_calls?.[0];
+        const requestedName = lastCall?.function?.name;
+        if (requestedName && requestedName !== 'computer_use_linux') return fail('Fixture unexpected tool: ' + requestedName);
+        if (results.length !== toolMessages.length) return fail('Fixture result correlation failed.');
+        const nextCall = (name, args) => {
+          const matches = (tools || []).filter(tool => tool.function?.name === name);
+          if (matches.length === 0) return fail('Fixture tool not advertised: ' + name);
+          if (matches.length > 1) return fail('Fixture duplicate tool definitions: ' + name + ' x' + matches.length);
+          const definition = matches[0].function;
+          chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `computer_${calls}_${results.length}`, type: 'function',
+            function: { name, arguments: JSON.stringify(args) } }] });
+          chunk({}, 'tool_calls');
+          return end();
+        };
+        const listWindows = index => results[index]?.parsed;
+        const toolReason = index => (results[index]?.raw || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+        const alphaFrom = parsed => parsed?.windows?.find(window => window.title === 'OMP Fixture Alpha') || null;
+        const axFrom = index => results[index]?.parsed;
+        const step = results.length;
+        if (computerPrompt === 'fixture computer observe' || computerPrompt === 'fixture computer observe again' || computerPrompt === 'fixture resume observe') {
+          if (step === 0) return nextCall('computer_use_linux', { action: 'list_windows' });
+          const alpha = alphaFrom(listWindows(0));
+          if (!alpha) {
+            const reason = toolReason(0);
+            return fail('Fixture Alpha window not observed.' + (reason ? ' ' + reason : ''));
+          }
+          if (step === 1) return nextCall('computer_use_linux', { action: 'get_app_state', window_id: alpha.window_id });
+          const ax = axFrom(1);
+          if (!ax?.observation_id) return fail('Fixture accessibility observation missing.');
+          const names = (ax.accessibility_tree || []).map(node => node.name).filter(Boolean);
+          chunk({ role: 'assistant', content: `COMPUTER-OBSERVE:${alpha.title}:${names.includes('Alpha entry') && names.includes('Alpha button') ? 'markers-present' : 'markers-missing'}` }, 'stop');
+          return end();
+        }
+        if (computerPrompt === 'fixture computer set value' || computerPrompt === 'fixture computer perform action') {
+          if (step === 0) return nextCall('computer_use_linux', { action: 'list_windows' });
+          const alpha = alphaFrom(listWindows(0));
+          if (!alpha) {
+            const reason = toolReason(0);
+            return fail('Fixture Alpha window not observed.' + (reason ? ' ' + reason : ''));
+          }
+          if (step === 1) return nextCall('computer_use_linux', { action: 'get_app_state', window_id: alpha.window_id });
+          const ax = axFrom(1);
+          if (!ax?.observation_id) return fail('Fixture accessibility observation missing.');
+          const targetName = computerPrompt === 'fixture computer set value' ? 'Alpha entry' : 'Alpha button';
+          const target = (ax.accessibility_tree || []).find(node => node.name === targetName);
+          if (!target) return fail(`Fixture ${targetName} not observed.`);
+          if (step === 2) {
+            return nextCall('computer_use_linux', computerPrompt === 'fixture computer set value'
+              ? { action: 'set_value', observation_id: ax.observation_id, element_index: target.index, value: 'OMP-CU-42' }
+              : { action: 'perform_action', observation_id: ax.observation_id, element_index: target.index });
+          }
+          chunk({ role: 'assistant', content: 'COMPUTER-TOOL-DONE' }, 'stop');
+          return end();
+        }
+        if (computerPrompt === 'fixture computer screenshot') {
+          if (step === 0) return nextCall('computer_use_linux', { action: 'screenshot' });
+          const caption = results[0]?.parsed;
+          if (!caption?.observation_id) return fail('Fixture screenshot missing.');
+          chunk({ role: 'assistant', content: `COMPUTER-SHOT:${caption.width}x${caption.height}:${caption.coordinate_width}:${caption.scale}:${caption.cropped_to_window}` }, 'stop');
+          return end();
+        }
+        if (computerPrompt === 'fixture computer coordinate type') {
+          if (step === 0) return nextCall('computer_use_linux', { action: 'list_windows' });
+          const alpha = alphaFrom(listWindows(0));
+          if (!alpha) {
+            const reason = toolReason(0);
+            return fail('Fixture Alpha window not observed.' + (reason ? ' ' + reason : ''));
+          }
+          if (step === 1) return nextCall('computer_use_linux', { action: 'get_app_state', window_id: alpha.window_id });
+          const ax = axFrom(1);
+          const entry = (ax?.accessibility_tree || []).find(node => node.name === 'Alpha entry');
+          if (!ax?.observation_id || !entry?.bounds) return fail('Fixture Alpha entry not observed.');
+          if (step === 2) return nextCall('computer_use_linux', { action: 'activate_window', window_id: alpha.window_id });
+          if (step === 3) return nextCall('computer_use_linux', { action: 'list_windows' });
+          const listed = listWindows(3)?.windows?.find(window => window.window_id === alpha.window_id);
+          if (!listed?.bounds) return fail('Fixture Alpha window bounds missing after activation.');
+          if (step === 4) return nextCall('computer_use_linux', { action: 'screenshot', window_id: alpha.window_id });
+          const shot = results[4]?.parsed;
+          if (!shot?.observation_id) return fail('Fixture window screenshot missing.');
+          if (step === 5) {
+            const screenX = entry.bounds.x + entry.bounds.width / 2;
+            const screenY = entry.bounds.y + entry.bounds.height / 2;
+            const captureX = screenX - listed.bounds.x;
+            const captureY = screenY - listed.bounds.y;
+            const pixelX = Math.round(captureX * shot.scale);
+            const pixelY = Math.round(captureY * shot.scale);
+            if (pixelX < 0 || pixelY < 0 || pixelX >= shot.width || pixelY >= shot.height) return fail('Fixture entry is outside the window screenshot.');
+            return nextCall('computer_use_linux', { action: 'click', observation_id: shot.observation_id, x: pixelX, y: pixelY });
+          }
+          if (step === 6) return nextCall('computer_use_linux', { action: 'list_windows' });
+          if (step === 7) return nextCall('computer_use_linux', { action: 'type_text', window_id: alpha.window_id, text: 'TYPED-BY-CLICK' });
+          chunk({ role: 'assistant', content: 'COMPUTER-TOOL-DONE' }, 'stop');
+          return end();
+        }
+        if (computerPrompt === 'fixture computer move resize') {
+          if (step === 0) return nextCall('computer_use_linux', { action: 'list_windows' });
+          const alpha = alphaFrom(listWindows(0));
+          if (!alpha) {
+            const reason = toolReason(0);
+            return fail('Fixture Alpha window not observed.' + (reason ? ' ' + reason : ''));
+          }
+          if (step === 1) return nextCall('computer_use_linux', { action: 'move_window', window_id: alpha.window_id, x: 120, y: 140 });
+          if (step === 2) return nextCall('computer_use_linux', { action: 'list_windows' });
+          if (step === 3) return nextCall('computer_use_linux', { action: 'resize_window', window_id: alpha.window_id, width: 420, height: 240 });
+          if (step === 4) return nextCall('computer_use_linux', { action: 'list_windows' });
+          const final = listWindows(4)?.windows?.find(window => window.window_id === alpha.window_id);
+          if (!final?.bounds) return fail('Fixture final window bounds missing.');
+          chunk({ role: 'assistant', content: `COMPUTER-MOVE-RESIZE:${final.bounds.x}:${final.bounds.y}:${final.bounds.width}:${final.bounds.height}` }, 'stop');
+          return end();
+        }
+        return fail('Fixture computer prompt unsupported.');
+      }
+      if (prompt === 'fixture autoresearch sequence') {
+        const steps = ['init', 'run', 'keep', 'run', 'discard', 'notes'].map(step => toolPrompts.get('fixture research ' + step)[0]);
+        const results = messages.slice(lastUser + 1).filter(message => message.role === 'tool');
+        for (const result of results) if (!receipts.some(receipt => receipt.id === result.tool_call_id))
+          receipts.push({ prompt, id: result.tool_call_id, content: userText(result) });
+        const step = steps[results.length];
+        if (!step) chunk({ role: 'assistant', content: 'AUTORESEARCH-SEQUENCE-COMPLETE' }, 'stop');
+        else {
+          const [name, args] = step;
+          const definition = tools?.find(tool => tool.function?.name === name)?.function;
+          if (!definition) chunk({ role: 'assistant', content: 'Fixture tool not advertised: ' + name }, 'stop');
+          else {
+            chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `research_${calls}_${results.length}`, type: 'function',
+              function: { name, arguments: JSON.stringify(definition.parameters?.required?.includes('i') ? { i: 'Fixture experiment iteration', ...args } : args) } }] });
+            chunk({}, 'tool_calls');
+          }
+        }
+        response.end('data: [DONE]\n\n');
+        return;
+      }
       const specs = toolPrompts.get(prompt);
       if (specs) {
         const end = () => response.end('data: [DONE]\n\n');
@@ -200,6 +372,18 @@ function createServer(models = ['test-local']) {
           }
         }
         return end();
+      }
+      if (input.includes('scroll follow fixture')) {
+        chunk({ role: 'assistant', content: 'BEGIN-SCROLL\n\n' });
+        for (let i = 0; i < 36; i++) {
+          await new Promise(resolve => setTimeout(resolve, 20));
+          if (response.destroyed) return;
+          chunk({ content: `Paragraph ${i}: ` + 'scroll follow text '.repeat(16) + '\n\n' });
+        }
+        chunk({ content: 'END-SCROLL\n' });
+        chunk({}, 'stop');
+        response.end('data: [DONE]\n\n');
+        return;
       }
       if (input.includes('image check')) {
         const count = messages.flatMap(message => Array.isArray(message.content) ?

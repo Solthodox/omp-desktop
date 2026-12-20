@@ -1,4 +1,4 @@
-window.createWorkspacePanels = function createWorkspacePanels({ git, files, subagents, terminal, browser, sideChat, createDetail, createVibeWorker, save }) {
+window.createWorkspacePanels = function createWorkspacePanels({ git, files, changes, subagents, terminal, browser, sideChat, audit, llama, autoresearch, createDetail, createVibeWorker, save }) {
   const tabs = document.getElementById('workspace-tablist');
   const add = document.getElementById('workspace-new-tab');
   const chooser = document.getElementById('workspace-chooser');
@@ -6,11 +6,15 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
   const rail = tabs.closest('aside');
   const tools = {
     git: { label: 'Git', panel: document.getElementById('git-panel'), view: git },
+    changes: { label: 'Changes', panel: document.getElementById('reported-changes-panel'), view: changes },
     files: { label: 'Files', panel: document.getElementById('files-panel'), view: files },
     subagents: { label: 'Subagents', panel: document.getElementById('subagents-panel'), view: subagents },
     terminal: { label: 'Terminal', panel: document.getElementById('terminal-panel'), view: terminal },
     browser: { label: 'Browser', panel: document.getElementById('browser-panel'), view: browser },
     'side-chat': { label: 'Side chat', panel: document.getElementById('side-chat-panel'), view: sideChat },
+    autoresearch: { label: 'Autoresearch', panel: document.getElementById('autoresearch-panel'), view: autoresearch },
+    audit: { label: 'Audit', panel: document.getElementById('audit-panel'), view: audit },
+    llama: { label: 'Llama', panel: document.getElementById('llama-panel'), view: llama },
     new: { label: 'New tab', panel: chooser },
   };
   const id = ({ kind, key }) => (kind === 'child' || kind === 'vibe-worker') ? `${kind}:${key}` : kind;
@@ -157,7 +161,9 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
   return {
     setScope(scope, available) {
       queuedOpen = undefined;
+      autoresearch?.setScope(scope, available);
       git.setScope(scope, available);
+      changes.setScope(scope, available);
       files.setScope(scope, available);
       subagents.setScope(scope, available);
     },
@@ -197,6 +203,12 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       queuedOpen = undefined;
       if (openOnBind) openOnBind();
     },
+    openTab(kind) {
+      if (!['git', 'changes', 'new', 'autoresearch'].includes(kind)) return;
+      const selectTab = () => open({ kind }, { replace: kind !== 'new' && active?.descriptor.kind === 'new' });
+      if (pending) queuedOpen = selectTab;
+      else selectTab();
+    },
     selectFiles() {
       const selectFiles = () => open({ kind: 'files' }, { replace: active?.descriptor.kind === 'new' });
       if (pending) queuedOpen = selectFiles;
@@ -214,6 +226,16 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, suba
       const selectSideChat = () => open({ kind: 'side-chat' }, { replace: active?.descriptor.kind === 'new', explicit: true });
       if (pending) queuedOpen = selectSideChat;
       else selectSideChat();
+    },
+    openAudit() {
+      const selectAudit = () => open({ kind: 'audit' }, { replace: active?.descriptor.kind === 'new', explicit: true });
+      if (pending) queuedOpen = selectAudit;
+      else selectAudit();
+    },
+    openLlama() {
+      const selectLlama = () => open({ kind: 'llama' }, { replace: active?.descriptor.kind === 'new', explicit: true });
+      if (pending) queuedOpen = selectLlama;
+      else selectLlama();
     },
     setSideChatAvailable(available) {
       const btn = chooser.querySelector('[data-workspace-tool="side-chat"]');

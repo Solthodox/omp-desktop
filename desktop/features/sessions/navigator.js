@@ -15,6 +15,7 @@ window.createSessionNavigator = function ({
   const renameSave = document.getElementById('rename-save');
   const management = document.getElementById('management-status');
   const groups = new Map();
+  const groupMeta = new Map();
   const projectLabels = new Map();
   const expandedGroups = new Map();
   const listed = new Map();
@@ -44,6 +45,7 @@ window.createSessionNavigator = function ({
   function clearRows() {
     selectedButton = undefined;
     groups.clear();
+    groupMeta.clear();
     projectLabels.clear();
     listed.clear();
     rows.replaceChildren();
@@ -130,6 +132,17 @@ window.createSessionNavigator = function ({
     return { line, actions };
   }
 
+  function syncGroupIndicators() {
+    for (const [cwd, meta] of groupMeta) {
+      let hasBusy = false;
+      for (const entry of listed.values()) {
+        if (entry.cwd === cwd && busyIds.has(entry.id)) { hasBusy = true; break; }
+      }
+      meta.spinner.hidden = !(hasBusy && meta.list.hidden);
+      meta.toggle.dataset.busy = (hasBusy && meta.list.hidden) ? 'true' : 'false';
+    }
+  }
+
   function applyActivityToRow(entry) {
     if (!entry) return;
     const isBusy = busyIds.has(entry.id);
@@ -149,6 +162,11 @@ window.createSessionNavigator = function ({
       toggle.type = 'button';
       toggle.dataset.sessionGroup = cwd;
       labelProject(toggle, cwd);
+      const groupSpinner = document.createElement('span');
+      groupSpinner.className = 'session-spinner workspace-spinner';
+      groupSpinner.setAttribute('aria-label', 'Working');
+      groupSpinner.hidden = true;
+      toggle.append(groupSpinner);
       list = document.createElement('ul');
       const pinnedNote = document.createElement('li');
       pinnedNote.className = 'pinned-note';
@@ -162,8 +180,10 @@ window.createSessionNavigator = function ({
         list.hidden = !list.hidden;
         expandedGroups.set(cwd, !list.hidden);
         toggle.setAttribute('aria-expanded', String(!list.hidden));
+        syncGroupIndicators();
       });
       groups.set(cwd, list);
+      groupMeta.set(cwd, { toggle, list, spinner: groupSpinner });
       item.append(sessionItem(toggle, row, 'workspace').line, list);
       rows.append(item);
     }
@@ -192,9 +212,10 @@ window.createSessionNavigator = function ({
     button.disabled = rowsLocked;
     button.addEventListener('click', () => onNavigate(row));
     const { line, actions } = sessionItem(button, row, 'session');
-    const entry = { id: row.id, button, actions, spinner, unreadDot };
+    const entry = { id: row.id, cwd, button, actions, spinner, unreadDot };
     listed.set(row.handle, entry);
     applyActivityToRow(entry);
+    syncGroupIndicators();
     item.append(line);
     if (row.pinned) {
       pinnedRows.append(item);
@@ -252,6 +273,7 @@ window.createSessionNavigator = function ({
       busyIds = new Set(Array.isArray(state?.busyIds) ? state.busyIds : []);
       unreadIds = new Set(Array.isArray(state?.unreadIds) ? state.unreadIds : []);
       for (const entry of listed.values()) applyActivityToRow(entry);
+      syncGroupIndicators();
     },
     reset() {
       expandedGroups.clear();

@@ -11,12 +11,15 @@ A **feature is a durable user capability**, not a PR, an upstream command, a pla
 | [sessions](../desktop/features/sessions/) | Catalog, navigator, read-only transcript, journal identity, resume, archive and delete | `desktop-session-nav`, `shared-preview`, `session-ownership`, `session-delete` |
 | [chat](../desktop/features/chat/) | Writer process, RPC framing, turn admission/settlement and message rendering | `host-rpc-connection`, `host-rpc-text-turn`, `host-rpc-v2` |
 | [models](../desktop/features/models/) | Model and reasoning-effort menus and validation of OMP's advertised choices | Search, per-model levels, RPC confirmation |
+| [llama](../desktop/features/llama/) | Local llama.cpp model discovery, loopback serving controls, footer serving chip and the model-picker serve/switch prompt | Local `llm` script adapter, one-model-at-a-time serving and Workspace Llama panel |
 | [attachments](../desktop/features/attachments/) | Composer image selection and validated PNG input/output | `desktop-live-png-attachments`, `desktop-input-images` |
 | [tools](../desktop/features/tools/) | Tool feed, host-side dialog projection and native approval decisions | `desktop-tool-feed`, per-call approve/deny |
+| [autoresearch](../desktop/features/autoresearch/) | OMP experiment controls and read-only iteration history, metrics, logs and retained diffs | `autoresearch-experiment` |
 | [git](../desktop/features/git/) | Read-only worktree changes and staged/unstaged diffs | `desktop-git-panel` |
 | [files](../desktop/features/files/) | Read-only directory listing and bounded file previews | `desktop-project-files`, `desktop-file-panel` |
 | [browser](../desktop/features/browser/) | Per-chat isolated embedded browser tab, chat-link routing, opt-in `browser-use` skill installer, and loopback agent cursor bridge | `desktop-browser-panel` |
 | [platform](../desktop/features/platform/) | Cross-platform host adapters: anchored directory traversal (`pinned-dir`), macOS login-shell `PATH` resolution (`shell-env`), and safe Python 3 runtime lookup (`python-runtime`) | `host-detect-macos`, `host-macos-pinned-fs`, `host-macos-pty` |
+| [computer-use](../desktop/features/computer-use/) | Opt-in Linux host plugin `computer_use_linux`, bounded external MCP helper adapter, per-turn observation/control consent, Desktop Settings readiness and composer Stop | `computer-use-linux` / Issue #76 |
 | [linux-integration](../desktop/features/linux-integration/) | Debian package and Linux launcher behavior | App-menu entry, OS sandbox policy, distribution checks |
 
 There is no runtime directory scan or plugin manifest. The Electron host and the window explicitly import the capabilities they use. A folder is an ownership boundary, **not** a new permission boundary. A feature can span several files and depend explicitly on another feature's narrow API.

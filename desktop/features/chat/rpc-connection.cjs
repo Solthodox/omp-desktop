@@ -146,7 +146,7 @@ class RpcConnection {
   // it NEVER supplies resume/new-session flags, an existing journal or a writer cwd.
   constructor(executable, selection, {
     env = process.env, launch = spawn, resume, newSession = false, version, showDialog, showAsk, isOwner = () => true,
-    settingsExtension, browserExtension, showForm,
+    settingsExtension, browserExtension, computerUse, showForm,
   } = {}) {
     this.executable = executable;
     this.selection = selection;
@@ -159,6 +159,8 @@ class RpcConnection {
     this.target = resume;
     this.settingsExtension = settingsExtension;
     this.browserExtension = browserExtension;
+    this.computerUse = computerUse;
+    this.computerUseEnabled = false;
     this.settingsRequests = new Map();
     this.settingsNextId = 0;
     this.settingsBuffer = '';
@@ -582,7 +584,12 @@ class RpcConnection {
     }
     if (frame.type === 'btw_record' && frame.record) {
       const record = normalizeBtwRecord(frame.record, frame.inject);
-      if (record) this.onTurn({ kind: 'btw-record', record });
+      if (record) {
+        const latest = record.followUps.at(-1) || record;
+        if (latest.status === 'running') this.btwRunningId = record.id;
+        else if (this.btwRunningId === record.id) this.btwRunningId = undefined;
+        this.onTurn({ kind: 'btw-record', record });
+      }
       return;
     }
     if (frame.type === 'notice' && frame.source === 'btw-history' && typeof frame.message === 'string') {
@@ -871,7 +878,7 @@ class RpcConnection {
   }
 
   #settingsOutput(chunk) {
-    this.settingsBuffer += chunk.toString('utf8');
+    this.settingsBuffer += chunk;
     if (Buffer.byteLength(this.settingsBuffer, 'utf8') > 1024 * 1024) {
       this.settingsChannelFailed = true;
       this.settingsBuffer = '';
@@ -896,9 +903,11 @@ class RpcConnection {
 
   async settingsRequest(operation, payload) {
     if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation) ||
-        !this.hasVerifiedProject() || this.activeTurn || this.dialogWaiting ||
+        !this.hasVerifiedProject() ||
         !payload || payload.operation !== operation || typeof payload.scope !== 'object' || typeof payload.payload !== 'object')
       return { status: 'unavailable' };
+    if ((this.activeTurn || this.dialogWaiting) && ['applySetting', 'setRole'].includes(operation))
+      return { status: 'busy' };
     return this.#requestBridge(operation, payload.scope, payload.payload);
   }
 
@@ -954,13 +963,22 @@ class RpcConnection {
       typeof this.settingsExtension === 'string' && path.isAbsolute(this.settingsExtension);
     const browserExt = mode === 'tools' && typeof this.browserExtension === 'string' && path.isAbsolute(this.browserExtension)
       ? this.browserExtension : null;
+    const computerUseExt = mode === 'tools' && this.computerUse &&
+      typeof this.computerUse.extension === 'string' && path.isAbsolute(this.computerUse.extension) &&
+      this.computerUse.writer && typeof this.computerUse.writer.attach === 'function'
+      ? this.computerUse.extension : null;
+    this.computerUseEnabled = Boolean(computerUseExt);
+    const stdio = computerUseExt
+      ? ['pipe', 'pipe', 'pipe', this.settingsEnabled ? 'pipe' : 'ignore', this.settingsEnabled ? 'pipe' : 'ignore', 'pipe', 'pipe']
+      : this.settingsEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'];
     this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui', ...(mode === 'text' ? ['--no-tools'] : []),
       ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(this.resume ? ['--resume', this.resume.path] : []),
       ...(this.settingsEnabled ? ['--extension', this.settingsExtension] : []),
-      ...(browserExt ? ['--extension', browserExt] : [])], {
-      cwd, env: this.env, shell: false, windowsHide: true,
-      stdio: this.settingsEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'],
+      ...(browserExt ? ['--extension', browserExt] : []),
+      ...(computerUseExt ? ['--extension', computerUseExt] : [])], {
+      cwd, env: this.env, shell: false, windowsHide: true, stdio,
     });
+    if (computerUseExt) this.computerUse.writer.attach(this.child);
     this.cwd = cwd;
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', chunk => this.output(chunk));
@@ -973,6 +991,7 @@ class RpcConnection {
     });
     if (this.settingsEnabled) {
       this.child.stdio[3].on('error', () => { this.settingsChannelFailed = true; });
+      this.child.stdio[4].setEncoding('utf8');
       this.child.stdio[4].on('data', data => this.#settingsOutput(data));
       this.child.stdio[4].on('error', () => { this.settingsChannelFailed = true; });
     }
@@ -1058,7 +1077,7 @@ class RpcConnection {
   #optionGate(locked = false) {
     this.#assertOpen();
     if (!this.validated || this.mode === 'startup') throw new Error('Connect to a live chat to choose its model or effort.');
-    if (this.activeTurn || this.dialogWaiting) throw new Error('Wait for this reply or OMP dialog to settle.');
+    if (this.dialogWaiting) throw new Error('Wait for this OMP dialog to settle.');
     if (this.proposed || this.verifiedRevision !== this.revision || (this.checking && !locked)) {
       throw new Error('Wait for the OMP writer and its selection to be verified.');
     }
@@ -1084,7 +1103,7 @@ class RpcConnection {
         (state.sessionId !== this.sessionId || state.sessionFile !== this.sessionFile))) {
       this.#blockOptions('The OMP writer or its model no longer matches this chat. Reconnect before sending.');
     }
-    if (state.isSettled !== true) throw new Error('OMP could not confirm that this chat is idle. Retry after it settles.');
+    if (!this.activeTurn && state.isSettled !== true) throw new Error('OMP could not confirm that this chat is idle. Retry after it settles.');
     if (state.effort === undefined || state.effectiveEffort === undefined) throw new Error('OMP reported an unrecognized effort.');
   }
 
@@ -1437,8 +1456,11 @@ class RpcConnection {
     if (fileList.length && this.cwd) {
       const mentions = fileMentions(formatted);
       if (mentions.length) {
-        const checked = await validateMentionFiles(this.cwd, mentions);
-        if (checked.status !== 'ok') return { status: 'error', message: checked.message || FILE_ERROR };
+        try {
+          await validateMentionFiles(this.cwd, mentions);
+        } catch (error) {
+          return { status: 'error', message: error?.message || FILE_ERROR };
+        }
       }
     }
     try {
@@ -1459,8 +1481,8 @@ class RpcConnection {
     if (this.closed || this.stopping) return { status: 'idle' };
     try {
       const payload = typeof recordId === 'string' && recordId.trim() ? { recordId: recordId.trim() } : {};
-      await this.#command('btw_cancel', payload, 'Could not cancel the side question.', undefined, 10000);
-      return { status: 'cancelled' };
+      const result = await this.#command('btw_cancel', payload, 'Could not cancel the side question.', undefined, 10000);
+      return { status: result?.cancelled === false ? 'idle' : 'cancelled' };
     } catch (error) {
       return { status: 'error', message: error?.message || 'Could not cancel the side question.' };
     }
@@ -1474,9 +1496,9 @@ class RpcConnection {
       const data = await this.#command('get_btw_history', {}, 'Could not load side chat history.', undefined, 15000);
       const rawList = Array.isArray(data?.records) ? data.records : Array.isArray(data) ? data : [];
       const records = rawList.map(item => normalizeBtwRecord(item)).filter(Boolean);
-      return { status: 'ready', records };
+      return { status: 'ready', records, runningRecordId: this.btwRunningId };
     } catch {
-      return { status: 'ready', records: [] };
+      return { status: 'error', message: 'Could not load side chat history.' };
     }
   }
 

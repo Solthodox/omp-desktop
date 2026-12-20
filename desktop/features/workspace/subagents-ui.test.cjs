@@ -18,7 +18,7 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     t.after(async () => { try { await window?.close(); } finally { try { await display?.close(); } finally {
       try { await provider?.close(); } finally { await fixture.close(); }
     } } });
-    if (fixture.version !== '19.4.7') return t.skip('Requires standalone OMP 19.4.7.');
+    if (!require('../installation/version-compat.cjs').supportsNativeDesktopFeatures(fixture.version)) return t.skip('Requires OMP native desktop features.');
     provider = await createPlanProvider({ respond: async body => {
       const messages = JSON.stringify(body.messages || []);
       if (messages.includes('SCOUT-UI-ASSIGNMENT') && !messages.includes('LAUNCH-UI-CHILD')) {
@@ -62,9 +62,6 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     const read = source => window.evaluate(source);
     try { await until(() => read('!document.querySelector("#new-chat").disabled'), 30000); }
     catch { throw new Error(`CLI did not enable new chat: ${await read('document.body.innerText.slice(0,1200)')}`); }
-    await read('document.querySelector("#new-chat").click()');
-    await until(() => read('document.querySelector("#new-chat-workspace").open'), 5000);
-    await read('document.querySelector("#new-chat-here").click()');
     await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000);
     await read('document.querySelector("#toggle-workspace").click()');
     await read(`document.querySelector('#prompt-text').value='LAUNCH-UI-CHILD: Have a scout report independently.';

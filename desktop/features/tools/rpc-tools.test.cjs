@@ -80,13 +80,22 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   if (await evaluate(`${node(group)}.getAttribute('aria-expanded') !== 'true'`)) await click(group);
   await click(`#sessions [data-session-id=${q(chat.id)}]`);
   await until(() => evaluate(`${node('#turns')}.textContent.includes('Native tools test anchor')`));
+  await click('#workspace-new-tab');
+  await click('[data-workspace-tool="changes"]');
+  const reported = () => evaluate(`Array.from(document.querySelectorAll('#reported-changes-list li'), li => li.textContent)`);
+  assert.equal(await evaluate(`!!document.querySelector('#disconnect-omp')`), false);
+  assert.equal(await evaluate(`!!document.querySelector('#profile-disconnect-btn')`), false);
+  assert.deepEqual(await reported(), [], 'a saved chat without completed writes has no reported changes');
   const [read] = await turn('fixture read', ['completed']);
   assert.ok(read.content.includes(marker));
   assert.ok((await cards())[0].result.includes(marker));
   const [denied] = await turn('fixture write', ['denied'], 'Deny');
   assert.match(denied.content, /denied by user: write/i); assert.equal(fs.existsSync(approved), false);
+  assert.deepEqual(await reported(), [], 'denied writes do not become changes');
   const [written] = await turn('fixture write', ['completed'], 'Approve');
   assert.doesNotMatch(written.content, /denied|failed/i); assert.equal(fs.readFileSync(approved, 'utf8'), 'APPROVED\n');
+  assert.equal((await reported()).filter(text => text.includes('approved.txt')).length, 1,
+    'completed OMP write is shown in a non-Git project');
   fs.unlinkSync(approved);
   await turn('fixture write', ['denied'], 'Deny'); assert.equal(fs.existsSync(approved), false);
   const [missing] = await turn('fixture missing', ['failed']); assert.match(missing.content, /missing-marker\.txt/);
@@ -97,6 +106,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   assert.equal(fs.readFileSync(change, 'utf8'), 'before\n');
   const deniedEdit = await evaluate(`Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1)?.textContent || ''`);
   assert.doesNotMatch(deniedEdit, /Applied changes/);
+  assert.equal((await reported()).filter(text => text.includes('change.txt')).length, 0);
   await turn('fixture edit feed', ['completed'], 'Approve');
   assert.equal(fs.readFileSync(change, 'utf8'), 'after\n');
   const editCards = await evaluate(`Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]'), li => ({
@@ -108,6 +118,8 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   assert.match(editCards.at(-1).diff, /-\d+\|before/);
   assert.match(editCards.at(-1).diff, /\+\d+\|after/);
   assert.equal(editCards.at(-1).summary.includes('edit'), true);
+  assert.equal((await reported()).filter(text => text.includes('change.txt') && text.includes('after')).length, 1,
+    'applied OMP edit diff is shown separately from Git');
   await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 740, deviceScaleFactor: 1, mobile: false });
   await until(() => evaluate('innerWidth === 520 && document.querySelector(".conversation").checkVisibility()'));
   const activity = `Array.from(document.querySelectorAll('#turns li[data-tool-name="edit"]')).at(-1)?.closest('.processing-activity')`;
@@ -127,7 +139,7 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   assert.ok(replies.every(text => text?.trim()), 'no empty assistant bubble for a tool-only response');
   assert.ok(fs.readFileSync(chat.file, 'utf8').includes(PRIVATE_TOOL_METADATA), 'OMP recorded the non-display metadata');
   assert.equal(await evaluate(`JSON.stringify(window.toolEvents).includes(${q(PRIVATE_TOOL_METADATA)}) || document.body.textContent.includes(${q(PRIVATE_TOOL_METADATA)})`), false);
-  await click('#disconnect-omp');
+  await evaluate('disconnectChat()');
   await ready('#refresh-sessions');
   await click(`#sessions [data-session-id=${q(chat.id)}]`);
   await until(() => evaluate(`${node('#turns')}.textContent.includes('Native tools test anchor') && !${node('#prompt-text')}.disabled`));
@@ -135,13 +147,16 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   assert.deepEqual((await cards()).map(({ id, state, name }) => ({ id, state, name })), previous);
   assert.deepEqual(await assistantTexts(), replies);
   assert.equal(await evaluate(`document.body.textContent.includes(${q(PRIVATE_TOOL_METADATA)})`), false);
+  assert.equal((await reported()).filter(text => text.includes('change.txt') && text.includes('after')).length, 1,
+    'reopened history restores completed changes without duplicates');
   // The modal disables physical clicks on its parent. Exercise the actual Stop
-  // and Disconnect handlers over CDP while the native approval remains open.
-  for (const action of ['#stop-prompt', '#disconnect-omp']) {
+  // and internal writer-release handlers over CDP while the native approval remains open.
+  for (const action of ['#stop-prompt', 'disconnectChat']) {
     const initial = (await cards()).length;
     await send('fixture write');
     await native('OMP tool approval', 'Approve', false);
-    await click(action);
+    if (action === 'disconnectChat') await evaluate('disconnectChat()');
+    else await click(action);
     if (action === '#stop-prompt') await ready('#prompt-text'); else await ready('#refresh-sessions');
     const last = (await cards()).slice(initial);
     assert.equal(last.length, 1);

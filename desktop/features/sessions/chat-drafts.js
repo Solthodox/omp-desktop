@@ -14,7 +14,8 @@ window.createChatDrafts = function createChatDrafts({ editor, skill, attachments
   function capture() {
     const skillName = skill.name();
     return { text: skill.text(), ...(skillName && { skillName }),
-      ...(pendingSelection ?? selection()), images: attachments.snapshot() };
+      ...(pendingSelection ?? selection()), images: attachments.snapshot(),
+      files: typeof attachments.filesSnapshot === 'function' ? attachments.filesSnapshot() : [] };
   }
 
   function selection() {
@@ -27,11 +28,15 @@ window.createChatDrafts = function createChatDrafts({ editor, skill, attachments
     skill.restore(snapshot?.text ?? '', snapshot?.skillName);
     pendingSelection = snapshot ? { selectionStart: snapshot.selectionStart, selectionEnd: snapshot.selectionEnd,
       selectionDirection: snapshot.selectionDirection } : { selectionStart: 0, selectionEnd: 0 };
-    attachments.replace(snapshot?.images ?? []);
+    attachments.replace(snapshot?.images ?? [], snapshot?.files ?? []);
+  }
+
+  function hasDraft(key, snapshot, unfiled) {
+    return Boolean(snapshot.text || snapshot.images.length || snapshot.files?.length || (unfiled && hasPendingQueue(key)));
   }
 
   function canPark(key, snapshot, opening, unfiled) {
-    if (!snapshot.text && !snapshot.images.length && !(unfiled && hasPendingQueue(key))) return true;
+    if (!hasDraft(key, snapshot, unfiled)) return true;
     if (parked.has(key)) return false;
     let count = 1, bytes = imageBytes(snapshot.images);
     for (const [key, draft] of parked) {
@@ -50,14 +55,15 @@ window.createChatDrafts = function createChatDrafts({ editor, skill, attachments
     renderedScope = scope;
     list.replaceChildren();
     for (const [key, { snapshot, metadata }] of parked) {
-      if (!metadata.unfiled || metadata.scope !== scope || (!snapshot.text && !snapshot.images.length && !hasPendingQueue(key))) continue;
+      if (!metadata.unfiled || metadata.scope !== scope || !hasDraft(key, snapshot, metadata.unfiled)) continue;
       const row = document.createElement('li');
       const button = document.createElement('button');
       button.type = 'button';
       const summary = document.createElement('span');
       summary.className = 'session-title';
       summary.textContent = snapshot.text.trim().split(/\r?\n/u, 1)[0].slice(0, 120) ||
-        (snapshot.images.length ? 'Image draft' : 'Queued follow-ups');
+        (snapshot.images.length ? 'Image draft' : snapshot.files?.[0]?.name || 'Queued follow-ups');
+      button.title = summary.textContent;
       button.append(summary);
       button.addEventListener('click', () => onOpen(key));
       row.append(button);
@@ -97,7 +103,7 @@ window.createChatDrafts = function createChatDrafts({ editor, skill, attachments
     setEnabled(enabled) { for (const row of list.children) row.firstChild.disabled = !enabled; },
     offerDiscard() { discard.hidden = !parked.size; },
     park(key, metadata, snapshot) {
-      if (snapshot.text || snapshot.images.length || metadata.unfiled && hasPendingQueue(key)) parked.set(key, { snapshot, metadata });
+      if (hasDraft(key, snapshot, metadata.unfiled)) parked.set(key, { snapshot, metadata });
     },
     restore(key) {
       const stored = parked.get(key);

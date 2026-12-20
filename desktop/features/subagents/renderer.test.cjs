@@ -65,7 +65,7 @@ function detailTemplate() {
 
 function setup() {
   const names = ['subagents-status', 'subagents-list', 'activity-trigger', 'activity-popover',
-    'activity-summary', 'activity-list', 'activity-subagents-heading'];
+    'activity-environment', 'activity-add', 'activity-summary', 'activity-list', 'activity-subagents-heading'];
   const elements = new Map(names.map(name => [name, new Element()]));
   const popover = elements.get('activity-popover');
   popover.timeline = new Element();
@@ -76,7 +76,7 @@ function setup() {
       firstElementChild: null,
     }) },
   });
-  const document = { getElementById: id => elements.get(id), createElement: tag => new Element(tag) };
+  const document = { addEventListener() {}, getElementById: id => elements.get(id), createElement: tag => new Element(tag) };
   const window = {};
   const source = fs.readFileSync(path.join(__dirname, 'renderer.js'), 'utf8');
   vm.runInNewContext(source, { window, document, ResizeObserver: class { observe() {} }, Set, Map, Promise });
