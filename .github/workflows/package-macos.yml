@@ -52,7 +52,7 @@ jobs:
           OMP_DESKTOP_UI_TEST: '1'
         run: |
           set -euo pipefail
-          app="dist/${{ matrix.folder }}/OMP Desktop.app"
+          app="$(pwd -P)/dist/${{ matrix.folder }}/OMP Desktop.app"
           exe="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
           stem="dist/omp-desktop-$(node -p 'require("./package.json").version')-${{ matrix.arch }}"
           test -s "$stem.dmg"
