@@ -1,6 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const PYTHON_PATH = '/usr/bin/python3';
+const SUPERVISOR_PATH = fileURLToPath(new URL('./helper-supervisor.py', import.meta.url));
 
 export const DEFAULT_HELPER_PATH =
   '/opt/codex-desktop/resources/plugins/openai-bundled/plugins/computer-use/bin/codex-computer-use-linux';
@@ -347,7 +351,6 @@ class McpSession {
     this.protocolVersion = '';
     this.stdoutEnded = false;
     this.dispatchOccurred = false;
-    this.killTimer = null;
   }
 
   start() {
@@ -371,9 +374,10 @@ class McpSession {
       this.signal?.addEventListener('abort', onAbort, { once: true });
       let child;
       try {
-        child = spawn(FLOCK_PATH, ['-n', '-E', String(BUSY_EXIT_CODE), '-F', this.lock.path, this.helper.path, 'mcp'], {
+        child = spawn(FLOCK_PATH, ['-n', '-E', String(BUSY_EXIT_CODE), '-F', this.lock.path,
+          PYTHON_PATH, '-I', '-S', SUPERVISOR_PATH, this.helper.path], {
           cwd: '/', env: this.childEnv, shell: false, windowsHide: true,
-          stdio: ['pipe', 'pipe', 'pipe'], detached: true,
+          stdio: ['pipe', 'pipe', 'pipe', 'pipe'], detached: true,
         });
       } catch {
         return finish(new BackendError('The Linux computer-use helper could not be started.', { code: 'unavailable' }));
@@ -493,23 +497,13 @@ class McpSession {
       this.signal?.removeEventListener('abort', pending.onAbort);
       pending.reject(error);
     }
-    const child = this.child;
-    if (!child || child.exitCode !== null || child.signalCode !== null) return;
-    try { child.stdin?.end?.(); } catch { /* ignore */ }
-    this.#signalGroup('SIGTERM');
-    if (!this.killTimer) {
-      this.killTimer = setTimeout(() => { this.killTimer = null; this.#signalGroup('SIGKILL'); }, 1200);
-      this.killTimer.unref?.();
-    }
+    this.#disconnectHelper();
   }
 
-  #signalGroup(signal) {
-    const child = this.child;
-    if (!child?.pid) return;
-    try { process.kill(-child.pid, signal); }
-    catch {
-      try { child.kill(signal); } catch { /* ignore */ }
-    }
+  #disconnectHelper() {
+    // The supervisor owns the lock and reaps the helper even if this host exits.
+    this.child?.stdio[3]?.destroy();
+    this.child?.stdin?.end();
   }
 
   #writeLine(line, { notify = false } = {}) {
@@ -644,28 +638,17 @@ class McpSession {
 
   async close() {
     if (!this.child) return;
-    this.closed = true;
-    if (this.killTimer) { clearTimeout(this.killTimer); this.killTimer = null; }
-    if (this.pending) {
-      const pending = this.pending;
-      this.pending = null;
-      clearTimeout(pending.timer);
-      pending.reject(new BackendError('The computer-use helper was closed.', { code: 'closed' }));
-    }
-    try { this.child.stdin?.end?.(); } catch { /* ignore */ }
-    this.#signalGroup('SIGTERM');
-    const term = new Promise(resolve => {
-      const timer = setTimeout(resolve, 1200);
+    this.#fail(new BackendError('The computer-use helper was closed.', { code: 'closed' }), false);
+    this.#disconnectHelper();
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, 2200);
       timer.unref?.();
-      this.exited?.then(() => { clearTimeout(timer); resolve(); });
+      this.exited.then(() => { clearTimeout(timer); resolve(); });
     });
-    await term;
-    if (this.child.exitCode === null && this.child.signalCode === null) {
-      this.#signalGroup('SIGKILL');
-      await Promise.race([this.exited, new Promise(resolve => { const t = setTimeout(resolve, 1000); t.unref?.(); })]);
-    }
-    try { this.child.stdout?.destroy?.(); } catch { /* ignore */ }
-    try { this.child.stderr?.destroy?.(); } catch { /* ignore */ }
+    // Do not kill the lock owner if the kernel hasn't yet reaped the helper.
+    this.child.stdout.destroy();
+    this.child.stderr.destroy();
+    this.child.unref();
   }
 }
 
@@ -795,6 +778,8 @@ async function spawnSession({ env, signal, timeoutMs = STARTUP_TIMEOUT_MS, actio
   if (!lock.ok) throw new BackendError(lock.error, { code: lock.code || 'runtime' });
   try { fs.accessSync(FLOCK_PATH, fs.constants.X_OK); }
   catch { throw new BackendError('The system flock executable is unavailable.', { code: 'runtime' }); }
+  try { fs.accessSync(PYTHON_PATH, fs.constants.X_OK); }
+  catch { throw new BackendError('Computer Use requires the system Python 3 executable.', { code: 'runtime' }); }
   const session = new McpSession({ helper, lock, env, signal, timeoutMs, actionTimeoutMs });
   try { await session.start(); }
   catch (error) {

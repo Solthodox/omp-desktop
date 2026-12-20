@@ -84,7 +84,7 @@ function inspect(file) {
     assert.equal(computerUseManifest.name, 'computer-use-linux');
     assert.equal(computerUseManifest.version, '0.1.0');
     assert.deepEqual(computerUseManifest.omp?.extensions, ['./index.mjs']);
-    for (const entry of ['index.mjs', 'desktop.mjs', 'backend.mjs', 'tool.mjs', 'controller.mjs', 'NOTICE']) {
+    for (const entry of ['index.mjs', 'desktop.mjs', 'backend.mjs', 'tool.mjs', 'controller.mjs', 'helper-supervisor.py', 'NOTICE']) {
       assert.ok(fs.statSync(path.join(computerUsePlugin, entry)).isFile(),
         `the self-contained computer-use plugin must ship outside ASAR: ${entry}`);
     }

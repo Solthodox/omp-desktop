@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { test } = require('node:test');
+const { setTimeout: delay } = require('node:timers/promises');
 const { blobSizedPng } = require('../../test/helpers/png-fixture.cjs');
 
 const load = () => import('./plugin/backend.mjs');
@@ -47,7 +48,7 @@ function legacyTools() {
 }
 
 const HELPER_TEMPLATE = `#!/usr/bin/python3
-import base64, json, os, sys, time
+import base64, json, os, signal, subprocess, sys, time
 MODE = __MODE__
 LOG = __LOG__
 TOOLS = __TOOLS__
@@ -83,6 +84,13 @@ for line in sys.stdin:
     if method == 'tools/call':
         name = req['params']['name']; args = req['params'].get('arguments', {})
         if MODE == 'stuck': time.sleep(30); continue
+        if MODE == 'detached-indicator' and name == 'type_text':
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            indicator = subprocess.Popen(
+                ['/usr/bin/sleep', '30'], close_fds=False, start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            log({'event': 'indicator', 'pid': indicator.pid})
+            time.sleep(30); continue
         if MODE == 'exit-on-call': os._exit(0)
         if MODE == 'wrong-id':
             send({'jsonrpc':'2.0','id':999,'result':{}}); continue
@@ -338,6 +346,44 @@ test('backend enforces action timeout, abort and EOF without replaying input', a
     });
     assert.equal(eofFixture.readLog().filter(entry => entry.method === 'tools/call').length, 1);
   } finally { await eofBackend.close(); eofFixture.cleanup(); }
+});
+
+test('an interrupted input releases its lock even while a detached indicator survives', { timeout: 7000 }, async () => {
+  const { createBackend } = await load();
+  const fixture = makeFixture({ mode: 'detached-indicator' });
+  const first = createBackend({ env: fixture.env });
+  const next = createBackend({ env: fixture.env });
+  const abort = new AbortController();
+  try {
+    await first.ensureReady();
+    const interrupted = assert.rejects(first.call('type_text', { text: 'fixture input' }, abort.signal),
+      error => error.code === 'cancelled' && error.uncertain === true);
+    const deadline = Date.now() + 2000;
+    let indicator;
+    while (!(indicator = fixture.readLog().find(entry => entry.event === 'indicator')) && Date.now() < deadline) {
+      await delay(10);
+    }
+    assert.ok(indicator, 'input must reach the helper and launch the indicator');
+    await assert.rejects(next.ensureReady(), { code: 'busy' });
+    abort.abort();
+    await interrupted;
+    await first.close();
+
+    // Reacquire the same lock without killing the indicator or replaying the input.
+    process.kill(indicator.pid, 0);
+    const listed = await next.call('list_windows', {});
+    assert.equal(listed.value.windows[0].title, 'Fixture');
+    assert.equal(fixture.readLog().filter(entry => entry.params?.name === 'type_text').length, 1);
+  } finally {
+    abort.abort();
+    await Promise.all([first.close(), next.close()]);
+    const indicator = fixture.readLog().find(entry => entry.event === 'indicator');
+    if (indicator) {
+      try { process.kill(indicator.pid, 'SIGKILL'); }
+      catch (error) { if (error.code !== 'ESRCH') throw error; }
+    }
+    fixture.cleanup();
+  }
 });
 
 test('backend validates unlisted actions and fields before sending them', async () => {

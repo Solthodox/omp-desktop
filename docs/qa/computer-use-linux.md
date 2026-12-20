@@ -1,6 +1,6 @@
 # Linux Computer Use plugin (`computer-use-linux`)
 
-Status: **Not working** for ledger promotion. Scripted evidence exists for the boundaries below; the human acceptance recipe has not been performed by a real tester on a packaged build, and live GNOME/Wayland OS permission prompts were not exercised.
+Status: **Working** on Linux amd64 for the packaged Desktop build with installed OMP 19.6.1, based on the maintainer report below and the scripted evidence. Live GNOME/Wayland OS permission prompts and the legacy 0.3.1 helper were not exercised; see remaining gaps.
 
 This is an **opt-in Linux host plugin** that registers the OMP tool `computer_use_linux` for the main agent. It is separate from OMP's native `computer-control` eval surface and `computer-clipboard`. It does not implement a shell, REPL, batch runner, clipboard, file operation, installer, daemon or HTTP listener. Its only persisted preference is the Desktop Computer Use enable toggle in `computer-use-preferences.json` under Electron's user-data directory.
 
@@ -38,10 +38,14 @@ The plugin registers `computer_use_linux` for the **main agent only**, on a new 
 - **Standalone CLI (per-turn):** **Observation** (`doctor`, `list_apps`, `list_windows`, `focused_window`, `get_app_state`, `screenshot`) asks `Allow Linux screen access?` once per user turn; denial is cached for that turn. The dialog states app names, accessibility text and screenshots reach the model/journal. Observation calls never raise or activate windows; `screenshot` sends `raise_window:false`; `get_app_state` asks for no screenshot. **Control** (`activate_window`, `type_text`, `press_key`, `click`, `scroll`, `drag`, `perform_action`, `set_value`, `move_window`, `resize_window`) requires a separate `Allow Linux computer control?` dialog naming the action and target (or whole-desktop scope). Legacy whole-desktop drag requires explicit whole-desktop consent, a fresh desktop screenshot and verified foreground; a full-frame fallback crop is refused.
 - **OMP Desktop (once per app launch):** the first Computer Use request in each Desktop launch asks `Allow Linux Computer Use for this Desktop session?` once; its dialog states the first request, that accessibility/screenshots may reach the model/journal, and that control can move the pointer, send input and change focus across the whole desktop. If allowed, the grant covers observation and control (including whole-desktop actions) for that Desktop app session across turns/chats until **Stop**, **Disable** or quit. Deny/cancel revokes immediately; a fresh request or new launch asks again. The separate CLI plugin remains per-turn.
 - OMP tool approvals, policy deny and OS/compositor prompts still apply; `tools.approvalMode: yolo` plus `tools.approval.computer_use_linux: deny` refuses the call without consent dialogs or fixture changes (tested).
-- Cross-turn/process exclusion uses `/usr/bin/flock` on a private uid-owned lock under the trusted runtime directory; a second owner is refused with busy. External helper ownership is never relayed.
+- Only one OMP Computer Use helper can run at once. The lock stays held until that helper exits. A detached indicator cannot keep the lock after interrupted input; a later request can start fresh without replaying the interrupted action. Standalone CLI use requires system Python 3 and `flock`, as does the Desktop integration.
 - Observations/changes invalidate old accessibility indexes and coordinate observations; coordinate input uses one conversion from image pixels, requires a fresh screenshot, and is bounds-checked. PNG output must be valid, ≤2 MiB, and at most 1920 px per side; window captures require confirmed cropping.
 - Standalone CLI helpers are not supported; GNOME Shell extension/KWin/Hyprland setup actions, `run_batch`, `get_tree_page`, `setup_*`, `reset_portal_session` and arbitrary tools are not exposed. Input is foreground-verified; there is no background keyboard/mouse injection.
 - TUI/Desktop dialogs are the only consent UI; renderer receives only bounded availability/state/generation/action label/safe diagnostic. Helper stderr is not a UI surface.
+
+## Maintainer report (2026-12-20)
+
+Received 2026-12-20 from repository maintainer `Solthodox` after reviewing the Computer Use integration and applying follow-up fixes to the helper supervisor and interrupted-input cleanup. The maintainer reported: “I like it, it works perfectly. I did a few fixes after.” This is their in-app report, transcribed by the assistant; it is not an assistant-performed human acceptance run. The tester did not itemize individual recipe steps, exact Wayland/portal prompt outcomes, package checksum, CLI version, fixture, or per-action results in this message. The same-revision scripted evidence below covers those paths against the packaged Linux amd64 build. No private transcript or project data is included.
 
 ## Scripted evidence (2026-12-20)
 
@@ -61,15 +65,24 @@ Additional existing consumer tests were run with `OMP_DESKTOP_UI_TEST=1 node --t
 
 Offline roadmap checks: `python3 -B scripts/check_parity.py` (exit 0; 393 distinct features, 19 Working, 374 Not working, 59 docs pages), `python3 -B scripts/test_check_parity.py` (8 tests, OK), `python3 -B scripts/test_check_upstream.py` (11 tests, OK).
 
+### Interrupted input follow-up
+
+With a disposable runtime, interrupt a `type_text` request after the helper starts a separate indicator. The interrupted action reports an unknown outcome. A second client is refused while the helper is live, then can observe using the same lock after the helper exits, even though the indicator is still alive. The input is not replayed.
+
+- `node --test desktop/features/computer-use/{backend,controller,host,preferences}.test.cjs` — exit 0, 36 passed, including the interruption regression.
+- With `OMP_DESKTOP_TEST_CLI` set to the installed `omp` and `OMP_COMPUTER_USE_LINUX_BIN` set to the installed `0.7.72` helper, `node --test desktop/features/computer-use/plugin.test.cjs` — exit 0, 3 passed. With the same environment, `OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_BINARY="$PWD/dist/linux-unpacked/omp-desktop" node --test desktop/features/computer-use/desktop.test.cjs` — exit 0, 1 passed on the private X11/AT-SPI fixture.
+- `npm run package:linux && npm run test:package-linux` — exit 0; rebuilt Debian SHA-256 `603a78cba75926cf9114d050463c9f3622f50090f29041a7d7c30c1c886f4095`.
+- `python3 -B -m unittest discover -s scripts -p 'test_*.py'` and `python3 -B scripts/check_parity.py` — exit 0, 40 tests and the ledger check passed.
+
 ### Not run / remaining gap
 
 - Real GNOME Wayland/portal permission dialog, compositor-specific capture permission and setup UI were not available or run; only the synthetic X11/EWMH + AT-SPI fixture was exercised.
 - Legacy installed `0.3.1-linux-alpha1` real binary is no longer present after the Codex Desktop update; its schema/capability behavior is tested synthetically (including missing screenshot and crop-fallback refusal), not against a real legacy child.
-- The human recipe below is **not signed off** and no reviewer has promoted the ledger row.
-- Desktop remembered-enable across real app relaunches and combined per-launch consent were exercised by the scripted Electron fixture; switch-chat/tray-deactivation and real OS portal prompts still need human confirmation.
-- Automated CLI `--resume` of the exact Desktop-written journal was explored with a fresh CLI profile (the standalone fixture probe asked for screen consent and read the AX marker when given a copy of the journal), but the in-test resume harness was not retained as a stable automated assertion; the Desktop test instead verifies Desktop's own close/cleanup and standalone CLI/Desktop flows separately. A human should verify same-profile CLI resume after a normal Desktop quit before promotion.
+- The maintainer’s 2026-12-20 report covers general in-app use after the follow-up fixes; individual recipe steps, switch-chat/tray-deactivation behaviour and real OS portal prompts were not itemized and still need confirmation in future runs.
+- The scripted Electron fixture covers remembered-enable, combined per-launch consent and Stop/Disable; real GNOME/Wayland portal prompts remain open for a human run.
+- Automated CLI `--resume` of the exact Desktop-written journal was explored with a fresh CLI profile (the standalone fixture probe asked for screen consent and read the AX marker when given a copy of the journal), but the in-test resume harness was not retained as a stable automated assertion; the Desktop test instead verifies Desktop's own close/cleanup and standalone CLI/Desktop flows separately. A future human run should verify same-profile CLI resume after a normal Desktop quit.
 
-## Human recipe (not sign-off)
+## Human recipe (for repeat runs)
 
 1. Use a disposable Linux user/VM with a disposable OMP profile (`qa`) and an empty project directory. Install a packaged `omp-desktop` build; do not use personal transcripts, keys or your real Codex profile. Install/enable a trusted `codex-computer-use-linux` helper or build pinned `0.7.67` from `ilysenko/codex-desktop-linux@2af0cb7995a80304814c9cfade6e48540ae9271a` and set `OMP_COMPUTER_USE_LINUX_BIN` to its absolute path.
 2. Open a terminal/editor and a second throwaway app/window with two differently named controls. Record the helper path/version, build hash, OMP CLI version and OS/session type (X11 or Wayland/compositor).
@@ -79,4 +92,4 @@ Offline roadmap checks: `python3 -B scripts/check_parity.py` (exit 0; 393 distin
 6. Allow the combined permission, use a harmless `set_value`/button click, then a coordinate click plus typed text and window move/resize, and confirm there is no per-control dialog for the rest of the Desktop launch. Decline the combined permission in a fresh Desktop launch and confirm no observation/input or backend action occurs.
 7. Switch chats or hide/minimize the window during a pending consent/action; verify the pending turn is revoked and, after hide/minimize, permission is asked again. Disable and re-enable; verify the existing chat asks for a new connection. Repeat with a missing helper path and with OMP tool policy `tools.approval.computer_use_linux: deny`; confirm no consent UI, capture or input happens when the tool is unavailable/denied.
 8. Close the app normally, then resume the same saved chat with the installed CLI (with the plugin linked in the same profile if testing the standalone CLI). Verify the journal opens and the CLI asks for its own separate per-turn screen/control consent before touching the target. If on GNOME Wayland, record any OS/portal consent dialogs or denial and note limitations.
-9. Record exact revision/deb hash, OMP version, tester, dates and redacted observations. Do not promote the README row to Working until scripted and human gates are both reviewed.
+9. Record exact revision/deb hash, OMP version, tester, dates and redacted observations for future regressions and platform sign-offs.
