@@ -85,7 +85,17 @@ function createComputerUseHost(options = {}) {
   let helperVersion = null;
   let lastHostDiagnostic = null;
   let enableIntent = 0;
+  let sessionConsentGranted = false;
   const writers = new Set();
+  const desktopSessionConsent = {
+    isGranted: () => sessionConsentGranted === true,
+    grant: () => {
+      if (!supported || !enabled || shutdown) return false;
+      sessionConsentGranted = true;
+      return true;
+    },
+    revoke: () => { sessionConsentGranted = false; },
+  };
 
   function boundedState(state, actionLabel, diagnostic) {
     const safeState = ALLOWED_STATES.has(state) ? state : 'ready';
@@ -179,6 +189,7 @@ function createComputerUseHost(options = {}) {
       close,
       stop,
       disable,
+      revokeSessionConsent,
       status: () => writerStatus(writer),
     };
 
@@ -219,6 +230,8 @@ function createComputerUseHost(options = {}) {
           env,
           createBackend: createBackendForTurn,
           probeBackend: probeForTurn,
+          combinedConsent: true,
+          sessionConsent: desktopSessionConsent,
           confirm: async (dialog, meta = {}) => {
             if (writer.closed || writer.failed || writer.disabled) return false;
             const sessionId = meta.turn?.sessionId || '';
@@ -480,6 +493,12 @@ function createComputerUseHost(options = {}) {
       writer.handshakeTimer.unref?.();
     }
 
+    function revokeSessionConsent(diagnostic = 'Computer Use session permission was revoked.') {
+      const controller = writer.controller;
+      if (!controller || typeof controller.revokeConsent !== 'function') return;
+      try { controller.revokeConsent(diagnostic); } catch { /* ignore */ }
+    }
+
     async function release() {
       if (writer.closed || writer.failed || writer.disabled) return;
       const controller = writer.controller;
@@ -506,6 +525,7 @@ function createComputerUseHost(options = {}) {
 
     async function disable() {
       if (writer.closed || writer.disabled) return;
+      sessionConsentGranted = false;
       writer.disabled = true;
       writer.instrumented = false;
       writer.ready = false;
@@ -602,6 +622,7 @@ function createComputerUseHost(options = {}) {
     if (next === enabled) return { status: enabled ? 'ready' : 'off', ...(await status()) };
     if (!next) {
       enabled = false;
+      sessionConsentGranted = false;
       nextGeneration();
       const active = [...writers];
       for (const writer of active) await writer.disable();
@@ -637,13 +658,21 @@ function createComputerUseHost(options = {}) {
   async function stop(expectedGeneration) {
     if (!Number.isSafeInteger(expectedGeneration) || expectedGeneration < 0) return { status: 'unavailable', message: 'Invalid Computer Use generation.' };
     if (!supported || !enabled) return { status: 'unavailable', ...(await status()) };
+    let matched = null;
     for (const writer of writers) {
-      if (writer.lastState?.generation === expectedGeneration) return writer.stop(expectedGeneration);
+      if (writer.lastState?.generation === expectedGeneration) { matched = writer; break; }
     }
-    return { status: 'stale', ...(await status()) };
+    const result = matched ? await matched.stop(expectedGeneration) : { status: 'stale', ...(await status()) };
+    sessionConsentGranted = false;
+    for (const writer of writers) {
+      if (writer === matched) continue;
+      try { writer.revokeSessionConsent('Computer Use was stopped for this session.'); } catch { /* ignore */ }
+    }
+    return result;
   }
 
   async function releaseAll() {
+    sessionConsentGranted = false;
     for (const writer of [...writers]) {
       try { await writer.release(); } catch { /* ignore */ }
     }
@@ -654,10 +683,23 @@ function createComputerUseHost(options = {}) {
     shutdown = true;
     enableIntent += 1;
     enabled = false;
+    sessionConsentGranted = false;
     nextGeneration();
     const active = [...writers];
     await Promise.allSettled(active.map(writer => writer.close()));
     writers.clear();
+  }
+
+  function restorePersistedEnabled(value) {
+    if (!supported || shutdown) return false;
+    if (value !== true) return false;
+    sessionConsentGranted = false;
+    if (!enabled) {
+      enabled = true;
+      lastHostDiagnostic = null;
+      nextGeneration();
+    }
+    return true;
   }
 
   return {
@@ -667,6 +709,7 @@ function createComputerUseHost(options = {}) {
     status,
     check,
     setEnabled,
+    restorePersistedEnabled,
     stop,
     releaseAll,
     shutdown: shutdownHost,

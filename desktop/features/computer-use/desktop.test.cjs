@@ -8,6 +8,7 @@ const { test } = require('node:test');
 const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs');
 const { createComputerUseFixture } = require('../../test/helpers/computer-use-fixture.cjs');
 const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
+const { readComputerUsePreferences } = require('./preferences.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 const helperSource = process.env.OMP_COMPUTER_USE_LINUX_BIN;
@@ -20,7 +21,7 @@ const node = selector => `document.querySelector(${q(selector)})`;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('real Electron Desktop: Settings check/enable confirmation, native consent deny/allow, Stop, narrow layout, control effect and disable', options, async t => {
-  let resume, computer, ui;
+  let resume, computer, ui, evaluate, cdp;
   t.after(async () => {
     try { await ui?.close(); } catch {}
     try { await computer?.close(); } catch {}
@@ -64,7 +65,8 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
     DISPLAY: computer.env.DISPLAY, XAUTHORITY: computer.env.XAUTHORITY, cwd,
     binary: process.env.OMP_DESKTOP_TEST_BINARY,
   });
-  const { evaluate, cdp } = ui;
+  evaluate = ui.evaluate;
+  cdp = ui.cdp;
   const ready = selector => until(() => evaluate(`!!${node(selector)} && !${node(selector)}.disabled`), 15000);
   const click = async selector => { await ready(selector); await evaluate(`${node(selector)}.click()`); };
   const readText = selector => evaluate(`${node(selector)}?.textContent || ''`);
@@ -120,7 +122,9 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
 
   await click('#settings-computer-use-toggle');
   await computer.button(ui.pid, 'Enable Linux computer use?', 'Enable Computer Use');
-  await until(() => evaluate(`${node('#settings-computer-use-toggle')}.checked === true && /Computer Use is enabled|Enabled for new tool-enabled chats/.test(${node('#settings-computer-use-status')}.textContent)`), 20000);
+  await until(() => evaluate(`${node('#settings-computer-use-toggle')}.checked === true && /Computer Use is enabled|Enabled/.test(${node('#settings-computer-use-status')}.textContent)`), 20000).catch(async error => {
+    throw new Error(`enable did not reach ready: ${await evaluate(`JSON.stringify({ checked: document.getElementById('settings-computer-use-toggle').checked, status: document.getElementById('settings-computer-use-status').textContent })`)}`);
+  });
   // The app already holds a writer for the most recent saved chat; enabling does not reconnect it.
   assert.match(await readText('#settings-computer-use-status'), /Start a new connection to arm it in this chat/);
   await evaluate('closeFullSettings()');
@@ -135,19 +139,21 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
   await ready('#prompt-text');
   assert.equal(await evaluate(`${node('#chat-mode')}.value`), 'tools');
 
-  // 1. Deny screen access: nothing captured or changed.
-  await turn('fixture computer observe', [{ title: 'Allow Linux screen access?', accept: false }], 'Fixture Alpha window not observed.');
+  const userDataDir = path.join(launchEnv.HOME, 'electron');
+  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true });
+
+  // 1. Deny the combined Desktop-session permission: nothing captured or changed.
+  await turn('fixture computer observe', [{ title: 'Allow Linux Computer Use for this Desktop session?', accept: false }], 'Fixture Alpha window not observed.');
   assert.equal(computer.changes().some(item => item.event !== 'ready'), false);
 
-  // 2. Allow screen access in a fresh turn: real accessibility marker reaches the model.
-  await turn('fixture computer observe', [{ title: 'Allow Linux screen access?', accept: true }], 'COMPUTER-OBSERVE:OMP Fixture Alpha:markers-present');
+  // 2. Allow the combined permission on first use: real accessibility marker reaches the model.
+  await turn('fixture computer observe', [{ title: 'Allow Linux Computer Use for this Desktop session?', accept: true }], 'COMPUTER-OBSERVE:OMP Fixture Alpha:markers-present');
   assert.equal(computer.changes().some(item => item.event !== 'ready'), false);
 
   // 3. Hold the final model reply so the active observation chip is inspectable; verify narrow layout, screenshot and native keyboard Stop.
   const held = resume.server.holdNextReply(obs => obs.toolMessages >= 2);
   const priorAssistants = (await assistantTexts()).length;
   await sendPrompt('fixture computer observe');
-  await native('Allow Linux screen access?', true);
   await held.entered;
   await until(() => evaluate(`!${node('#computer-use-chip')}.hidden && ${node('#computer-use-state-label')}.textContent === 'Observing'`), 15000);
   assert.equal(await evaluate(`${node('#computer-use-stop')}.getAttribute('aria-label')`), 'Stop computer use');
@@ -183,26 +189,16 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
   await until(async () => (await assistantTexts()).length > priorAssistants && (await assistantTexts()).at(-1)?.includes('COMPUTER-OBSERVE:'), 30000);
   await settled();
 
-  // 4. Fresh turn after Stop asks for screen consent again.
-  await turn('fixture computer observe', [{ title: 'Allow Linux screen access?', accept: true }], 'COMPUTER-OBSERVE:OMP Fixture Alpha:markers-present');
+  // 4. Fresh turn after Stop asks for the combined permission again.
+  await turn('fixture computer observe', [{ title: 'Allow Linux Computer Use for this Desktop session?', accept: true }], 'COMPUTER-OBSERVE:OMP Fixture Alpha:markers-present');
 
-  // 5. Control denial: OMP gets the refusal, no fixture change.
-  await turn('fixture computer set value', [
-    { title: 'Allow Linux screen access?', accept: true },
-    { title: 'Allow Linux computer control?', accept: false },
-  ], 'COMPUTER-TOOL-DONE');
-  assert.equal(computer.changes().some(item => item.event === 'changed' && item.widget === 'Alpha entry' && item.value === 'OMP-CU-42'), false);
-
-  // 6. Control allow in a fresh turn: only Alpha changes.
-  await turn('fixture computer set value', [
-    { title: 'Allow Linux screen access?', accept: true },
-    { title: 'Allow Linux computer control?', accept: true },
-  ], 'COMPUTER-TOOL-DONE');
+  // 5. Combined session grant covers control without another native dialog: only Alpha changes.
+  await turn('fixture computer set value', [], 'COMPUTER-TOOL-DONE');
   assert.deepEqual(computer.changes().filter(item => item.event === 'changed'), [
     { event: 'changed', widget: 'Alpha entry', value: 'OMP-CU-42' },
   ]);
 
-  // 7. Disable revokes the existing writer immediately; a call then refuses without any consent dialog.
+  // 6. Disable revokes the existing writer immediately; a call then refuses without any consent dialog.
   await evaluate('openSettings("computer-use")');
   await until(() => evaluate(`!${node('.omp-settings-computer-use-card')}?.hidden && ${node('#settings-computer-use-toggle')}.checked && !${node('#settings-computer-use-toggle')}.disabled`), 15000);
   await click('#settings-computer-use-toggle');
@@ -212,12 +208,39 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
   assert.match((await assistantTexts()).at(-1), /disabled|Start a new connection/i);
   assert.equal(computer.changes().some(item => item.event === 'changed' && item.widget === 'Beta entry'), false);
 
-  // 8. Re-enable for new writers: existing uninstrumented chat is told to start a new connection.
+  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: false });
+
+  // 7. Re-enable for new writers: existing uninstrumented chat is told to start a new connection.
   await evaluate('openSettings("computer-use")');
   await until(() => evaluate(`!${node('.omp-settings-computer-use-card')}?.hidden && !${node('#settings-computer-use-toggle')}.checked && !${node('#settings-computer-use-toggle')}.disabled`), 15000);
   await click('#settings-computer-use-toggle');
   await computer.button(ui.pid, 'Enable Linux computer use?', 'Enable Computer Use');
   await until(async () => (await readText('#settings-computer-use-status')).includes('Start a new connection to arm it in this chat'), 20000);
   assert.equal(await evaluate(`${node('#settings-computer-use-toggle')}.checked`), true);
+  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true });
 
+  // 8. Relaunch Desktop with the same profile: enable stays on, but the combined permission is asked once again for the new launch.
+  await evaluate('closeFullSettings()');
+  await ui.close();
+  ui = undefined;
+  await sleep(1200);
+  ui = await fixtureWindow(launchEnv, {
+    DISPLAY: computer.env.DISPLAY, XAUTHORITY: computer.env.XAUTHORITY, cwd,
+    binary: process.env.OMP_DESKTOP_TEST_BINARY,
+  });
+  evaluate = ui.evaluate;
+  cdp = ui.cdp;
+  await until(() => evaluate(`${node('#status')}.textContent.includes('OMP is available')`), 20000);
+  await evaluate('openSettings("computer-use")');
+  await until(() => evaluate(`!${node('.omp-settings-computer-use-card')}?.hidden && ${node('#settings-computer-use-toggle')}?.checked && !${node('#settings-computer-use-toggle')}.disabled`), 15000);
+  assert.equal(await evaluate(`${node('#settings-computer-use-toggle')}.checked`), true);
+  assert.match(await readText('#settings-computer-use-status'), /Enabled|Computer Use is enabled|Start a new connection/);
+  await evaluate('closeFullSettings()');
+  await click('#refresh-sessions');
+  await ready(group);
+  if (await evaluate(`${node(group)}.getAttribute('aria-expanded') !== 'true'`)) await click(group);
+  await click(`#sessions [data-session-id=${q(work.id)}]`);
+  await until(() => evaluate(`${node('#chat-project')}.textContent === ${q(cwd)} && ${node('#turns')}.textContent.includes('Computer use desktop work anchor')`), 15000);
+  await ready('#prompt-text');
+  await turn('fixture computer observe', [{ title: 'Allow Linux Computer Use for this Desktop session?', accept: true }], 'COMPUTER-OBSERVE:OMP Fixture Alpha:markers-present');
 });

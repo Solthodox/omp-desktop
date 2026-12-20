@@ -44,6 +44,7 @@ const { getBrowserPrefs, updateBrowserPrefs, setBrowserPersist, createBrowserTab
 const { createBrowserBridge } = require('./features/browser/browser-bridge.cjs');
 const { getBrowserSkillStatus, setBrowserSkillEnabled } = require('./features/browser/browser-skill.cjs');
 const { createComputerUseHost } = require('./features/computer-use/host.cjs');
+const { readComputerUsePreferences, writeComputerUsePreferences } = require('./features/computer-use/preferences.cjs');
 const { readScope: readAuditScope, writeScope: writeAuditScope, readFindings: readAuditFindings, postLead: postAuditLead } = require('./features/audit/audit-schema.cjs');
 const { citeCheckFinding } = require('./features/audit/solidity-verify.cjs');
 const { detectWeb3Tools, runSlither, runForgePoc } = require('./features/audit/web3-tools.cjs');
@@ -2713,12 +2714,15 @@ function createWorkspace(initialTarget) {
           type: 'question',
           title: 'Enable Linux computer use?',
           message: 'Enable Computer Use for new tool-enabled chats?',
-          detail: 'Loads the Linux Computer Use plugin into newly started tool-enabled chats using the external installed helper. Enabling does not observe the screen or control input; each user turn asks separately. OMP tool approvals and OS prompts still apply.',
+          detail: 'This preference is remembered across Desktop launches and loads the plugin into newly started tool-enabled chats using the external installed helper. Enabling does not observe the screen or control input; the first Computer Use request in each Desktop launch asks once for combined screen and control permission until Stop, Disable or quit. OMP tool approvals and OS prompts still apply.',
           buttons: ['Cancel', 'Enable Computer Use'], defaultId: 0, cancelId: 0, noLink: true,
         });
         trusted(event);
         if (response !== 1) return { status: 'canceled', state: 'off', enabled: false };
         const result = await computerUseHost.setEnabled(true);
+        if (result.status === 'ready') {
+          try { await writeComputerUsePreferences(app.getPath('userData'), { enabled: true }); } catch { /* preference persistence is best-effort */ }
+        }
         trusted(event);
         const status = await computerUseHost.status(activeComputerUseWriter);
         const connected = Boolean(connection);
@@ -2745,6 +2749,7 @@ function createWorkspace(initialTarget) {
         return payload;
       }
       const result = await computerUseHost.setEnabled(false);
+      try { await writeComputerUsePreferences(app.getPath('userData'), { enabled: false }); } catch { /* preference persistence is best-effort */ }
       trusted(event);
       const status = await computerUseHost.status(null);
       const payload = {
@@ -2775,6 +2780,7 @@ function createWorkspace(initialTarget) {
       trusted(event);
       if (owner !== generation) return stale();
       if (!connection) return { status: 'idle' };
+      activeComputerUseWriter?.revokeSessionConsent?.('Computer Use was stopped for this turn.');
       void activeComputerUseWriter?.release();
       try { return await connection.abortTurn(); }
       catch (error) {
@@ -2786,7 +2792,11 @@ function createWorkspace(initialTarget) {
   return createWindow();
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  try {
+    const prefs = await readComputerUsePreferences(app.getPath('userData'));
+    computerUseHost.restorePersistedEnabled(prefs.enabled);
+  } catch { /* fall back to off when preferences cannot be read */ }
   ensureBackgroundHosts();
   createWorkspace();
 });

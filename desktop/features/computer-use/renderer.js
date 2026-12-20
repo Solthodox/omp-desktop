@@ -65,8 +65,8 @@
       stop.disabled = stopping;
       label.textContent = next.state === 'observing' ? 'Observing' : next.state === 'controlling' ? 'Controlling' : '';
       chip.title = next.state === 'controlling'
-        ? 'OMP can control the Linux desktop for this turn'
-        : 'OMP is observing the Linux desktop for this turn';
+        ? 'OMP can control the Linux desktop until Stop, Disable or quit'
+        : 'OMP is observing the Linux desktop until Stop, Disable or quit';
       live.textContent = next.state === 'observing' ? 'Observing screen'
         : next.state === 'controlling' ? 'Controlling computer'
           : next.state === 'stopped' ? 'Computer use stopped'
@@ -124,7 +124,7 @@
     };
 
     const intro = text('p',
-      'Opt-in Linux plugin computer_use_linux backed by the external community codex-computer-use-linux helper. Enabling loads the plugin for new tool-enabled chats only; every turn still asks separately before observing the screen and before sending input. OMP tool approvals and OS prompts still apply. If the plugin is also linked in the OMP CLI, running both controllers at once risks conflicting input.',
+      'Opt-in Linux plugin computer_use_linux backed by the external community codex-computer-use-linux helper. Enabling is remembered across Desktop launches and loads the plugin for new tool-enabled chats only. The first Computer Use request in each Desktop launch asks once for combined screen and control permission; that permission lasts until Stop, Disable or quit. OMP tool approvals and OS prompts still apply. If the plugin is also linked in the OMP CLI, running both controllers at once risks conflicting input.',
       'omp-settings-inline-status');
     const helperLine = text('p', 'Detected helper: not checked', 'omp-settings-inline-status');
     helperLine.id = 'settings-computer-use-helper';
@@ -162,7 +162,7 @@
     const toggleCopy = document.createElement('div');
     toggleCopy.className = 'omp-settings-card-copy';
     toggleCopy.append(text('strong', 'Enable for new tool-enabled chats'),
-      text('p', 'Starts off every Desktop launch. Enabling requires this native confirmation and a successful helper handshake, then applies only to newly started tool-enabled writers.'));
+      text('p', 'Remembered across Desktop launches. Enabling requires this native confirmation and a successful helper handshake, then applies only to newly started tool-enabled writers.'));
     const switchLabel = document.createElement('label');
     switchLabel.className = 'omp-switch';
     const toggle = document.createElement('input');
@@ -238,10 +238,10 @@
       } else if (statusValue.enabled && connected && !raw.instrumented) {
         status.textContent = 'Computer Use is enabled. Start a new connection to arm it in this chat.';
       } else if (statusValue.enabled) {
-        status.textContent = statusValue.state === 'observing' ? 'Observing the Linux desktop for this turn.'
-          : statusValue.state === 'controlling' ? 'Controlling the Linux desktop for this turn.'
-            : statusValue.state === 'stopped' ? 'Computer Use was stopped for this turn.'
-              : 'Enabled for new tool-enabled chats. Screen access still asks separately each turn.';
+        status.textContent = statusValue.state === 'observing' ? 'Observing the Linux desktop.'
+          : statusValue.state === 'controlling' ? 'Controlling the Linux desktop.'
+            : statusValue.state === 'stopped' ? 'Computer Use was stopped. First use asks for permission again.'
+              : 'Enabled. First use each Desktop launch asks once for combined screen and control permission.';
       } else if (statusValue.limitations?.length) {
         status.textContent = statusValue.limitations.join(' ');
       } else {

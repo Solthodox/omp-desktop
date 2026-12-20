@@ -57,6 +57,23 @@ function controlDialog(plan) {
   };
 }
 
+function combinedSessionDialog(call, plan = null) {
+  const actionLabel = safeLabel(plan?.actionLabel || ACTION_LABELS[call?.action] || 'computer use', 80);
+  const first = plan
+    ? ` First action: ${actionLabel} on ${safeLabel(plan?.targetLabel || 'the requested target', 160)}.`
+    : ` First request: ${actionLabel}.`;
+  const message = `Allow OMP to observe the Linux desktop and control input for this Desktop session until Stop, Disable or quit?${first} App names, accessibility data and screenshots may reach the model and may be saved in this chat’s journal. Control can move the pointer, send keyboard or mouse input, and change which window has focus across the whole desktop. Only this Desktop app launch is approved.`;
+  return {
+    kind: 'session',
+    title: 'Allow Linux Computer Use for this Desktop session?',
+    message,
+    buttons: ['Cancel', 'Allow for this session'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  };
+}
+
 function raceWithAbort(promise, signal) {
   if (!signal) return promise;
   if (signal.aborted) {
@@ -86,6 +103,8 @@ export function createTurnController({
   guard = null,
   validateContext = null,
   helper = null,
+  combinedConsent = false,
+  sessionConsent = null,
 } = {}) {
   let closed = false;
   let turn = null;
@@ -97,6 +116,17 @@ export function createTurnController({
   let currentUiState = 'ready';
   let lastPublished = '';
   let closingBackend = null;
+
+  const sharedConsentGranted = () => combinedConsent &&
+    typeof sessionConsent?.isGranted === 'function' && sessionConsent.isGranted() === true;
+  const grantSharedConsent = () => {
+    if (!combinedConsent) return;
+    try { sessionConsent?.grant?.(); } catch { /* host owns session grant state */ }
+  };
+  const revokeSharedConsent = () => {
+    if (!combinedConsent) return;
+    try { sessionConsent?.revoke?.(); } catch { /* host owns session grant state */ }
+  };
 
   const publish = (state, actionLabel, diagnostic) => {
     currentUiState = state;
@@ -186,10 +216,12 @@ export function createTurnController({
       turn.stopped = true;
       turn.observationGranted = false;
       turn.controlGranted = false;
+      turn.wholeDesktopGranted = false;
       if (turn.pending) {
         try { turn.pending.controller.abort(new Error('revoked')); } catch { /* ignore */ }
       }
     }
+    revokeSharedConsent();
     invalidateAllObservationState(observationState);
     await closeBackend();
     publish('stopped', null, diagnostic);
@@ -332,25 +364,58 @@ export function createTurnController({
     let status = checkLive(call, 'before-prompt');
     if (status !== 'ok') return handleNotLive(status, call);
     if (!turn.observationGranted) {
-      const consent = await askConfirm(observationDialog(), call);
-      if (consent === 'stale') {
-        const after = checkLive(call, 'after-prompt');
-        return handleNotLive(after === 'ok' ? 'stale' : after, call);
+      if (combinedConsent) {
+        if (sharedConsentGranted()) {
+          turn.observationGranted = true;
+          turn.controlGranted = true;
+          turn.wholeDesktopGranted = true;
+        } else {
+          const consent = await askConfirm(combinedSessionDialog(call), call);
+          if (consent === 'stale') {
+            const after = checkLive(call, 'after-prompt');
+            return handleNotLive(after === 'ok' ? 'stale' : after, call);
+          }
+          if (consent === 'cancelled') {
+            await revokeActiveTurn('The computer-use request was cancelled.');
+            return refusalResult('The computer-use request was cancelled.');
+          }
+          if (consent !== 'allowed') {
+            turn.observationDenied = true;
+            turn.controlDenied = true;
+            turn.observationGranted = false;
+            turn.controlGranted = false;
+            await revokeActiveTurn('Computer Use access was declined for this Desktop session.');
+            return refusalResult('Computer Use access was declined for this Desktop session. Send a new prompt to ask again.');
+          }
+          status = checkLive(call, 'after-prompt');
+          if (status !== 'ok') return handleNotLive(status, call);
+          grantSharedConsent();
+          turn.observationGranted = true;
+          turn.controlGranted = true;
+          turn.wholeDesktopGranted = true;
+        }
+        publish('observing', ACTION_LABELS[call.action]);
+      } else {
+        const consent = await askConfirm(observationDialog(), call);
+        if (consent === 'stale') {
+          const after = checkLive(call, 'after-prompt');
+          return handleNotLive(after === 'ok' ? 'stale' : after, call);
+        }
+        if (consent === 'cancelled') {
+          await revokeActiveTurn('The screen-access request was cancelled.');
+          return refusalResult('The computer-use request was cancelled.');
+        }
+        if (consent !== 'allowed') {
+          turn.observationDenied = true;
+          turn.observationGranted = false;
+          await revokeActiveTurn('Screen access was declined for this turn.');
+          return refusalResult('Screen access was declined for this turn. Send a new prompt to ask again.');
+        }
+        status = checkLive(call, 'after-prompt');
+        if (status !== 'ok') return handleNotLive(status, call);
+        turn.observationGranted = true;
+        publish('observing', ACTION_LABELS[call.action]);
       }
-      if (consent === 'cancelled') {
-        await revokeActiveTurn('The screen-access request was cancelled.');
-        return refusalResult('The computer-use request was cancelled.');
-      }
-      if (consent !== 'allowed') {
-        turn.observationDenied = true;
-        turn.observationGranted = false;
-        await revokeActiveTurn('Screen access was declined for this turn.');
-        return refusalResult('Screen access was declined for this turn. Send a new prompt to ask again.');
-      }
-      status = checkLive(call, 'after-prompt');
-      if (status !== 'ok') return handleNotLive(status, call);
-      turn.observationGranted = true;
-      publish('observing', ACTION_LABELS[call.action]);
     }
     let active;
     try { active = await ensureBackend(call.controller.signal, call); }
@@ -376,7 +441,7 @@ export function createTurnController({
       state: observationState, helper: result.helper || helper || { path: '', source: 'configured' },
     });
     if (presented.isError !== true) {
-      publish(turn.controlGranted ? 'controlling' : 'observing', ACTION_LABELS[call.action]);
+      publish('observing', ACTION_LABELS[call.action]);
     }
     return presented;
   };
@@ -396,7 +461,19 @@ export function createTurnController({
     if (!turn.controlGranted || (wholeDesktop && !turn.wholeDesktopGranted)) {
       status = checkLive(call, 'before-prompt');
       if (status !== 'ok') return handleNotLive(status, call);
-      const consent = await askConfirm(controlDialog(plan), call);
+      let consent;
+      if (combinedConsent) {
+        if (sharedConsentGranted()) {
+          turn.observationGranted = true;
+          turn.controlGranted = true;
+          turn.wholeDesktopGranted = true;
+          consent = 'allowed';
+        } else {
+          consent = await askConfirm(combinedSessionDialog(call, plan), call);
+        }
+      } else {
+        consent = await askConfirm(controlDialog(plan), call);
+      }
       if (consent === 'stale') {
         const after = checkLive(call, 'after-prompt');
         return handleNotLive(after === 'ok' ? 'stale' : after, call);
@@ -407,14 +484,21 @@ export function createTurnController({
       }
       if (consent !== 'allowed') {
         turn.controlDenied = true;
+        if (combinedConsent) turn.observationDenied = true;
         turn.controlGranted = false;
+        if (combinedConsent) {
+          await revokeActiveTurn('Computer Use access was declined for this Desktop session.');
+          return refusalResult('Computer Use access was declined for this Desktop session. Send a new prompt to ask again.');
+        }
         await revokeActiveTurn('Computer control was declined for this turn.');
         return refusalResult('Computer control was declined for this turn. Send a new prompt to ask again.');
       }
       status = checkLive(call, 'after-prompt');
       if (status !== 'ok') return handleNotLive(status, call);
+      if (combinedConsent) grantSharedConsent();
       turn.controlGranted = true;
-      if (wholeDesktop) turn.wholeDesktopGranted = true;
+      if (combinedConsent || wholeDesktop) turn.wholeDesktopGranted = true;
+      if (combinedConsent) turn.observationGranted = true;
       publish('controlling', plan.actionLabel);
     }
     status = checkLive(call, 'before-dispatch-check');
@@ -479,15 +563,16 @@ export function createTurnController({
       const previous = turn;
       if (previous) previous.stopped = true;
       void closeBackend();
+      const shared = sharedConsentGranted();
       turn = {
         epoch: Number.isSafeInteger(epoch) ? epoch : 0,
         sessionId: typeof sessionId === 'string' ? sessionId : '',
         mode: typeof mode === 'string' ? mode : '',
         agentKind: 'main',
         stopped: false,
-        observationGranted: false,
-        controlGranted: false,
-        wholeDesktopGranted: false,
+        observationGranted: shared,
+        controlGranted: shared,
+        wholeDesktopGranted: shared,
         observationDenied: false,
         controlDenied: false,
         pending: null,
@@ -526,10 +611,12 @@ export function createTurnController({
         turn.stopped = true;
         turn.observationGranted = false;
         turn.controlGranted = false;
+        turn.wholeDesktopGranted = false;
         if (turn.pending) {
           try { turn.pending.controller.abort(new Error('stopped')); } catch { /* ignore */ }
         }
       }
+      revokeSharedConsent();
       invalidateAllObservationState(observationState);
       await closeBackend();
       publish('stopped', null, diagnostic);
@@ -541,6 +628,7 @@ export function createTurnController({
         turn.stopped = true;
         turn.observationGranted = false;
         turn.controlGranted = false;
+        turn.wholeDesktopGranted = false;
         if (turn.pending) {
           try { turn.pending.controller.abort(new Error(reason)); } catch { /* ignore */ }
         }
@@ -623,6 +711,28 @@ export function createTurnController({
         controlGranted: Boolean(turn?.controlGranted),
         backendActive: Boolean(backend),
       };
+    },
+    revokeConsent(diagnostic = 'Computer Use session permission was revoked.') {
+      let changed = false;
+      if (turn) {
+        const had = Boolean(turn.pending || turn.observationGranted || turn.controlGranted ||
+          turn.wholeDesktopGranted || turn.observationDenied || turn.controlDenied);
+        if (had) {
+          changed = true;
+          turn.stopped = true;
+          turn.observationGranted = false;
+          turn.controlGranted = false;
+          turn.wholeDesktopGranted = false;
+          if (turn.pending) {
+            try { turn.pending.controller.abort(new Error('session consent revoked')); } catch { /* ignore */ }
+          }
+          invalidateAllObservationState(observationState);
+        }
+      }
+      revokeSharedConsent();
+      if (backend) void closeBackend();
+      if (changed) publish('stopped', null, diagnostic);
+      return { status: changed ? 'stopped' : 'idle' };
     },
   };
 }

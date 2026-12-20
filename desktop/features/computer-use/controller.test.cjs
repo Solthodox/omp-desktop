@@ -126,7 +126,7 @@ function fakeEnvironment(overrides = {}) {
   return { backend, factory, calls, state, get created() { return created; }, get closed() { return closed; } };
 }
 
-async function harness({ confirm = async () => true, backendOverrides = {}, guard = null, probe = null } = {}) {
+async function harness({ confirm = async () => true, backendOverrides = {}, guard = null, probe = null, combinedConsent = false, sessionConsent = null } = {}) {
   const { createTurnController } = await loadController();
   const env = fakeEnvironment(backendOverrides);
   const dialogs = [], states = [];
@@ -137,6 +137,7 @@ async function harness({ confirm = async () => true, backendOverrides = {}, guar
     confirm: async (dialog, meta) => { dialogs.push({ ...dialog, meta }); return confirm(dialog, meta); },
     status: event => states.push(event),
     guard,
+    ...(combinedConsent ? { combinedConsent: true, sessionConsent } : {}),
   });
   const ctx = { agentKind: 'main', mode: 'rpc' };
   let currentEpoch = 1, currentSessionId = 'sess-1';
@@ -526,6 +527,65 @@ test('doctor and list_apps strip command lines, raw paths and environment detail
     assert.equal(cached.busy, true);
     assert.equal(probes, 0, 'probe reuses the active backend state instead of spawning a second helper');
   } finally { await controller.close(); }
+});
+
+test('Desktop combined session consent asks once, covers observation and control, and Stop/revoke revoke it', async () => {
+  let allow = true;
+  const session = { granted: false, grants: 0, revokes: 0 };
+  const sessionConsent = {
+    isGranted: () => session.granted,
+    grant: () => { session.granted = true; session.grants += 1; },
+    revoke: () => { session.granted = false; session.revokes += 1; },
+  };
+  const h = await harness({ confirm: () => allow, combinedConsent: true, sessionConsent });
+  try {
+    h.begin(1);
+    allow = false;
+    const denied = await h.execute({ action: 'list_windows' });
+    assert.equal(denied.isError, true);
+    assert.match(parseText(denied), /declined for this Desktop session/);
+    assert.equal(h.dialogs.length, 1);
+    assert.equal(h.dialogs[0].kind, 'session');
+    assert.equal(h.dialogs[0].title, 'Allow Linux Computer Use for this Desktop session?');
+    assert.deepEqual(h.dialogs[0].buttons, ['Cancel', 'Allow for this session']);
+    assert.equal(h.dialogs[0].defaultId, 0);
+    assert.equal(session.grants, 0);
+    assert.equal(h.env.created, 0);
+
+    allow = true;
+    h.begin(2);
+    assert.equal((await h.execute({ action: 'list_windows' })).isError, undefined);
+    assert.equal(h.dialogs.length, 2, 'first allowed request asks once');
+    assert.equal(session.granted, true);
+    assert.equal(session.grants, 1);
+    await h.execute({ action: 'get_app_state', window_id: 11 });
+    const axText = parseText(await h.execute({ action: 'get_app_state', window_id: 11 }));
+    const observationId = axText.match(/"observation_id":"(obs-\d+)"/)[1];
+    const acted = await h.execute({ action: 'perform_action', observation_id: observationId, element_index: 1, element_action: 'click' });
+    assert.equal(acted.isError, undefined);
+    assert.equal(h.dialogs.length, 2, 'session grant covers control without another dialog');
+
+    h.begin(3);
+    await h.execute({ action: 'list_windows' });
+    await h.execute({ action: 'get_app_state', window_id: 11 });
+    const axText2 = parseText(await h.execute({ action: 'get_app_state', window_id: 11 }));
+    const observationId2 = axText2.match(/"observation_id":"(obs-\d+)"/)[1];
+    const set = await h.execute({ action: 'set_value', observation_id: observationId2, element_index: 1, value: 'SESSION-VALUE' });
+    assert.equal(set.isError, undefined);
+    assert.equal(h.dialogs.length, 2, 'new turn reuses the app-session grant');
+
+    await h.controller.stop('stopped');
+    assert.equal(session.granted, false);
+    assert.ok(session.revokes >= 1);
+    assert.equal(h.states.at(-1).state, 'stopped');
+
+    h.begin(4);
+    await h.execute({ action: 'list_windows' });
+    assert.equal(h.dialogs.length, 3, 'Stop revokes the session grant and asks again');
+    assert.equal(session.granted, true);
+    await h.controller.revokeConsent('session stopped');
+    assert.equal(session.granted, false);
+  } finally { await h.controller.close(); }
 });
 
 test('a legacy helper without screenshot capability refuses screenshot before dispatch', async () => {

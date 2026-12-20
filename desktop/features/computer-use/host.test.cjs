@@ -260,6 +260,24 @@ test('a newer disable wins over a late successful enable probe', async t => {
   assert.equal(host.enabled, false);
 });
 
+test('persisted enable restores without probing and never pre-grants session consent', async t => {
+  const { host, count } = await setup(t);
+  assert.equal(host.restorePersistedEnabled(false), false);
+  assert.equal(count.probe, 0);
+  assert.equal(host.restorePersistedEnabled(true), true);
+  assert.equal(host.enabled, true);
+  assert.equal(count.probe, 0);
+  const status = await host.status();
+  assert.equal(status.state, 'ready');
+  assert.equal(status.enabled, true);
+  const c = connection(host, { confirm: async () => false });
+  c.send(ready);
+  c.send(begin);
+  const got = c.result('after-restore');
+  c.send(action('after-restore'));
+  assert.equal((await got).result.isError, true);
+});
+
 test('failed writer never sends a second terminal reply for a pending call', async t => {
   const started = deferred();
   const finished = deferred();
