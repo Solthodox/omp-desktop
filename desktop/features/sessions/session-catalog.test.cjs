@@ -63,8 +63,14 @@ async function passive(root, operation) {
   }
   try {
     const before = inventory(root, true);
+    // FSEvents can deliver setup events for existing entries just after the
+    // watchers start. Let those settle so only operation events are asserted.
+    if (process.platform === 'darwin') {
+      await delay(250);
+      events.length = 0;
+    }
     const result = await operation();
-    await delay(25); // give the inotify queue a turn before removing the watches
+    await delay(process.platform === 'darwin' ? 200 : 25);
     assert.deepEqual(inventory(root, false), before);
     assert.deepEqual(events, []);
     return result;
