@@ -945,8 +945,12 @@ function publishMode(state) {
 }
 
 export default function registerInteractiveBridge(pi) {
-  piRef = pi;
-  answerAskForm = installAskFormBridge(pi, send);
+  const answer = installAskFormBridge(pi, send);
+  function bindRoot(ctx) {
+    piRef = pi;
+    answerAskForm = answer;
+    rootContext = ctx;
+  }
   try {
     pi?.pi?.AgentRegistry?.global?.()?.onChange?.(() => {
       if (rootContext) schedulePublishVibeWorkers(rootContext);
@@ -954,7 +958,7 @@ export default function registerInteractiveBridge(pi) {
   } catch { /* ignore */ }
   pi.on('session_start', async (_event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
-    rootContext = ctx;
+    bindRoot(ctx);
     bindBtwSession(ctx);
     sendSession(ctx);
     publishMode(ctx.sessionModes?.getState?.());
@@ -968,7 +972,7 @@ export default function registerInteractiveBridge(pi) {
   });
   pi.on('session_switch', async (event, ctx) => {
     if (ctx?.agent?.kind !== 'main') return;
-    rootContext = ctx;
+    bindRoot(ctx);
     bindBtwSession(ctx);
     const origin = nextPlanOrigin;
     nextPlanOrigin = undefined;

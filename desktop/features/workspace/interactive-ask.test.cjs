@@ -15,27 +15,69 @@ const { createPlanProvider } = require('../chat/interactive/plan-provider.cjs');
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 const options = { skip: !omp || process.platform !== 'linux' || process.env.OMP_DESKTOP_UI_TEST !== '1', timeout: 120000 };
 const q = JSON.stringify;
+const scoutPrompt = 'INTERACTIVE-ASK-AFTER-SCOUT';
+const assignment = 'ASK-SCOUT-ASSIGNMENT';
+const scoutResult = 'ASK-SCOUT-RESULT';
+const scoutAskId = 'fixture-after-scout-ask';
+const reply = content => ({ message: { role: 'assistant', content } });
+
+function call(tool, id, args, intent) {
+  if (tool.parameters?.required?.includes('i')) args.i = intent;
+  return { message: { role: 'assistant', content: null, tool_calls: [
+    { id, type: 'function', function: { name: tool.name, arguments: q(args) } },
+  ] }, finish_reason: 'tool_calls' };
+}
+
+function isScoutRequest(body) {
+  const prompt = body.messages?.findLast(message => message.role === 'user');
+  const content = q(prompt?.content) || '';
+  return content.includes(assignment) && !content.includes(scoutPrompt);
+}
 
 function askModel() {
   let asks = 0;
   return {
     get asks() { return asks; },
     respond(body) {
-      const last = body.messages?.at(-1);
-      if (last?.role === 'tool')
-        return { message: { role: 'assistant', content: ['COFFEE-MARKER', 'Señal del norte'].every(marker =>
-          JSON.stringify(last.content).includes(marker)) ? 'ANSWER-CONFIRMED' : 'NO-ANSWER' } };
-      if (!String(JSON.stringify(last?.content)).includes('INTERACTIVE-ASK-'))
-        return { message: { role: 'assistant', content: 'Fixture auxiliary reply.' } };
+      if (isScoutRequest(body)) return reply(scoutResult);
+      const messages = body.messages || [];
+      const last = messages.at(-1);
+      const turnStart = messages.findLastIndex(message => message.role === 'user');
+      const afterScout = q(messages[turnStart]?.content)?.includes(scoutPrompt);
       const tools = (body.tools || []).map(item => item.function || item);
+      const content = q(last?.content) || '';
+      if (afterScout) {
+        const turn = messages.slice(turnStart);
+        const called = name => turn.some(message => message.tool_calls?.some(item => item.function?.name === name));
+        if (last?.role === 'tool' && last.tool_call_id === scoutAskId)
+          return reply(['COFFEE-MARKER', 'After scout'].every(marker => content.includes(marker)) ?
+            'SCOUT-ANSWER-CONFIRMED' : 'NO-SCOUT-ANSWER');
+        if (!called('task')) {
+          const task = tools.find(tool => tool.name === 'task');
+          if (!task) return reply('Task tool unavailable.');
+          return call(task, 'fixture-ask-scout', {
+            context: 'Disposable Plan Ask fixture.',
+            tasks: [{ name: 'FixtureScout', agent: 'scout', task: `Report ${assignment}. Do not edit files.`,
+              solutionSpace: 'one read-only fixture report' }],
+          }, 'Delegating a fixture report');
+        }
+        if (!turn.some(message => message.role === 'tool' && q(message.content)?.includes(scoutResult))) {
+          const wait = tools.find(tool => tool.name === 'wait');
+          if (wait && !called('wait')) return call(wait, 'fixture-ask-wait', {}, 'Waiting for the fixture scout');
+          return reply('Fixture scout result unavailable.');
+        }
+        if (called('ask')) return reply('Fixture Ask receipt unavailable.');
+      } else {
+        if (last?.role === 'tool') return reply(['COFFEE-MARKER', 'Señal del norte'].every(marker =>
+          content.includes(marker)) ? 'ANSWER-CONFIRMED' : 'NO-ANSWER');
+        if (!content.includes('INTERACTIVE-ASK-')) return reply('Fixture auxiliary reply.');
+      }
       const ask = tools.find(tool => tool.name === 'ask');
-      if (!ask) return { message: { role: 'assistant', content: 'Ask tool unavailable.' } };
+      if (!ask) return reply('Ask tool unavailable.');
       asks++;
-      const args = { html: '<form><label>Site title<input type="text" name="title" required></label><fieldset><legend>Choose a fixture drink</legend><label><input type="radio" name="drink" value="COFFEE-MARKER">Coffee</label><label><input type="radio" name="drink" value="TEA-MARKER" checked>Tea</label></fieldset></form>' };
-      if (ask.parameters?.required?.includes('i')) args.i = 'Choosing a fixture drink';
-      return { message: { role: 'assistant', content: null, tool_calls: [
-        { type: 'function', function: { name: ask.name, arguments: JSON.stringify(args) } },
-      ] }, finish_reason: 'tool_calls' };
+      return call(ask, afterScout ? scoutAskId : `fixture-ask-${asks}`, {
+        html: '<form><label>Site title<input type="text" name="title" required></label><fieldset><legend>Choose a fixture drink</legend><label><input type="radio" name="drink" value="COFFEE-MARKER">Coffee</label><label><input type="radio" name="drink" value="TEA-MARKER" checked>Tea</label></fieldset></form>',
+      }, 'Choosing a fixture drink');
     },
   };
 }
@@ -135,6 +177,22 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
     'settlement moves the ask card into collapsed processing history');
   question.close();
   assert.equal(await read('document.querySelector("#question-notice").hidden'), true);
+  await ask(scoutPrompt).catch(async error => {
+    throw new Error(`${error.message}; ${await read('document.querySelector("#turns").innerText.slice(-1000)')}`);
+  });
+  assert.equal(provider.requests.filter(isScoutRequest).length, 1, 'a real scout requested the fixture report');
+  await read(`window.scoutAskFailed = false; window.ompDesktop.onFormState(update => {
+    if (update.generation === owner && update.state === 'failed') window.scoutAskFailed = true;
+  }); true`);
+  await field(`document.querySelector('input[type=text][required]').value='After scout';
+    document.querySelector('input[value=COFFEE-MARKER]').click();
+    setTimeout(() => document.querySelector('#submit').click(), 0); true`);
+  const outcome = await until(() => read(`window.scoutAskFailed ? 'Retry' :
+    document.querySelector('#turns').textContent.includes('SCOUT-ANSWER-CONFIRMED') && !turnBusy ? 'completed' : false`));
+  assert.equal(outcome, 'completed', 'the main Ask should settle without a failed acknowledgement');
+  assert.equal(await read('document.querySelector("#question-notice").hidden'), true);
+  assert.equal(await read('[...document.querySelectorAll("#turns [data-tool-name=ask]")].at(-1)?.dataset.toolState'), 'completed');
+  question.close();
   await ask('INTERACTIVE-ASK-CANCEL');
   await field(`setTimeout(() => document.querySelector('#cancel').click(), 0); true`);
   await until(async () => !(await formTargets()).length);
@@ -146,6 +204,10 @@ test('Plan ask keeps the terminal hidden, preserves an unfinished form, and subm
   await read('document.querySelector("#stop-prompt").click()');
   await until(() => read('!turnBusy && document.querySelector("#stop-prompt").hidden && document.querySelector("#question-notice").hidden'));
   question.close();
-  assert.equal(responder.asks, 3);
-  assert.equal(provider.requests.filter(req => req.messages?.at(-1)?.role === 'tool' && JSON.stringify(req.messages.at(-1).content).includes('COFFEE-MARKER')).length, 1);
+  assert.equal(responder.asks, 4);
+  const receipts = provider.requests.map(req => req.messages?.at(-1)).filter(message => message?.role === 'tool');
+  assert.equal(receipts.filter(message => message.tool_call_id === scoutAskId).length, 1);
+  assert.deepEqual(receipts.filter(message => q(message.content)?.includes('COFFEE-MARKER'))
+    .map(message => message.tool_call_id), ['fixture-ask-1', scoutAskId]);
+  assert.equal(receipts.some(message => q(message.content)?.includes('TEA-MARKER')), false);
 });
