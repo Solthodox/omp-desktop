@@ -1455,6 +1455,11 @@ document.addEventListener('keydown', event => {
   }
 }, {capture:true});
 window.ompDesktop.onLiveAssistantToggle?.(() => void openLiveAssistant());
+window.ompDesktop.onLiveAssistantChooseModel?.(payload => {
+  if (payload?.generation !== owner) return;
+  if (!connected || interactive) return composerStatus('Wait for this chat to be ready to change models.');
+  modelOptions.openView('model');
+});
 window.ompDesktop.onLiveAssistantAbort?.(payload => {
   if (!payload || payload.generation !== owner) return;
   followUps.pause();
@@ -1946,8 +1951,10 @@ function saveCustomWorkspaces(list) {
 }
 function renderCustomWorkspaces() {
   const activeCwd = selected?.cwd || project;
+  const more = Boolean(nextCursor);
   for (const dir of loadCustomWorkspaces()) {
     sessionNavigator.ensureWorkspace(dir, activeCwd, {
+      emptyMessage: more ? 'No chats among loaded sessions. Click Load more to check older chats.' : undefined,
       onRemove: target => {
         saveCustomWorkspaces(loadCustomWorkspaces().filter(item => item !== target));
         void loadSessions();
@@ -2015,6 +2022,8 @@ async function loadSessions(cursor, { background = false } = {}) {
   try {
     let match;
     const seenIds = new Set();
+    const customProjects = new Set(loadCustomWorkspaces().map(dir => dir.replace(/\/+$/, '')));
+    const seenProjects = new Set();
     let pages = 0;
     do {
       const readPage = () => window.ompDesktop.listSessions({ profile: currentProfile(), cursor });
@@ -2031,6 +2040,7 @@ async function loadSessions(cursor, { background = false } = {}) {
       sessionNavigator.setPinsAvailable(result.pinsAvailable);
       for (const row of result.sessions) {
         seenIds.add(row.id);
+        if (row.cwd) seenProjects.add(row.cwd.replace(/\/+$/, ''));
         sessionNavigator.addRow(row, selected?.cwd || project);
         // Never adopt a same-ID replacement for a catalog selection. Only a
         // newly materialized OMP identity lacks a previously pinned handle.
@@ -2042,7 +2052,10 @@ async function loadSessions(cursor, { background = false } = {}) {
       const missingBusy = latestBusyIds.size > 0 && [...latestBusyIds].some(id => !seenIds.has(id));
       if (!refresh || !cursor) break;
       const needTarget = Boolean(target?.id && target === selected && !match);
-      if (!needTarget && !(missingBusy && pages < 4)) break;
+      const missingCustom = [...customProjects].some(dir => !seenProjects.has(dir));
+      // Custom workspace folders have no separate query; keep reading pages
+      // until their chats appear instead of falsely presenting them as empty.
+      if (!needTarget && !(missingBusy && pages < 4) && !(missingCustom && pages < 8)) break;
     } while (true);
     if (match && target === selected) {
       const hadProblem = Boolean(selectionProblem);
@@ -2057,7 +2070,7 @@ async function loadSessions(cursor, { background = false } = {}) {
       setSelected(selected, 'The selected journal no longer matches this catalog. Select a current row.');
       identityStatus.textContent = selectionProblem;
     }
-    sessionNavigator.showCount();
+    sessionNavigator.showCount(Boolean(nextCursor));
     renderCustomWorkspaces();
   } catch {
     if (revision === catalogRevision) {

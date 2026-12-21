@@ -17,6 +17,7 @@ window.createSessionNavigator = function ({
   const groups = new Map();
   const groupMeta = new Map();
   const projectLabels = new Map();
+  const emptyNotes = new Map();
   const expandedGroups = new Map();
   const listed = new Map();
   let selectedButton, rowsLocked, pinsAvailable = false;
@@ -47,6 +48,7 @@ window.createSessionNavigator = function ({
     groups.clear();
     groupMeta.clear();
     projectLabels.clear();
+    emptyNotes.clear();
     listed.clear();
     rows.replaceChildren();
     pinnedRows.replaceChildren();
@@ -226,10 +228,14 @@ window.createSessionNavigator = function ({
     }
   }
 
-  function ensureWorkspace(cwd, activeProject, { onRemove } = {}) {
+  function ensureWorkspace(cwd, activeProject, { onRemove, emptyMessage } = {}) {
     if (typeof cwd !== 'string' || !cwd.trim()) return;
     const clean = cwd.trim();
-    if (groups.has(clean)) return;
+    if (groups.has(clean)) {
+      const note = emptyNotes.get(clean);
+      if (note && emptyMessage) note.textContent = emptyMessage;
+      return;
+    }
     const item = document.createElement('li');
     const toggle = document.createElement('button');
     toggle.type = 'button';
@@ -238,8 +244,9 @@ window.createSessionNavigator = function ({
     const list = document.createElement('ul');
     const emptyNote = document.createElement('li');
     emptyNote.className = 'pinned-note';
-    emptyNote.textContent = 'No saved chats yet. Click + to start one.';
+    emptyNote.textContent = emptyMessage || 'No saved chats yet. Click + to start one.';
     list.append(emptyNote);
+    emptyNotes.set(clean, emptyNote);
     list.id = `session-group-${groups.size}`;
     toggle.setAttribute('aria-controls', list.id);
     list.hidden = !(expandedGroups.get(clean) ?? (clean === activeProject));
@@ -310,8 +317,10 @@ window.createSessionNavigator = function ({
       }
     },
     setStatus(message) { status.textContent = message; },
-    showCount() {
-      status.textContent = listed.size ? `${listed.size} saved ${listed.size === 1 ? 'chat' : 'chats'}.` : 'No saved sessions in this profile.';
+    showCount(hasMore = false) {
+      status.textContent = listed.size
+        ? `${listed.size} saved ${listed.size === 1 ? 'chat' : 'chats'}${hasMore ? ' shown. Load more for older chats.' : '.'}`
+        : 'No saved sessions in this profile.';
     },
     showActionResult(message, error) {
       management.className = error ? 'error' : '';

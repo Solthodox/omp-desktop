@@ -1,4 +1,5 @@
 const { stopRpcProcess } = require('./rpc-process-stop.cjs');
+const { createScreenHost } = require('../live-assistant/screen-host.cjs');
 const { spawn } = require('node:child_process');
 const { constants } = require('node:fs');
 const fs = require('node:fs/promises');
@@ -147,7 +148,7 @@ class RpcConnection {
   // it NEVER supplies resume/new-session flags, an existing journal or a writer cwd.
   constructor(executable, selection, {
     env = process.env, launch = spawn, resume, newSession = false, version, showDialog, showAsk, isOwner = () => true,
-    settingsExtension, browserExtension, computerUse, codexDictationExtension, showForm, modelRecovery, onVoice = () => {},
+    settingsExtension, browserExtension, computerUse, codexDictationExtension, observerExtension, showForm, modelRecovery, onVoice = () => {},
   } = {}) {
     this.executable = executable;
     this.selection = selection;
@@ -160,6 +161,7 @@ class RpcConnection {
     this.version = resume?.version ?? version;
     this.target = resume;
     this.settingsExtension = settingsExtension;
+    this.observerExtension = observerExtension;
     this.codexDictationExtension = codexDictationExtension;
     this.browserExtension = browserExtension;
     this.computerUse = computerUse;
@@ -1160,16 +1162,29 @@ class RpcConnection {
     const stdio = computerUseExt
       ? ['pipe', 'pipe', 'pipe', this.settingsEnabled ? 'pipe' : 'ignore', this.settingsEnabled ? 'pipe' : 'ignore', 'pipe', 'pipe']
       : this.settingsEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'];
+    // The installed CLI rejects --no-tools together with --extension.
+    const observerExt = process.platform === 'linux' && mode === 'tools' &&
+      supportsNativeDesktopFeatures(this.version) && typeof this.observerExtension === 'string' &&
+      path.isAbsolute(this.observerExtension) ? this.observerExtension : null;
+    if (observerExt) {
+      while (stdio.length < 7) stdio.push('ignore');
+      stdio.push('pipe', 'pipe');
+    }
     this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui', ...(mode === 'text' ? ['--no-tools'] : []),
       ...(this.modelRecovery ? ['--model', modelLabel(this.modelRecovery.model)] : []),
       ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(this.resume ? ['--resume', this.resume.path] : []),
       ...(this.settingsEnabled ? ['--extension', this.settingsExtension] : []),
       ...(codexDictationExt ? ['--extension', codexDictationExt] : []),
       ...(browserExt ? ['--extension', browserExt] : []),
-      ...(computerUseExt ? ['--extension', computerUseExt] : [])], {
+      ...(computerUseExt ? ['--extension', computerUseExt] : []),
+      ...(observerExt ? ['--extension', observerExt] : [])], {
       cwd, env: this.env, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio,
     });
     if (computerUseExt) this.computerUse.writer.attach(this.child);
+    if (observerExt) this.screenObserver = createScreenHost(this.child, scope =>
+      Boolean(scope && this.isOwner() && this.validated && !this.stopping && !this.closed && !this.failure &&
+        !this.proposed && !this.checking && this.verifiedRevision === this.revision &&
+        this.target?.id === scope.sessionId && this.model?.provider === scope.provider && this.model?.id === scope.modelId));
     this.cwd = cwd;
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', chunk => this.output(chunk));
@@ -1189,6 +1204,7 @@ class RpcConnection {
     this.child.stdin.on('error', () => this.fail('OMP closed its input before it became ready.'));
     this.child.on('error', () => this.fail('Could not start the installed OMP CLI.'));
     this.child.on('close', () => {
+      this.screenObserver?.close();
       for (const pending of this.settingsRequests.values()) pending.resolve({ status: 'unavailable' });
       this.settingsRequests.clear();
       this.closed = true;
@@ -2383,6 +2399,7 @@ class RpcConnection {
  async stop() {
   if (this.stopping) return this.closePromise;
   this.stopping = true;
+    this.screenObserver?.close();
     this.echoIds.clear();
     this.dialogs.close();
     this.#interruptTools();

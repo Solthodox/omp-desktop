@@ -1,3 +1,13 @@
+const geminiConnection = (() => {
+  const apiKey = process.env.OMP_DESKTOP_GEMINI_API_KEY;
+  delete process.env.OMP_DESKTOP_GEMINI_API_KEY;
+  if (!apiKey?.trim()) return null;
+  return onEvent => {
+    const { createGeminiLive } = require('./features/live-assistant/gemini-live.cjs');
+    return createGeminiLive({ apiKey: apiKey.trim(), WebSocketImpl: WebSocket, onEvent });
+  };
+})();
+
 const { inspectAutoresearch } = require('./features/autoresearch/host.cjs');
 const { createLlamaManager } = require('./features/llama/llama-manager.cjs');
 const os = require('node:os');
@@ -9,7 +19,7 @@ const { spawn } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, WebContentsView, Menu, clipboard, ClipboardItem, dialog, nativeImage, protocol, shell,
-  screen, ipcMain, globalShortcut, powerMonitor } = require('electron');
+  screen, ipcMain, globalShortcut, powerMonitor, desktopCapturer, MessageChannelMain } = require('electron');
 const { openGeneratedHtmlInBrowser, closeGeneratedHtmlBrowsers } =
   require('./features/files/open-generated-html-browser.cjs');
 const { createInteractiveOwner } = require('./features/chat/interactive/interactive-owner.cjs');
@@ -597,6 +607,7 @@ function createWorkspace(initialTarget) {
         publishActivity: event => {
           if (activeCandidate) callHost?.computer(activeCandidate, event);
         },
+        onTiming: stage => callHost?.markTiming(activeCandidate, stage),
         confirm: async (request, { sessionId } = {}) => {
           if (!isComputerUseLive(sessionId)) return false;
           try { inkHost?.clear?.(); } catch { /* clear ink before native approval */ }
@@ -652,6 +663,7 @@ function createWorkspace(initialTarget) {
     const candidate = activeCandidate = new RpcConnection(selectedExecutable, selection, {
       ...options, modelRecovery,
       env: writerEnv,
+      observerExtension: unpacked('live-assistant', 'screen-observer.mjs'),
       codexDictationExtension: unpacked('settings', 'codex-dictation-extension.mjs'),
       ...(browserSession && {
         browserExtension: unpacked('browser', 'browser-extension.mjs'),
@@ -1385,6 +1397,13 @@ function createWorkspace(initialTarget) {
             return result;
           },
           showMain: () => showMainWindow(),
+          chooseModel: () => {
+            if (!binding.current() || writer.checking || writer.verifiedRevision !== writer.revision) return false;
+            showMainWindow();
+            if (!binding.current()) return false;
+            contents.send('omp:live-assistant-choose-model', { generation: owner });
+            return true;
+          },
         };
         if (inlineHost.busy()) return { status:'busy', message:'Finish or cancel composer dictation first.' };
         callBindings.set(writer, binding);
@@ -2864,7 +2883,10 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:get-chat-options', (event, owner, query) =>
       withChatWriter(event, owner, writer => writer.getChatOptions(query)));
     ipcMain.handle('omp:set-chat-option', (event, owner, choice) =>
-      withChatWriter(event, owner, writer => writer.setChatOption(choice)));
+      withChatWriter(event, owner, writer => {
+        const change = () => writer.setChatOption(choice);
+        return choice && Object.hasOwn(choice, 'id') && callHost ? callHost.changeModel(writer, change) : change();
+      }));
     ipcMain.handle('omp:invoke-composer-skill', (event, owner, name, args, images, ...extra) =>
       withChatWriter(event, owner, writer => extra.length ? stale() : writer.invokeComposerSkill(name, args, images)));
     ipcMain.handle('omp:set-composer-advisor', (event, owner, enabled, ...extra) =>
@@ -3254,7 +3276,8 @@ app.whenReady().then(async () => {
     computerUseHost.restorePersistedEnabled(prefs.enabled);
   } catch { /* fall back to off when preferences cannot be read */ }
   callHost = createCallHost({
-    BrowserWindow, ipcMain, screen, dialog, inkHost, globalShortcut,
+    BrowserWindow, ipcMain, screen, dialog, inkHost, globalShortcut, desktopCapturer, MessageChannelMain,
+    geminiConnection,
     userDataDir: userData, mainPageUrl: pageUrl, env: process.env,
     hasExplicitOzonePlatform: Boolean(explicitOzonePlatform() !== null && explicitOzonePlatform() !== 'x11'),
     onCallState: state => broadcastLiveAssistantState(state),

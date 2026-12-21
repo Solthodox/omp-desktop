@@ -103,6 +103,58 @@ test('floating Live assistant opens without startup capture, refuses canceled co
     // Drawer exposes distinct Dictate consent; Cancel returns no text and leaves the draft untouched.
     await callRead('document.querySelector("#drawer-toggle").click()');
     await until(() => callRead('document.querySelector("#call-root").dataset.expanded === "true" && !document.querySelector("#call-drawer").hidden'), 10000);
+    await callRead(`(() => {
+      const service = document.querySelector('#voice-service');
+      service.value = 'gemini';
+      service.dispatchEvent(new Event('change'));
+      document.querySelector('#call-mic').click();
+    })()`);
+    await until(() => callRead('document.querySelector("#call-status").textContent.includes("OMP_DESKTOP_GEMINI_API_KEY")'), 5000);
+    assert.equal(await callRead('window.ompCall.state().then(state => state.voiceService)'), 'omp');
+    await callRead(`(() => {
+      const service = document.querySelector('#voice-service');
+      service.value = 'omp';
+      service.dispatchEvent(new Event('change'));
+      document.querySelector('#choose-model').click();
+    })()`);
+    await until(() => read('document.querySelector("#model-options").matches(":popover-open") && document.querySelector("#model-options-title").textContent === "Model"'), 10000);
+    assert.equal(await read('document.querySelector("#prompt-text").value'), 'kept draft');
+    await read('document.querySelector("#model-options").hidePopover()');
+    const screenInput = await callRead(`(() => {
+      document.querySelector('#screen-question').value = 'image check';
+      document.querySelector('#check-screen').click();
+      return document.querySelector('#call-input').value;
+    })()`);
+    assert.equal(screenInput, '');
+    await until(() => callRead('window.ompCall.state().then(state => state.screenShare.phase === "prepared")'), 10000);
+    const chooseScreen = () => callPage.send('Runtime.evaluate', {
+      expression: 'document.querySelector("#choose-screen").click()', userGesture: true,
+    });
+    await chooseScreen();
+    await display.button(ui.pid, 'Share a screen with OMP', 'Cancel');
+    await until(() => callRead('window.ompCall.state().then(state => state.screenShare.phase === "idle")'), 10000);
+    assert.equal(fixture.server.lastImageHashes.length, 0);
+    await callRead('document.querySelector("#check-screen").click()');
+    await until(() => callRead('window.ompCall.state().then(state => state.screenShare.phase === "prepared")'), 10000);
+    await chooseScreen();
+    await display.button(ui.pid, 'Share a screen with OMP', 'Choose screen');
+    await display.button(ui.pid, 'Choose a display', 'Screen');
+    try {
+      await until(() => callRead('document.querySelector("#screen-note-text").textContent === "RECEIVED_IMAGES:1"'), 15000);
+    } catch (cause) {
+      throw new Error(JSON.stringify(await callRead('window.ompCall.state().then(state => state.screenShare)')), { cause });
+    }
+    assert.equal(fixture.server.lastImageHashes.length, 1);
+    await callRead('document.querySelector("#watch-screen").click()');
+    await until(() => callRead('window.ompCall.state().then(state => state.screenShare.phase === "prepared")'), 10000);
+    await chooseScreen();
+    await display.button(ui.pid, 'Share a screen with OMP', 'Choose screen');
+    await display.button(ui.pid, 'Choose a display', 'Screen');
+    await until(() => callRead('document.querySelector("#screen-note-text").textContent === "RECEIVED_IMAGES:1"'), 10000);
+    await new Promise(resolve => setTimeout(resolve, 3500));
+    assert.equal(await callRead('window.ompCall.state().then(state => state.screenShare.count)'), 1);
+    await callRead('document.querySelector("#stop-sharing").click()');
+    await until(() => callRead('window.ompCall.state().then(state => state.screenShare.phase === "idle")'), 5000);
     await callRead('document.querySelector("#drawer-dictate").click()');
     await display.button(ui.pid, 'Start OMP Dictation', 'Cancel');
     await until(async () => !(await callRead('window.ompCall.state()')).dictation.active, 10000);
@@ -123,16 +175,21 @@ test('floating Live assistant opens without startup capture, refuses canceled co
     await display.button(ui.pid, 'Start OMP Live call', 'Start OMP Live');
     await until(async () => {
       const state = await callRead('window.ompCall.state()');
-      return !state.voice.active && Boolean(state.voice.error);
+      return !state.ending && !state.voice.active && Boolean(state.voice.error);
     }, 20000);
     const liveFailure = await callRead('window.ompCall.state().then(state => state.voice.error)');
     assert.match(liveFailure, /microphone|audio device/i);
     assert.equal(/PulseAudio|ALSA|PRIVATE|http|api[_-]?key/i.test(liveFailure), false);
+    await until(() => callRead('!document.querySelector("#drawer-end").disabled'), 10000);
     await callRead('document.querySelector("#drawer-end").click()');
-    await until(async () => {
-      const state = await callRead('window.ompCall.state()');
-      return !state.voice.active && state.voice.phase === 'idle' && !state.voice.error;
-    }, 15000);
+    try {
+      await until(async () => {
+        const state = await callRead('window.ompCall.state()');
+        return !state.voice.active && state.voice.phase === 'idle' && !state.voice.error;
+      }, 15000);
+    } catch (cause) {
+      throw new Error(JSON.stringify(await callRead('window.ompCall.state().then(({voice, starting, ending, expanded}) => ({voice, starting, ending, expanded}))')), { cause });
+    }
     await until(() => callRead('document.querySelector("#call-drawer").hidden'), 10000);
 
     // Typed Send works without voice, clears only on admission and mirrors the final task reply.

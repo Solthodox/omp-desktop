@@ -99,6 +99,15 @@ test('voice command failures map to fixed guidance and never expose raw wire tex
   });
   raw = 'live.endpoint refused PRIVATE_URL_PRIVATE';
   await assert.rejects(connection.startLive(), /Could not connect to the configured Live endpoint/);
+  raw = 'Codex live signaling failed (429): {"error":{"type":"usage_limit_reached","message":"PRIVATE_QUOTA_BODY"}}';
+  await assert.rejects(connection.startLive(), error => {
+    assert.match(error.message, /voice usage limit reached/);
+    assert.doesNotMatch(error.message, /PRIVATE_QUOTA_BODY|usage_limit_reached|429/);
+    return true;
+  });
+  assert.equal(connection._voiceState.live.stage, 'idle');
+  raw = 'live.endpoint refused PRIVATE_URL_PRIVATE';
+  await assert.rejects(connection.startLive(), /Could not connect to the configured Live endpoint/);
   raw = 'Speech-to-text is disabled. Enable it in settings: stt.enabled';
   await assert.rejects(connection.startDictation('capture-1'), /stt\.enabled/);
   raw = 'microphone permission denied PRIVATE_DEVICE';

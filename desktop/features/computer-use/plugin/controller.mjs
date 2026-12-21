@@ -109,6 +109,7 @@ export function createTurnController({
   combinedConsent = false,
   sessionConsent = null,
   onActivity = () => {},
+  onTiming = () => {},
   applyAnnotation = null,
   beforeDispatch = null,
   onObservation = null,
@@ -146,8 +147,15 @@ export function createTurnController({
   };
   const dispatchActive = async (call, active, backendAction, args) => {
     noteActivity(call, true);
-    try { return await active.call(backendAction, args, call.controller.signal); }
-    finally { noteActivity(call, false); }
+    onTiming('dispatch');
+    try {
+      const result = await active.call(backendAction, args, call.controller.signal);
+      if (isObservationAction(backendAction)) onTiming('observation');
+      return result;
+    } finally {
+      onTiming('returned');
+      noteActivity(call, false);
+    }
   };
   const liveBarReady = async call => {
     if (call.turn?.source !== 'live' || typeof beforeDispatch !== 'function') return true;
@@ -210,6 +218,7 @@ export function createTurnController({
       try { await created.close(); } catch { /* ignore */ }
       throw error;
     }
+    onTiming('helperReady');
     return created;
   };
 

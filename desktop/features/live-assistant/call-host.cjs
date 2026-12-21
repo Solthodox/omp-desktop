@@ -1,6 +1,9 @@
 'use strict';
 
 const path = require('node:path');
+const { createTiming, STAGE } = require('./timing.cjs');
+const { createScreenShare } = require('./screen-share.cjs');
+const { createVoiceMedia, voiceError } = require('./voice-media.cjs');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const {
@@ -107,6 +110,7 @@ function createCallHost(options = {}) {
   const state = {
     open: false, folded: false, expanded: false, starting: false, sending: false, ending: false,
     voice: { active: false, phase: 'idle', muted: false, error: '' },
+    voiceService: 'omp', usage: null, voiceReview: '',
     dictation: { active: false, state: 'idle', captureId: '', preview: '', error: '', startedAt: 0 },
     levels: { input: 0, output: 0, at: 0 },
     activity: null,
@@ -123,6 +127,11 @@ function createCallHost(options = {}) {
   let bound = null;
   let callId = '';
   let callEpoch = 0;
+  let timing = null;
+  let changingModel = false;
+  let voiceStart;
+  let teardownTask;
+  let closeDuringTeardown = false;
   let destroying = false;
   let suppressLiveEnd = false;
   let dictationConfirming = false;
@@ -134,6 +143,46 @@ function createCallHost(options = {}) {
   const cancelledDictations = new Set();
   const finalizedDictations = new Set();
   const ipcHandlers = new Map();
+  const voiceMedia = createVoiceMedia({
+    MessageChannelMain: options.MessageChannelMain, connect: options.geminiConnection,
+    current: run => still(run.identity.epoch, run.writer) && windowVisible() && !state.ending &&
+      win === run.window && win.webContents.mainFrame?.url === callPageUrl && !run.writer.failure &&
+      !run.writer.stopping && !run.writer.closed && !run.writer.proposed &&
+      run.writer.target?.id === run.identity.sessionId && run.writer.model?.provider === run.identity.provider &&
+      run.writer.model.id === run.identity.modelId,
+    event: queueGeminiEvent,
+    levels: (input, output) => {
+      state.levels = { input, output, at: Date.now() };
+      // State snapshots are not part of the PCM transport.
+      if (Date.now() - lastGeminiLevels >= 100) { lastGeminiLevels = Date.now(); pushUpdate(); }
+    },
+    timing: stage => timing?.mark(STAGE[stage]),
+    failure: message => { if (!state.ending) void teardownCall({ keepOpen: true, reason: 'gemini-error', stopVoice: false, error: message }); },
+    refresh: () => screenShare.forceFrame(),
+  });
+  let lastGeminiLevels = 0;
+  const screenShare = createScreenShare({
+    desktopCapturer: options.desktopCapturer, MessageChannelMain: options.MessageChannelMain,
+    dialog, screen, window: () => win,
+    allowAudio: voiceMedia.allowAudio,
+    google: () => {
+      const run = voiceMedia.active();
+      return run?.ready && voiceMedia.isCurrent(run) ? run.client : null;
+    },
+    attachShare: voiceMedia.attachShare,
+    scope: writer => {
+      if (!owns(writer) || !writer.model?.provider || !writer.model?.id) return null;
+      return { sessionId: bound.sessionId, provider: writer.model.provider, modelId: writer.model.id };
+    },
+    current: (writer, scope, target) => visibleFor(writer) && mainDocumentTrusted() && target === win &&
+      win.webContents.mainFrame?.url === callPageUrl && !state.ending && !writer.checking &&
+      !writer.failure && !writer.stopping && !writer.closed && writer.verifiedRevision === writer.revision &&
+      writer.target?.id === scope.sessionId && writer.model?.provider === scope.provider && writer.model.id === scope.modelId,
+    paused: () => state.busy || state.pendingApproval || state.sending || state.uncertain || changingModel ||
+      Boolean(bound?.writer.activeTurn || bound?.writer.dialogWaiting),
+    update: () => pushUpdate(),
+    timing: (stage, duration) => timing?.mark(STAGE[stage], duration),
+  });
 
   function resetRuntimeState() {
     const shortcut = state.shortcut;
@@ -141,6 +190,7 @@ function createCallHost(options = {}) {
     Object.assign(state, {
       open: false, folded: false, expanded: false, starting: false, sending: false, ending: false,
       voice: { active: false, phase: 'idle', muted: false, error: '' },
+      voiceService: 'omp', usage: null, voiceReview: '',
       dictation: { active: false, state: 'idle', captureId: '', preview: '', error: '', startedAt: 0 },
       levels: { input: 0, output: 0, at: 0 },
       activity: null,
@@ -198,6 +248,7 @@ function createCallHost(options = {}) {
       active: Boolean(state.open && windowAlive()),
       folded: state.folded,
       voiceActive: state.voice.active,
+      ending: state.ending,
       phase: state.voice.phase,
       muted: state.voice.muted,
       dictationActive: state.dictation.active,
@@ -230,6 +281,10 @@ function createCallHost(options = {}) {
       sending: state.sending,
       ending: state.ending,
       voice: { ...state.voice },
+      voiceService: state.voiceService,
+      geminiAvailable: Boolean(options.geminiConnection),
+      usage: state.usage,
+      voiceReview: state.voiceReview,
       dictation: {
         active: state.dictation.active ? true : false,
         state: state.dictation.state,
@@ -249,6 +304,7 @@ function createCallHost(options = {}) {
       sendMode: state.sendMode,
       uncertain: state.uncertain,
       taskModel: state.taskModel,
+      screenShare: { ...screenShare.state },
       note: state.note ? { ...state.note } : null,
       captions: state.captions.map(caption => ({ ...caption })),
       turnStatus: state.turnStatus,
@@ -267,6 +323,7 @@ function createCallHost(options = {}) {
   }
   function pushUpdate(extra) {
     resizeCallHeight();
+    screenShare.layout();
     notifyState();
     if (!windowAlive()) return;
     try {
@@ -304,7 +361,9 @@ function createCallHost(options = {}) {
     if (state.dictation && state.dictation.active) height += DICTATION_HEIGHT;
     if (state.starting || state.ending || state.sending || state.uncertain || state.pendingApproval ||
         state.voice.error || state.dictation.error) height += STATUS_HEIGHT;
-    if (state.expanded) height += DRAWER_HEIGHT;
+    if (screenShare.state.phase !== 'idle' || screenShare.state.message) height += STATUS_HEIGHT;
+    if (screenShare.state.note) height += NOTE_HEIGHT;
+    if (state.expanded) height += DRAWER_HEIGHT + 100;
     return Math.min(MAX_WINDOW_HEIGHT, height);
   }
   function applyBounds(rect) {
@@ -360,18 +419,22 @@ function createCallHost(options = {}) {
     }
     try { inkHost?.clear?.(); } catch { /* display change clears ink */ }
   }
+  function displayChanged() {
+    if (screenShare.active()) screenShare.stop('Display layout changed.');
+    clampCallWindow();
+  }
   function attachDisplayListeners() {
     if (displayListenersAttached || typeof screen.on !== 'function') return;
     displayListenersAttached = true;
-    screen.on('display-added', clampCallWindow);
-    screen.on('display-removed', clampCallWindow);
-    screen.on('display-metrics-changed', clampCallWindow);
+    screen.on('display-added', displayChanged);
+    screen.on('display-removed', displayChanged);
+    screen.on('display-metrics-changed', displayChanged);
   }
   function detachDisplayListeners() {
     if (!displayListenersAttached || typeof screen.removeListener !== 'function') return;
-    screen.removeListener('display-added', clampCallWindow);
-    screen.removeListener('display-removed', clampCallWindow);
-    screen.removeListener('display-metrics-changed', clampCallWindow);
+    screen.removeListener('display-added', displayChanged);
+    screen.removeListener('display-removed', displayChanged);
+    screen.removeListener('display-metrics-changed', displayChanged);
     displayListenersAttached = false;
   }
 
@@ -409,6 +472,8 @@ function createCallHost(options = {}) {
         return method === 'state' ? { open: false, unavailable: true } : stale();
       }
       if (method === 'state' && (!mainDocumentTrusted() || !safeCurrent())) return { open: false, unavailable: true };
+      if (changingModel && ['start', 'start-gemini', 'send', 'dictate', 'prepare-screen'].includes(method))
+        return { status: 'busy', message: 'Wait for the model change to finish.' };
       return handler(...args);
     };
     ipcHandlers.set(channel, fn);
@@ -516,6 +581,7 @@ function createCallHost(options = {}) {
   function voice(writer, frame) {
     if (!state.open || !bound || bound.writer !== writer || !windowAlive() || !plain(frame) || typeof frame.type !== 'string') return;
     if (!mainDocumentTrusted() || !safeCurrent()) { void closeCall('stale'); return; }
+    if (state.voiceService === 'gemini' && frame.type.startsWith('live_')) return;
     if (frame.type === 'live_phase') {
       if (!LIVE_PHASES.has(frame.phase)) return;
       state.voice.phase = frame.phase;
@@ -535,6 +601,7 @@ function createCallHost(options = {}) {
     }
     if (frame.type === 'live_levels') {
       if (!finite(frame.input) || !finite(frame.output)) return;
+      if (frame.output > 0 && state.levels.output === 0) timing?.mark(STAGE.outputLevel);
       state.levels = { input: clamp(frame.input, 0, 1), output: clamp(frame.output, 0, 1), at: Date.now() };
       pushUpdate();
       return;
@@ -552,6 +619,7 @@ function createCallHost(options = {}) {
         while (state.captions.length > MAX_CAPTIONS) state.captions.shift();
       }
       if (entry.final) {
+        if (entry.role === 'user') timing?.mark(STAGE.speechEnd);
         addHistoryEntry({
           id: `spoken:${entry.role}:${entry.turn}`, role: `spoken-${entry.role}`,
           text: entry.text, final: true, at: Date.now(),
@@ -561,16 +629,13 @@ function createCallHost(options = {}) {
       return;
     }
     if (frame.type === 'live_end') {
+      if (state.ending || suppressLiveEnd) return;
       const rawError = typeof frame.error === 'string' ? frame.error : '';
       const error = rawError ? safeVoiceMessage('live_start', rawError, VOICE_FAILURE_TEXT.unknownLive) : '';
       state.voice.active = false;
       state.voice.phase = error ? 'error' : 'idle';
       if (error) state.voice.error = error;
       state.levels = { input: 0, output: 0, at: 0 };
-      if (state.ending || suppressLiveEnd) {
-        pushUpdate();
-        return;
-      }
       state.activity = null;
       state.pendingApproval = false;
       pushUpdate();
@@ -607,12 +672,18 @@ function createCallHost(options = {}) {
   function turn(writer, update) {
     if (!state.open || !bound || bound.writer !== writer || !windowAlive() || !plain(update) || typeof update.kind !== 'string') return;
     if (!mainDocumentTrusted() || !safeCurrent()) { void closeCall('stale'); return; }
+    const run = voiceMedia.active();
+    if (run && !voiceMedia.isCurrent(run)) { void closeCall('stale'); return; }
+    if (run?.delegation) forwardGeminiTurn(run, writer, update);
     let changed = false;
     const at = Number.isFinite(update.at) && update.at > 0 ? update.at : Date.now();
     if (update.kind === 'dialog-waiting') {
+      if (state.pendingApproval !== (update.waiting === true))
+        timing?.mark(update.waiting === true ? STAGE.approvalStart : STAGE.approvalEnd);
       state.pendingApproval = update.waiting === true;
       changed = true;
     } else if (update.kind === 'live-delegation') {
+      timing?.mark(STAGE.delegation);
       const id = `live:${typeof update.messageId === 'string' ? update.messageId.slice(0, 256) : randomUUID()}`;
       addHistoryEntry({ id, role: 'live-request', text: cleanText(update.text || '', MAX_TEXT), final: true, at }, { note: true });
       changed = true;
@@ -631,6 +702,7 @@ function createCallHost(options = {}) {
         changed = true;
       }
     } else if (update.kind === 'result' || update.kind === 'settled') {
+      if (update.kind === 'settled' || update.settled === true) timing?.mark(STAGE.settled);
       if (update.status === 'completed') state.turnStatus = update.settled ? 'Completed' : 'Working';
       else if (update.status === 'aborted' || update.status === 'interrupted') state.turnStatus = 'Stopped';
       else if (update.status === 'error') state.turnStatus = cleanLine(update.errorHint || 'Task failed. Check OMP.', 300);
@@ -646,11 +718,13 @@ function createCallHost(options = {}) {
     } else if (update.kind === 'identity') {
       changed = true;
     } else if (update.kind === 'queue-ready' || update.kind === 'admitted') {
+      if (update.kind === 'admitted') timing?.mark(STAGE.admission);
       changed = false;
     }
     const previousFlags = `${state.busy}|${state.sendMode}|${state.uncertain}|${state.taskModel}|${state.pendingApproval}`;
     refreshTurnFlags(writer, update);
     const nextFlags = `${state.busy}|${state.sendMode}|${state.uncertain}|${state.taskModel}|${state.pendingApproval}`;
+    screenShare.refresh();
     if (changed || previousFlags !== nextFlags) pushUpdate();
   }
 
@@ -673,6 +747,7 @@ function createCallHost(options = {}) {
       changed = true;
     }
     if (typeof update.active === 'boolean') {
+      if (!update.active) screenShare.forceFrame();
       const id = cleanLine(update.callId || '', 128);
       if (update.active) {
         state.activity = { callId: id, action: cleanLine(update.action || '', 64), label: cleanLine(update.label || '', 80), at: Date.now() };
@@ -686,11 +761,24 @@ function createCallHost(options = {}) {
       if (update.enabled === false || update.instrumented === false) state.computerReady = false;
       changed = true;
     }
+    screenShare.refresh();
     if (changed) pushUpdate();
   }
 
-  async function stopCallWork(reason = 'stop') {
+  async function stopCallWork(reason = 'stop', delegatedStop = false) {
     if (!state.open || !bound) return { status: 'idle' };
+    timing?.mark(STAGE.stop);
+    const run = voiceMedia.active();
+    if (!delegatedStop && run?.delegation) {
+      run.delegation.turn({ kind: 'takeover' });
+      run.delegation.reset();
+    }
+    if (run) {
+      run.suppressOutput = true;
+      voiceMedia.flush(run);
+    }
+    state.voiceReview = '';
+    if (screenShare.active() && screenShare.state.mode !== 'gemini') screenShare.stop();
     const epoch = callEpoch, writer = bound.writer, currentBound = bound;
     try { inkHost?.clear?.(); } catch { /* best-effort */ }
     state.activity = null;
@@ -710,10 +798,28 @@ function createCallHost(options = {}) {
     return plain(result) ? result : { status: 'idle' };
   }
 
-  async function teardownCall({ keepOpen = false, reason = 'ended', stopVoice = true, error = '' } = {}) {
+  function teardownCall(options = {}) {
+    if (teardownTask) {
+      if (!options.keepOpen) closeDuringTeardown = true;
+      return teardownTask;
+    }
+    closeDuringTeardown = false;
+    // A deferred body leaves the latch installed before any callbacks run.
+    state.ending = Boolean(state.open || bound);
+    voiceStart = undefined;
+    teardownTask = Promise.resolve().then(() => finishTeardown(options)).finally(() => { teardownTask = undefined; });
+    return teardownTask;
+  }
+
+  async function finishTeardown({ keepOpen = false, reason = 'ended', stopVoice = true, stopWork = true, error = '' } = {}) {
     const currentWin = win, currentBound = bound, epoch = callEpoch;
     if (!state.open && !currentBound) return { status: 'idle' };
     state.ending = true;
+    voiceStart = undefined;
+    screenShare.stop();
+    const google = voiceMedia.active();
+    google?.delegation?.reset();
+    voiceMedia.stop();
     suppressLiveEnd = stopVoice || reason === 'live-end' || reason === 'closed' || reason === 'invalidated' || reason === 'replaced';
     clearTimeout(snapTimer);
     snapTimer = null;
@@ -725,9 +831,9 @@ function createCallHost(options = {}) {
     try { inkHost?.clear?.(); } catch { /* best-effort */ }
     const writer = currentBound?.writer;
     const jobs = [];
-    if (typeof currentBound?.abort === 'function') {
+    if (stopWork && typeof currentBound?.abort === 'function') {
       jobs.push(Promise.resolve().then(() => currentBound.abort(callId, reason)).catch(() => null));
-    } else if (currentBound?.computerWriter) {
+    } else if (stopWork && currentBound?.computerWriter) {
       jobs.push(Promise.resolve().then(async () => {
         try { currentBound.computerWriter.revokeSessionConsent?.('The Live assistant ended.'); } catch { /* ignore */ }
         try { await currentBound.computerWriter.release?.(); } catch { /* ignore */ }
@@ -737,15 +843,17 @@ function createCallHost(options = {}) {
     if (pendingDictation && writer && typeof writer.stopDictation === 'function') {
       jobs.push(Promise.resolve().then(() => writer.stopDictation()).catch(() => null));
     }
-    if (stopVoice && writer && typeof writer.stopLive === 'function') {
+    if (stopVoice && !google && state.voiceService !== 'gemini' && writer && typeof writer.stopLive === 'function') {
       jobs.push(Promise.resolve().then(() => writer.stopLive()).catch(() => null));
     }
     await Promise.race([
       Promise.allSettled(jobs),
       new Promise(resolve => { const timer = setTimeout(resolve, 2500); timer.unref?.(); }),
     ]);
+    keepOpen = keepOpen && !closeDuringTeardown;
     resetRuntimeState();
     state.open = keepOpen && epoch === callEpoch;
+    if (state.open) state.taskModel = modelLabel(currentBound?.writer);
     state.ending = false;
     if (error) { state.voice.phase = 'error'; state.voice.error = cleanLine(error, 400); }
     if (!keepOpen) {
@@ -784,7 +892,9 @@ function createCallHost(options = {}) {
 
   async function startLive() {
     if (!state.open || !bound || !windowAlive()) return stale();
-    if (state.starting) return { status: 'busy', message: 'A Live call start is already being confirmed.' };
+    if (state.starting || state.ending || state.pendingApproval || bound.writer.dialogWaiting ||
+        screenShare.confirming() || voiceMedia.closing())
+      return { status: 'busy', message: 'Wait for the current Live operation to finish.' };
     if (state.voice.active || state.voice.phase === 'connecting' || state.voice.phase === 'muted') {
       return { status: 'unavailable', message: 'OMP Live is already active in this call.' };
     }
@@ -793,6 +903,7 @@ function createCallHost(options = {}) {
     }
     const epoch = callEpoch, writer = bound.writer;
     const taskModel = modelLabel(writer) || 'the selected task model';
+    const startToken = voiceStart = {};
     state.starting = true;
     notifyState();
     let response = 0;
@@ -805,14 +916,15 @@ function createCallHost(options = {}) {
         buttons: ['Cancel', 'Start OMP Live'],
         defaultId: 0, cancelId: 0, noLink: true,
       });
-    } finally { state.starting = false; }
-    if (!still(epoch, writer)) return stale();
+    } finally { if (voiceStart === startToken) state.starting = false; }
+    if (voiceStart !== startToken || !still(epoch, writer)) return stale();
     if (response !== 1) { pushUpdate(); return { status: 'canceled' }; }
     if (typeof writer.startLive !== 'function') {
       pushUpdate();
       return { status: 'unavailable', message: 'This OMP chat cannot start Live voice.' };
     }
     suppressLiveEnd = false;
+    state.voiceService = 'omp';
     state.voice = { active: false, phase: 'connecting', muted: false, error: '' };
     state.levels = { input: 0, output: 0, at: 0 };
     state.captions = [];
@@ -821,17 +933,22 @@ function createCallHost(options = {}) {
     state.taskModel = modelLabel(writer) || state.taskModel;
     pushUpdate();
     try {
+      timing?.mark(STAGE.connectionStart);
       const result = await writer.startLive();
+      if (voiceStart !== startToken) return stale();
       if (!still(epoch, writer)) {
         try { await writer.stopLive?.(); } catch { /* ignore */ }
         return stale();
       }
+      if (state.ending) return stale();
+      timing?.mark(STAGE.connectionReady);
       state.voice.active = true;
       state.voice.error = '';
       if (state.voice.phase === 'idle' || state.voice.phase === 'connecting' || state.voice.phase === 'error') state.voice.phase = 'listening';
       pushUpdate();
       return { status: 'ready', voice: cleanLine(result?.voice || '', 64) };
     } catch (error) {
+      if (voiceStart !== startToken) return stale();
       if (!still(epoch, writer)) {
         try { await writer.stopLive?.(); } catch { /* ignore */ }
         return stale();
@@ -845,7 +962,219 @@ function createCallHost(options = {}) {
     }
   }
 
+  function geminiCaption(run, role, text, final) {
+    const turn = role === 'user' ? run.inputTurn : run.outputTurn;
+    if (!turn) return;
+    let entry = state.captions.find(caption => caption.role === role && caption.turn === turn);
+    if (!entry) {
+      entry = { role, turn, text: '', final: false };
+      state.captions.push(entry);
+      if (state.captions.length > MAX_CAPTIONS) state.captions.shift();
+    }
+    if (entry.final) return;
+    entry.text = cleanText(entry.text + text, MAX_TEXT);
+    entry.final = final;
+    if (final && entry.text) addHistoryEntry({
+      id: `gemini:${role}:${turn}`, role: `spoken-${role}`, text: entry.text, final: true,
+    }, { note: false });
+  }
+
+  function queueGeminiEvent(run, frame) {
+    if (run.events) { run.events.push(frame); return; }
+    run.events = [frame];
+    queueMicrotask(() => {
+      const events = run.events;
+      run.events = null;
+      if (!voiceMedia.isCurrent(run)) return;
+      const failure = events.find(item => item.type === 'error');
+      if (failure) { voiceMedia.fail(run, voiceError(failure.reason)); return; }
+      if (!run.ready) return;
+      for (const item of events) if (item.type === 'toolCallCancellation') {
+        for (const id of item.ids) run.heldResponses.delete(id);
+        run.delegation.cancel(item.ids);
+      }
+      const stop = events.find(item => item.type === 'toolCall' && item.call.name === 'stop_omp');
+      if (stop) run.delegation.tool(stop.call);
+      const interrupted = events.some(item => item.type === 'interrupted');
+      if (interrupted) {
+        voiceMedia.flush(run);
+        run.delegation.speech({ type: 'interrupted' });
+        geminiCaption(run, 'assistant', '', true);
+        run.outputTurn++;
+      }
+      const onset = events.find(item => item.type === 'voiceActivity' && item.activity === 'start');
+      if (onset && !run.muted) {
+        voiceMedia.flush(run);
+        screenShare.forceFrame();
+        run.inputTurn++;
+        run.inputRaw = '';
+        if (!stop) run.delegation.speech(onset);
+      }
+      let changed = false;
+      for (const item of events) {
+        if (!voiceMedia.isCurrent(run)) break;
+        switch (item.type) {
+          case 'audio':
+            if (!interrupted && !run.suppressOutput) voiceMedia.play(run, item.pcm);
+            break;
+          case 'transcription':
+            if (item.role === 'input' && !run.muted) {
+              geminiCaption(run, 'user', item.text, item.finished);
+              if (!stop) {
+                run.inputRaw = (run.inputRaw + item.text).slice(0, MAX_TEXT + 1);
+                run.delegation.speech({ ...item, text: item.finished ? run.inputRaw : item.text });
+                if (item.finished) run.inputRaw = '';
+              }
+            } else if (item.role === 'output') geminiCaption(run, 'assistant', item.text, item.finished);
+            changed = true;
+            break;
+          case 'voiceActivity':
+            if (item.activity === 'end' && !run.muted) {
+              timing?.mark(STAGE.speechEnd);
+              geminiCaption(run, 'user', '', false);
+              if (!stop) run.delegation.speech(item);
+              changed = true;
+            }
+            break;
+          case 'generationComplete':
+            voiceMedia.final(run);
+            break;
+          case 'turnComplete':
+            run.suppressOutput = false;
+            voiceMedia.final(run);
+            geminiCaption(run, 'assistant', '', true);
+            run.outputTurn++;
+            changed = true;
+            break;
+          case 'usage':
+            state.usage = item.usage;
+            changed = true;
+            break;
+          case 'goAway':
+            voiceMedia.suspend(run, true);
+            run.delegation.speech({ type: 'interrupted' });
+            break;
+          case 'resumed':
+            voiceMedia.suspend(run, false);
+            run.client.setSharing(screenShare.state.mode === 'gemini' && screenShare.state.phase === 'sharing');
+            for (const [id, args] of run.heldResponses) run.client.respond(id, ...args);
+            run.heldResponses.clear();
+            screenShare.forceFrame();
+            break;
+        }
+      }
+      for (const item of events) {
+        if (item.type === 'toolCall' && item !== stop && voiceMedia.isCurrent(run)) run.delegation.tool(item.call);
+      }
+      if (changed && voiceMedia.isCurrent(run)) pushUpdate();
+    });
+  }
+
+  function forwardGeminiTurn(run, writer, update) {
+    const turn = writer.activeTurn;
+    if (update.kind === 'dialog-waiting') { run.delegation.turn(update); return; }
+    if (turn && turn.callId !== callId && run.ownedTurn) {
+      run.ownedTurn = null;
+      run.delegation.turn({ kind: 'takeover' });
+      return;
+    }
+    if (turn?.callId === callId && run.admitting) run.ownedTurn = turn;
+    const settled = update.kind === 'settled' || update.kind === 'result' && update.settled === true;
+    if (run.ownedTurn && (turn === run.ownedTurn || settled && !turn)) {
+      run.delegation.turn(update);
+      if (settled) run.ownedTurn = null;
+    }
+  }
+
+  async function startGemini() {
+    if (!state.open || !bound || !windowVisible()) return stale();
+    if (!options.geminiConnection) return {
+      status: 'unavailable', message: 'Set OMP_DESKTOP_GEMINI_API_KEY before launching Desktop.',
+    };
+    if (state.starting || state.ending || state.voice.active || state.voice.phase === 'connecting' ||
+        dictationConfirming || state.dictation.active || state.pendingApproval || state.sending || screenShare.active())
+      return { status: 'busy', message: 'End other Live activity and stop screen sharing before starting Gemini Live.' };
+    const writer = bound.writer;
+    const model = writer.model;
+    if (!model?.provider || !model.id || writer.checking || writer.verifiedRevision !== writer.revision || writer.dialogWaiting)
+      return { status: 'unavailable', message: 'Wait for this chat to be ready to start Gemini Live.' };
+    const run = voiceMedia.reserve(win, writer, {
+      epoch: callEpoch, sessionId: bound.sessionId, provider: model.provider, modelId: model.id,
+    });
+    if (!run) return { status: 'busy', message: 'Wait for the previous Live connection to close.' };
+    state.starting = true;
+    pushUpdate();
+    const accepted = await confirm({
+      type: 'question', title: 'Start Gemini Live',
+      message: 'Send microphone audio to Google Gemini 4 Live?',
+      detail: `Google receives microphone audio and captions, separately shared screen images, and public outcomes of tasks you delegate. Free-tier inputs may be used to improve Google products, and paid projects can incur usage charges. Spoken action requests go to ${model.provider}/${model.id} in OMP, where tool approvals still apply. No display is shared until separately approved.`,
+      buttons: ['Cancel', 'Start Gemini Live'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (voiceMedia.active() !== run) return stale();
+    if (!voiceMedia.isCurrent(run) || !accepted || writer.checking || writer.dialogWaiting ||
+        writer.verifiedRevision !== writer.revision || screenShare.active()) {
+      voiceMedia.stop();
+      state.starting = false;
+      pushUpdate();
+      return accepted ? stale() : { status: 'canceled' };
+    }
+    const { createLiveDelegation } = require('./delegation.cjs');
+    const canSend = mode => voiceMedia.isCurrent(run) && run.ready && !run.muted && !run.suspended &&
+      !state.sending && !state.uncertain && !state.pendingApproval && !changingModel && !writer.checking &&
+      !writer.dialogWaiting && writer.verifiedRevision === writer.revision &&
+      (mode === 'steer' ? state.sendMode === 'steer' && writer.activeTurn?.callId === callId : !writer.activeTurn);
+    run.delegation = createLiveDelegation({
+      isCurrent: () => voiceMedia.isCurrent(run) && run.ready,
+      canSend,
+      send: async (text, mode) => {
+        if (!canSend(mode)) return { status: 'busy' };
+        timing?.mark(STAGE.delegation);
+        run.admitting = true;
+        try {
+          const receipt = send(text);
+          if (writer.activeTurn?.callId === callId) run.ownedTurn = writer.activeTurn;
+          return await receipt;
+        } finally { run.admitting = false; }
+      },
+      stop: reason => { if (voiceMedia.isCurrent(run)) void stopCallWork(reason, true); },
+      respond: (id, name, result, scheduling) => {
+        if (!run.suspended) { run.client.respond(id, name, result, scheduling); return; }
+        if (run.heldResponses.size < 32) run.heldResponses.set(id, [name, result, scheduling]);
+        else voiceMedia.fail(run, 'Gemini Live could not resume the pending task results.');
+      },
+      review: text => { state.voiceReview = cleanLine(text, 1000); pushUpdate(); },
+      onOverflow: () => voiceMedia.fail(run, 'Gemini Live reached the call request limit. Start a new call to continue.'),
+    });
+    run.heldResponses = new Map();
+    run.inputTurn = 0;
+    run.inputRaw = '';
+    run.outputTurn = 1;
+    state.starting = false;
+    state.voiceService = 'gemini';
+    state.voice = { active: false, phase: 'connecting', muted: false, error: '' };
+    state.captions = [];
+    pushUpdate();
+    const result = await voiceMedia.start(run);
+    if (result.status !== 'ready' || !voiceMedia.isCurrent(run)) return result;
+    run.client.setSharing(false);
+    state.voice = { active: true, phase: 'listening', muted: false, error: '' };
+    pushUpdate();
+    return result;
+  }
+
   async function muteLive(muted) {
+    if (state.voiceService === 'gemini' && typeof muted === 'boolean') {
+      const run = voiceMedia.active();
+      if (!run || !voiceMedia.isCurrent(run)) return stale();
+      if (muted) { run.delegation?.speech({ type: 'interrupted' }); state.voiceReview = ''; }
+      const result = await voiceMedia.mute(muted);
+      if (voiceMedia.isCurrent(run) && result.status === 'ready') {
+        state.voice.muted = result.muted;
+        state.voice.phase = result.muted ? 'muted' : 'listening';
+        pushUpdate();
+      }
+      return result;
+    }
     if (typeof muted !== 'boolean') return { status: 'error', message: 'Choose whether to mute the microphone.' };
     if (!state.open || !bound || !windowAlive()) return stale();
     const epoch = callEpoch, writer = bound.writer;
@@ -982,6 +1311,7 @@ function createCallHost(options = {}) {
     if (text.length > MAX_DRAFT) return { status: 'error', message: 'Enter plain text (max 10000 characters).' };
     if (!state.open || !bound || !windowAlive()) return stale();
     if (state.sending) return { status: 'busy', message: 'OMP is still processing the previous message.' };
+    if (state.ending) return { status: 'busy', message: 'Wait for the Live call to finish closing.' };
     if (state.uncertain) return { status: 'uncertain', message: 'OMP did not confirm the previous message. Check the chat before sending from Live again.' };
     if (state.sendMode === 'blocked') {
       return { status: 'error', message: 'This chat is working on something else. Wait for it to settle before sending from Live.' };
@@ -1200,6 +1530,7 @@ function createCallHost(options = {}) {
         contextIsolation: true,
         sandbox: true,
         backgroundThrottling: false,
+        partition: `omp-call-${randomUUID()}`,
       },
     });
     keepOnTop();
@@ -1207,8 +1538,7 @@ function createCallHost(options = {}) {
     contents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
     contents.on?.('will-navigate', event => event.preventDefault());
     contents.on?.('will-redirect', event => event.preventDefault());
-    contents.session?.setPermissionRequestHandler?.((_contents, _permission, answer) => answer(false));
-    contents.session?.setPermissionCheckHandler?.(() => false);
+    screenShare.install(contents);
     contents.on?.('render-process-gone', () => {
       if (!destroying) void teardownCall({ keepOpen: false, reason: 'crash', stopVoice: true });
     });
@@ -1227,6 +1557,7 @@ function createCallHost(options = {}) {
     win.on?.('focus', keepOnTop);
     win.on?.('blur', keepOnTop);
     win.on?.('move', () => {
+      screenShare.layout();
       if (destroying || !state.open || Date.now() < suppressMoveUntil) return;
       clearTimeout(snapTimer);
       snapTimer = setTimeout(() => { snapTimer = null; snapToAnchor(); }, 280);
@@ -1252,6 +1583,7 @@ function createCallHost(options = {}) {
 
   async function open(binding) {
     if (closedHost) return { status: 'unavailable', message: 'The Live assistant is shutting down.' };
+    if (state.ending) return { status: 'busy', message: 'Wait for the previous Live call to close.' };
     if (!bindingValid(binding)) {
       return { status: 'unavailable', message: 'Open a verified connected OMP chat before using the Live assistant.' };
     }
@@ -1274,6 +1606,7 @@ function createCallHost(options = {}) {
     callEpoch += 1;
     bound = { ...binding };
     callId = randomUUID();
+    timing = createTiming(env.OMP_DESKTOP_LIVE_TIMING === '1');
     state.open = true;
     state.folded = false;
     state.expanded = false;
@@ -1303,11 +1636,49 @@ function createCallHost(options = {}) {
     return { status: 'ready', reopened: false };
   }
 
+  function modelChanged(writer) {
+    if (!owns(writer)) return;
+    state.taskModel = modelLabel(writer);
+    pushUpdate();
+  }
+  async function changeModel(writer, change) {
+    if (!owns(writer)) return change();
+    const epoch = callEpoch;
+    const workPending = () => state.starting || state.sending || state.ending || state.busy ||
+      state.pendingApproval || state.dictation.active || dictationConfirming || screenShare.confirming() ||
+      writer.activeTurn || writer.dialogWaiting || writer.checking;
+    const busy = { status: 'busy', message: 'Wait for Live work or confirmation to finish before switching models.' };
+    if (changingModel || workPending()) return busy;
+    changingModel = true;
+    try {
+      if (state.voice.active || state.voice.phase === 'connecting' || screenShare.active()) {
+        const accepted = await confirm({
+          type: 'question', message: 'End Live and stop screen sharing to switch models?',
+          buttons: ['Cancel', 'Switch model'], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        if (!still(epoch, writer)) return stale();
+        if (!accepted) return { status: 'canceled' };
+        if (workPending()) return busy;
+        screenShare.stop();
+        if (state.voice.active || state.voice.phase === 'connecting')
+          await teardownCall({ keepOpen: true, reason: 'model-change', stopWork: false });
+        if (!still(epoch, writer)) return stale();
+        if (workPending()) return busy;
+      }
+      const result = await change();
+      if (result?.status === 'ready') modelChanged(writer);
+      return result;
+    } finally {
+      changingModel = false;
+      screenShare.refresh();
+    }
+  }
+
   function owns(writer) {
     return Boolean(state.open && bound && writer && bound.writer === writer && safeCurrent() && windowAlive());
   }
   function visibleFor(writer) {
-    return Boolean(owns(writer) && windowVisible());
+    return Boolean(!state.ending && owns(writer) && windowVisible());
   }
   async function invalidate(writer) {
     if (!state.open) return { status: 'idle' };
@@ -1332,15 +1703,35 @@ function createCallHost(options = {}) {
 
   registerHandler('state', 0, () => publicState(true));
   registerHandler('start', 0, () => startLive());
+  registerHandler('start-gemini', 0, () => startGemini());
   registerHandler('mute', 1, muted => muteLive(muted));
   registerHandler('end', 0, () => endAction());
-  registerHandler('send', 1, text => send(text));
+  registerHandler('send', 1, text => {
+    const run = voiceMedia.active();
+    if (run && state.sendMode === 'steer' && typeof text === 'string' && text.trim()) run.delegation?.reset();
+    return send(text);
+  });
   registerHandler('dictate', 0, () => startDictation());
   registerHandler('finish', 0, () => finishDictation());
   registerHandler('cancel', 0, () => cancelDictation());
   registerHandler('stop', 0, () => stopAction());
   registerHandler('expand', 1, expanded => expand(expanded));
   registerHandler('open-chat', 0, () => openChat());
+  registerHandler('prepare-screen', 2, (mode, question) => {
+    if (state.starting || state.ending || state.pendingApproval || bound.writer.dialogWaiting)
+      return { status: 'busy', message: 'Wait for the current Live confirmation to finish.' };
+    if (mode !== 'gemini' && voiceMedia.active())
+      return { status: 'busy', message: 'End Gemini Live before using OMP screen checks.' };
+    return screenShare.prepare(bound.writer, mode, question);
+  });
+  registerHandler('stop-sharing', 0, () => {
+    screenShare.stop();
+    return { status: 'ready' };
+  });
+  registerHandler('choose-model', 0, () => {
+    try { if (bound.chooseModel?.() === true) return { status: 'ready' }; } catch { /* writer lost */ }
+    return { status: 'unavailable', message: 'Wait for this chat to be ready to change models.' };
+  });
   registerHandler('close', 0, () => closeAction());
   registerHandler('clear-ink', 0, () => clearInk());
   registerHandler('set-shortcut', 1, choice => setShortcut(choice));
@@ -1350,7 +1741,10 @@ function createCallHost(options = {}) {
   state.shortcut = { ...state.shortcut, choices: [...SHORTCUTS] };
   state.emergencyStop = { ...state.emergencyStop };
 
-  return { open, owns, visibleFor, voice, turn, computer, invalidate, shutdown,
+  return { open, owns, visibleFor, voice, turn, computer, invalidate, shutdown, changeModel, modelChanged,
+    markTiming: (writer, stage) => {
+      if (owns(writer) && Object.hasOwn(STAGE, stage)) timing?.mark(STAGE[stage]);
+    },
     // Main-only helpers; not exposed to renderer preload.
     stop: () => stopCallWork('tray-stop'),
     end: () => endAction(),

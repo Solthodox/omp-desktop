@@ -13,6 +13,7 @@ const VOICE_FAILURE_TEXT = Object.freeze({
   codexUnavailable: 'Codex Desktop dictation could not transcribe this audio. Check the Codex sign-in and Codex dictation status in Settings, then retry.',
   microphone: 'OMP could not open the microphone or audio device. Check OS microphone permission and the selected input device.',
   timeout: 'OMP did not respond in time. Check the microphone, account and network, then retry.',
+  quotaLive: 'OMP Live voice usage limit reached. Wait for the OpenAI Codex voice usage to reset, or configure the optional Gemini 4 Live service.',
   busy: 'Another OMP voice or dictation session is active. Stop it first.',
   liveStopped: 'OMP Live stopped before it connected.',
   liveStopUnconfirmed: 'OMP did not confirm that Live voice stopped. Disconnected this chat so the microphone could not remain active.',
@@ -31,6 +32,9 @@ function mapVoiceFailure(command, raw, code) {
   const text = typeof raw === 'string' ? raw : '';
   const failureCode = typeof code === 'string' ? code : '';
   if (/OMP_CODEX_DICTATION_AUTH\b/.test(text)) return VOICE_FAILURE_TEXT.codexAuth;
+  if (live && /\b429\b|usage[_ -]?limit|usage limit (?:has been )?reached|voice is unavailable until usage resets|premium_usage_limit_reached|\bquota\b/i.test(text)) {
+    return VOICE_FAILURE_TEXT.quotaLive;
+  }
   if (/OMP_CODEX_DICTATION_(?:UNAVAILABLE|FAILED)\b/.test(text)) return VOICE_FAILURE_TEXT.codexUnavailable;
   if (failureCode === 'unknown_command' || /unknown command|does not support|not supported|unsupported/i.test(text)) {
     return live ? VOICE_FAILURE_TEXT.unsupportedLive : VOICE_FAILURE_TEXT.unsupportedDictation;

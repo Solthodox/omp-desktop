@@ -82,12 +82,16 @@ function inspect(file) {
     for (const asset of [
       'call-host.cjs', 'ink-host.cjs', 'call-preload.cjs', 'ink-preload.cjs', 'preferences.cjs', 'workspace.css',
       'inline-host.cjs', 'inline-dictation.js',
+      'timing.cjs', 'screen-host.cjs', 'screen-observer.mjs', 'screen-share.cjs', 'renderer/media.js',
+      'voice-media.cjs', 'gemini-live.cjs', 'delegation.cjs', 'renderer/audio-worklet.js',
       'renderer/index.html', 'renderer/call.js', 'renderer/call.css',
       'renderer/ink.html', 'renderer/ink.js', 'renderer/ink.css',
     ]) {
       assert.ok(files.includes(`/desktop/features/live-assistant/${asset}`),
         `Live assistant asset must be packaged: ${asset}`);
     }
+    assert.deepEqual(fs.readdirSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'live-assistant')),
+      ['screen-observer.mjs'], 'only the installed OMP screen extension is unpacked');
     const computerUsePlugin = path.join(`${asar}.unpacked`, 'desktop', 'features', 'computer-use', 'plugin');
     const computerUseManifest = JSON.parse(fs.readFileSync(path.join(computerUsePlugin, 'package.json'), 'utf8'));
     assert.equal(computerUseManifest.name, 'computer-use-linux');

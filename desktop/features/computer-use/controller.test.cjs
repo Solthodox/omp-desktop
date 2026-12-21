@@ -93,6 +93,7 @@ function fakeEnvironment(overrides = {}) {
           ...(!capabilities.legacy && capabilities.supports.snapshotId ? { snapshot_id: 'snap-1' } : {}),
           accessibility_error: null, readiness: { can_build_accessibility_tree: true },
           message: 'Read /home/secret/file', diagnostics: { secret: 'x' },
+          ...state.axOverride,
         } };
       }
       if (action === 'screenshot') {
@@ -162,6 +163,35 @@ function parseText(result) {
   assert.ok(block, 'expected a text content block');
   return block.text;
 }
+
+test('named AX lookup binds only the unique exact control and fails closed on incomplete or ambiguous trees', async () => {
+  const { controller, env, execute, begin } = await harness({ confirm: () => true });
+  try {
+    begin();
+    await execute({ action: 'list_windows' });
+    const check = () => execute({ action: 'get_app_state', window_id: 11, target_name: ' ＴＡＲＧＥＴ ' });
+    const result = await check();
+    const text = parseText(result);
+    assert.equal(result.isError, undefined, text);
+    const data = JSON.parse(text.slice(text.indexOf('\n') + 1));
+    assert.deepEqual(data.accessibility_tree, [{ index: 1, role: 'entry', name: 'Target', states: [], actions: ['activate'] }]);
+    assert.equal(Object.hasOwn(env.calls.find(call => call.action === 'get_app_state').args, 'target_name'), false);
+    const hidden = await execute({ action: 'click', observation_id: data.observation_id, element_index: 0 });
+    assert.equal(hidden.isError, true);
+    for (const override of [
+      { accessibility_tree_truncated: true },
+      { snapshot_id: null },
+      { tree_scoped: false },
+      { accessibility_tree: [{ index: 1, name: 'Target' }, { index: 1, name: 'Other' }] },
+      { accessibility_tree: [{ index: 1, name: 'Target' }, { index: 2, name: 'target' }] },
+    ]) {
+      env.state.axOverride = override;
+      assert.equal((await check()).isError, true);
+    }
+    assert.equal((await execute({ action: 'click', observation_id: data.observation_id, element_index: 1 })).isError, true);
+    assert.equal(env.calls.some(call => call.action === 'click'), false);
+  } finally { await controller.close(); }
+});
 
 test('first observation asks screen consent, caches denial, and read actions never raise or mutate', async () => {
   let allow = false;

@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   openLiveAssistant: owner => ipcRenderer.invoke('omp:live-assistant-open', owner),
   stopLiveAssistant: () => ipcRenderer.invoke('omp:live-assistant-stop'),
   onLiveAssistantToggle: callback => ipcRenderer.on('omp:live-assistant-toggle', () => callback()),
+  onLiveAssistantChooseModel: callback => ipcRenderer.on('omp:live-assistant-choose-model', (_event, payload) => callback(payload)),
   onLiveAssistantState: callback => ipcRenderer.on('omp:live-assistant-state', (_event, state) => callback(state)),
   onLiveAssistantAbort: callback => ipcRenderer.on('omp:live-assistant-abort', (_event, payload) => callback(payload)),
   inspectWorkspace: (selection) => ipcRenderer.invoke('omp:inspect-workspace', selection),

@@ -30,6 +30,8 @@
   const drawer = $('call-drawer');
   const drawerElapsed = $('drawer-elapsed');
   const drawerModel = $('drawer-model');
+  const serviceSelect = $('voice-service');
+  let selectedVoiceService = 'omp';
   const drawerComputer = $('drawer-computer');
   const drawerApproval = $('drawer-approval');
   const reviewButton = $('drawer-review-omp');
@@ -240,10 +242,38 @@
     drawerToggle.setAttribute('aria-expanded', String(expanded));
     drawerToggle.title = expanded ? 'Hide Live assistant details' : 'Live assistant details';
     drawerToggle.setAttribute('aria-label', expanded ? 'Hide Live assistant details' : 'Live assistant details');
+    endButton.disabled = Boolean(state.ending);
+    const share = state.screenShare || {};
+    const sharePhase = share.phase || 'idle';
+    $('screen-strip').hidden = sharePhase === 'idle' && !share.message;
+    $('screen-status').textContent = share.message || (sharePhase === 'sharing' && share.mode === 'watch'
+      ? `Watching · ${share.recipient} · ${share.count}/${share.limit}`
+      : { preparing: 'Checking model capability…', prepared: 'Choose a screen to share.',
+        choosing: 'Choosing screen…', sharing: 'Sharing', checking: 'Checking screen…' }[sharePhase] || '');
+    $('choose-screen').hidden = sharePhase !== 'prepared';
+    $('stop-sharing').hidden = sharePhase === 'idle';
+    $('stop-sharing').textContent = share.mode === 'watch' ? 'Stop watching' : 'Stop sharing';
+    const google = state.voiceService === 'gemini' && isLive(state);
+    $('check-screen').disabled = $('watch-screen').disabled = google || sharePhase !== 'idle';
+    $('share-gemini').hidden = !google;
+    $('share-gemini').disabled = sharePhase !== 'idle';
+    $('screen-note').hidden = !share.note;
+    $('screen-note-model').textContent = `Screen · ${share.recipient || ''}`;
+    $('screen-note-text').textContent = share.note || '';
+    serviceSelect.disabled = Boolean(isLive(state) || state.starting || state.ending || state.dictation?.active);
+    serviceSelect.value = isLive(state) ? state.voiceService : selectedVoiceService;
+    const usage = $('gemini-usage');
+    usage.hidden = !google;
+    usage.textContent = state.usage?.totalTokenCount !== undefined
+      ? `Last reported use: ${state.usage.totalTokenCount} tokens` : 'Usage unavailable';
+    $('voice-review').hidden = !state.voiceReview;
+    $('voice-review').textContent = state.voiceReview ? `Review spoken request: ${state.voiceReview}` : '';
+    $('use-voice-review').hidden = !state.voiceReview;
+    $('use-voice-review').disabled = Boolean(draft.trim());
     if (!expanded) return;
     updateElapsed();
     updateCaptions();
-    drawerModel.textContent = `Task model: ${state.taskModel || '—'}`;
+    drawerModel.textContent = `Task & screen model · ${state.taskModel || '—'}`;
     const computer = state.computer || {};
     if (state.computerReady) {
       if (computer.state === 'observing') drawerComputer.textContent = 'Computer Use: Observing' +
@@ -262,7 +292,6 @@
     muteButton.disabled = !live || state.starting || state.ending || state.voice?.phase === 'connecting';
     muteButton.textContent = state.voice?.muted ? 'Unmute mic' : 'Mute mic';
     muteButton.setAttribute('aria-pressed', String(Boolean(state.voice?.muted)));
-    endButton.disabled = Boolean(state.ending);
     dictateButton.disabled = Boolean(live || state.dictation?.active || state.starting || state.ending || sendingLocal);
     dictateButton.textContent = state.dictation?.active ? 'Dictating…' : 'Dictate';
     clearInkButton.disabled = Boolean(state.ending);
@@ -343,6 +372,11 @@
 
   function applyState(next) {
     if (!next || typeof next !== 'object') return;
+    const prevShare = state?.screenShare;
+    const nextShare = next.screenShare;
+    if (nextShare?.mode === 'watch' && (prevShare?.note !== nextShare.note ||
+        prevShare?.count !== nextShare.count || prevShare?.message !== nextShare.message))
+      window.ompScreenMedia.rebaseAfterPaint();
     state = { ...(state || {}), ...next };
     if (next.append && typeof next.append === 'object' &&
         typeof next.append.id === 'string' && typeof next.append.text === 'string') {
@@ -367,8 +401,9 @@
     localError = '';
     lastActivityAt = Date.now();
     localFolded = false;
-    const result = await callApi(api.start(), 'Could not start OMP Live.');
-    if (result.status === 'error' && result.message) localError = result.message;
+    const google = selectedVoiceService === 'gemini';
+    const result = await callApi(google ? api.startGemini() : api.start(), 'Could not start Live voice.');
+    if (result.message && result.status !== 'ready') localError = result.message;
     render();
   }
   async function submitDraft() {
@@ -542,6 +577,33 @@
   dictateButton.addEventListener('click', () => void dictateAction());
   clearInkButton.addEventListener('click', () => void clearInkAction());
   openChatButton.addEventListener('click', () => void openChatAction());
+  serviceSelect.addEventListener('change', () => {
+    selectedVoiceService = serviceSelect.value === 'gemini' ? 'gemini' : 'omp';
+    localError = '';
+    render();
+  });
+  $('use-voice-review').addEventListener('click', () => {
+    if (draft.trim() || !state?.voiceReview) return;
+    draft = input.value = state.voiceReview;
+    input.focus();
+    render();
+  });
+  async function prepareScreen(mode) {
+    const result = await callApi(api.prepareScreen(mode, mode === 'gemini' ? '' : $('screen-question').value), 'Screen checks unavailable.');
+    localError = result.status === 'ready' ? '' : result.message || 'Screen check unavailable.';
+    render();
+  }
+  $('check-screen').addEventListener('click', () => void prepareScreen('once'));
+  $('watch-screen').addEventListener('click', () => void prepareScreen('watch'));
+  $('share-gemini').addEventListener('click', () => void prepareScreen('gemini'));
+  $('choose-screen').addEventListener('click', () => void window.ompScreenMedia.choose());
+  $('stop-sharing').addEventListener('click', () => void callApi(api.stopSharing(), 'Could not stop sharing.'));
+  $('choose-model').addEventListener('click', async () => {
+    const message = 'Wait for this chat to be ready to change models.';
+    const result = await callApi(api.chooseModel(), message);
+    localError = result.status === 'ready' ? '' : result.message || message;
+    render();
+  });
   reviewButton.addEventListener('click', () => void openChatAction());
   closeButton.addEventListener('click', () => void closeAction());
   dictationFinish.addEventListener('click', () => void finishAction());

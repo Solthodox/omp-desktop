@@ -421,6 +421,23 @@ test('saved history is passive; first Send acquires the original journal exactly
   assert.deepEqual(messages.at(-2).content.filter(b => b.type === 'image').map(b => b.data), [fs.readFileSync(png, 'base64')]);
 });
 
+test('added workspaces auto-load their older chats instead of claiming the folder is empty', options, async t => {
+  const f = await fixture(t), ui = await f.open();
+  addArchive(f);
+  const empty = f.project('empty');
+  await ui.evaluate(`localStorage.setItem('omp-desktop:custom-workspaces', ${q(q([f.south.cwd, empty]))})`);
+  assert.equal(await ui.enabled('#refresh-sessions'), true);
+  await ui.click('#refresh-sessions');
+  await ui.ready(group(f.south.cwd));
+  await ui.expand(f.south.cwd);
+  await ui.ready(row(f.south.id));
+  assert.equal(await ui.text(row(f.south.id)), title);
+  assert.equal(await ui.text('#session-list-status'), '51 saved chats.');
+  await ui.ready(group(empty));
+  assert.match(await ui.evaluate(`document.querySelector(${q(group(empty))}).closest('li').querySelector('.pinned-note').textContent`),
+    /No saved chats yet/i);
+});
+
 test('an intervening CLI turn on the original journal is not lost when a preview draft is sent', options, async t => {
   const f = await fixture(t), { south } = f, ui = await f.open();
   const starts = ui.writerStarts(), before = sessionTree(f.agent);

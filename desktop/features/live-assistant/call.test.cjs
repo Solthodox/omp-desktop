@@ -25,6 +25,7 @@ function fakeGlobals() {
     }
     isDestroyed() { return this.destroyed; }
     send(channel, payload) { this.sent.push({ channel, payload }); }
+    postMessage(channel, payload, ports) { this.sent.push({ channel, payload, ports }); }
     setWindowOpenHandler() {}
     on() {}
     once() {}
@@ -181,7 +182,7 @@ function makeWriter(overrides = {}) {
   return { writer, cfg, calls };
 }
 
-async function setup(t, { bindingOverrides = {}, writerOverrides = {}, env = { DISPLAY: ':99', XDG_SESSION_TYPE: 'wayland' }, globalShortcut = true, hasExplicitOzonePlatform = false } = {}) {
+async function setup(t, { bindingOverrides = {}, writerOverrides = {}, hostOptions = {}, env = { DISPLAY: ':99', XDG_SESSION_TYPE: 'wayland' }, globalShortcut = true, hasExplicitOzonePlatform = false } = {}) {
   const fake = fakeGlobals();
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omp live call '));
   t.after(() => fs.rmSync(userDataDir, { recursive: true, force: true }));
@@ -212,6 +213,7 @@ async function setup(t, { bindingOverrides = {}, writerOverrides = {}, env = { D
     userDataDir, mainPageUrl: MAIN_PAGE, env, hasExplicitOzonePlatform,
     onCallState: state => callStates.push(state),
     onToggleRequested: () => computerCalls.push(['toggleRequested']),
+    ...hostOptions,
   });
   t.after(async () => { try { await callHost.shutdown(); } catch {} });
   async function open() {
@@ -233,6 +235,116 @@ async function setup(t, { bindingOverrides = {}, writerOverrides = {}, env = { D
   return { fake, userDataDir, writer, cfg, calls, abortCalls, computerCalls, binding, callHost, callStates,
     open, window, invoke, invokeFrom, contents, setCurrent: value => { currentValue = value; } };
 }
+
+test('Gemini consent gates media and routes only a new confirmed utterance to the owned writer', async t => {
+  const remote = [];
+  class Port extends EventEmitter {
+    start() {}
+    close() { this.closed = true; }
+    postMessage(data) {
+      if (!this.closed) queueMicrotask(() => this.peer.emit('message', { data }));
+    }
+  }
+  class Channel {
+    constructor() {
+      this.port1 = new Port();
+      this.port2 = new Port();
+      this.port1.peer = this.port2;
+      this.port2.peer = this.port1;
+    }
+  }
+  const s = await setup(t, { hostOptions: {
+    MessageChannelMain: Channel,
+    geminiConnection: event => {
+      const entry = { event, responses: [], audio: [], closed: false };
+      remote.push(entry);
+      return {
+        start: () => new Promise(resolve => { entry.confirmSetup = resolve; }),
+        close: () => { entry.closed = true; },
+        sendAudio: bytes => entry.audio.push(bytes.length),
+        setSharing: () => {},
+        endAudio: () => {},
+        respond: (...args) => entry.responses.push(args),
+      };
+    },
+  } });
+  s.writer.target = { id: 'fixture-session' };
+  assert.equal((await s.open()).status, 'ready');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await s.invoke('start-gemini')).status, 'canceled');
+  assert.equal(remote.length, 0);
+  s.fake.dialog.responses.push(1);
+  const start = s.invoke('start-gemini');
+  await delay(0);
+  const media = s.window().webContents.sent.find(item => item.channel === 'omp-call:voice-port');
+  const port = media.ports[0], generation = media.payload.generation;
+  port.on('message', ({ data }) => {
+    if (data.type === 'close') port.postMessage({ type: 'stopped', generation });
+    if (data.type === 'mute') port.postMessage({ type: 'muted', generation, muted: data.muted });
+  });
+  port.postMessage({ generation: 'old', type: 'ready' });
+  remote[0].confirmSetup();
+  await delay(0);
+  assert.equal(s.callHost.state().voice.active, false);
+  port.postMessage({ generation, type: 'ready' });
+  assert.equal((await start).status, 'ready');
+  assert.equal(s.callHost.state().voiceService, 'gemini');
+  assert.equal(s.calls.some(call => call[0] === 'startLive'), false);
+  port.postMessage({ generation, type: 'pcm', pcm: new ArrayBuffer(640) });
+  await delay(0);
+  assert.deepEqual(remote[0].audio, [640]);
+
+  const emit = remote[0].event;
+  const proposal = id => ({ type: 'toolCall', call: { id, name: 'delegate_to_omp', args: {} } });
+  emit(proposal('cancelled'));
+  emit({ type: 'toolCallCancellation', ids: ['cancelled'] });
+  await delay(0);
+  assert.equal(s.calls.filter(call => call[0] === 'promptFromCall').length, 0);
+  s.writer.promptFromCall = async (text, callId) => {
+    s.calls.push(['promptFromCall', text]);
+    s.writer.activeTurn = { callId };
+    s.callHost.turn(s.writer, { kind: 'message', messageId: 'reply', text: 'Verified public reply.' });
+    s.writer.activeTurn = null;
+    s.callHost.turn(s.writer, { kind: 'result', status: 'completed', settled: true });
+    return { status: 'admitted' };
+  };
+  emit({ type: 'voiceActivity', activity: 'start' });
+  emit({ type: 'transcription', role: 'input', text: 'What is the status?', finished: true });
+  emit({ type: 'voiceActivity', activity: 'end' });
+  emit(proposal('admitted'));
+  await delay(0);
+  assert.deepEqual(s.calls.filter(call => call[0] === 'promptFromCall'), [['promptFromCall', 'Live voice request: What is the status?']]);
+  assert.deepEqual(remote[0].responses, [['admitted', 'delegate_to_omp', { status: 'completed', text: 'Verified public reply.' }, 'WHEN_IDLE']]);
+  assert.equal((await s.invoke('mute', true)).muted, true);
+  port.postMessage({ generation, type: 'pcm', pcm: new ArrayBuffer(640) });
+  await delay(0);
+  assert.deepEqual(remote[0].audio, [640]);
+  assert.equal((await s.invoke('end')).status, 'ended');
+  assert.equal(remote[0].closed, true);
+  assert.equal(s.calls.some(call => call[0] === 'stopLive'), false);
+});
+
+test('model switching keeps voice on decline and does not abort work to switch', async t => {
+  const s = await setup(t);
+  await s.open();
+  s.fake.dialog.responses.push(1);
+  assert.equal((await s.invoke('start')).status, 'ready');
+  const change = () => {
+    s.writer.model = { provider: 'second', id: 'fixture' };
+    return { status: 'ready' };
+  };
+  assert.equal((await s.callHost.changeModel(s.writer, change)).status, 'canceled');
+  assert.equal(s.callHost.state().voice.active, true);
+  assert.equal(s.callHost.state().taskModel, 'localfixture/fixture');
+  s.writer.activeTurn = { pendingAdmissions: 1 };
+  assert.equal((await s.callHost.changeModel(s.writer, change)).status, 'busy');
+  s.writer.activeTurn = null;
+  s.fake.dialog.responses.push(1);
+  assert.equal((await s.callHost.changeModel(s.writer, change)).status, 'ready');
+  assert.equal(s.callHost.state().voice.active, false);
+  assert.equal(s.callHost.state().taskModel, 'second/fixture');
+  assert.equal(s.abortCalls.length, 0);
+});
 
 test('open creates a frameless sandboxed floating bar without starting capture and reopens the same call', async t => {
   const s = await setup(t);

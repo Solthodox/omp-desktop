@@ -47,6 +47,15 @@
       </div>
     </section>
     <p id="call-status" class="call-status" role="status" aria-live="polite" hidden></p>
+    <div id="screen-strip" class="dictation-strip" hidden>
+      <span id="screen-status" class="dictation-preview" role="status"></span>
+      <button id="choose-screen" class="small-button primary" type="button" hidden>Choose screen</button>
+      <button id="stop-sharing" class="small-button" type="button" hidden>Stop sharing</button>
+    </div>
+    <section id="screen-note" class="call-note" aria-label="Screen check result" hidden>
+      <span id="screen-note-model" class="call-note-role"></span>
+      <p id="screen-note-text" class="call-note-text"></p>
+    </section>
     <div id="dictation-strip" class="dictation-strip" hidden>
       <span id="dictation-state" class="dictation-state">Dictating</span>
       <span id="dictation-preview" class="dictation-preview" aria-label="Dictation preview"></span>
@@ -61,8 +70,28 @@
     <section id="call-drawer" class="call-drawer" aria-label="Live assistant details" hidden>
       <div class="drawer-facts">
         <span id="drawer-elapsed">Elapsed 0:00</span>
-        <span id="drawer-model">Task model: —</span>
+        <span id="drawer-model">Task &amp; screen model · —</span>
+        <button type="button" id="choose-model">Change model</button>
         <span id="drawer-computer">Computer Use readiness unknown</span>
+      </div>
+      <div class="drawer-setting-row">
+        <label for="voice-service">Voice service</label>
+        <select id="voice-service">
+          <option value="omp">OMP Live</option>
+          <option value="gemini">Gemini 4 Live</option>
+        </select>
+      </div>
+      <p id="gemini-usage" class="drawer-note" hidden></p>
+      <button id="share-gemini" class="drawer-button" type="button" hidden>Share screen with Google</button>
+      <p id="voice-review" class="drawer-note" hidden></p>
+      <button id="use-voice-review" class="drawer-button" type="button" hidden>Copy request to empty draft</button>
+      <div class="drawer-setting-row">
+        <label for="screen-question">Screen question</label>
+        <input id="screen-question" type="text" maxlength="500">
+      </div>
+      <div class="drawer-actions">
+        <button id="check-screen" class="drawer-button" type="button">Check screen</button>
+        <button id="watch-screen" class="drawer-button" type="button">Watch</button>
       </div>
       <p id="drawer-approval" class="drawer-approval" role="status" hidden>Approval waiting in OMP.</p>
       <div class="drawer-actions">
@@ -95,6 +124,7 @@
       <p id="drawer-caption-note" class="drawer-note">Screen ink is drawn by OMP Desktop as a display-only canvas overlay and never sends input or edits the underlying application. Tool screenshots and results may be saved in this chat’s journal; delegated output goes to the OMP Live service.</p>
     </section>
   </main>
+  <script src="media.js"></script>
   <script src="call.js"></script>
 </body>
 </html>

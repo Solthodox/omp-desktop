@@ -18,6 +18,7 @@ window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, {
   const installSkillBtn = document.getElementById('workspace-browser-install-skill');
   const dismissBannerBtn = document.getElementById('workspace-browser-dismiss-banner');
   const overlays = '[popover]:popover-open, #activity-popover:not([hidden]), [role="menu"], [role="listbox"]';
+  const layoutRoot = document.querySelector('.workspace-layout');
 
   let lease;
   let browser;
@@ -138,14 +139,20 @@ window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, {
   }
 
   const observer = new ResizeObserver(geometryChanged);
-  observer.observe(slot);
-  observer.observe(rail);
+  for (const element of [slot, rail, panel, layoutRoot].filter(Boolean)) observer.observe(element);
+  if (typeof IntersectionObserver === 'function') {
+    // A panel can move without resizing when a neighboring rail changes width.
+    const intersections = new IntersectionObserver(geometryChanged);
+    intersections.observe(slot);
+    intersections.observe(rail);
+  }
   window.addEventListener('resize', geometryChanged);
+  window.visualViewport?.addEventListener('resize', geometryChanged);
   window.addEventListener('scroll', schedule, true);
   document.addEventListener('toggle', schedule, true);
   new MutationObserver(schedule).observe(document.body, {
     subtree: true, childList: true, attributes: true,
-    attributeFilter: ['open', 'hidden', 'class', 'inert', 'aria-expanded', 'data-dragging'],
+    attributeFilter: ['open', 'hidden', 'class', 'style', 'inert', 'aria-expanded', 'aria-hidden', 'data-dragging'],
   });
 
   api.onWorkspaceBrowser(event => {
@@ -240,6 +247,7 @@ window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, {
       lease = nextLease;
       browser = state;
       paint();
+      if (active) schedule();
       if (lease && pendingUrl) {
         const queued = pendingUrl;
         pendingUrl = undefined;

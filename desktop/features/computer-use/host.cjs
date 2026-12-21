@@ -495,7 +495,7 @@ function createComputerUseHost(options = {}) {
   function openWriter({
     isCurrent = () => false, confirm = async () => false, publish = () => {},
     isLiveAuthorized = () => false, isCallTurnActive = () => false,
-    ensureLiveReady = null, publishActivity = () => {},
+    ensureLiveReady = null, publishActivity = () => {}, onTiming = () => {},
   } = {}) {
     const writer = {
       id: ++writerSeq,
@@ -570,6 +570,7 @@ function createComputerUseHost(options = {}) {
           createBackend: createBackendForTurn,
           probeBackend: probeForTurn,
           combinedConsent: true,
+          onTiming,
           sessionConsent: desktopSessionConsent,
           confirm: async (dialog, meta = {}) => {
             if (writer.closed || writer.failed || writer.disabled) return false;
@@ -577,8 +578,10 @@ function createComputerUseHost(options = {}) {
             if (!writer.isCurrent(sessionId)) return false;
             if (typeof writer.confirm !== 'function') return false;
             let answer = false;
+            onTiming('approvalStart');
             try { answer = Boolean(await writer.confirm(dialog, { sessionId })); }
             catch { answer = false; }
+            finally { onTiming('approvalEnd'); }
             if (writer.closed || writer.failed || writer.disabled) return false;
             if (!writer.isCurrent(sessionId)) return false;
             return answer;
@@ -623,7 +626,11 @@ function createComputerUseHost(options = {}) {
             }
             return writer.isCurrent(sessionId);
           },
-          applyAnnotation: payload => applyWriterAnnotation(writer, payload),
+          applyAnnotation: async payload => {
+            const shown = await applyWriterAnnotation(writer, payload);
+            if (shown.status === 'shown') onTiming('inkAck');
+            return shown;
+          },
           guard: info => {
             if (writer.closed || writer.failed || writer.disabled || !writer.ready ||
                 !writer.instrumented || !writer.isCurrent(info?.sessionId || '')) return false;
@@ -768,7 +775,8 @@ function createComputerUseHost(options = {}) {
           failWriter('The computer-use extension opened a live turn without an authorized Live assistant call.');
           return;
         }
-        const source = frame.source === 'live' ? 'live' : 'prompt';
+        const source = frame.source === 'live' ||
+          writer.isCallTurnActive(frame.sessionId) && writer.isLiveAuthorized(frame.sessionId) ? 'live' : 'prompt';
         void ensureController().then(controller => {
           if (writer.closed || writer.failed || writer.disabled) return;
           if (source === 'live' && (!writer.isLiveAuthorized(frame.sessionId) || !writer.isCallTurnActive(frame.sessionId))) {
