@@ -264,8 +264,8 @@ function createCodexDotHost({
     const approved = Boolean(await confirm({
       type: 'warning',
       title: 'Clear Codex Dot session?',
-      message: 'Sign out and clear cookies, storage, and cache for OMP Desktop’s embedded Codex Dot view?',
-      detail: 'This affects only OMP Desktop’s isolated Dot view (`persist:omp-dot`). It does not sign out Codex Desktop, your external browser, or any OMP provider.',
+      message: 'Sign out and clear ChatGPT / OpenAI / Google login cookies and storage for Codex Dot?',
+      detail: 'This removes ChatGPT, OpenAI, and Google sign-in data from OMP Desktop’s embedded browser session (`persist:omp-browser`). It does not sign out Codex Desktop, your external browser, unrelated embedded-browser sites, or any OMP provider.',
       confirmLabel: 'Clear Dot session',
     }));
     if (!approved) return { status: 'canceled', ...snapshot() };

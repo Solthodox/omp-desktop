@@ -390,7 +390,7 @@
     const persistRow = makeToggleRow(
       'settings-codex-dot-persist',
       'Keep Dot signed in across restarts',
-      'Stores Dot login cookies in an isolated OMP Desktop partition (`persist:omp-dot`), separate from OMP profiles and the workspace browser.',
+      'Shares OMP Desktop’s embedded browser session (`persist:omp-browser`) with per-view permission isolation so existing embedded ChatGPT / Google logins work seamlessly, while staying separate from OMP profiles.',
       true,
     );
     const clearRow = el('div', 'omp-settings-browser-subrow');

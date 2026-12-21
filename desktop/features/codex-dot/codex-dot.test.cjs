@@ -20,6 +20,7 @@ const {
 } = require('./dot-url.cjs');
 const { createCodexRemoteHost } = require('./remote-host.cjs');
 const { createCodexDotHost, toSurfaceBounds } = require('./dot-host.cjs');
+const { registerSessionPermissions } = require('../browser/session-permissions.cjs');
 
 function syntheticJwt({ expOffsetSec = 3600, accountId = 'acct-test-123', planType = 'plus' } = {}) {
   const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
@@ -356,4 +357,36 @@ test('dot-host enforces opt-in gating, zoom-scaled bounds, and native confirmati
   assert.equal(lastSurface.isDisposed(), true);
   assert.equal(toSurfaceBounds(fakeDoc, { x: -1, y: 0, width: 100, height: 100 }, { width: 800, height: 600 }), null);
   assert.ok(confirms.length >= 4);
+});
+
+test('shared session-permissions keeps workspace browser tabs deny-all while routing Dot permissions', () => {
+  let checkHandler;
+  let requestHandler;
+  const fakeSession = {
+    setPermissionCheckHandler: fn => { checkHandler = fn; },
+    setPermissionRequestHandler: fn => { requestHandler = fn; },
+  };
+  const dotWc = { id: 'dot' };
+  const browserWc = { id: 'browser-tab' };
+
+  const unregister = registerSessionPermissions(fakeSession, dotWc, {
+    check: perm => perm === 'media',
+    request: (perm, cb) => cb(perm === 'media'),
+  });
+  // Calling registerSessionPermissions with null (as browser-surface does) must NOT overwrite Dot's handler.
+  registerSessionPermissions(fakeSession, null, null);
+
+  assert.equal(checkHandler(dotWc, 'media', 'https://chatgpt.com'), true);
+  assert.equal(checkHandler(dotWc, 'geolocation', 'https://chatgpt.com'), false);
+  assert.equal(checkHandler(browserWc, 'media', 'https://chatgpt.com'), false);
+
+  let dotReq = null;
+  let browserReq = null;
+  requestHandler(dotWc, 'media', res => { dotReq = res; }, {});
+  requestHandler(browserWc, 'media', res => { browserReq = res; }, {});
+  assert.equal(dotReq, true);
+  assert.equal(browserReq, false);
+
+  unregister();
+  assert.equal(checkHandler(dotWc, 'media', 'https://chatgpt.com'), false);
 });

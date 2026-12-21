@@ -81,6 +81,8 @@ function inspect(file) {
       assert.ok(files.includes(`/desktop/features/computer-use/${asset}`),
         `computer-use feature presenter must be packaged: ${asset}`);
     }
+    assert.ok(files.includes('/desktop/features/browser/session-permissions.cjs'),
+      'shared browser/codex-dot per-webContents permission dispatcher must be packaged');
     for (const asset of ['preferences.cjs', 'dot-url.cjs', 'dot-surface.cjs', 'remote-host.cjs', 'dot-host.cjs', 'renderer.js', 'renderer.css']) {
       assert.ok(files.includes(`/desktop/features/codex-dot/${asset}`),
         `codex-dot feature asset must be packaged: ${asset}`);

@@ -5,7 +5,7 @@
 ## Architecture and security boundaries
 
 - **Disabled by default:** OMP Desktop stays model-agnostic. Until **Settings → Integrations → Codex Dot** is enabled (`<userData>/codex-dot-preferences.json`), no sidebar entry appears, no `WebContentsView` is created, no network request is sent to `chatgpt.com`, and no `codex` CLI process is spawned.
-- **Single persistent Dot view:** Clicking **Dot** in the left sidebar switches the main pane to your single persistent Dot assistant (`https://chatgpt.com/dots`) inside an isolated Electron `WebContentsView` (`partition: persist:omp-dot`, `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `webSecurity: true`, `webviewTag: false`). OMP writers, sessions, drafts, and profiles are untouched.
+- **Single persistent Dot view:** Clicking **Dot** in the left sidebar switches the main pane to your single persistent Dot assistant (`https://chatgpt.com/dots`) inside OMP Desktop's sandboxed embedded browser session (`partition: persist:omp-browser`, `sandbox: true`, `contextIsolation: true`, `nodeIntegration: false`, `webSecurity: true`, `webviewTag: false`) with per-`webContents` permission scoping (`desktop/features/browser/session-permissions.cjs`) so workspace Browser tabs remain deny-all while existing embedded ChatGPT/Google logins work cleanly without UA/Client-Hints spoofing. OMP writers, sessions, drafts, and profiles are untouched.
 - **No vendored OpenAI code or marks:** Zero files, assets, icons, or patches from `/opt/codex-desktop` or `codex-desktop-linux` are copied into OMP Desktop.
 - **Strict URL, popup, and permission gates:**
   - `OMP_DESKTOP_CODEX_DOT_URL` is honored **only** for loopback (`127.0.0.1`, `localhost`, `[::1]`) endpoints in tests; arbitrary remote overrides are ignored.
@@ -46,7 +46,7 @@ Use a disposable Linux amd64 OS account or VM (or explicitly review and install 
   - `OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_CLI="$(command -v omp)" node --test desktop/features/codex-dot/codex-dot-ui.test.cjs desktop/features/settings/live-preferences-ui.test.cjs desktop/features/workspace/settings-ui.test.cjs` → **3 passed, 0 failed, exit 0**.
   - Verified default-off sidebar hiding with zero requests to the loopback Dot server, opt-in toggle via **Settings → Integrations → Codex Dot**, left-sidebar single **Dot** activation and loopback page load, **This PC** drawer status without token/account leakage, clean return to OMP chat with the existing OMP writer intact, clean sidebar removal when disabled, and no regression to the **Settings → Integrations → Live assistant** tab.
 - Linux Debian package build & inspection:
-  - `npm run package:linux` → **exit 0**, artifact `dist/omp-desktop-1.0.0-amd64.deb`, SHA-256 `5721b49d623a97f4b11a1631bead9c764694b8461c710b4502d674ab6cd8d932`.
+  - `npm run package:linux` → **exit 0**, artifact `dist/omp-desktop-1.0.0-amd64.deb`, SHA-256 `577044eaa326557c45d3d48fdf3882ead2e2316fa135772b7f997108937c526c`.
   - `npm run test:package-linux` → **exit 0** (root-owned Chromium sandbox helper, AppArmor policy, sandboxed app-menu entry, all 7 `codex-dot` runtime assets packaged, zero `*.test.cjs` files packaged).
   - Packaged-binary UI run: `OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_CLI="$(command -v omp)" OMP_DESKTOP_TEST_BINARY="$PWD/dist/linux-unpacked/omp-desktop" node --test desktop/features/codex-dot/codex-dot-ui.test.cjs` → **1 passed, 0 failed, exit 0**.
 - Offline roadmap / parity checks:

@@ -3,6 +3,7 @@
 const { randomUUID } = require('node:crypto');
 const { WebContentsView, session } = require('electron');
 const { normalizeBrowserUrl, isAllowedProtocol } = require('./browser-url.cjs');
+const { registerSessionPermissions } = require('./session-permissions.cjs');
 
 const MAX_BOUNDS = 100_000;
 
@@ -317,8 +318,9 @@ function createBrowserSurface({ window, persist = true, onState = () => {}, onCr
   const persistent = persist !== false;
   const partition = persistent ? PERSISTENT_PARTITION : `omp-browser-${randomUUID()}`;
   const isolatedSession = session.fromPartition(partition);
-  isolatedSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
-  isolatedSession.setPermissionCheckHandler(() => false);
+  // Ensure the partition defaults to deny-all for browser tabs without clobbering
+  // explicit per-webContents handlers (such as opt-in Codex Dot voice confirmation).
+  registerSessionPermissions(isolatedSession, null, null);
   const view = new WebContentsView({
     webPreferences: {
       partition,

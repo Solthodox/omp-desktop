@@ -2,23 +2,44 @@
 
 const { randomUUID } = require('node:crypto');
 const { WebContentsView, session } = require('electron');
+const { registerSessionPermissions } = require('../browser/session-permissions.cjs');
 const {
   resolveDotHomeUrl,
   isTrustedDotOrigin,
   isAllowedNavigationUrl,
   isAllowedPopupUrl,
-  chromeCompatibleUserAgent,
-  chromeMajorVersion,
-  sanitizeDotRequestHeaders,
 } = require('./dot-url.cjs');
 
-const PERSISTENT_PARTITION = 'persist:omp-dot';
+// Share the embedded workspace browser's persistent Chromium session so existing
+// ChatGPT / Google logins work identically without User-Agent or Client-Hints spoofing.
+const PERSISTENT_PARTITION = 'persist:omp-browser';
 const MAX_BOUNDS = 100_000;
+const DOT_COOKIE_DOMAINS = ['chatgpt.com', 'openai.com', 'accounts.google.com'];
+const DOT_STORAGE_ORIGINS = [
+  'https://chatgpt.com',
+  'https://auth.openai.com',
+  'https://accounts.google.com',
+];
+
+async function clearCookiesForDomains(targetSession, domains) {
+  const cookies = await targetSession.cookies.get({});
+  const removals = [];
+  for (const cookie of cookies) {
+    const rawDomain = String(cookie.domain || '').replace(/^\./, '').toLowerCase();
+    const matches = domains.some(domain => rawDomain === domain || rawDomain.endsWith(`.${domain}`));
+    if (!matches || !rawDomain) continue;
+    const protocol = cookie.secure ? 'https://' : 'http://';
+    const cookieUrl = `${protocol}${rawDomain}${cookie.path || '/'}`;
+    removals.push(targetSession.cookies.remove(cookieUrl, cookie.name).catch(() => {}));
+  }
+  await Promise.all(removals);
+}
 
 async function clearPersistentDotData() {
   const target = session.fromPartition(PERSISTENT_PARTITION);
-  await target.clearCache();
-  await target.clearStorageData();
+  await clearCookiesForDomains(target, DOT_COOKIE_DOMAINS);
+  await Promise.all(DOT_STORAGE_ORIGINS.map(origin =>
+    target.clearStorageData({ origin }).catch(() => {})));
 }
 
 function createDotSurface({
@@ -51,6 +72,20 @@ function createDotSurface({
     mediaGranted: false,
     crashed: false,
   };
+
+  const view = new WebContentsView({
+    webPreferences: {
+      partition,
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webSecurity: true,
+      allowRunningInsecureContent: false,
+      webviewTag: false,
+    },
+  });
+
+  const contents = view.webContents;
 
   function emit(patch = {}) {
     if (disposed) return;
@@ -87,71 +122,39 @@ function createDotSurface({
     return mediaPromptPending;
   }
 
-  isolatedSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
-    if (disposed || !isTrustedDotOrigin(requestingOrigin, env)) return false;
-    if (permission === 'media') return mediaGranted;
-    if (permission === 'fullscreen' || permission === 'clipboard-sanitized-write') return true;
-    return false;
-  });
-
-  isolatedSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
-    const origin = details?.requestingUrl || '';
-    if (disposed || !isTrustedDotOrigin(origin, env)) {
-      callback(false);
-      return;
-    }
-    if (permission === 'media') {
-      const types = Array.isArray(details?.mediaTypes) ? details.mediaTypes : [];
-      // Dot Live calls need microphone audio (and optionally camera if requested inside Dot);
-      // gate behind an explicit native Cancel-default confirmation dialog.
-      if (types.length && !types.every(t => t === 'audio' || t === 'video')) {
+  const unregisterPermissions = registerSessionPermissions(isolatedSession, contents, {
+    check: (permission, requestingOrigin) => {
+      if (disposed || !isTrustedDotOrigin(requestingOrigin, env)) return false;
+      if (permission === 'media') return mediaGranted;
+      if (permission === 'fullscreen' || permission === 'clipboard-sanitized-write') return true;
+      return false;
+    },
+    request: (permission, callback, details) => {
+      const origin = details?.requestingUrl || '';
+      if (disposed || !isTrustedDotOrigin(origin, env)) {
         callback(false);
         return;
       }
-      void requestMediaGrant(origin).then(allowed => callback(Boolean(allowed)));
-      return;
-    }
-    if (permission === 'fullscreen' || permission === 'clipboard-sanitized-write') {
-      callback(true);
-      return;
-    }
-    callback(false);
-  });
-
-  const cleanUa = chromeCompatibleUserAgent(isolatedSession.getUserAgent());
-  const chromeMajor = chromeMajorVersion(cleanUa);
-  if (cleanUa) isolatedSession.setUserAgent(cleanUa);
-
-  isolatedSession.webRequest.onBeforeSendHeaders((details, callback) => {
-    if (disposed) {
-      callback({ requestHeaders: details.requestHeaders });
-      return;
-    }
-    const requestHeaders = sanitizeDotRequestHeaders(details.url, details.requestHeaders, {
-      userAgent: cleanUa,
-      chromeMajor,
-    });
-    callback({ requestHeaders });
-  });
-
-  const view = new WebContentsView({
-    webPreferences: {
-      partition,
-      sandbox: true,
-      contextIsolation: true,
-      nodeIntegration: false,
-      webSecurity: true,
-      allowRunningInsecureContent: false,
-      webviewTag: false,
+      if (permission === 'media') {
+        const types = Array.isArray(details?.mediaTypes) ? details.mediaTypes : [];
+        if (types.length && !types.every(t => t === 'audio' || t === 'video')) {
+          callback(false);
+          return;
+        }
+        void requestMediaGrant(origin).then(allowed => callback(Boolean(allowed)));
+        return;
+      }
+      if (permission === 'fullscreen' || permission === 'clipboard-sanitized-write') {
+        callback(true);
+        return;
+      }
+      callback(false);
     },
   });
 
-  const contents = view.webContents;
-  if (cleanUa) contents.setUserAgent(cleanUa);
-
   function popupOptions() {
     return {
-      width: 920,
+      width: 960,
       height: 740,
       minWidth: 420,
       minHeight: 360,
@@ -171,8 +174,13 @@ function createDotSurface({
     };
   }
 
+  function clearPoisonedGoogleRejection(url) {
+    if (typeof url === 'string' && /^https:\/\/accounts\.google\.com\/.*\/rejected/i.test(url)) {
+      void clearCookiesForDomains(isolatedSession, ['accounts.google.com']);
+    }
+  }
+
   function guardPopupContents(popupContents) {
-    if (cleanUa) popupContents.setUserAgent(cleanUa);
     popupContents.on('will-attach-webview', event => event.preventDefault());
     popupContents.on('will-navigate', (event, targetUrl) => {
       if (!isAllowedPopupUrl(targetUrl, env)) event.preventDefault();
@@ -180,6 +188,7 @@ function createDotSurface({
     popupContents.on('will-redirect', (event, targetUrl) => {
       if (!isAllowedPopupUrl(targetUrl, env)) event.preventDefault();
     });
+    popupContents.on('did-navigate', (_event, targetUrl) => clearPoisonedGoogleRejection(targetUrl));
     popupContents.setWindowOpenHandler(details => windowOpenResponse(details.url));
     popupContents.on('did-create-window', popup => trackPopup(popup));
   }
@@ -222,7 +231,10 @@ function createDotSurface({
   contents.on('did-start-loading', () => emit({ loading: true, error: '', crashed: false }));
   contents.on('did-stop-loading', () => emit({ loading: false }));
   contents.on('page-title-updated', () => emit());
-  contents.on('did-navigate', () => emit({ error: '' }));
+  contents.on('did-navigate', (_event, targetUrl) => {
+    clearPoisonedGoogleRejection(targetUrl);
+    emit({ error: '' });
+  });
   contents.on('did-navigate-in-page', () => emit({ error: '' }));
   contents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
@@ -309,11 +321,7 @@ function createDotSurface({
         try { popup.destroy(); } catch { /* ignore */ }
       }
     }
-    try {
-      isolatedSession.setPermissionRequestHandler(null);
-      isolatedSession.setPermissionCheckHandler(null);
-      isolatedSession.webRequest.onBeforeSendHeaders(null);
-    } catch { /* ignore */ }
+    try { unregisterPermissions(); } catch { /* ignore */ }
     if (!contents.isDestroyed()) {
       try { contents.close({ waitForBeforeUnload: false }); } catch { /* ignore */ }
     }
@@ -335,6 +343,7 @@ function createDotSurface({
 
 module.exports = {
   PERSISTENT_PARTITION,
+  DOT_COOKIE_DOMAINS,
   clearPersistentDotData,
   createDotSurface,
 };
