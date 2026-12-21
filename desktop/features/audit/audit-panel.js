@@ -22,6 +22,7 @@
     onSwitchSecurity,
     onOpenProviders,
     onRunPrompt,
+    onStartVibeHunt,
     onOpenFile,
     onOpenWarroom,
     onStopWarroom,
@@ -31,11 +32,16 @@
 
     let visible = false;
     let loading = false;
+    let generationTimer = null;
+    let checkingGeneration = false;
     let state = null;
     let serverState = { running: false };
     let statusText = '';
     let statusKind = '';
     let scopeOpen = false;
+    let scopeForm = null;
+    let scopeDraftBase = null;
+    const staticHost = el('section', 'audit-static-analysis');
     let exportTargetId = null;
 
     function setStatus(text, kind = '') {
@@ -49,15 +55,16 @@
       }
     }
 
-    async function refresh() {
+    async function refresh({quiet = false} = {}) {
       if (loading) return;
       loading = true;
-      setStatus('Inspecting workspace audit state…');
+      if (!quiet) setStatus('Inspecting workspace audit state…');
       try {
         const res = await window.ompDesktop.auditInspect();
         if (res?.status === 'ready') {
+          if (state?.cwd !== res.cwd) { scopeForm = null; scopeDraftBase = null; }
           state = res;
-          setStatus('');
+          if (!quiet || statusKind === 'error') setStatus('');
         } else {
           state = null;
           setStatus(res?.message || 'Audit workbench unavailable.', 'error');
@@ -78,63 +85,83 @@
 
     function buildPlaybookPrompt(kind, finding) {
       const scope = state?.scope || {};
-      const inScope = Array.isArray(scope.include) && scope.include.length ? scope.include.join(', ') : 'src/, contracts/';
-      if (kind === 'recon') {
-        return [
-          'Run Stage 1 (Recon & Invariants) for this Web3 audit:',
-          '1. Call `audit_situation_report` first.',
-          `2. Inspect the in-scope contracts (${inScope}) and map actors, privileges, external calls, token flows, and core value-conservation invariants.`,
-          '3. Post any initial architectural leads via `audit_post_lead` with `provenance: "source-anchored"`.',
-        ].join('\n');
-      }
-      if (kind === 'vibe-hunt') {
-        return [
-          'Run Stage 2 (Multi-Lane Parallel Hunt) using Vibe mode if available:',
-          '1. Every lane MUST call `audit_situation_report` first so we do not duplicate existing leads or re-investigate refuted dead-ends.',
-          `2. Split in-scope contracts (${inScope}) into parallel audit lanes: (a) Access Control & Privileges, (b) Accounting, Shares & Rounding, (c) Oracles, Price Manipulation & Flash Loans, (d) Reentrancy & Cross-Contract State Machine.`,
-          '3. Post every concrete lead via `audit_post_lead` (exact file + line + vulnClass + summary + impact).',
-        ].join('\n');
-      }
-      if (kind === 'refute') {
-        return [
-          'Run Stage 3 (Adversarial Refutation & Deterministic Cite-Check):',
-          '1. Call `audit_situation_report` to list all active non-proven leads.',
-          '2. For each lead, actively try to disprove it. Use `audit_cite_check` to verify every claimed guard or modifier against executable Solidity code (never trust comments).',
-          '3. Update disproven leads with `audit_post_lead` setting `provenance: "refuted"` and `refutationReason`. Promote surviving leads to `provenance: "survived"`.',
-        ].join('\n');
-      }
-      if (kind === 'poc' && finding) {
-        const loc = finding.file ? `${finding.file}${finding.line ? `:${finding.line}` : ''}` : finding.id;
-        return [
-          `Build a minimal, fork-only Foundry PoC for finding ${finding.id} ("${finding.title}" at ${loc}):`,
-          '1. Write a clean Foundry test under `test/` demonstrating concrete exploit impact.',
-          `2. Run \`audit_run_poc\` with \`findingId: "${finding.id}"\`, \`testPath\`, and \`testName\` (strictly local/fork-only; never broadcast).`,
-          '3. If the test fails because the bug is actually guarded, mark the finding `provenance: "refuted"` with `audit_post_lead`.',
-        ].join('\n');
+      if (window.ompAuditPlaybooks?.buildPlaybookPrompt) {
+        return window.ompAuditPlaybooks.buildPlaybookPrompt(kind, {
+          scope,
+          scopeStatus: state?.scopeStatus || (Array.isArray(scope.include) && scope.include.length ? 'confirmed' : 'missing'),
+          reconStatus: state?.reconStatus || null,
+          finding: finding || null,
+        });
       }
       return '';
     }
 
-    async function handleRunSlither() {
-      setStatus('Running Slither static analysis…');
+    async function handleVibeHunt() {
+      const displayed = state?.cwd;
       try {
-        const res = await window.ompDesktop.auditRunSlither();
-        if (res?.status === 'ready') {
-          if (state) state.findings = res.findings;
-          setStatus(`Slither complete: ${res.inScopeLeads} in-scope (${res.created} new, ${res.updated} corroborated).`, 'ready');
+        const fresh = await window.ompDesktop.auditReconStatus();
+        if (fresh?.status !== 'ready' || !displayed || displayed !== fresh.cwd ||
+            displayed !== state?.cwd || fresh.reconStatus?.state !== 'ready') {
+          await refresh();
+          setStatus('Stage 2 requires a current, ready Recon snapshot.','error');
+          return;
+        }
+        state.reconStatus = fresh.reconStatus;
+        if (!isSecurityProfileActive()) {
+          setStatus('Switch to the `security` OMP profile to start Stage 2 Vibe Hunt.','error');
           render();
+          return;
+        }
+        const response = await window.ompDesktop.auditHuntStart();
+        if (response?.status !== 'ready') {
+          setStatus(response?.message || 'Could not start Stage 2 Vibe Hunt.','error');
+          return;
+        }
+        const result = response.result || {};
+        const huntStatus = result.huntStatus || result.state || result.hunt?.status || 'pending';
+        const runId = result.runId || result.hunt?.runId || '';
+        if (result.reused && !['pending', 'awaiting_gap_closure'].includes(huntStatus)) {
+          await refresh();
+          setStatus(`Hunt ${runId} is already ${huntStatus}; inspect Vibe workers or cancel it first.`,'error');
+          return;
+        }
+        if (!result.prompt) {
+          setStatus('Coordinator did not return a hunt director prompt.','error');
+          return;
+        }
+        await refresh();
+        onStartVibeHunt?.(result.prompt, huntStatus);
+      } catch {
+        setStatus('Could not verify Recon freshness or start the hunt.','error');
+      }
+    }
+
+    async function handleHuntCancel() {
+      setStatus('Cancelling hunt…');
+      try {
+        const response = await window.ompDesktop.auditHuntCancel();
+        if (response?.status === 'ready') {
+          if (state) state.huntStatus = response.result || response.huntStatus || state.huntStatus;
+          await refresh();
+          setStatus('Hunt cancelled.','ready');
         } else {
-          setStatus(res?.message || 'Slither run failed.', 'error');
+          setStatus(response?.message || 'Could not cancel hunt.','error');
         }
       } catch {
-        setStatus('Could not run Slither.', 'error');
+        setStatus('Could not cancel hunt.','error');
       }
+    }
+
+    async function desktopAction(method, payload, cwd) {
+      const response = await window.ompDesktop[method]({...payload,cwd});
+      if (response?.status !== 'ready') throw new Error(response?.message || 'Workspace changed. Refresh and retry.');
+      return response.result;
     }
 
     async function handleCiteCheck(finding) {
       setStatus(`Cite-checking ${finding.id}…`);
       try {
-        const res = await window.ompDesktop.auditCiteCheck({ findingId: finding.id });
+        const res = await window.ompDesktop.auditCiteCheck({ findingId: finding.id, expectedRowVersion: finding.rowVersion });
         if (res?.status === 'ready') {
           if (state) state.findings = res.findings;
           setStatus(res.result?.reason || 'Cite-check complete.', res.result?.verified ? 'ready' : 'error');
@@ -206,16 +233,19 @@
         forkBlock: String(data.get('forkBlock') || '').trim() || null,
         invariants: String(data.get('invariants') || ''),
       };
-      setStatus('Saving .omp-audit/scope.json…');
+      setStatus('Saving reviewed scope…');
       try {
-        const res = await window.ompDesktop.auditSaveScope({ scope });
+        const res = await window.ompDesktop.auditSaveScope({ scope, cwd:scopeDraftBase.cwd, expectedScopeRevision:scopeDraftBase.revision });
         if (res?.status === 'ready') {
           if (state) {
             state.scope = res.scope;
             state.scopeExists = true;
+            state.scopeStatus = res.scopeStatus || (Array.isArray(res.scope?.include) && res.scope.include.length ? 'confirmed' : 'explicitly-empty');
+            state.scopeRevision = res.scopeRevision || state.scopeRevision || null;
           }
-          scopeOpen = false;
-          setStatus('Saved .omp-audit/scope.json (git-excluded).', 'ready');
+          scopeOpen = false; scopeForm = scopeDraftBase = null;
+          await refresh();
+          setStatus('Scope saved: ' + res.scopeStatus + '.', 'ready');
           render();
         } else {
           setStatus(res?.message || 'Could not save scope.', 'error');
@@ -294,6 +324,78 @@
 
       if (!state) return;
 
+      // Scope + Recon status strip
+      const scopeStatus = state.scopeStatus || 'missing';
+      if (scopeStatus !== 'confirmed') {
+        const msg = scopeStatus === 'invalid'
+          ? `Scope INVALID: ${state.scopeError || 'malformed .omp-audit/scope.json'} — fix Scope before auditing.`
+          : scopeStatus === 'explicitly-empty'
+            ? 'Scope EXPLICITLY EMPTY (include=[]) — confirm in-scope paths before auditing.'
+            : 'Scope UNCONFIRMED. Review the proposal in Scope & Fork, then approve it before auditing.';
+        const warn = el('div', 'audit-banner audit-banner-warn');
+        warn.append(el('span', '', msg));
+        panel.append(warn);
+      }
+      const reconState = state.reconStatus?.state || 'blocked';
+      const reconRow = el('div', 'audit-recon-strip');
+      const reconPill = el('span', `audit-tool-pill ${reconState === 'ready' ? 'is-ok' : 'is-missing'}`, `Recon: ${reconState}`);
+      if (Array.isArray(state.reconStatus?.reasons) && state.reconStatus.reasons.length) {
+        reconPill.title = state.reconStatus.reasons.join('\n');
+      }
+      reconRow.append(reconPill);
+      if (state.reconStatus?.inScopeFileCount !== undefined) {
+        reconRow.append(el('span', 'audit-muted', `${state.reconStatus.inScopeFileCount} in-scope .sol`));
+      }
+      panel.append(reconRow);
+
+      const hunt = state.huntStatus;
+      if (hunt && hunt.state && hunt.state !== 'none') {
+        const huntSection = el('section', 'audit-hunt-section');
+        const huntHead = el('div', 'audit-hunt-head');
+        huntHead.append(el('h4', '', `Stage 2 Hunt ${hunt.runId || ''}`));
+        const huntPill = el('span', `audit-tool-pill ${hunt.state === 'complete' ? 'is-ok' : 'is-missing'}`, hunt.state);
+        if (Array.isArray(hunt.reasons) && hunt.reasons.length) huntPill.title = hunt.reasons.join('\n');
+        huntHead.append(huntPill);
+        if (!['complete', 'cancelled'].includes(hunt.state)) {
+          const cancelBtn = el('button', 'audit-btn audit-btn-xs audit-btn-danger', 'Cancel hunt');
+          cancelBtn.type = 'button';
+          cancelBtn.addEventListener('click', () => void handleHuntCancel());
+          huntHead.append(cancelBtn);
+        }
+        huntSection.append(huntHead);
+        if (Array.isArray(hunt.reasons) && hunt.reasons.length) {
+          huntSection.append(el('p', 'audit-muted', hunt.reasons.join(' ')));
+        }
+        const laneList = el('ul', 'audit-hunt-lanes');
+        for (const lane of hunt.lanes || []) {
+          const row = el('li', `audit-hunt-lane hunt-${lane.status || 'pending'}`);
+          const reviewed = lane.reviewedCounts || {};
+          const assigned = lane.assignedCounts || {};
+          row.append(el('span', 'audit-hunt-lane-title', `${lane.id} — ${lane.status}`));
+          row.append(el('span', 'audit-muted',
+            `${reviewed.files || 0}/${assigned.files || 0} files · ` +
+            `${reviewed.components || 0}/${assigned.components || 0} components · ` +
+            `${reviewed.entryPoints || 0}/${assigned.entryPoints || 0} entry points`));
+          if (lane.coverageGapsCount) {
+            row.append(el('span', 'audit-muted', `${lane.coverageGapsCount} gap(s)`));
+          }
+          laneList.append(row);
+        }
+        huntSection.append(laneList);
+        const huntGaps = hunt.gaps || {};
+        const gapTotal = ['componentIds', 'entryPointIds', 'invariantIds', 'unknownIds', 'files', 'staticObservationIds', 'priorCoverageGaps']
+          .reduce((total, key) => total + (Array.isArray(huntGaps[key]) ? huntGaps[key].length : 0), 0);
+        huntSection.append(el('p', 'audit-muted', `Remaining gaps: ${gapTotal}`));
+        panel.append(huntSection);
+      }
+      const displayedCwd = state.cwd;
+      window.ompAuditStaticPanel.render(staticHost, state, {
+        run: args => desktopAction('auditRunStatic', args, displayedCwd),
+        register: args => desktopAction('auditImportAderyn', args, displayedCwd),
+        refresh, notify: (msg, failed) => setStatus(msg, failed ? 'error' : 'ready'),
+      });
+      panel.append(staticHost);
+
       // Toolchain strip
       const toolsStrip = el('div', 'audit-tools-strip');
       for (const tool of (state.tools || [])) {
@@ -303,79 +405,91 @@
       }
       const scopeToggle = el('button', 'audit-btn audit-btn-ghost', scopeOpen ? 'Hide Scope' : 'Scope & Fork');
       scopeToggle.type = 'button';
-      scopeToggle.addEventListener('click', () => { scopeOpen = !scopeOpen; render(); });
+      scopeToggle.addEventListener('click', () => { scopeOpen = !scopeOpen; if (!scopeOpen) scopeForm = scopeDraftBase = null; render(); });
       toolsStrip.append(scopeToggle);
       panel.append(toolsStrip);
 
       // Collapsible Scope & Fork form
       if (scopeOpen) {
-        const scope = state.scope || {};
-        const form = el('form', 'audit-scope-form');
-        const fields = [
-          { name: 'programName', label: 'Program / Target', value: scope.programName || '', placeholder: 'e.g. Protocol V2 (Immunefi)' },
-          { name: 'include', label: 'In-scope paths', value: (scope.include || []).join(', '), placeholder: 'src/, contracts/' },
-          { name: 'exclude', label: 'Out-of-scope paths', value: (scope.exclude || []).join(', '), placeholder: 'test/, lib/, mocks/' },
-          { name: 'forkUrl', label: 'Fork RPC URL (read-only)', value: scope.forkUrl || '', placeholder: 'https://eth-mainnet.g.alchemy.com/v2/...' },
-          { name: 'forkBlock', label: 'Fork Block', value: scope.forkBlock ? String(scope.forkBlock) : '', placeholder: 'Optional block number' },
-        ];
-        for (const f of fields) {
-          const row = el('label', 'audit-field');
-          row.append(el('span', '', f.label));
-          const input = el('input');
-          input.name = f.name;
-          input.type = 'text';
-          input.value = f.value;
-          input.placeholder = f.placeholder;
-          row.append(input);
-          form.append(row);
-        }
-        const platRow = el('label', 'audit-field');
-        platRow.append(el('span', '', 'Report Format'));
-        const select = el('select');
-        select.name = 'platform';
-        for (const opt of ['immunefi', 'code4rena', 'sherlock', 'cantina', 'generic']) {
-          const o = el('option', '', opt);
-          o.value = opt;
-          if ((scope.platform || 'immunefi') === opt) o.selected = true;
-          select.append(o);
-        }
-        platRow.append(select);
-        form.append(platRow);
+        if (!scopeForm) {
+          scopeDraftBase = {cwd:state.cwd, revision:state.scopeRevision};
+          const scope = state.scope || {};
+          const form = el('form', 'audit-scope-form');
+          const fields = [
+            { name: 'programName', label: 'Program / Target', value: scope.programName || '', placeholder: 'e.g. Protocol V2 (Immunefi)' },
+            { name: 'include', label: 'In-scope paths', value: (scope.include || []).join(', '), placeholder: 'src/, contracts/' },
+            { name: 'exclude', label: 'Out-of-scope paths', value: (scope.exclude || []).join(', '), placeholder: 'test/, lib/, mocks/' },
+            { name: 'forkUrl', label: 'Fork RPC URL (read-only)', value: scope.forkUrl || '', placeholder: 'https://eth-mainnet.g.alchemy.com/v2/...' },
+            { name: 'forkBlock', label: 'Fork Block', value: scope.forkBlock ? String(scope.forkBlock) : '', placeholder: 'Optional block number' },
+          ];
+          for (const f of fields) {
+            const row = el('label', 'audit-field');
+            row.append(el('span', '', f.label));
+            const input = el('input');
+            input.name = f.name;
+            input.type = 'text';
+            input.value = f.value;
+            input.placeholder = f.placeholder;
+            row.append(input);
+            form.append(row);
+          }
+          const platRow = el('label', 'audit-field');
+          platRow.append(el('span', '', 'Report Format'));
+          const select = el('select');
+          select.name = 'platform';
+          for (const opt of ['immunefi', 'code4rena', 'sherlock', 'cantina', 'generic']) {
+            const o = el('option', '', opt);
+            o.value = opt;
+            if ((scope.platform || 'immunefi') === opt) o.selected = true;
+            select.append(o);
+          }
+          platRow.append(select);
+          form.append(platRow);
 
-        const invRow = el('label', 'audit-field');
-        invRow.append(el('span', '', 'Core Invariants (one per line)'));
-        const ta = el('textarea');
-        ta.name = 'invariants';
-        ta.rows = 2;
-        ta.value = (scope.invariants || []).join('\n');
-        ta.placeholder = 'totalAssets >= totalSupply\nonlyOwner can upgrade';
-        invRow.append(ta);
-        form.append(invRow);
+          const invRow = el('label', 'audit-field');
+          invRow.append(el('span', '', 'Core Invariants (one per line)'));
+          const ta = el('textarea');
+          ta.name = 'invariants';
+          ta.rows = 2;
+          ta.value = (scope.invariants || []).join('\n');
+          ta.placeholder = 'totalAssets >= totalSupply\nonlyOwner can upgrade';
+          invRow.append(ta);
+          form.append(invRow);
 
-        const actions = el('div', 'audit-scope-actions');
-        const saveBtn = el('button', 'audit-btn audit-btn-primary', 'Save Scope');
-        saveBtn.type = 'submit';
-        actions.append(saveBtn);
-        form.append(actions);
-        form.addEventListener('submit', e => {
-          e.preventDefault();
-          void handleSaveScope(form);
-        });
-        panel.append(form);
+          const actions = el('div', 'audit-scope-actions');
+          const saveBtn = el('button', 'audit-btn audit-btn-primary', 'Approve & save scope');
+          saveBtn.type = 'submit';
+          actions.append(saveBtn);
+          form.append(actions);
+          form.addEventListener('submit', e => {
+            e.preventDefault();
+            void handleSaveScope(form);
+          });
+          scopeForm = form;
+        }
+        panel.append(scopeForm);
       }
 
       // Playbook action bar
       const playbooks = el('div', 'audit-playbooks');
+      const reconReady = state?.reconStatus?.state === 'ready';
       const pbDefs = [
         { label: 'Recon', title: 'Stage 1: Map contracts & invariants', onClick: () => onRunPrompt?.(buildPlaybookPrompt('recon')) },
-        { label: 'Run Slither', title: 'Run local Slither static analysis', onClick: () => void handleRunSlither() },
-        { label: 'Vibe Hunt', title: 'Stage 2: Multi-lane parallel audit hunt', onClick: () => onRunPrompt?.(buildPlaybookPrompt('vibe-hunt')) },
+        {
+          label: state?.huntStatus?.state === 'awaiting_gap_closure' ? 'Continue gap closure' : 'Vibe Hunt',
+          title: state?.huntStatus?.state === 'awaiting_gap_closure'
+            ? 'Resume Stage 2: run the remaining gap-closure attempt'
+            : (reconReady ? 'Stage 2: Multi-lane parallel audit hunt' : 'Publish Stage 1 Recon before starting Stage 2'),
+          disabled: !reconReady,
+          onClick: () => void handleVibeHunt(),
+        },
         { label: 'Refute & Cite', title: 'Stage 3: Adversarial refutation & cite-check', onClick: () => onRunPrompt?.(buildPlaybookPrompt('refute')) },
       ];
       for (const pb of pbDefs) {
         const b = el('button', 'audit-btn', pb.label);
         b.type = 'button';
         b.title = pb.title;
+        b.disabled = Boolean(pb.disabled);
         b.addEventListener('click', pb.onClick);
         playbooks.append(b);
       }
@@ -486,10 +600,23 @@
     return {
       show() {
         visible = true;
+        if (!generationTimer) generationTimer = setInterval(async () => {
+          if (checkingGeneration || loading || !visible) return;
+          checkingGeneration = true;
+          try {
+            const meta = await window.ompDesktop.auditGeneration();
+            if (visible && (meta.status !== 'ready' || meta.cwd !== state?.cwd ||
+                meta.refreshMarker !== state?.refreshMarker)) await refresh({quiet:true});
+          } catch {
+            if (visible) { state=null; setStatus('Audit refresh unavailable.','error'); render(); }
+          }
+          finally { checkingGeneration = false; }
+        }, 1500);
         void refresh();
       },
       hide() {
         visible = false;
+        clearInterval(generationTimer); generationTimer = null;
       },
       refresh() {
         if (visible) void refresh();

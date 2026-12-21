@@ -45,6 +45,17 @@
       <section class="view is-active" id="view-overview" data-view="overview">
         <div class="kpi-grid" id="kpi-grid"></div>
 
+        <div class="card" id="hunt-card" hidden>
+          <div class="card-head">
+            <h2>Stage 2 Vibe Hunt</h2>
+            <div class="hunt-head-actions">
+              <span class="badge" id="hunt-state-badge"></span>
+              <button class="btn btn-danger btn-sm" id="btn-cancel-hunt" type="button">Cancel hunt</button>
+            </div>
+          </div>
+          <div id="hunt-status-body" class="hunt-status-body"></div>
+        </div>
+
         <div class="overview-grid">
           <div class="card">
             <div class="card-head">
@@ -55,6 +66,7 @@
               <div class="pipeline-row">
                 <div class="pipeline-info">
                   <div class="pipeline-title">1. Recon &amp; Invariants</div>
+                  <p id="recon-readiness" class="muted" role="status">Checking Recon readiness…</p>
                   <div class="pipeline-desc">Map actors, external calls, trust boundaries, and core value-conservation invariants.</div>
                 </div>
                 <button class="btn btn-primary" data-prompt="recon">Run in OMP</button>
@@ -62,16 +74,16 @@
               <div class="pipeline-row">
                 <div class="pipeline-info">
                   <div class="pipeline-title">2. Scoped Slither Scan</div>
-                  <div class="pipeline-desc">Run local Slither filtered to <code>.omp-audit/scope.json</code> and merge into PackBoard.</div>
+                  <div class="pipeline-desc">Run Slither on approved local scope. Inspect receipts or import historical Aderyn JSON under Scope &amp; Tools.</div>
                 </div>
                 <button class="btn btn-secondary" id="btn-run-slither-overview">Run Slither</button>
               </div>
               <div class="pipeline-row">
                 <div class="pipeline-info">
-                  <div class="pipeline-title">3. Multi-Lane Vibe Hunt</div>
-                  <div class="pipeline-desc">Parallel Access Control, Accounting/Rounding, Oracle/Flash-Loan, and Reentrancy lanes sharing <code>audit_situation_report</code>.</div>
+                  <div class="pipeline-title">3. Coordinator Vibe Hunt</div>
+                  <div class="pipeline-desc">Eight read-only specialist lanes plus up to two gap-closure passes, with deterministic assignments, recall-preserving dedup, and coverage accounting.</div>
                 </div>
-                <button class="btn btn-primary" data-prompt="vibe-hunt">Run in OMP</button>
+                <button class="btn btn-primary" data-prompt="vibe-hunt" disabled>Run in OMP</button>
               </div>
               <div class="pipeline-row">
                 <div class="pipeline-info">
@@ -167,7 +179,8 @@
                 </label>
               </div>
               <div class="form-actions">
-                <button type="submit" class="btn btn-primary">Save Scope</button>
+                <button type="submit" class="btn btn-primary">Approve &amp; save scope</button>
+                <button type="button" class="btn btn-ghost" id="btn-reload-scope">Reload proposal</button>
                 <button type="button" class="btn btn-secondary" id="btn-run-slither-scope">Run Scoped Slither</button>
               </div>
             </form>
@@ -178,6 +191,7 @@
               <h2>Detected Local Web3 Toolchain</h2>
               <button class="btn btn-ghost btn-sm" id="btn-refresh-tools">Re-detect</button>
             </div>
+            <div id="static-analysis" class="detail-section"></div>
             <div class="tools-table" id="tools-detail"></div>
           </div>
         </div>
@@ -195,6 +209,7 @@
     </main>
   </div>
 
+  <script src="/static-analysis.js"></script>
   <script src="/warroom.js"></script>
 </body>
 </html>

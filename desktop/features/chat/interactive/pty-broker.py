@@ -27,11 +27,8 @@ def write_all(fd, data):
 
 def terminate(_sig, _frame):
     global terminate_at
-    if child > 0:
-        try:
-            os.kill(child, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+    if child > 0 and terminate_at is None:
+        signal_omp_session(signal.SIGTERM)
         terminate_at = time.monotonic() + 0.8
 
 def pidfd_available():
@@ -102,6 +99,15 @@ def signal_session(sig):
                 pass
         finally:
             os.close(pidfd)
+
+def signal_omp_session(sig):
+    if pidfd_available():
+        signal_session(sig)
+    else:
+        try:
+            os.killpg(child, sig)
+        except ProcessLookupError:
+            pass
 
 def reap_group():
     global terminate_at, termination_requested
@@ -318,14 +324,15 @@ def run_omp(executable, cwd, rows, cols, args):
             if waited == child:
                 child_exit_status = status
                 child_reaped = True
-        if terminate_at is not None and time.monotonic() >= terminate_at and not child_reaped:
-            try:
-                os.kill(child, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+        if child_reaped and terminate_at is None and any(state != 'Z' for _, state in session_members()):
+            # A child may keep the sideband/PTY open after OMP itself exited.
+            terminate(None, None)
+        if terminate_at is not None and time.monotonic() >= terminate_at:
+            signal_omp_session(signal.SIGKILL)
             terminate_at = None
         if child_reaped and not master_open and not child_sideband_open:
-            break
+            if not any(state != 'Z' for _, state in session_members()):
+                break
         reads = []
         writes = []
         if host_input_open and len(terminal_buffer) < 65536:

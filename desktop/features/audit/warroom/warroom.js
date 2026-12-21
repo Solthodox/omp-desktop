@@ -30,6 +30,8 @@
   let lastExportedPreview = null;
   let eventSource = null;
   let toastTimer = null;
+  let scopeDraftBase = null;
+  let scopeDirty = false;
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -96,9 +98,15 @@
     eventSource = new EventSource(`/api/events${qs}`);
     eventSource.onopen = () => setSseStatus(true, 'Live');
     eventSource.onerror = () => setSseStatus(false, 'Reconnecting…');
+    eventSource.addEventListener('state-error', () => {
+      setSseStatus(false, 'Audit state unavailable');
+      renderReadiness(null);
+      showToast('Could not refresh committed audit state. Refresh before acting.', 'error');
+    });
     eventSource.addEventListener('state', ev => {
       try {
         state = JSON.parse(ev.data);
+        setSseStatus(true, 'Live');
         sourceCache.clear();
         render();
       } catch {
@@ -400,7 +408,7 @@
       try {
         const res = await api('/api/cite-check', {
           method: 'POST',
-          body: { findingId: f.id, file: f.file, line: f.line || 1, claimedGuard: guardInput.value.trim() },
+          body: { findingId: f.id, expectedRowVersion: f.rowVersion, file: f.file, line: f.line || 1, claimedGuard: guardInput.value.trim() },
         });
         state.findings = res.findings;
         showToast(res.result.reason || 'Cite-check complete.');
@@ -493,13 +501,23 @@
     refuteBtn.addEventListener('click', async () => {
       try {
         const nextProv = f.provenance === 'refuted' ? 'survived' : 'refuted';
-        const reason = nextProv === 'refuted' ? (window.prompt('Refutation reason:', f.refutationReason || '') || 'Marked refuted in War Room') : '';
-        const res = await api('/api/finding/status', {
-          method: 'POST',
-          body: { id: f.id, provenance: nextProv, refutationReason: reason },
-        });
+        const triage = {id:f.id,expectedRowVersion:f.rowVersion,provenance:nextProv};
+        if (nextProv === 'survived') {
+          const reason = window.prompt('Why should this finding be reopened?');
+          if (reason === null) return;
+          const evidence = window.prompt('Reference to the new evidence (file:line or audit artifact ID):');
+          if (evidence === null) return;
+          if (!reason.trim() || !evidence.trim()) {showToast('Both a reason and new evidence are required.','error'); return;}
+          triage.reopenReason = reason.trim();
+          triage.reopenEvidence = evidence.trim();
+        } else {
+          const reason = window.prompt('Refutation reason:',f.refutationReason || '');
+          if (reason === null) return;
+          triage.refutationReason = reason.trim() || 'Marked refuted in War Room';
+        }
+        const res = await api('/api/finding/status', {method:'POST',body:triage});
         state.findings = res.findings;
-        showToast(`${f.id} → ${nextProv}`);
+        showToast(res.finding.id + ' → ' + res.finding.provenance);
         render();
       } catch (err) {
         showToast(err.message, 'error');
@@ -531,13 +549,22 @@
 
   function renderScopeView() {
     if (!state) return;
-    const scope = state.scope || {};
-    document.getElementById('scope-include').value = (scope.include || []).join(', ');
-    document.getElementById('scope-exclude').value = (scope.exclude || []).join(', ');
-    document.getElementById('scope-fork-url').value = scope.forkUrl || '';
-    document.getElementById('scope-fork-block').value = scope.forkBlock ?? '';
-    document.getElementById('scope-chain-id').value = scope.chainId ?? '';
-
+    // SSE updates may arrive while a person edits. Never replace their draft,
+    // nor silently retarget its approval to a later proposal revision.
+    if (!scopeDirty) {
+      scopeDraftBase = {scope:state.scope || {}, revision:state.scopeRevision};
+      const scope = state.scope || {};
+      document.getElementById('scope-include').value = (scope.include || []).join(', ');
+      document.getElementById('scope-exclude').value = (scope.exclude || []).join(', ');
+      document.getElementById('scope-fork-url').value = scope.forkUrl || '';
+      document.getElementById('scope-fork-block').value = scope.forkBlock ?? '';
+      document.getElementById('scope-chain-id').value = scope.chainId ?? '';
+    }
+    window.ompAuditStaticPanel.render(document.getElementById('static-analysis'), state, {
+      run: async body => (await api('/api/static/run', {method:'POST',body})).result,
+      register: async body => (await api('/api/static/artifacts', {method:'POST',body})).result,
+      refresh: refreshState, notify: (msg,failed) => showToast(msg, failed ? 'error' : 'info'),
+    });
     const toolsWrap = document.getElementById('tools-detail');
     toolsWrap.textContent = '';
     const tools = state.tools || {};
@@ -600,9 +627,65 @@
     }
   }
 
+  function renderReadiness(recon) {
+    const label=document.getElementById('recon-readiness');
+    if (label) {
+      label.textContent=recon ? 'Recon: '+recon.state : 'Recon: unavailable';
+      label.title=recon?.reasons?.join('\n') || '';
+    }
+    const awaiting = state?.huntStatus?.state === 'awaiting_gap_closure';
+    document.querySelectorAll('[data-prompt="vibe-hunt"]').forEach(b => {
+      b.disabled = recon?.state !== 'ready';
+      b.textContent = awaiting ? 'Continue gap closure' : 'Run in OMP';
+    });
+  }
+
+  function renderHunt() {
+    const card = document.getElementById('hunt-card');
+    const body = document.getElementById('hunt-status-body');
+    const badge = document.getElementById('hunt-state-badge');
+    const cancel = document.getElementById('btn-cancel-hunt');
+    if (!card || !body) return;
+    const hunt = state?.huntStatus;
+    if (!hunt || !hunt.state || hunt.state === 'none') {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    if (badge) badge.textContent = hunt.state;
+    if (cancel) cancel.hidden = ['complete', 'cancelled'].includes(hunt.state);
+    body.textContent = '';
+    const head = el('div', 'hunt-summary');
+    head.appendChild(el('strong', '', `Run ${hunt.runId || '—'}`));
+    head.appendChild(el('span', 'muted', ` snapshot ${hunt.snapshotId || '—'}`));
+    if (hunt.reasons?.length) head.appendChild(el('span', 'muted', ` ${hunt.reasons.join(' ')}`));
+    body.appendChild(head);
+    const lanesWrap = el('div', 'hunt-lanes');
+    for (const lane of hunt.lanes || []) {
+      const row = el('div', 'hunt-lane-row');
+      const reviewed = lane.reviewedCounts || {};
+      const assigned = lane.assignedCounts || {};
+      row.appendChild(el('span', 'hunt-lane-title', `${lane.id} · ${lane.status}`));
+      row.appendChild(el('span', 'muted',
+        `${reviewed.files || 0}/${assigned.files || 0} files · ` +
+        `${reviewed.components || 0}/${assigned.components || 0} components · ` +
+        `${reviewed.entryPoints || 0}/${assigned.entryPoints || 0} entry points` +
+        (lane.coverageGapsCount ? ` · ${lane.coverageGapsCount} gap(s)` : '')));
+      lanesWrap.appendChild(row);
+    }
+    body.appendChild(lanesWrap);
+    const gaps = hunt.gaps || {};
+    const gapTotal = ['componentIds', 'entryPointIds', 'invariantIds', 'unknownIds', 'files', 'staticObservationIds', 'priorCoverageGaps']
+      .reduce((total, key) => total + (Array.isArray(gaps[key]) ? gaps[key].length : 0), 0);
+    body.appendChild(el('div', 'muted', `Remaining gaps: ${gapTotal}`));
+  }
+
   function render() {
     if (!state) return;
     renderTopbar();
+    renderReadiness(state.reconStatus);
+    renderHunt();
+    document.querySelectorAll('[id^="btn-run-slither-"]').forEach(b => { b.disabled = state.scopeStatus !== 'confirmed'; });
     if (activeView === 'overview') {
       renderKpis();
       renderActivity();
@@ -622,7 +705,7 @@
     showToast('Running scoped Slither static analysis…');
     try {
       const res = await api('/api/slither', { method: 'POST', body: {} });
-      state.findings = res.findings;
+      await refreshState();
       showToast(`Slither finished: ${res.inScopeLeads} in-scope (${res.created} new, ${res.updated} corroborated).`);
       render();
     } catch (err) {
@@ -654,6 +737,15 @@
   document.getElementById('btn-run-slither-overview')?.addEventListener('click', e => void runSlitherAction(e.currentTarget));
   document.getElementById('btn-run-slither-findings')?.addEventListener('click', e => void runSlitherAction(e.currentTarget));
   document.getElementById('btn-run-slither-scope')?.addEventListener('click', e => void runSlitherAction(e.currentTarget));
+  document.getElementById('btn-cancel-hunt')?.addEventListener('click', async () => {
+    try {
+      await api('/api/hunt/cancel', { method: 'POST', body: {} });
+      await refreshState();
+      showToast('Hunt cancelled.');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
 
   document.getElementById('btn-popout')?.addEventListener('click', async () => {
     try {
@@ -681,6 +773,12 @@
     });
   }
 
+  document.getElementById('scope-form')?.addEventListener('input', () => { scopeDirty = true; });
+  document.getElementById('btn-reload-scope')?.addEventListener('click', async () => {
+    if (scopeDirty && !window.confirm('Discard your unsaved scope draft and load the latest proposal?')) return;
+    scopeDirty = false;
+    await refreshState();
+  });
   document.getElementById('scope-form')?.addEventListener('submit', async e => {
     e.preventDefault();
     const include = document.getElementById('scope-include').value.split(',').map(s => s.trim()).filter(Boolean);
@@ -691,16 +789,17 @@
     try {
       const res = await api('/api/scope', {
         method: 'POST',
-        body: {
-          include,
+        body: {expectedScopeRevision: scopeDraftBase?.revision, scope: {
+          ...(scopeDraftBase?.scope || {}), include,
           exclude,
           forkUrl,
           forkBlock: forkBlockRaw ? Number.parseInt(forkBlockRaw, 10) : null,
           chainId: chainIdRaw ? Number.parseInt(chainIdRaw, 10) : null,
-        },
+        }},
       });
-      state.scope = res.scope;
-      showToast('Saved .omp-audit/scope.json.');
+      scopeDirty = false;
+      await refreshState();
+      showToast('Scope saved: ' + res.scopeStatus + '.');
     } catch (err) {
       showToast(err.message, 'error');
     }

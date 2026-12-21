@@ -7,7 +7,7 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
   const back = byId('model-options-back'), title = byId('model-options-title'), search = byId('model-search');
   const list = byId('model-options-list'), status = byId('model-options-status');
   let owner, enabled = false, revision = 0, timer, choices, unfiltered, pending = false, confirming = false, view = 'summary';
-  let openingView, onApplied;
+  let openingView, onApplied, lastModel;
   const open = () => popup.matches(':popover-open');
   const usable = () => enabled && owner !== undefined && open();
   const levelName = value => value === 'xhigh' ? 'Extra high' : value[0].toUpperCase() + value.slice(1);
@@ -19,12 +19,20 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
     label.textContent = [model || 'Model & effort', effort && effortValue.textContent].filter(Boolean).join(' · ');
     trigger.setAttribute('aria-label', `Model and effort: ${label.textContent}`);
   }
-  function accept(result, fullCatalog) {
-    choices = result;
-    if (fullCatalog) unfiltered = result;
-    const { provider, id } = result.current;
-    values(id, result.effort, `${provider}/${id}`);
-    onSelection(`${provider}/${id}`);
+  function accept(result, fullCatalog, levelsLoaded = false) {
+    choices = { ...result, levelsLoaded };
+    if (fullCatalog) unfiltered = choices;
+    if (result.current) {
+      const { provider, id } = result.current;
+      lastModel = provider + '/' + id;
+      values(id, result.effort, lastModel);
+      onSelection(lastModel);
+    } else {
+      // No verified live identity: keep the saved label but never claim the
+      // first catalog row was selected. An explicit replacement is still possible.
+      values(lastModel?.replace(/^[^/]+\//, ''), null, lastModel);
+    }
+    // Failure to discover offers never erases a confirmed model or current effort.
   }
   function invalidate() { ++revision; clearTimeout(timer); }
 
@@ -56,11 +64,11 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
     if (view === 'model') {
       let hasCurrent = false;
       for (const [index, model] of models.entries()) {
-        const checked = model.provider === current.provider && model.id === current.id;
+        const checked = current && model.provider === current.provider && model.id === current.id;
         hasCurrent ||= checked;
         rows.append(modelItem(model, index, checked));
       }
-      if (!hasCurrent && !search.value.trim()) {
+      if (current && !hasCurrent && !search.value.trim()) {
         // The RPC caps the catalog. Display the verified model without inventing a selectable offer.
         const pinned = modelItem(current, -1, true);
         pinned.disabled = true;
@@ -70,7 +78,7 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
       if (!models.length && !choices.catalogUnavailable) status.textContent = search.value.trim() ? 'No matching models.' : 'No models offered.';
       else if (total > models.length) status.textContent = `Showing ${models.length} of ${total}. Search to narrow the list.`;
     } else {
-      if (!levels.length) status.textContent = 'OMP offers no adjustable effort for this model.';
+      if (!levels.length) status.textContent = choices.effortUnavailable ? 'OMP did not report adjustable efforts. This chat keeps its current setting.' : 'OMP offers no adjustable effort for this model.';
       for (const [index, level] of levels.entries()) {
         const button = item(index, level === effort);
         button.textContent = levelName(level);
@@ -84,17 +92,17 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
   }
   function request(debounce = false) {
     invalidate();
-    const token = revision, currentOwner = owner, query = search.value.trim();
+    const token = revision, currentOwner = owner, query = search.value.trim(), requestedView = view;
     const fresh = () => token === revision && currentOwner === owner && usable();
     choices = undefined;
     list.replaceChildren();
     status.textContent = 'Loading choices from OMP…';
     async function load() {
       try {
-        const result = await window.ompDesktop.getChatOptions(currentOwner, query);
+        const result = await window.ompDesktop.getChatOptions(currentOwner, { query, view: requestedView });
         if (!fresh()) return;
         if (result.status !== 'ready') { status.textContent = result.message; return; }
-        accept(result, !query);
+        accept(result, !query && requestedView !== 'effort', requestedView === 'effort');
         render();
       } catch {
         if (fresh()) status.textContent = 'Could not load choices from OMP. Reopen to retry.';
@@ -114,14 +122,15 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
   function enter(next) {
     if (!usable()) return;
     stage(next);
-    render();
+    if (!choices || (next === 'effort' ? !choices.levelsLoaded : choices.catalogOmitted || choices.catalogUnavailable)) request();
+    else render();
     (next === 'model' && !pending ? search : list.querySelector('[tabindex="0"]') || back).focus();
   }
   function goBack() {
     const from = view === 'model' ? modelButton : effortButton;
     stage('summary');
     from.focus();
-    if (search.value && !pending) {
+    if ((search.value || choices?.catalogOmitted || !choices) && !pending) {
       search.value = '';
       invalidate();
       choices = unfiltered;
@@ -150,7 +159,7 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
         if (!usable()) trigger.focus({ preventScroll: true });
         return;
       }
-      accept(result, true); // A verified receipt still updates the pill after a light-dismiss.
+      accept(result, true, true); // A verified receipt still updates the pill after a light-dismiss.
       complete?.();
       onApplied = undefined;
       search.value = '';
@@ -200,7 +209,7 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
         return;
       }
       void apply(choice);
-    } else void apply({ effort: choices.levels[button.value] });
+    } else if (choices.levels[button.value]) void apply({ effort: choices.levels[button.value] });
   });
 
   // One tab stop per menu; keep pointer and keyboard focus in sync.
@@ -258,7 +267,7 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
       if (pending || owner === undefined) return;
       if (usable()) { request(); return; }
       const token = ++revision, currentOwner = owner;
-      const result = await window.ompDesktop.getChatOptions(currentOwner, '').catch(() => null);
+      const result = await window.ompDesktop.getChatOptions(currentOwner, { query: '', view: 'summary' }).catch(() => null);
       if (result?.status === 'ready' && token === revision && currentOwner === owner) accept(result, true);
     },
     openView(next, complete) {
@@ -280,10 +289,12 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
         popup.hidePopover();
         if (pending) { pending = false; search.disabled = false; onChanging(false); }
       }
+      lastModel = model;
       values(model?.replace(/^[^/]+\//, ''), effort, model);
     },
     preview(model, effort) {
       if (owner !== undefined) return;
+      lastModel = model;
       values(model?.replace(/^[^/]+\//, ''), effort, model);
     },
     enable(value) {
@@ -291,5 +302,42 @@ window.createModelOptions = function createModelOptions({ onChanging, onSelectio
       trigger.disabled = !value;
       if (!value && open()) popup.hidePopover();
     },
+  };
+};
+
+// A missing model can make OMP exit before its RPC picker exists. Browse the
+// profile's read-only catalog, then ask the host to validate the explicit pick.
+window.offerModelRetry = function({ container, from, list, retry, current }) {
+  const button = document.createElement('button');
+  button.type = 'button'; button.id = 'choose-replacement-model';
+  button.textContent = from ? 'Replace unavailable model: ' + from : 'Choose a model for this chat';
+  container.append(' ', button);
+  button.onclick = () => {
+    if (!current()) return;
+    const dialog = document.createElement('dialog'), title = document.createElement('h3'), status = document.createElement('p');
+    dialog.setAttribute('aria-label','Choose a replacement model');
+    title.textContent = 'Choose a model for this chat';
+    status.textContent = 'Loading eligible models…'; status.setAttribute('role','status');
+    const entry = document.createElement('input'), suggestions = document.createElement('datalist');
+    entry.placeholder = 'provider/model'; entry.setAttribute('aria-label','Replacement provider/model');
+    suggestions.id = 'replacement-model-list'; entry.setAttribute('list',suggestions.id);
+    const cancel = document.createElement('button'), apply = document.createElement('button');
+    cancel.type = apply.type = 'button'; cancel.textContent = 'Cancel'; cancel.onclick = () => dialog.close();
+    apply.textContent = 'Use for this chat'; apply.disabled = true;
+    entry.oninput = () => { apply.disabled = !entry.value.includes('/') || entry.value === from; };
+    apply.onclick = () => { const value = entry.value.trim(); dialog.close(); if (current()) void retry(value); };
+    dialog.append(title, status, entry, suggestions, cancel, apply); document.body.append(dialog);
+    dialog.addEventListener('close', () => dialog.remove(), {once:true}); dialog.showModal(); entry.focus();
+    void Promise.resolve().then(list).then(result => {
+      if (!dialog.open) return;
+      const disabled = new Set([from]);
+      for (const choice of result?.choices || []) {
+        if (choice.disabled || !choice.label?.includes('/') || disabled.has(choice.label)) continue;
+        disabled.add(choice.label);
+        const option = document.createElement('option'); option.value = choice.label; suggestions.append(option);
+      }
+      status.textContent = (suggestions.children.length ? 'Choose a suggested model or enter an exact provider/model.' :
+        'Enter the exact provider/model from your profile.') + ' This changes only this chat and does not send your draft.';
+    }, () => { status.textContent = 'Catalog unavailable. Enter the exact provider/model from your profile.'; });
   };
 };

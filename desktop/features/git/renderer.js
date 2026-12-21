@@ -15,7 +15,7 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable,
   const openFile = document.getElementById('git-open-file');
   const diffStatus = document.getElementById('git-diff-status');
   const panel = document.getElementById('git-panel');
-  const { parsePatch, splitRows, workingLine } = window.ompDiffPreview;
+  const { parsePatch, splitRows, workingLine, tokensFor, appendCode } = window.ompDiffPreview;
   let scope, revision = 0, needsRefresh = true, selected, details, activeHunk = 0;
 
   function clearDiff() {
@@ -78,16 +78,25 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable,
     return gutter;
   }
 
-  function cell(line, side, visible) {
+  function code(line, side, syntax, prefix = '', eol = '') {
+    const span = text('diff-code', '');
+    if (prefix) span.append(text('diff-prefix', prefix));
+    appendCode(span, line?.text ?? '', syntax?.get(line)?.[side]);
+    if (eol) span.append(eol);
+    return span;
+  }
+
+  function cell(line, side, visible, syntax) {
     const span = document.createElement('span');
     span.className = 'diff-cell diff-' + (line?.kind || 'blank');
     const number = side === 'old' ? line?.old : line?.new;
     const gutter = lineNumber(number, side === 'new' && visible);
-    span.append(gutter, text('diff-code', line?.text ?? ''));
+    span.append(gutter, code(line, side, syntax));
     return span;
   }
 
   function paintDiff(pre, patch, empty) {
+    pre.classList.add('omp-diff-syntax');
     const fragment = document.createDocumentFragment();
     if (patch.metadata.length) fragment.append(text('diff-meta diff-metadata', patch.metadata.join('\n') + '\n'));
     if (layout.value === 'split' && patch.hunks.length) {
@@ -103,7 +112,7 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable,
         for (const [left, right] of splitRows(hunk.lines)) {
           const row = document.createElement('span');
           row.className = 'diff-split-row';
-          row.append(cell(left, 'old', false), cell(right, 'new', !pre.hidden));
+          row.append(cell(left, 'old', false, patch.syntax), cell(right, 'new', !pre.hidden, patch.syntax));
           fragment.append(row);
         }
       } else {
@@ -112,7 +121,7 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable,
           row.className = 'diff-unified-row diff-' + line.kind;
           const numbers = lineNumber(line.old), next = lineNumber(line.new, !pre.hidden);
           const prefix = { add: '+', remove: '-', context: ' ', note: '' }[line.kind];
-          row.append(numbers, next, text('diff-code', prefix + line.text + '\n'));
+          row.append(numbers, next, code(line, line.kind === 'remove' ? 'old' : 'new', patch.syntax, prefix, '\n'));
           fragment.append(row);
         }
       }
@@ -220,6 +229,9 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable,
         hasUnstaged: untracked || entry.worktree !== ' ',
         staged: parsePatch(result.staged, result.oversized?.staged),
         unstaged: parsePatch(result.unstaged, result.oversized?.unstaged) };
+      for (const patch of [details.staged, details.unstaged]) {
+        patch.syntax = tokensFor(patch.hunks.map(h => h.lines), file, window.ompFileSyntax, patch.truncated || patch.binary);
+      }
       layer.value = preserve && details[previousLayer === 'staged' ? 'hasStaged' : 'hasUnstaged'] ? previousLayer :
         details.hasStaged ? 'staged' : 'unstaged';
       if (!preserve) activeHunk = 0;

@@ -9,7 +9,7 @@
 @container workspace (min-width: 30rem) {
   #files-panel:has(#file-preview:not([hidden])) {
     display: grid;
-    grid-template-columns: minmax(9rem, .7fr) minmax(0, 1.3fr);
+    grid-template-columns: clamp(9rem, 27cqi, 13rem) minmax(0, 1fr);
     column-gap: .8rem;
     align-items: start;
   }
@@ -30,16 +30,133 @@
 .file-type-json, .file-type-yaml, .file-type-toml { color: #cba6e6; }
 .file-type-css, .file-type-html, .file-type-xml { color: #e7a173; }
 .file-type-python, .file-type-ruby { color: #8abfed; }
-.file-type-go, .file-type-rust, .file-type-c, .file-type-cpp { color: #78cfc0; }
+.file-type-go, .file-type-rust, .file-type-c, .file-type-cpp, .file-type-solidity { color: #78cfc0; }
 .file-type-markdown, .file-type-text { color: #9eb9d6; }
 .file-type-image { color: #d592bf; }
 .file-type-git, .file-type-lock, .file-type-license { color: #9bcb8d; }
-#file-text .syntax-keyword { color: #c8a0f5; }
-#file-text .syntax-string { color: #b3d88a; }
-#file-text .syntax-number { color: #e7b77e; }
-#file-text .syntax-comment { color: #819489; font-style: italic; }
-#file-text .syntax-function { color: #89c7e3; }
-#file-text .syntax-tag { color: #e69f8a; }
-#file-text .syntax-add { color: var(--positive); }
-#file-text .syntax-remove { color: var(--negative); }
-#file-text .syntax-meta { color: var(--muted); }
+/* File-only preview styles. Use the workspace palette and preserve code overflow. */
+#files-panel #file-preview { min-inline-size: 0; }
+#file-text, #file-markdown {
+  border-color: var(--line);
+  background: var(--canvas);
+  color: var(--ink);
+}
+#file-text { scrollbar-gutter: stable; }
+#file-text .file-source-line { min-width: max-content; }
+#file-text .diff-line-no { position: sticky; inset-inline-start: 0; background: var(--canvas); }
+#file-markdown {
+  box-sizing: border-box;
+  max-block-size: min(62vh, 54rem);
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: clamp(.85rem, 3cqi, 1.55rem);
+  border: 1px solid var(--line);
+  border-radius: .65rem;
+  font-size: .91rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+#file-markdown > :first-child { margin-block-start: 0; }
+#file-markdown > :last-child { margin-block-end: 0; }
+#file-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 1.3em 0 .45em;
+  color: var(--ink);
+  line-height: 1.25;
+  letter-spacing: -.018em;
+}
+#file-markdown h1 { font-size: 1.75em; }
+#file-markdown h2 { font-size: 1.4em; }
+#file-markdown h3 { font-size: 1.18em; }
+#file-markdown :is(p, ul, ol, blockquote, pre, .file-markdown-table) { margin: .7em 0; }
+#file-markdown :is(ul, ol) { padding-inline-start: 1.35em; }
+#file-markdown ul { list-style: disc; }
+#file-markdown li:has(> input[type=checkbox]),
+#file-markdown li:has(> p:first-child > input[type=checkbox]) { list-style: none; }
+#file-markdown li + li { margin-block-start: .25em; }
+#file-markdown li > :is(ul, ol) { margin-block: .2em; }
+#file-markdown blockquote {
+  border-inline-start: 3px solid var(--accent);
+  padding: .1em 0 .1em .85em;
+  color: var(--secondary);
+}
+#file-markdown hr { border: none; border-block-start: 1px solid var(--line-strong); margin: 1.15em 0; }
+#file-markdown code { font: .89em/1.55 var(--mono); }
+#file-markdown :not(pre) > code {
+  background: var(--surface-raised); border-radius: .25rem; padding: .1em .28em;
+}
+#file-markdown pre {
+  overflow: auto; white-space: pre; tab-size: 4; max-block-size: 26rem;
+  padding: .7rem .85rem; background: var(--surface);
+  border: 1px solid var(--line); border-radius: .5rem;
+}
+#file-markdown .file-mermaid {
+  max-inline-size: 100%; max-block-size: min(55vh, 40rem);
+  margin: .7em 0; padding: .65rem; overflow: auto;
+  border: 1px solid var(--line); border-radius: .5rem; background: var(--surface);
+}
+#file-markdown .file-mermaid svg {
+  display: block; inline-size: auto; max-inline-size: 100%;
+  block-size: auto; margin-inline: auto; color: var(--ink);
+}
+/* Keep wide architecture labels legible. The focusable figure scrolls. */
+#file-markdown .file-mermaid svg[data-wide-diagram] { max-inline-size: max(100%, 48rem); }
+#file-markdown .file-mermaid-error { color: var(--secondary); font-size: .88em; }
+#file-markdown .file-markdown-fence-language { color: var(--secondary); font: .75rem var(--mono); }
+#file-markdown .file-markdown-table { overflow: auto; }
+#file-markdown table { min-width: 100%; width: max-content; border-collapse: collapse; font-size: .9em; }
+#file-markdown :is(td, th) { padding: .32em .65em; border: 1px solid var(--line); }
+#file-markdown th { background: var(--surface-raised); }
+#file-markdown tr:nth-child(even) td { background: var(--surface); }
+#file-markdown input[type="checkbox"] {
+  display: inline-block; width: auto; min-width: auto; padding: 0; margin: 0 .35em 0 0;
+  vertical-align: -.08em; accent-color: var(--accent);
+}
+#file-markdown .file-markdown-link { color: var(--link); text-decoration: underline; text-underline-offset: .14em; }
+#file-markdown button.file-markdown-link {
+  display: inline; vertical-align: baseline; padding: 0; min-height: 0;
+  border: none; background: transparent; color: var(--link); font: inherit; cursor: pointer;
+}
+#file-markdown span.file-markdown-link { text-decoration-style: dotted; }
+#file-markdown :is(td, th)[data-align="right"] { text-align: right; }
+#file-markdown :is(td, th)[data-align="center"] { text-align: center; }
+#file-markdown .file-markdown-image { color: var(--secondary); font-style: italic; }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-keyword { color: #d3a9fa; }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-string { color: #add990; }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-number { color: #f1be8a; }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-comment { color: #92a69c; font-style: italic; }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-function { color: #8acfec; }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-tag { color: #f3a98d; }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-type { color: #86d4bc; }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-property { color: #9abffa; }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-literal { color: #e3a6cb; }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-add { color: var(--positive); }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-remove { color: var(--negative); }
+:is(#file-text, #file-markdown, .omp-diff-syntax) .syntax-meta { color: var(--secondary); }
+
+/* Match the Sessions rail control without registering this *local* disclosure
+   as a top-level .panel-toggle in the mobile workspace layout. */
+#files-heading { flex: 1; min-inline-size: 0; }
+#files-toggle-tree { inline-size: 2.1rem; min-block-size: 2.1rem; }
+#files-toggle-tree[aria-expanded="true"]:not(:hover) { color: var(--ink); background: var(--hover); }
+#files-toggle-tree[aria-expanded="false"] .tree-chevron {
+  transform-box: fill-box; transform-origin: center; transform: scaleX(-1);
+}
+@container workspace (width < 21rem) {
+  #files-panel > .tool-heading:has(#files-toggle-tree:not([hidden])) {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "tree title refresh" "tree badge refresh";
+    gap: .15rem .45rem; justify-items: start;
+  }
+  #files-toggle-tree { grid-area: tree; }
+  #files-heading { grid-area: title; }
+  #files-panel > .tool-heading > .scope-badge { grid-area: badge; margin-inline: 0; }
+  #refresh-files { grid-area: refresh; }
+}
+@container workspace (min-width: 30rem) {
+  #files-panel[data-tree-collapsed="true"] #files-list { display: none; }
+  #files-panel[data-tree-collapsed="true"] #file-preview {
+    grid-column: 1 / -1;
+    padding-inline: 0;
+    border-inline-start: 0;
+  }
+}

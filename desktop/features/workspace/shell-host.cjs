@@ -11,7 +11,7 @@ const noWorkspace = 'This chat’s terminal workspace is unavailable.';
 const unsupported = 'Workspace terminals are available on Linux only.';
 const unavailable = (message = noWorkspace) => ({ status: 'unavailable', state: 'unavailable', message });
 const unsafeKernel = 'Workspace terminals need Linux pidfds and Python pidfd support to close shell jobs safely.';
-const tools = new Set(['new', 'git', 'changes', 'files', 'subagents', 'terminal', 'browser', 'side-chat', 'audit', 'autoresearch']);
+const tools = new Set(['new', 'git', 'changes', 'files', 'subagents', 'terminal', 'browser', 'side-chat', 'audit', 'autoresearch', 'llama']);
 const isLive = shell => shell?.state === 'starting' || shell?.state === 'running';
 const descriptorId = ({ kind, key }) => (kind === 'child' || kind === 'vibe-worker') ? `${kind}:${key}` : kind;
 
@@ -96,18 +96,20 @@ function createWorkspaceShellHost({ window, drain }) {
     bindings.delete(document);
   }
   function disposeShell(shell) {
-    if (shell.disposed) return;
+    if (shell.disposed) return shell.closing;
     if (visible?.shell === shell) hide();
     shell.disposed = true;
     shell.surface?.dispose();
-    drain(Promise.allSettled([shell.starting, shell.transport?.close()]).then(() => { liveShells.delete(shell); }));
+    shell.closing = Promise.allSettled([shell.starting, shell.transport?.close()]).then(() => { liveShells.delete(shell); });
+    drain(shell.closing);
+    return shell.closing;
   }
   function drop(key) {
     const entry = entries.get(key);
     if (!entry) return;
     entries.delete(key);
     for (const [document, binding] of bindings) if (binding.entry === entry) invalidate(document);
-    if (entry.shell) disposeShell(entry.shell);
+    if (entry.shell) return disposeShell(entry.shell);
   }
   function touch(key, entry) {
     entries.delete(key);

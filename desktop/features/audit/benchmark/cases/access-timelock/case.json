@@ -1,0 +1,15 @@
+{
+  "id": "access-timelock",
+  "kind": "vulnerable",
+  "scopeInclude": ["src/"],
+  "scopeExclude": ["test/"],
+  "truth": [
+    {
+      "id": "TRUTH-ACCESS-TIMELOCK",
+      "severity": "medium",
+      "file": "src/AccessVault.sol",
+      "lineStart": 26,
+      "lineEnd": 30
+    }
+  ]
+}

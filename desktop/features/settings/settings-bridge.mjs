@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
+import dictationModule from './dictation-provider.cjs';
 import { lookup } from '@oh-my-pi/pi-coding-agent/config/registry';
 import { CURRENT_SETUP_VERSION } from '@oh-my-pi/pi-coding-agent/config/setup-version';
+import { applyGlobalSetting } from './live-settings-bridge.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { projectSkillCommands } from '../chat/composer-commands.cjs';
@@ -109,7 +111,9 @@ export async function createSettingsOperations({ settings, scope, modelRegistry,
       roleChoices: Object.fromEntries(known.map(id => [id, readRole(id)])),
     };
     if (!known.includes(role)) return error('unsupported');
-    return { status: 'ok', ...readRole(role), roles: known, query };
+    return { status: 'ok', ...readRole(role), roles: known, query,
+      // The cold registry belongs to a scratch profile, not the target writer.
+      ...(role === 'dictation' ? { providers: await dictationModule.dictationProviders({ active: false }) } : {}) };
   };
   const request = async ({ operation, payload = {} } = {}) => {
     if (!await checkScope(scope)) return error('stale');
@@ -224,9 +228,24 @@ export default async function settingsBridge(api) {
       process.env = allowed;
       try {
         stage = 'load-readonly-settings';
-        const settings = await Settings.loadReadOnly({ cwd: request.scope.cwd, agentDir: request.scope.agentDir, configFiles: request.scope.configFiles });
+        const options = { cwd: request.scope.cwd, agentDir: request.scope.agentDir, configFiles: request.scope.configFiles };
+        const write = request.operation === 'applyGlobalSetting';
+        // Only a host-issued global setting token can reach the write path. Passive
+        // inventory continues to use loadReadOnly: no target DB or migration on read.
+        if (write) {
+          const row = lookup(request.payload?.settingId);
+          if (request.scope.requested !== 'global' || !row || row.definition?.readOnly === true || row.isCredential ||
+              row.definition?.credential || row.definition?.ui?.secret || !request.scope.token ||
+              !Array.isArray(request.scope.expectedConfigFiles)) throw Error('Invalid detached write');
+        }
+        const settings = write ? await Settings.loadIsolated(options) : await Settings.loadReadOnly(options);
         stage = `operation-${request.operation}`;
-        if (request.operation === 'listComposerSkills') answer = await listComposerSkills(settings, request.scope);
+        if (write) {
+          const matches = () => settings.getCwd() === request.scope.cwd &&
+            settings.getAgentDir() === request.scope.agentDir &&
+            JSON.stringify(settings.getConfigFiles()) === JSON.stringify(request.scope.expectedConfigFiles);
+          answer = await applyGlobalSetting(settings, request.scope, request.payload, matches);
+        } else if (request.operation === 'listComposerSkills') answer = await listComposerSkills(settings, request.scope);
         else {
           const ops = await createSettingsOperations({ settings, scope: request.scope, modelRegistry: api.pi?.modelRegistry });
           answer = await ops.request({ operation: request.operation, payload: request.payload });

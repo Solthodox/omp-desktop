@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -242,6 +243,7 @@ async function citeCheckFinding(cwd, { file, line = 1, claimedGuard = '', window
     throw new Error(`Target is not a regular file: ${rel}`);
   }
   const source = await fs.readFile(resolved, 'utf8');
+  const fileSha256 = crypto.createHash('sha256').update(source).digest('hex');
   const rawLines = source.split('\n');
   const lineNum = Math.max(1, Math.min(rawLines.length, Math.floor(Number(line) || 1)));
 
@@ -285,6 +287,7 @@ async function citeCheckFinding(cwd, { file, line = 1, claimedGuard = '', window
     verified,
     file: rel,
     line: lineNum,
+    fileSha256,
     lineText: (rawLines[lineNum - 1] || '').trim().slice(0, 240),
     enclosing,
     claimedGuard: guard || null,

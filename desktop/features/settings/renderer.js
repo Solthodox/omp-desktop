@@ -79,6 +79,7 @@ window.createSettingsPage = function createSettingsPage({
     security: new Set(['auth', 'security', 'secrets', 'vault', 'toolInterceptor', 'isolation', 'ovnfs', 'ratchet', 'disabledProviders', 'enabledModels']),
     skills: new Set(['skills', 'extensions', 'disabledExtensions', 'commands', 'extensionHandlers', 'extensionRenderers']),
     mcp: new Set(['mcp']),
+    dictation: new Set(['stt']),
   };
   const matchesCategory = (section, id) => {
     if (section === 'all') return true;
@@ -113,6 +114,7 @@ window.createSettingsPage = function createSettingsPage({
       label: 'Integrations',
       items: [
         ['browser', 'Browser', 'globe'],
+        ['dictation', 'Speech to text', 'mic'],
         ...(computerUseAvailable ? [['computer-use', 'Computer Use', 'computer']] : []),
         ['skills', 'Skills', 'skill'],
         ['mcp', 'MCP Servers', 'mcp'],
@@ -140,6 +142,7 @@ window.createSettingsPage = function createSettingsPage({
     memory: 'Memory & Context',
     security: 'Security & Auth',
     browser: 'Browser',
+    dictation: 'Speech to text',
     'computer-use': 'Computer Use',
     skills: 'Skills',
     mcp: 'MCP Servers',
@@ -400,6 +403,165 @@ window.createSettingsPage = function createSettingsPage({
     text('h3', 'Links & controls', 'omp-settings-group-label'), routingCard,
     text('h3', 'Sessions & privacy', 'omp-settings-group-label'), privacyCard,
   );
+  const dictationCard = document.createElement('section');
+  dictationCard.className = 'omp-settings-roster-card';
+  dictationCard.dataset.testid = 'dictation-card';
+  const dictationStatus = text('p', '', 'omp-settings-inline-status');
+  dictationStatus.setAttribute('role', 'status');
+  const dictationSelect = document.createElement('select');
+  dictationSelect.setAttribute('aria-label', 'Dictation provider and model');
+  const dictationSave = text('button', 'Use this model');
+  dictationSave.type = 'button';
+  const dictationRefresh = text('button', 'Recheck');
+  dictationRefresh.type = 'button';
+  const codexStatus = text('p', 'Codex Desktop dictation: checking the Codex sign-in…');
+  const setup = document.createElement('details');
+  const setupBody = text('pre', '');
+  setup.append(text('summary', 'Set up the free OpenRouter model'), setupBody);
+  const settingsHelp = text('p', 'Local transcription processes audio on this computer when OMP uses a local model. For missing model files, run omp setup speech in the active profile. OMP may fall back; Desktop cannot verify the actual route, and cloud transcription sends audio off-device. Dictation never sends your message.');
+  dictationCard.append(text('h3', 'Provider and model'), settingsHelp, dictationSelect, dictationSave,
+    dictationRefresh, dictationStatus, codexStatus, setup);
+  let dictationToken, dictationLoad = 0;
+  const statusLabel = {
+    'cached': 'downloaded', 'not-downloaded': 'download required', 'cache-unknown': 'download status unknown',
+    'credential-configured': 'configured in OMP; service not tested', 'not-eligible': 'unavailable to this OMP profile',
+    'not-listed': 'not listed on the supported OpenRouter route', 'needs-writer': 'connect an OMP writer',
+  };
+  function resetDictation() {
+    dictationLoad++;
+    dictationToken = undefined;
+    dictationSave.disabled = true;
+    dictationSelect.disabled = true;
+    dictationSelect.replaceChildren();
+    setupBody.textContent = '';
+    setup.hidden = true;
+  }
+  async function loadDictation() {
+    resetDictation();
+    const serial = dictationLoad, generation = epoch;
+    const valid = () => serial === dictationLoad && generation === epoch && selectedSection === 'dictation';
+    dictationStatus.textContent = 'Checking the current OMP profile…';
+    try {
+      const [result, codexLive] = await Promise.all([
+        api.roleChoices({ scope, role: 'dictation' }),
+        typeof api.codexDictationStatus === 'function'
+          ? api.codexDictationStatus().catch(() => ({ available: false, status: 'error', message: 'Could not read Codex sign-in status.' }))
+          : Promise.resolve(null),
+      ]);
+      if (!valid()) return;
+      const p = result?.providers;
+      if (result?.status !== 'ok' || !Array.isArray(p?.choices)) throw Error();
+      const writerActive = p.active === true;
+      const current = resolvedLabel(result.resolvedValue);
+      const active = writerActive && result.writable && typeof result.token === 'string';
+      const codex = codexLive || p.codex || {};
+      const codexAvailable = codex.available === true;
+      const codexModel = codex.model || 'omp-codex-dictation/codex-dictation';
+      const codexChoice = p.choices.find(choice => choice.provider === 'omp-codex-dictation');
+      const codexReady = writerActive && codexAvailable && codexChoice?.selectable === true;
+      let codexHeadline, codexDetail, codexSuffix;
+      const codexUnavailableSuffix = codex.status === 'expired' ? 'sign-in expired' : codex.status === 'missing' ? 'sign-in required' : 'unavailable';
+      if (!writerActive) {
+        if (codexAvailable) {
+          codexHeadline = 'sign-in found; open a configured-tools chat';
+          codexDetail = 'Open a configured-tools chat, then click Recheck to load the experimental bridge into that writer.';
+          codexSuffix = 'open a configured-tools chat';
+        } else {
+          codexHeadline = 'unavailable';
+          codexDetail = codex.message || 'Codex Desktop is unavailable.';
+          codexSuffix = codexUnavailableSuffix;
+        }
+      } else if (!codexAvailable) {
+        codexHeadline = 'unavailable';
+        codexDetail = codex.message || 'Codex Desktop is unavailable.';
+        codexSuffix = codexUnavailableSuffix;
+      } else if (!codexChoice) {
+        codexHeadline = 'unavailable in this writer';
+        codexDetail = 'Reconnect this chat so the writer loads the Codex dictation bridge.';
+        codexSuffix = 'unavailable';
+      } else if (!codexChoice.selectable) {
+        codexHeadline = 'sign-in found; model unavailable';
+        codexDetail = codex.message || 'This OMP writer did not expose the bridge model.';
+        codexSuffix = 'unavailable';
+      } else {
+        codexHeadline = 'connected (experimental)';
+        codexDetail = codex.message || 'Connected through the local bridge.';
+        codexSuffix = 'connected (experimental)';
+      }
+      codexStatus.textContent = 'Codex Desktop dictation: ' + codexHeadline + '. ' + codexDetail;
+      setupBody.textContent = p.setup;
+      setup.hidden = false;
+      let hasCurrent = false;
+      for (const choice of p.choices) {
+        if (choice.provider === 'omp-codex-dictation') continue;
+        const opt = document.createElement('option');
+        opt.value = choice.value;
+        const label = choice.provider === 'local' ? 'OMP local' : 'OpenRouter';
+        opt.textContent = label + ' · ' + choice.value.split('/').slice(1).join('/') + ' · ' + (statusLabel[choice.state] || 'unknown');
+        opt.disabled = !choice.selectable;
+        opt.selected = choice.value === current;
+        hasCurrent ||= opt.selected;
+        dictationSelect.append(opt);
+      }
+      const codexOpt = document.createElement('option');
+      codexOpt.value = codexModel;
+      codexOpt.textContent = 'Codex Desktop · ' + codexSuffix;
+      codexOpt.disabled = !active || !codexReady;
+      codexOpt.selected = codexModel === current;
+      hasCurrent ||= codexOpt.selected;
+      dictationSelect.append(codexOpt);
+      if (!hasCurrent) {
+        const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.disabled = true;
+        placeholder.textContent = current
+          ? (writerActive ? 'Current assignment (not eligible here): ' : 'Current assignment (open a configured-tools chat to check): ') + current
+          : 'Choose a model';
+        dictationSelect.prepend(placeholder); dictationSelect.selectedIndex = 0;
+      }
+      dictationSelect.disabled = !active;
+      dictationSave.disabled = true;
+      dictationToken = active ? { token: result.token, scope, current, serial, generation } : undefined;
+      dictationStatus.textContent = !writerActive
+        ? 'Open a configured-tools chat to load, check, or change the active writer’s dictation model.'
+        : !active ? 'This dictation role cannot be changed for the current scope.' :
+          'Model storage: ' + (result.storage === 'project' ? 'this project.' : 'selected profile.') +
+          ' A configured credential is not a successful transcription.';
+    } catch { if (valid()) dictationStatus.textContent = 'Could not read dictation providers. Reconnect the OMP writer and recheck.'; }
+  }
+  dictationSelect.addEventListener('change', () => {
+    dictationSave.disabled = !dictationToken || !dictationSelect.value ||
+      dictationSelect.selectedOptions[0]?.disabled || dictationSelect.value === dictationToken.current;
+  });
+  dictationRefresh.addEventListener('click', () => { void loadDictation(); });
+  dictationSave.addEventListener('click', async () => {
+    const binding = dictationToken;
+    const valid = () => binding && binding.serial === dictationLoad && binding.generation === epoch &&
+      binding.scope === scope && selectedSection === 'dictation';
+    if (!valid() || !dictationSelect.value || dictationSelect.selectedOptions[0]?.disabled) return;
+    const requested = dictationSelect.value;
+    dictationToken = undefined;
+    dictationSave.disabled = dictationSelect.disabled = true;
+    let saved;
+    try { saved = await api.setRole({ scope, role: 'dictation', token: binding.token, selection: { value: requested } }); } catch {}
+    if (!valid()) return;
+    await loadDictation();
+    if (selectedSection === 'dictation' && binding.generation === epoch && binding.scope === scope) {
+      if (saved?.status === 'saved') {
+        dictationStatus.textContent = dictationSelect.value === requested
+          ? 'Saved to OMP. Check that speech-to-text is enabled below.'
+          : 'Saved to OMP, but the writer resolved a different dictation model. Recheck after reconnecting.';
+      } else {
+        const option = [...dictationSelect.options].find(item => item.value === requested && !item.disabled);
+        if (option) {
+          dictationSelect.value = requested;
+          dictationSave.disabled = !dictationToken || requested === dictationToken.current;
+        }
+        dictationStatus.textContent = saved?.status === 'conflict' || saved?.status === 'stale'
+          ? 'The profile or role changed. Review the refreshed selection.'
+          : saved?.status === 'unsupported' ? 'OMP rejected this model for the dictation role.'
+            : `The role was not saved (${saved?.status || 'unavailable'}).`;
+      }
+    }
+  });
   const computerUseCard = computerUseAvailable ? window.createComputerUseSettingsCard({ api }) : null;
 
   async function saveBrowserPatch(patch) {
@@ -503,6 +665,7 @@ window.createSettingsPage = function createSettingsPage({
     const isMcp = selectedSection === 'mcp';
     roles.hidden = !isModels;
     browserCard.hidden = !isBrowser;
+    dictationCard.hidden = selectedSection !== 'dictation';
     if (computerUseCard) computerUseCard.element.hidden = !isComputerUse;
     workspaceHost.hidden = !isWorkspace;
     archiveHost.hidden = !isArchived;
@@ -580,7 +743,7 @@ window.createSettingsPage = function createSettingsPage({
     const headerRow = document.createElement('header');
     headerRow.className = 'omp-settings-main-header';
     headerRow.append(sectionTitleEl, scopeSelect);
-    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, ...(computerUseCard ? [computerUseCard.element] : []), skillsCard, mcpCard, archiveHost, body, more);
+    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, dictationCard, ...(computerUseCard ? [computerUseCard.element] : []), skillsCard, mcpCard, archiveHost, body, more);
     mainPane.append(mainInner);
     root.append(sidebar, mainPane);
   }
@@ -658,6 +821,7 @@ window.createSettingsPage = function createSettingsPage({
   async function load(forceRoles = false) {
     if (busy) { pendingReload = true; return; }
     const current = ++epoch;
+    if (selectedSection === 'dictation') void loadDictation();
     retry.hidden = true;
     if (selectedSection === 'models') {
       busy = true;
@@ -692,7 +856,7 @@ window.createSettingsPage = function createSettingsPage({
       const seen = new Set(), cursors = new Set();
       let total;
       do {
-        const result = await api.listSettings({ scope, query, section: 'all', ...(cursor && { cursor }) });
+        const result = await api.listSettings({ scope, query: selectedSection === 'dictation' ? 'stt.' : query, section: 'all', ...(cursor && { cursor }) });
         if (current !== epoch) return;
         if (result?.status !== 'ok' || !Array.isArray(result.items)) return showFailure(result);
         for (const item of result.items) {

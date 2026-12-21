@@ -3,7 +3,7 @@ window.createWorkspaceRails = function () {
   const compact = matchMedia('(max-width: 960px)');
   const left = document.getElementById('toggle-sessions'), right = document.getElementById('toggle-workspace');
   const desktop = new Map([[left, true], [right, true]]);
-  const sessionsMin = 196, workspaceMin = 224, chatMin = 360;
+  const sessionsMin = 196, workspaceMin = 224;
 
   // Preserve the preferred widths while a neighbor is closed or the window
   // shrinks. Only the effective widths consume space in the grid.
@@ -14,11 +14,12 @@ window.createWorkspaceRails = function () {
     function update(available) {
       const browserWide = side === 'workspace' && !document.getElementById('browser-panel')?.hidden;
       const effectiveCap = browserWide ? Math.round(cap * 1.4) : cap;
-      const effectiveShare = browserWide ? Math.min(.88, share * 1.4) : share;
-      const effectiveChatMin = browserWide ? 240 : chatMin;
+      // Keep a usable center at every dockable width, even with both
+      // splitters at End. The two shares must add to one in Browser too.
+      const chatMin = Math.min(704, Math.max(540, Math.round(available * .49)));
       max = Math.min(effectiveCap, neighbor.ariaExpanded === 'true'
-        ? min + Math.floor((available - effectiveChatMin - sessionsMin - workspaceMin) * effectiveShare)
-        : available - effectiveChatMin);
+        ? min + Math.floor((available - chatMin - sessionsMin - workspaceMin) * share)
+        : available - chatMin);
       max = Math.max(min, max);
       width = Math.min(max, Math.max(min, preferred ?? Math.round(available * initial)));
       layout.style.setProperty(property, `${toggle.ariaExpanded === 'true' ? width : 0}px`);
@@ -55,8 +56,8 @@ window.createWorkspaceRails = function () {
     });
     return update;
   }
-  const sizeLeft = sizer('sessions', left, right, '--sessions-width', sessionsMin, 420, .38, .185, 1);
-  const sizeRight = sizer('workspace', right, left, '--inspector-width', workspaceMin, 728, .62, .22, -1);
+  const sizeLeft = sizer('sessions', left, right, '--sessions-width', sessionsMin, 420, .36, .185, 1);
+  const sizeRight = sizer('workspace', right, left, '--inspector-width', workspaceMin, 728, .64, .22, -1);
   function size() {
     if (compact.matches) {
       layout.style.setProperty('--sessions-width', '0px');

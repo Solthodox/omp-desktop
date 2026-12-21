@@ -32,3 +32,38 @@ test('binary, rename, conflict and limited patches expose safe metadata', () => 
   assert.equal(limited.hunks[0].lines[0].text, '<em>literal</em>');
   assert.equal(parsePatch('@@ -0,0 +1 @@\n+' + 'a'.repeat(100000)).hunks[0].lines.length, 0);
 });
+
+const { reportedPatch, tokensFor } = require('./diff-preview.js');
+const syntax = require('../files/syntax-preview.js');
+
+test('OMP numbered edits, unified headers and raw source retain prefixes, line breaks and inert markup', () => {
+  const raw = 'diff --git a/S.sol b/S.sol\n--- a/S.sol\n+++ b/S.sol\n@@ -2,2 +2,2 @@\n context\n-41|  public x;\n+42|  private y; // <img>\n';
+  const p = reportedPatch(raw);
+  assert.equal(p.rows.map(r => r.prefix + r.text + r.newline).join(''), raw);
+  assert.deepEqual(p.rows.map(r => r.kind), ['meta','meta','meta','hunk','context','remove','add']);
+  assert.deepEqual(p.rows.slice(-2).map(r => r.prefix), ['-41|','+42|']);
+  for (const [row, side, word] of [[p.rows.at(-1), 'new', 'private'], [p.rows.at(-2), 'old', 'public']]) {
+    const tokens = tokensFor(p.groups, 'S.sol', syntax).get(row)[side];
+    assert.equal(tokens.map(t => t.text).join(''), row.text);
+    assert.ok(tokens.some(t => t.kind === 'keyword' && t.text === word));
+  }
+  const bare = reportedPatch('-old\n+new');
+  assert.deepEqual(bare.rows.map(r=>r.kind), ['remove','add']);
+  assert.equal(bare.rows.at(-1).newline, '');
+  assert.equal(reportedPatch('+a\n'.repeat(400)).truncated, false);
+  assert.equal(reportedPatch('+a\n'.repeat(400)+'\n+hidden\n').truncated, true);
+});
+
+test('bounded diff lexer keeps old/new lexical state independent and never carries it across hunks', () => {
+  const p = parsePatch('@@ -1,2 +1,2 @@\n-/* open\n+const n = 2;\n context\n@@ -9 +9 @@\n-const one = 1;\n+const two = 2;\n');
+  const groups = p.hunks.map(h=>h.lines), colored = tokensFor(groups,'m.js', syntax);
+  assert.equal(colored.get(groups[0][2]).old[0].kind, 'comment');
+  assert.equal(colored.get(groups[0][2]).new[0].kind, '');
+  assert.equal(colored.get(groups[1][0]).old[0].kind, 'keyword');
+  assert.equal(tokensFor(groups, 'bad.unknown', syntax), null);
+  assert.equal(tokensFor(groups, 'm.js', syntax, true), null);
+  const longLine = [[{ kind: 'add', text: 'a'.repeat(4097) }]];
+  assert.equal(tokensFor(longLine, 'a.js', syntax), null);
+  const noisy = [Array.from({length: 280}, () => ({kind:'add',text:'const a = 0; '.repeat(10)}))];
+  assert.equal(tokensFor(noisy, 'a.js', syntax), null);
+});

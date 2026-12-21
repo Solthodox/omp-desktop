@@ -16,8 +16,10 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
   t.after(async () => { try { await ui?.close(); } finally { try { await display?.close(); } finally { await fixture.close(); } } });
   fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\n');
   display = await privateDisplay(fixture.root, fixture.env);
+  const cwd = path.dirname(fixture.project('composer'));
+  fs.writeFileSync(path.join(cwd, 'notes.md'), '# Workspace notes\n\nA read-only file preview next to the conversation.\n');
   ui = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env), OMP_PROFILE: 'qa',
-    DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: path.dirname(fixture.project('composer')) });
+    DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd });
   const read = ui.evaluate;
   const frame = () => read('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
   const resize = async (width, height) => {
@@ -73,8 +75,11 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
     const li = Array.from(document.querySelectorAll('#turns > li[data-role="assistant"]')).at(-1).getBoundingClientRect();
     const c = document.querySelector('.composer-surface').getBoundingClientRect();
     const hr = document.querySelector('.conversation-heading').getBoundingClientRect();
-    return { messageLeft: li.left, messageRight: li.right, composerLeft: c.left, composerRight: c.right,
-      messageCenter: (li.left + li.right) / 2, composerCenter: (c.left + c.right) / 2, windowCenter: innerWidth / 2,
+    const pane = document.querySelector('.conversation').getBoundingClientRect();
+    const card = document.querySelector('.timeline.activity-gutter #activity-popover')?.getBoundingClientRect();
+    const contentRight = card?.width ? card.left : pane.right;
+    return { paneWidth: pane.width, paneLeft: pane.left, paneRight: pane.right, contentRight, messageLeft: li.left, messageRight: li.right, composerLeft: c.left, composerRight: c.right,
+      messageCenter: (li.left + li.right) / 2, composerCenter: (c.left + c.right) / 2, paneCenter: (pane.left + contentRight) / 2,
       headerLeft: hr.left, headerRight: hr.right, composerWidth: c.width };
   })()`);
   const assertAligned = async (width, state) => {
@@ -84,8 +89,8 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
     assert.ok(Math.abs(a.headerLeft - a.messageLeft) < 1 && Math.abs(a.headerRight - a.messageRight) < 1,
       `chat header aligns with messages at ${width}px (${state}): ${JSON.stringify(a)}`);
     for (const key of ['messageCenter', 'composerCenter']) {
-      assert.ok(Math.abs(a[key] - a.windowCenter) < 1,
-        `chat ${key} matches the window center at ${width}px (${state}): ${JSON.stringify(a)}`);
+      assert.ok(Math.abs(a[key] - a.paneCenter) < 5,
+        `chat ${key} matches the available pane center at ${width}px (${state}): ${JSON.stringify(a)}`);
     }
   };
   await until(() => read('connected && !cannotSwitch()'));
@@ -98,8 +103,8 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
   await resize(1024, 680);
   assert.ok(await read('(() => { const name = document.querySelector("#chat-folder-name"); return name.clientWidth > 0 && name.scrollWidth <= name.clientWidth; })()'),
     'a short project name is not truncated beside the New chat title');
-  await input('Say fixture greeting'); await click('#send-prompt');
-  await until(() => read('!turnBusy && document.querySelector("#turns").textContent.includes("Hello from OMP.")'));
+  await input('What should I review in this workspace?'); await click('#send-prompt');
+  await until(() => read('!turnBusy && document.querySelector("#turns").textContent.includes("Inspecting a change does not stage it.")'));
   await until(() => read('document.querySelector("[data-workspace-tool=side-chat]").checkVisibility()'));
   assert.ok((await rect('[data-workspace-tool=side-chat]')).bottom <= 680, 'all available tools fit in a laptop rail');
   for (const [width,height] of [[1280,800],[1550,800],[961,650],[480,350]]) {
@@ -133,6 +138,19 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
     await menus();
   }
   await resize(1366, 768);
+  // Real fixture turns yield scrollable history rather than injecting DOM rows.
+  await input('fixture links'); await click('#send-prompt');
+  await until(() => read('!turnBusy && document.querySelector("#turns").textContent.includes("Size comparison")'));
+  await click('[data-workspace-tool=files]');
+  await until(() => read('Array.from(document.querySelectorAll("#files-list button")).some(b => b.textContent.includes("notes.md"))'));
+  await read('Array.from(document.querySelectorAll("#files-list button")).find(b => b.textContent.includes("notes.md")).click()');
+  await until(() => read('document.querySelector("#file-preview").checkVisibility()'));
+  const draft = 'Keep this draft while resizing.';
+  await input(draft);
+  const owner = await read('document.querySelector("#connection-session").textContent');
+  await read('document.querySelector("#turns").scrollTop = 100');
+  const top = await read('document.querySelector("#turns").scrollTop');
+  assert.ok(top > 0);
   for (const divider of ['#resize-workspace', '#resize-sessions']) {
     await read(node(divider) + '.focus()');
     for (const type of ['keyDown', 'keyUp']) await ui.cdp.send('Input.dispatchKeyEvent', { type, key: 'End', code: 'End' });
@@ -142,5 +160,42 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
     assert.ok(Math.abs(a.composerLeft - a.headerLeft) < 1 && Math.abs(a.composerRight - a.messageRight) < 1);
     await hit('#send-prompt');
   }
+  const measure = await read('parseFloat(getComputedStyle(document.documentElement).fontSize) * 61');
+  for (const width of [1920, 1440, 1366, 1280, 1024, 961]) {
+    await resize(width, 800);
+    for (const id of ['#resize-sessions', '#resize-workspace']) {
+      await read(node(id) + '.focus()');
+      for (const type of ['keyDown', 'keyUp']) await ui.cdp.send('Input.dispatchKeyEvent', { type, key: 'End', code: 'End' });
+    }
+    await frame();
+    const a = await alignment();
+    assert.ok(a.paneWidth >= Math.min(704, Math.max(540, Math.round(width * .49))), JSON.stringify({ width, ...a }));
+    assert.ok(a.composerWidth >= Math.min(measure - 32, a.paneWidth - 76), JSON.stringify({ width, ...a }));
+    assert.equal(await read('document.documentElement.scrollWidth'), width);
+    await assertAligned(width, 'expanded Files and Sessions');
+    assert.equal(await read('document.querySelector("#file-preview").checkVisibility()'), true);
+    if (width === 1366 && process.env.OMP_LAYOUT_PROOF) {
+      const png = await ui.cdp.send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
+      fs.writeFileSync(process.env.OMP_LAYOUT_PROOF, Buffer.from(png.data, 'base64'));
+    }
+    t.diagnostic('expanded ' + width + 'px: center=' + a.paneWidth + ', composer=' + a.composerWidth.toFixed(1));
+  }
+  await resize(800, 800);
+  await click('#toggle-workspace');
+  assert.equal(await read('document.querySelector("#file-preview").checkVisibility()'), true);
+  await click('#toggle-workspace');
+  await resize(1366, 768);
+  await click('#toggle-sessions');
+  // The right rail can expand farther alone without consuming the chat budget.
+  await read(node('#resize-workspace') + '.focus()');
+  for (const type of ['keyDown', 'keyUp']) await ui.cdp.send('Input.dispatchKeyEvent', { type, key: 'End', code: 'End' });
+  await frame(); await assertAligned(1366, 'Files only at maximum');
+  assert.ok((await alignment()).paneWidth >= Math.round(1366 * .49));
+  await click('#toggle-sessions');
+  assert.equal(await read('document.querySelector("#file-preview").checkVisibility()'), true);
+  assert.equal(await read('document.querySelector("#file-name").textContent.includes("notes.md")'), true);
+  assert.equal(await read('promptText.value'), draft);
+  assert.equal(await read('document.querySelector("#connection-session").textContent'), owner);
+  assert.ok(Math.abs(await read('document.querySelector("#turns").scrollTop') - top) <= 2, 'preserve reading position');
   await menus();
 });

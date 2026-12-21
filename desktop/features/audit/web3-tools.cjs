@@ -219,7 +219,7 @@ function matchesScope(relPath, scope) {
     }
   }
   const includes = Array.isArray(scope?.include) ? scope.include : [];
-  if (!includes.length) return true;
+  if (!includes.length) return false;
   for (const inc of includes) {
     const clean = inc.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\*+$/, '');
     if (clean && (norm === clean || norm.startsWith(clean.endsWith('/') ? clean : `${clean}/`))) {
@@ -270,6 +270,7 @@ function parseSlitherJson(rawJson, cwd, scope) {
       provenance: file && line > 0 ? 'source-anchored' : 'hypothesis',
       summary: desc.slice(0, 500),
       lane: 'slither',
+      source: 'scanner',
       note: `Slither detector "${check}" (impact=${det.impact || 'Unknown'}, confidence=${confidence})`,
     });
   }
@@ -283,16 +284,28 @@ async function runSlither(cwd, scope, { env: baseEnv = process.env, timeoutMs = 
   if (!slitherBin) {
     return {
       ok: false,
+      status: 'skipped',
+      slitherVersion: null,
       leads: [],
+      totalDetectors: 0,
       error: '`slither` binary was not found on PATH.',
     };
   }
+  const verRes = await spawnCapture(slitherBin, ['--version'], { cwd, env, timeoutMs: 4000 });
+  const slitherVersion = (verRes.stdout || verRes.stderr || '').split(/\r?\n/).map(s => s.trim()).find(Boolean) || null;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-slither-'));
   const jsonFile = path.join(tmpDir, 'slither.json');
   try {
     const res = await spawnCapture(slitherBin, ['.', '--json', jsonFile], { cwd, env, timeoutMs });
     if (res.timedOut) {
-      return { ok: false, leads: [], error: 'Slither timed out.' };
+      return {
+        ok: false,
+        status: 'failed',
+        slitherVersion,
+        leads: [],
+        totalDetectors: 0,
+        error: 'Slither timed out.',
+      };
     }
     let rawJson = '';
     try {
@@ -303,15 +316,31 @@ async function runSlither(cwd, scope, { env: baseEnv = process.env, timeoutMs = 
     if (!rawJson.trim()) {
       return {
         ok: false,
+        status: 'failed',
+        slitherVersion,
         leads: [],
+        totalDetectors: 0,
         error: (res.stderr || res.stdout || 'Slither returned no JSON output.').trim().slice(0, 800),
       };
     }
     const parsed = parseSlitherJson(rawJson, cwd, scope);
+    if (!parsed.ok) {
+      return {
+        ...parsed,
+        status: 'failed',
+        slitherVersion,
+        totalDetectors: 0,
+        exitCode: res.code,
+        stderr: (res.stderr || '').slice(-1500),
+      };
+    }
+    const stderrText = (res.stderr || '').slice(-1500);
     return {
       ...parsed,
+      status: res.code === 0 ? 'success' : 'partial',
+      slitherVersion,
       exitCode: res.code,
-      stderr: (res.stderr || '').slice(-1500),
+      stderr: stderrText,
     };
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}

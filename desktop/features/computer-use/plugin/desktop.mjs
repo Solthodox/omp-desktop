@@ -8,6 +8,7 @@
  * ordinary chat.
  */
 import fs from 'node:fs';
+import { registerScreenAnnotations } from './annotation.mjs';
 import { registerComputerUse, errorResult, refusalResult } from './tool.mjs';
 
 const MAX_IN = 8 * 1024 * 1024;
@@ -148,8 +149,15 @@ export default function registerDesktopComputerUse(pi) {
   }
 
   const boundedString = (value, limit) => typeof value === 'string' ? value.slice(0, limit) : '';
+  let annotationsRegistered = false;
 
   const transport = {
+    liveDelegation: true,
+    registerAnnotations(deps) {
+      if (annotationsRegistered) return;
+      annotationsRegistered = true;
+      registerScreenAnnotations(pi, transport, deps);
+    },
     ready(payload) {
       if (failed || closed) return;
       try {

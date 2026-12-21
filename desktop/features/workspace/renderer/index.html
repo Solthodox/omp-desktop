@@ -3,11 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>OMP desktop</title>
   <link rel="icon" type="image/png" href="../brand/512x512.png">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="../../sessions/explorer.css">
+  <link rel="stylesheet" href="../../sessions/session-load-status.css">
   <link rel="stylesheet" href="../panels.css">
   <link rel="stylesheet" href="../../git/renderer.css">
   <link rel="stylesheet" href="../../files/renderer.css">
@@ -27,6 +28,7 @@
   <link rel="stylesheet" href="../../audit/audit-panel.css">
   <link rel="stylesheet" href="../../llama/llama-panel.css">
   <link rel="stylesheet" href="../../computer-use/renderer.css">
+  <link rel="stylesheet" href="../../live-assistant/workspace.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/vendor/marked.umd.js"></script>
   <script defer src="../../chat/render-markdown.js"></script>
@@ -51,6 +53,9 @@
   <script defer src="../../chat/session-info.js"></script>
   <script defer src="../../git/diff-preview.js"></script>
   <script defer src="../../files/presentation.js"></script>
+  <script defer src="../../files/syntax-preview.js"></script>
+  <script defer src="../../files/mermaid-preview.js"></script>
+  <script defer src="../../files/markdown-preview.js"></script>
   <script defer src="../../tools/reported-changes.js"></script>
   <script defer src="../../git/renderer.js"></script>
   <script defer src="../../files/file-mentions.js"></script>
@@ -61,6 +66,8 @@
   <script defer src="../../chat/side-chat-panel.js"></script>
   <script defer src="../../chat/vibe-worker-panel.js"></script>
   <script defer src="../../chat/todo-card.js"></script>
+  <script defer src="../../audit/audit-playbooks.js"></script>
+  <script defer src="../../audit/warroom/static-analysis.js"></script>
   <script defer src="../../audit/audit-panel.js"></script>
   <script defer src="../../chat/timeline-scroller.js"></script>
   <script defer src="../../chat/turn-rail.js"></script>
@@ -71,6 +78,8 @@
   <script defer src="../../autoresearch/renderer.js"></script>
   <script defer src="../../computer-use/renderer.js"></script>
   <script defer src="../../llama/llama-panel.js"></script>
+  <script defer src="../../sessions/session-load-status.js"></script>
+  <script defer src="../../live-assistant/inline-dictation.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -322,11 +331,19 @@
             <span>Close app</span>
           </button>
         </div>
-        <button id="profile-trigger" class="profile-trigger" type="button" popovertarget="profile-popover" aria-haspopup="menu" title="Profile and settings">
-          <span id="profile-avatar" class="profile-avatar" aria-hidden="true">OM</span>
-          <span id="profile-label" class="profile-label">Default profile</span>
-          <svg class="icon profile-settings-icon" aria-hidden="true"><use href="#i-settings"/></svg>
-        </button>
+        <div class="profile-footer-row">
+          <button id="live-assistant-btn" class="live-assistant-btn" type="button" aria-label="Open Live assistant" title="Open Live assistant" aria-pressed="false">
+            <span class="live-assistant-orb" aria-hidden="true">
+              <svg class="live-assistant-orb-art" viewBox="0 0 28 28"><defs><radialGradient id="rail-live-orb" cx="34%" cy="28%" r="82%"><stop offset="0%" stop-color="#f4fbff"/><stop offset="44%" stop-color="#9fcfff"/><stop offset="100%" stop-color="#3b72e2"/></radialGradient></defs><circle cx="14" cy="14" r="12.6" fill="url(#rail-live-orb)"/><circle cx="14" cy="14" r="12.6" fill="none" stroke="rgba(255,255,255,.7)" stroke-width="1"/><path d="M10.2 9.8l2.8 8.4 1.7-3.4 3.6-1.1-8.1-3.9z" fill="#142238" stroke="#ffffff" stroke-width="1" stroke-linejoin="round"/></svg>
+              <span class="live-assistant-orb-stop" aria-hidden="true"></span>
+            </span>
+          </button>
+          <button id="profile-trigger" class="profile-trigger" type="button" popovertarget="profile-popover" aria-haspopup="menu" title="Profile and settings">
+            <span id="profile-avatar" class="profile-avatar" aria-hidden="true">OM</span>
+            <span id="profile-label" class="profile-label">Default profile</span>
+            <svg class="icon profile-settings-icon" aria-hidden="true"><use href="#i-settings"/></svg>
+          </button>
+        </div>
       </div>
     </nav>
     <div id="resize-sessions" class="rail-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Sessions width" aria-controls="sessions-rail" title="Drag to resize Sessions, or use the arrow keys"></div>
@@ -350,6 +367,7 @@
             <button id="open-interactive-omp" type="button" disabled>Open interactive OMP</button>
           </section>
         </div>
+        <div id="session-load-status" data-state="idle" role="status" aria-live="polite" aria-atomic="true"></div>
         <p id="connection-status" role="status"></p>
         <p id="identity-status" role="status"></p>
         <p id="ui-limitation" role="status"></p>
@@ -562,12 +580,13 @@
               </section>
               <button id="session-usage" type="button" aria-haspopup="dialog" aria-controls="session-info-dialog" hidden>— · —</button>
               <span class="compose-trailing">
-                <button id="voice-prompt" class="icon-button" type="button" aria-label="Voice prompt (coming soon)" title="Voice prompt (coming soon)"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
+                <button id="voice-prompt" class="icon-button" type="button" aria-label="Dictate into draft" title="Dictate into draft" aria-pressed="false" aria-controls="inline-dictation-state"><svg class="icon" aria-hidden="true"><use href="#i-mic"/></svg></button>
                 <button id="stop-prompt" class="icon-button" type="button" aria-label="Stop reply" title="Stop reply" hidden disabled><svg class="icon" aria-hidden="true"><use href="#i-stop"/></svg></button>
                 <button id="send-prompt" class="icon-button" type="button" aria-label="Send to OMP" title="Send to OMP (Enter)" disabled><svg class="icon" aria-hidden="true"><use href="#i-send"/></svg></button>
               </span>
             </div>
           </div>
+          <div id="inline-dictation-state" class="scope-note"><span id="inline-dictation-label" role="status" aria-live="polite"></span> <span id="inline-dictation-preview" aria-label="Dictation preview"></span> <button id="inline-dictation-cancel" type="button" hidden>Cancel dictation</button></div>
           <p id="image-status" class="scope-note" role="status"></p>
           <p id="turn-status" role="status">Open a chat to send a message.</p>
           <button id="retry-reply" type="button" hidden>Retry reply</button>
@@ -668,6 +687,9 @@
       </section>
       <section id="files-panel" role="tabpanel" tabindex="0" hidden>
         <div class="tool-heading">
+          <button id="files-toggle-tree" class="icon-button" type="button" aria-controls="files-list" aria-expanded="true" title="Collapse directory tree" aria-label="Collapse directory tree" hidden>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-sessions"/><path class="tree-chevron" d="m16 9-3 3 3 3"/></svg>
+          </button>
           <h3 id="files-heading">Files · selected project</h3>
           <span class="scope-badge">Read-only</span>
           <button id="refresh-files" class="icon-button" type="button" aria-label="Refresh files" title="Refresh files" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
@@ -679,6 +701,7 @@
           <div class="review-tools">
             <button id="files-back" type="button" class="review-back">Back to files</button>
             <button id="file-back-to-changes" type="button" hidden>Return to diff</button>
+            <button id="file-toggle-raw" type="button" aria-controls="file-markdown file-text" hidden>Show raw Markdown</button>
           </div>
           <h4 id="file-name" tabindex="-1"></h4>
           <div id="file-search-tools" class="review-tools" hidden>
@@ -689,6 +712,7 @@
             <button id="file-previous-lines" type="button">Previous lines</button>
             <button id="file-next-lines" type="button">Next lines</button>
           </div>
+          <article id="file-markdown" aria-label="Rendered Markdown" tabindex="0" hidden></article>
           <pre id="file-text" tabindex="0" hidden></pre>
           <img id="file-image" alt="" hidden>
           <p id="file-note" class="scope-note" hidden></p>

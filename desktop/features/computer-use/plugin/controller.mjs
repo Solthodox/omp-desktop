@@ -4,6 +4,7 @@ import {
   probeBackend as defaultProbeBackend,
   sanitizeMessage,
 } from './backend.mjs';
+import { validateAnnotationParams } from './annotation.mjs';
 import {
   ACTION_LABELS,
   createObservationState,
@@ -14,10 +15,12 @@ import {
   isObservationAction,
   mapMutationCall,
   mapObservationCall,
+  mapPoint,
   presentBackendOutcome,
   refusalResult,
   resetTurnState,
   safeLabel,
+  textResult,
   validateToolParams,
 } from './tool.mjs';
 
@@ -105,6 +108,10 @@ export function createTurnController({
   helper = null,
   combinedConsent = false,
   sessionConsent = null,
+  onActivity = () => {},
+  applyAnnotation = null,
+  beforeDispatch = null,
+  onObservation = null,
 } = {}) {
   let closed = false;
   let turn = null;
@@ -127,6 +134,31 @@ export function createTurnController({
     if (!combinedConsent) return;
     try { sessionConsent?.revoke?.(); } catch { /* host owns session grant state */ }
   };
+
+  const noteActivity = (call, active) => {
+    try {
+      onActivity({
+        active, callId: call.id, action: call.action,
+        label: ACTION_LABELS[call.action] || call.action,
+        epoch: call.epoch, sessionId: call.sessionId, source: call.turn?.source || 'prompt',
+      });
+    } catch { /* activity display is best-effort */ }
+  };
+  const dispatchActive = async (call, active, backendAction, args) => {
+    noteActivity(call, true);
+    try { return await active.call(backendAction, args, call.controller.signal); }
+    finally { noteActivity(call, false); }
+  };
+  const liveBarReady = async call => {
+    if (call.turn?.source !== 'live' || typeof beforeDispatch !== 'function') return true;
+    try {
+      return (await beforeDispatch({
+        callId: call.id, action: call.action, epoch: call.epoch, sessionId: call.sessionId,
+        source: call.turn.source,
+      })) === true;
+    } catch { return false; }
+  };
+  const LIVE_BAR_UNAVAILABLE = 'The Live assistant bar is not ready to show computer activity. Reopen it and try again.';
 
   const publish = (state, actionLabel, diagnostic) => {
     currentUiState = state;
@@ -204,6 +236,7 @@ export function createTurnController({
         params: call.params,
         phase,
         epoch: call.epoch,
+        source: call.turn?.source || 'prompt',
         context: call.context,
       }) !== false;
     } catch {
@@ -332,7 +365,7 @@ export function createTurnController({
     if (!plan.verifyWindow && !plan.wholeDesktopDrag) return { ok: true };
     let list;
     try {
-      list = await active.call('list_windows', {}, call.controller.signal);
+      list = await dispatchActive(call, active, 'list_windows', {});
       if (list?.capabilities) capabilities = list.capabilities;
     } catch (error) {
       return { ok: false, error: 'Could not verify the target window before dispatch.', backendError: error };
@@ -349,7 +382,7 @@ export function createTurnController({
     }
     if (plan.wholeDesktopDrag) {
       let focused;
-      try { focused = await active.call('focused_window', {}, call.controller.signal); }
+      try { focused = await dispatchActive(call, active, 'focused_window', {}); }
       catch { return { ok: false, error: 'Could not verify the foreground window for whole-desktop drag.' }; }
       if (focused?.capabilities) capabilities = focused.capabilities;
       if (!focused?.ok || !focused.value || !focused.value.focused_window || focused.value.error) {
@@ -363,6 +396,7 @@ export function createTurnController({
     if (turn.observationDenied) return refusalResult('Screen access was declined for this turn. Send a new prompt to ask again.');
     let status = checkLive(call, 'before-prompt');
     if (status !== 'ok') return handleNotLive(status, call);
+    if (!await liveBarReady(call)) return refusalResult(LIVE_BAR_UNAVAILABLE);
     if (!turn.observationGranted) {
       if (combinedConsent) {
         if (sharedConsentGranted()) {
@@ -422,13 +456,14 @@ export function createTurnController({
     catch (error) { return backendStartFailure(error, call); }
     status = checkLive(call, 'after-backend-start');
     if (status !== 'ok') return handleNotLive(status, call);
+    if (!await liveBarReady(call)) return refusalResult(LIVE_BAR_UNAVAILABLE);
     const caps = capabilities || active.capabilities || null;
     if (!caps) return errorResult('The computer-use helper did not report its supported tools.');
     capabilities = caps;
     const mapped = mapObservationCall(call.action, call.params, observationState, caps);
     if (!mapped.ok) return refusalResult(mapped.error);
     let result;
-    try { result = await active.call(call.action, mapped.args, call.controller.signal); }
+    try { result = await dispatchActive(call, active, call.action, mapped.args); }
     catch (error) { return handleBackendError(error, call); }
     if (result.capabilities) capabilities = result.capabilities;
     status = checkLive(call, 'after-observation');
@@ -442,6 +477,18 @@ export function createTurnController({
     });
     if (presented.isError !== true) {
       publish('observing', ACTION_LABELS[call.action]);
+      if (call.action === 'screenshot' && typeof onObservation === 'function') {
+        const observationId = presented.details?.observationId;
+        const record = typeof observationId === 'string' ? observationState.observations.get(observationId) : null;
+        if (record?.kind === 'screenshot' && record.image) {
+          try {
+            onObservation({
+              observationId, epoch: turn.epoch, sessionId: call.sessionId,
+              windowId: record.windowId ?? null, image: { ...record.image },
+            });
+          } catch { /* the host owns the ink display */ }
+        }
+      }
     }
     return presented;
   };
@@ -454,6 +501,7 @@ export function createTurnController({
     if (turn.controlDenied) return refusalResult('Computer control was declined for this turn. Send a new prompt to ask again.');
     let status = checkLive(call, 'before-map');
     if (status !== 'ok') return handleNotLive(status, call);
+    if (!await liveBarReady(call)) return refusalResult(LIVE_BAR_UNAVAILABLE);
     if (!capabilities) return refusalResult('Observe the desktop again before requesting input.');
     const plan = mapMutationCall(call.action, call.params, observationState, capabilities);
     if (!plan.ok) return refusalResult(plan.error);
@@ -523,11 +571,14 @@ export function createTurnController({
     }
     status = checkLive(call, 'before-dispatch');
     if (status !== 'ok') return handleNotLive(status, call);
+    if (!await liveBarReady(call)) return refusalResult(LIVE_BAR_UNAVAILABLE);
+    status = checkLive(call, 'after-bar-check');
+    if (status !== 'ok') return handleNotLive(status, call);
     call.phase = 'dispatch';
     call.dispatched = true;
     if (turn.pending && turn.pending.controller === call.controller) turn.pending.dispatched = true;
     let result;
-    try { result = await active.call(call.action, plan.args, call.controller.signal); }
+    try { result = await dispatchActive(call, active, call.action, plan.args); }
     catch (error) { return handleBackendError(error, call); }
     if (result.capabilities) capabilities = result.capabilities;
     status = checkLive(call, 'after-dispatch');
@@ -538,6 +589,73 @@ export function createTurnController({
     });
     if (presented.isError !== true) publish('controlling', plan.actionLabel);
     return presented;
+  };
+
+  const runAnnotation = async call => {
+    const params = call.params;
+    const isClear = params?.op === 'clear';
+    if (!isClear && turn.observationDenied) {
+      return refusalResult('Screen access was declined for this turn. Send a new prompt to ask again.');
+    }
+    let status = checkLive(call, 'before-annotation');
+    if (status !== 'ok') return handleNotLive(status, call);
+    if (!isClear && call.turn?.source !== 'live') {
+      return refusalResult('Screen ink is available only during an authorized Live assistant call.');
+    }
+    if (typeof applyAnnotation !== 'function') return errorResult('Screen ink is unavailable on this Desktop.');
+    if (isClear) {
+      if (!await liveBarReady(call)) return refusalResult(LIVE_BAR_UNAVAILABLE);
+      let cleared;
+      try {
+        cleared = await applyAnnotation({
+          op: 'clear', callId: call.id, epoch: call.epoch, sessionId: call.sessionId,
+          source: call.turn?.source || 'prompt', action: 'annotate_screen',
+        });
+      } catch { return errorResult('Screen ink could not be cleared.'); }
+      if (!cleared || cleared.status !== 'cleared') return errorResult(cleared?.message || 'Screen ink could not be cleared.');
+      return textResult(JSON.stringify({ ok: true, action: 'annotate_screen', op: 'clear', cleared: true }), { action: 'annotate_screen', ok: true });
+    }
+    if (!turn.observationGranted) {
+      return refusalResult('Allow screen access and take a fresh full-desktop screenshot before drawing.');
+    }
+    const record = observationState.observations.get(params.observation_id);
+    if (!record || record.kind !== 'screenshot' || observationState.currentScreenshotId !== params.observation_id) {
+      return refusalResult('Take a fresh full-desktop screenshot without window_id, then annotate that observation.');
+    }
+    if (record.windowId != null || record.image?.relative === true) {
+      return refusalResult('Window screenshots are relative and cannot anchor screen ink. Take a full-desktop screenshot without window_id.');
+    }
+    const marks = [];
+    for (const mark of params.marks) {
+      const points = [];
+      for (const point of mark.points) {
+        const mapped = mapPoint(record, point.x, point.y, `annotation ${mark.kind} point`);
+        if (mapped.error) return refusalResult(mapped.error);
+        points.push({ x: mapped.x, y: mapped.y });
+      }
+      marks.push({
+        kind: mark.kind, color: mark.color, points,
+        ...(mark.kind === 'note' ? { text: mark.text } : {}),
+      });
+    }
+    if (!await liveBarReady(call)) return refusalResult(LIVE_BAR_UNAVAILABLE);
+    status = checkLive(call, 'before-annotation-paint');
+    if (status !== 'ok') return handleNotLive(status, call);
+    let painted;
+    try {
+      painted = await applyAnnotation({
+        op: 'replace', callId: call.id, epoch: call.epoch, sessionId: call.sessionId,
+        observationId: params.observation_id, image: { ...record.image }, marks,
+        source: call.turn?.source || 'live', action: 'annotate_screen',
+      });
+    } catch { return errorResult('Screen ink could not be shown.'); }
+    status = checkLive(call, 'after-annotation');
+    if (status !== 'ok') return handleNotLive(status, call, { afterDispatch: true });
+    if (!painted || painted.status !== 'shown') {
+      return errorResult(painted?.message || 'Screen ink was not acknowledged; the drawing was cleared.');
+    }
+    return textResult(JSON.stringify({ ok: true, action: 'annotate_screen', op: 'replace', marks: marks.length }),
+      { action: 'annotate_screen', ok: true });
   };
 
   return {
@@ -554,7 +672,7 @@ export function createTurnController({
       if (result?.status === 'ready') lastDiagnostics = result;
       return result;
     },
-    beginTurn({ epoch, sessionId = '', mode = '', agentKind = 'main', context = null } = {}) {
+    beginTurn({ epoch, sessionId = '', mode = '', agentKind = 'main', context = null, source = 'prompt' } = {}) {
       if (closed) return { status: 'closed' };
       if (agentKind !== 'main') return { status: 'refused' };
       if (turn?.pending) {
@@ -569,6 +687,7 @@ export function createTurnController({
         sessionId: typeof sessionId === 'string' ? sessionId : '',
         mode: typeof mode === 'string' ? mode : '',
         agentKind: 'main',
+        source: source === 'live' ? 'live' : 'prompt',
         stopped: false,
         observationGranted: shared,
         controlGranted: shared,
@@ -655,17 +774,25 @@ export function createTurnController({
         return refusalResult('This computer-use request belongs to a different chat session.');
       }
       if (turn.pending) return refusalResult('Another computer-use action is already running.');
-      const validation = validateToolParams(params);
-      if (!validation.ok) return refusalResult(validation.error);
-      const normalized = validation.params;
-      if (action !== undefined && action !== normalized.action) return refusalResult('The computer-use action changed before dispatch.');
-      if (!isObservationAction(normalized.action) && !isMutationAction(normalized.action)) return refusalResult('Unknown computer-use action.');
+      const isAnnotation = action === 'annotate_screen';
+      let normalized;
+      if (isAnnotation) {
+        const validation = validateAnnotationParams(params);
+        if (!validation.ok) return refusalResult(validation.error);
+        normalized = validation.params;
+      } else {
+        const validation = validateToolParams(params);
+        if (!validation.ok) return refusalResult(validation.error);
+        normalized = validation.params;
+        if (action !== undefined && action !== normalized.action) return refusalResult('The computer-use action changed before dispatch.');
+        if (!isObservationAction(normalized.action) && !isMutationAction(normalized.action)) return refusalResult('Unknown computer-use action.');
+      }
       const controller = new AbortController();
       const call = {
         id: typeof callId === 'string' ? callId.slice(0, 128) : '',
         epoch: turn.epoch,
         sessionId: sessionId || turn.sessionId,
-        action: normalized.action,
+        action: isAnnotation ? 'annotate_screen' : normalized.action,
         params: normalized,
         signal,
         context: context || activeContext,
@@ -682,6 +809,7 @@ export function createTurnController({
       signal?.addEventListener('abort', onAbort, { once: true });
       turn.pending = { id: call.id, controller, action: call.action, dispatched: false, call };
       try {
+        if (isAnnotation) return await runAnnotation(call);
         if (isObservationAction(call.action)) return await runObservation(call);
         return await runMutation(call);
       } finally {

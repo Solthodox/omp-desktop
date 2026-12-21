@@ -3,12 +3,59 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const {
   validateForgePocOptions,
   redactRpcUrl,
   parseSlitherJson,
   matchesScope,
+  runSlither,
 } = require('./web3-tools.cjs');
+
+test('runSlither reports partial when Slither exits nonzero with detector JSON, and skipped when binary is absent', async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), 'omp-slither-fake-home-'));
+  const binDir = await fs.mkdtemp(path.join(os.tmpdir(), 'omp-slither-fake-bin-'));
+  const repo = await fs.mkdtemp(path.join(os.tmpdir(), 'omp-slither-fake-repo-'));
+  try {
+    await fs.writeFile(
+      path.join(binDir, 'slither'),
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "--version" ]; then echo "slither 0.11.0"; exit 0; fi',
+        'out=""',
+        'prev=""',
+        'for a in "$@"; do if [ "$prev" = "--json" ]; then out="$a"; fi; prev="$a"; done',
+        'cat > "$out" <<JSON',
+        '{"results":{"detectors":[{"check":"reentrancy-eth","impact":"High","confidence":"Medium","description":"fake detector","elements":[{"source_mapping":{"filename_relative":"src/Vault.sol","lines":[4]}}]}]}}',
+        'JSON',
+        'echo "partial compile warning" >&2',
+        'exit 1',
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const scope = { include: ['src/'], exclude: [] };
+    const partial = await runSlither(repo, scope, { env: { HOME: home, PATH: `${binDir}${path.delimiter}/usr/bin${path.delimiter}/bin` } });
+    assert.equal(partial.ok, true);
+    assert.equal(partial.status, 'partial');
+    assert.equal(partial.slitherVersion, 'slither 0.11.0');
+    assert.equal(partial.totalDetectors, 1);
+    assert.equal(partial.leads.length, 1);
+
+    // Missing binary -> skipped (not failed), so callers can distinguish "not run"
+    const emptyBin = await fs.mkdtemp(path.join(os.tmpdir(), 'omp-slither-empty-bin-'));
+    const skipped = await runSlither(repo, scope, { env: { HOME: home, PATH: emptyBin } });
+    assert.equal(skipped.ok, false);
+    assert.equal(skipped.status, 'skipped');
+    await fs.rm(emptyBin, { recursive: true, force: true });
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+    await fs.rm(binDir, { recursive: true, force: true });
+    await fs.rm(repo, { recursive: true, force: true });
+  }
+});
 
 test('validateForgePocOptions builds safe fork-only args and hard-refuses broadcast/key flags', () => {
   const ok = validateForgePocOptions({

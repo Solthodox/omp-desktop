@@ -103,6 +103,12 @@ function historyProjection({ textOnly = false } = {}) {
             ...(recordedAt !== undefined && { at: recordedAt }) });
           continue;
         }
+        if (custom && message.customType === 'live-delegation' && message.attribution === 'agent' &&
+            typeof message.content === 'string') {
+          const text = displayText(message.content).trim();
+          if (text) rows.push({ role: 'live', text, ...(recordedAt !== undefined && { at: recordedAt }) });
+          continue;
+        }
         if (custom && typeof message.customType === 'string' && message.customType.startsWith('irc:')) {
           const from = typeof message.details?.from === 'string' ? displayText(message.details.from.slice(0, 120)).trim() : '';
           let body = typeof message.details?.message === 'string' ? displayText(message.details.message).trim() : '';
