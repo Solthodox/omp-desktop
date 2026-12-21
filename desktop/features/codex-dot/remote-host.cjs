@@ -126,6 +126,7 @@ function createCodexRemoteHost({
   runner = runCommand,
 } = {}) {
   let startedByDesktop = false;
+  let enabledRemoteInSession = false;
 
   async function inspect() {
     const auth = await readCodexAuth({ env });
@@ -142,12 +143,14 @@ function createCodexRemoteHost({
     const cli = await findCodexExecutable({ env, fallbackPath });
     if (!cli) {
       startedByDesktop = false;
+      enabledRemoteInSession = false;
       return {
         auth: authSummary,
         cli: { available: false, source: null, version: '' },
         daemon: {
           state: 'unavailable',
           running: false,
+          remoteControlEnabled: false,
           owner: 'none',
           socketLabel: '',
           appServerVersion: '',
@@ -166,7 +169,25 @@ function createCodexRemoteHost({
     const daemonJson = parseJsonObject(daemonProbe.stdout);
     const daemonStatus = typeof daemonJson?.status === 'string' ? daemonJson.status.toLowerCase() : '';
     const running = daemonStatus === 'running' || systemdActive;
-    if (!running) startedByDesktop = false;
+    if (!running) {
+      startedByDesktop = false;
+      enabledRemoteInSession = false;
+    }
+
+    // `codex app-server daemon version` may omit `remoteControlEnabled` when an
+    // older managed daemon (or non-remote-control daemon) is running. Treat
+    // remote control as active only when explicitly reported true, owned by
+    // `codex-remote-control.service`, or explicitly started/enabled in this session.
+    const reportedRemote = typeof daemonJson?.remoteControlEnabled === 'boolean'
+      ? daemonJson.remoteControlEnabled
+      : (typeof daemonJson?.remote_control_enabled === 'boolean'
+        ? daemonJson.remote_control_enabled
+        : null);
+    const remoteControlEnabled = running && (
+      systemdActive ||
+      reportedRemote === true ||
+      (reportedRemote === null && enabledRemoteInSession)
+    );
 
     let owner = 'none';
     if (systemdActive) owner = 'systemd';
@@ -175,25 +196,33 @@ function createCodexRemoteHost({
     const socketLabel = redactHome(typeof daemonJson?.socketPath === 'string' ? daemonJson.socketPath : '', env);
     const appServerVersion = sanitizeVersion(daemonJson?.appServerVersion || daemonJson?.managedCodexVersion || '');
 
+    let state = 'stopped';
+    if (running && remoteControlEnabled) state = 'running';
+    else if (running) state = 'running-no-remote';
+
     let message;
     if (systemdActive) {
-      message = 'Local PC remote host is running via the user systemd service (`codex-remote-control.service`).';
-    } else if (running && owner === 'omp-desktop') {
-      message = 'Local PC remote host is running (started from OMP Desktop).';
+      message = 'Local PC remote host is active via the user systemd service (`codex-remote-control.service`). Dot can reach this PC even while Codex Desktop is closed.';
+    } else if (running && remoteControlEnabled && owner === 'omp-desktop') {
+      message = 'Local PC remote host is active (enabled from OMP Desktop). Dot can reach this PC even while Codex Desktop is closed.';
+    } else if (running && remoteControlEnabled) {
+      message = 'Local PC remote host is active (managed by Codex Desktop or CLI). OMP Desktop will not start a competing daemon.';
     } else if (running) {
-      message = 'Local PC remote host is already running (managed by Codex Desktop or CLI). OMP Desktop will not start a competing daemon.';
+      const verNote = appServerVersion ? ` (running ${appServerVersion})` : '';
+      message = `A Codex app-server daemon is running${verNote}, but remote control is not confirmed enabled. Click Enable remote control to expose this PC to Dot without keeping Codex Desktop open.`;
     } else if (!authSummary.available) {
       message = 'Sign in with Codex Desktop or `codex login` before connecting this PC to Dot.';
     } else {
-      message = 'Local PC remote host is stopped. Start it here to let Dot use this PC while you are away.';
+      message = 'Local PC remote host is stopped. Start it here so Dot can reach this PC without keeping Codex Desktop open.';
     }
 
     return {
       auth: authSummary,
       cli: { available: true, source: cli.source, version: cliVersion },
       daemon: {
-        state: running ? 'running' : 'stopped',
+        state,
         running,
+        remoteControlEnabled,
         owner,
         socketLabel,
         appServerVersion,
@@ -210,7 +239,7 @@ function createCodexRemoteHost({
     if (!before.auth.available) {
       return { status: 'auth-required', message: before.auth.message, snapshot: before };
     }
-    if (before.daemon.running) {
+    if (before.daemon.running && before.daemon.remoteControlEnabled) {
       return {
         status: 'already-running',
         owner: before.daemon.owner,
@@ -222,21 +251,55 @@ function createCodexRemoteHost({
     if (!cli) {
       return { status: 'unavailable', message: 'Could not locate the installed `codex` CLI.', snapshot: before };
     }
-    const res = await runner(cli.path, ['remote-control', 'start', '--json'], { env, timeoutMs: PAIR_TIMEOUT_MS });
-    if (res.ok) startedByDesktop = true;
+
+    // If a managed app-server daemon is already running without remote control,
+    // ask the installed CLI to enable remote control on that existing daemon
+    // rather than spawning a competing instance.
+    let res;
+    if (before.daemon.running && !before.daemon.remoteControlEnabled) {
+      res = await runner(cli.path, ['app-server', 'daemon', 'enable-remote-control'], {
+        env,
+        timeoutMs: PAIR_TIMEOUT_MS,
+      });
+      if (res.ok) enabledRemoteInSession = true;
+    } else {
+      res = await runner(cli.path, ['remote-control', 'start', '--json'], {
+        env,
+        timeoutMs: PAIR_TIMEOUT_MS,
+      });
+      if (res.ok) {
+        startedByDesktop = true;
+        enabledRemoteInSession = true;
+      }
+    }
+
+    const parsed = parseJsonObject(res.stdout);
+    const parsedStatus = typeof parsed?.status === 'string' ? parsed.status.toLowerCase() : '';
     const after = await inspect();
-    if (!res.ok && !after.daemon.running) {
+
+    if (parsedStatus === 'unsupported') {
+      enabledRemoteInSession = false;
+      const refreshed = await inspect();
+      return {
+        status: 'error',
+        message: 'The currently running Codex daemon version does not support remote control. Stop it first, then click Start remote host (or update the daemon via `codex app-server daemon update`).',
+        snapshot: refreshed,
+      };
+    }
+
+    if (!res.ok && !after.daemon.remoteControlEnabled) {
       return {
         status: 'error',
         message: res.timedOut
-          ? 'Starting the Codex remote-control host timed out.'
-          : 'Could not start the Codex remote-control host. Check your installed `codex` CLI.',
+          ? 'Enabling the Codex remote-control host timed out.'
+          : 'Could not enable remote control on the installed `codex` daemon. If an older daemon is running, stop it first and start again.',
         snapshot: after,
       };
     }
+
     return {
       status: 'started',
-      message: 'Local PC remote host is running. Attach this computer in Dot’s Computers menu or pair with a code.',
+      message: 'Local PC remote host is enabled. Dot can now reach this PC without Codex Desktop open (pair once with a code if this PC is not yet attached to your Dot).',
       snapshot: after,
     };
   }
@@ -248,6 +311,7 @@ function createCodexRemoteHost({
     }
     if (!before.daemon.running) {
       startedByDesktop = false;
+      enabledRemoteInSession = false;
       return { status: 'stopped', message: 'Local PC remote host is already stopped.', snapshot: before };
     }
     if (before.daemon.owner === 'systemd') {
@@ -263,6 +327,7 @@ function createCodexRemoteHost({
     }
     const res = await runner(cli.path, ['remote-control', 'stop', '--json'], { env, timeoutMs: PAIR_TIMEOUT_MS });
     startedByDesktop = false;
+    enabledRemoteInSession = false;
     const after = await inspect();
     if (!res.ok && after.daemon.running) {
       return {
@@ -284,10 +349,10 @@ function createCodexRemoteHost({
     if (!before.auth.available) {
       return { status: 'auth-required', message: before.auth.message, snapshot: before };
     }
-    if (!before.daemon.running) {
+    if (!before.daemon.running || !before.daemon.remoteControlEnabled) {
       return {
         status: 'not-running',
-        message: 'Start the local PC remote host before creating a pairing code.',
+        message: 'Start or enable the local PC remote host before creating a pairing code.',
         snapshot: before,
       };
     }

@@ -318,15 +318,18 @@ function createCodexDotHost({
       if (!current.auth.available) {
         return { status: 'auth-required', message: current.auth.message, snapshot: current };
       }
-      if (current.daemon.running) {
+      if (current.daemon.running && current.daemon.remoteControlEnabled) {
         return { status: 'already-running', owner: current.daemon.owner, message: current.daemon.message, snapshot: current };
       }
+      const enablingExisting = current.daemon.running && !current.daemon.remoteControlEnabled;
       const approved = Boolean(await confirm({
         type: 'question',
-        title: 'Start local PC remote host for Dot?',
-        message: 'Start your installed `codex remote-control` daemon on this computer?',
-        detail: 'While running, Dot and authorized devices signed into your ChatGPT / Codex account can send commands to this computer through Codex’s remote-control daemon. OMP Desktop uses your existing `codex` CLI and sign-in without copying credentials.',
-        confirmLabel: 'Start remote host',
+        title: enablingExisting ? 'Enable remote control on running Codex daemon?' : 'Start local PC remote host for Dot?',
+        message: enablingExisting
+          ? 'Enable remote control on your running `codex` app-server daemon?'
+          : 'Start your installed `codex remote-control` daemon on this computer?',
+        detail: 'While enabled, Dot and authorized devices signed into your ChatGPT / Codex account can send commands to this computer through Codex’s background daemon even when Codex Desktop is closed. OMP Desktop uses your existing `codex` CLI and sign-in without copying credentials.',
+        confirmLabel: enablingExisting ? 'Enable remote control' : 'Start remote host',
       }));
       if (!approved) return { status: 'canceled', snapshot: current };
       return remoteHost.start();

@@ -58,18 +58,33 @@ if (args[0] === 'app-server' && args[1] === 'daemon' && args[2] === 'version') {
     console.log(JSON.stringify({
       status: 'running',
       backend: 'pid',
+      ...(typeof s.remoteControlEnabled === 'boolean' ? { remoteControlEnabled: s.remoteControlEnabled } : {}),
       socketPath: process.env.HOME + '/.codex/app-server-control/app-server-control.sock',
       cliVersion: '0.179.0-fixture',
-      appServerVersion: '0.179.0-fixture',
+      appServerVersion: s.appServerVersion || '0.179.0-fixture',
     }));
   } else {
     console.log(JSON.stringify({ status: 'stopped', cliVersion: '0.179.0-fixture' }));
   }
   process.exit(0);
 }
+if (args[0] === 'app-server' && args[1] === 'daemon' && args[2] === 'enable-remote-control') {
+  const s = readState();
+  if (s.unsupported) {
+    console.log(JSON.stringify({ status: 'unsupported' }));
+    process.exit(0);
+  }
+  s.running = true;
+  s.remoteControlEnabled = true;
+  s.enables = (s.enables || 0) + 1;
+  writeState(s);
+  console.log(JSON.stringify({ status: 'enabled' }));
+  process.exit(0);
+}
 if (args[0] === 'remote-control' && args[1] === 'start') {
   const s = readState();
   s.running = true;
+  s.remoteControlEnabled = true;
   s.starts = (s.starts || 0) + 1;
   writeState(s);
   console.log(JSON.stringify({ status: 'running' }));
@@ -78,6 +93,7 @@ if (args[0] === 'remote-control' && args[1] === 'start') {
 if (args[0] === 'remote-control' && args[1] === 'stop') {
   const s = readState();
   s.running = false;
+  s.remoteControlEnabled = false;
   s.stops = (s.stops || 0) + 1;
   writeState(s);
   console.log(JSON.stringify({ status: 'stopped' }));
@@ -230,13 +246,31 @@ test('remote-host inspects read-only auth without token leakage and honors singl
   assert.equal(stopped.status, 'stopped');
   assert.equal(stopped.snapshot.daemon.running, false);
 
-  // External daemon already running: single-owner check must NOT invoke start again.
-  await fsp.writeFile(stateFile, JSON.stringify({ running: true, starts: 1 }));
+  // External daemon already running WITH remoteControlEnabled: single-owner check must NOT invoke start again.
+  await fsp.writeFile(stateFile, JSON.stringify({ running: true, remoteControlEnabled: true, starts: 1 }));
   const freshRemote = createCodexRemoteHost({ env, platform: 'linux' });
   const extStart = await freshRemote.start();
   assert.equal(extStart.status, 'already-running');
   assert.equal(extStart.owner, 'external');
   assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).starts, 1);
+
+  // Running daemon WITHOUT remoteControlEnabled (e.g. older 0.157.1 daemon): reports running-no-remote and enables it.
+  await fsp.writeFile(stateFile, JSON.stringify({ running: true, appServerVersion: '0.157.1', starts: 1 }));
+  const noRcRemote = createCodexRemoteHost({ env, platform: 'linux' });
+  const noRcStatus = await noRcRemote.inspect();
+  assert.equal(noRcStatus.daemon.state, 'running-no-remote');
+  assert.equal(noRcStatus.daemon.remoteControlEnabled, false);
+  const enabledRc = await noRcRemote.start();
+  assert.equal(enabledRc.status, 'started');
+  assert.equal(enabledRc.snapshot.daemon.remoteControlEnabled, true);
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).enables, 1);
+
+  // Older daemon reporting unsupported on enable-remote-control surfaces a clear error.
+  await fsp.writeFile(stateFile, JSON.stringify({ running: true, appServerVersion: '0.157.1', unsupported: true }));
+  const unsupportedRemote = createCodexRemoteHost({ env, platform: 'linux' });
+  const unsupportedRes = await unsupportedRemote.start();
+  assert.equal(unsupportedRes.status, 'error');
+  assert.match(unsupportedRes.message, /does not support remote control/i);
 
   // Systemd-owned daemon: refuses both start and stop.
   const systemdRemote = createCodexRemoteHost({
@@ -274,6 +308,7 @@ test('dot-host enforces opt-in gating, zoom-scaled bounds, and native confirmati
       daemon: {
         state: daemonRunning ? 'running' : 'stopped',
         running: daemonRunning,
+        remoteControlEnabled: daemonRunning,
         owner: daemonRunning ? 'omp-desktop' : 'none',
         socketLabel: '',
         appServerVersion: '0.179.0',

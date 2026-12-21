@@ -139,13 +139,18 @@
       const cli = snapshot?.cli || {};
       const daemon = snapshot?.daemon || {};
 
+      const remoteReady = Boolean(daemon.running && daemon.remoteControlEnabled);
+      const daemonNoRemote = Boolean(daemon.running && !daemon.remoteControlEnabled);
+
       if (pcStatusLabel) {
-        if (daemon.running) {
+        if (remoteReady) {
           pcStatusLabel.textContent = daemon.owner === 'omp-desktop'
             ? 'PC connected'
             : daemon.owner === 'systemd'
               ? 'PC connected (systemd)'
               : 'PC connected (external)';
+        } else if (daemonNoRemote) {
+          pcStatusLabel.textContent = 'PC · RC off';
         } else if (!cli.available) {
           pcStatusLabel.textContent = 'PC · CLI missing';
         } else if (!auth.available) {
@@ -155,11 +160,11 @@
         }
       }
       if (pcToggleBtn) {
-        pcToggleBtn.classList.toggle('is-connected', Boolean(daemon.running));
+        pcToggleBtn.classList.toggle('is-connected', remoteReady);
       }
       if (navBadge) {
-        navBadge.textContent = daemon.running ? 'PC on' : 'Codex';
-        navBadge.classList.toggle('is-connected', Boolean(daemon.running));
+        navBadge.textContent = remoteReady ? 'PC on' : daemonNoRemote ? 'RC off' : 'Codex';
+        navBadge.classList.toggle('is-connected', remoteReady);
       }
 
       if (pcAuthState) {
@@ -180,22 +185,31 @@
             : daemon.owner === 'external'
               ? ' · Codex Desktop / CLI'
               : '';
-        pcDaemonState.textContent = daemon.running
-          ? `Running${ownerNote}${daemon.socketLabel ? ` (${daemon.socketLabel})` : ''}`
-          : daemon.state === 'unavailable'
-            ? 'Unavailable'
-            : 'Stopped';
+        if (remoteReady) {
+          pcDaemonState.textContent = `Remote control active${ownerNote}${daemon.socketLabel ? ` (${daemon.socketLabel})` : ''}`;
+        } else if (daemonNoRemote) {
+          const verNote = daemon.appServerVersion ? ` · ${daemon.appServerVersion}` : '';
+          pcDaemonState.textContent = `Daemon running (remote control OFF)${verNote}`;
+        } else {
+          pcDaemonState.textContent = daemon.state === 'unavailable' ? 'Unavailable' : 'Stopped';
+        }
       }
       if (pcMessage) {
         pcMessage.textContent = statusOverride || daemon.message || auth.message || '';
       }
 
-      const canStart = Boolean(!pcBusy && cli.available && auth.available && !daemon.running);
-      const canPair = Boolean(!pcBusy && cli.available && auth.available && daemon.running);
+      const canStart = Boolean(!pcBusy && cli.available && auth.available && !remoteReady);
+      const canPair = Boolean(!pcBusy && cli.available && auth.available && remoteReady);
       const canStop = Boolean(!pcBusy && cli.available && daemon.running && daemon.owner !== 'systemd');
-      if (pcStartBtn) pcStartBtn.disabled = !canStart;
+      if (pcStartBtn) {
+        pcStartBtn.textContent = daemonNoRemote ? 'Enable remote control' : 'Start remote host';
+        pcStartBtn.disabled = !canStart;
+      }
       if (pcPairBtn) pcPairBtn.disabled = !canPair;
-      if (pcStopBtn) pcStopBtn.disabled = !canStop;
+      if (pcStopBtn) {
+        pcStopBtn.textContent = daemonNoRemote ? 'Stop daemon' : 'Stop remote host';
+        pcStopBtn.disabled = !canStop;
+      }
       if (pcRefreshBtn) pcRefreshBtn.disabled = pcBusy;
     }
 
@@ -445,9 +459,11 @@
       cliDd.textContent = remote.cli?.available
         ? `${remote.cli.version || 'codex'}${remote.cli.source === 'codex-desktop' ? ' (Codex Desktop)' : ''}`
         : 'Not found';
-      daemonDd.textContent = remote.daemon?.running
-        ? `Running (${remote.daemon.owner})`
-        : remote.daemon?.state === 'unavailable' ? 'Unavailable' : 'Stopped';
+      daemonDd.textContent = remote.daemon?.running && remote.daemon?.remoteControlEnabled
+        ? `Remote control active (${remote.daemon.owner})`
+        : remote.daemon?.running
+          ? `Daemon running (remote control OFF${remote.daemon.appServerVersion ? ` · ${remote.daemon.appServerVersion}` : ''})`
+          : remote.daemon?.state === 'unavailable' ? 'Unavailable' : 'Stopped';
       pcStatus.textContent = remote.daemon?.message || remote.auth?.message || '';
     }
 

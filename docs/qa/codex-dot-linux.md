@@ -46,7 +46,7 @@ Use a disposable Linux amd64 OS account or VM (or explicitly review and install 
   - `OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_CLI="$(command -v omp)" node --test desktop/features/codex-dot/codex-dot-ui.test.cjs desktop/features/settings/live-preferences-ui.test.cjs desktop/features/workspace/settings-ui.test.cjs` → **3 passed, 0 failed, exit 0**.
   - Verified default-off sidebar hiding with zero requests to the loopback Dot server, opt-in toggle via **Settings → Integrations → Codex Dot**, left-sidebar single **Dot** activation and loopback page load, **This PC** drawer status without token/account leakage, clean return to OMP chat with the existing OMP writer intact, clean sidebar removal when disabled, and no regression to the **Settings → Integrations → Live assistant** tab.
 - Linux Debian package build & inspection:
-  - `npm run package:linux` → **exit 0**, artifact `dist/omp-desktop-1.0.0-amd64.deb`, SHA-256 `577044eaa326557c45d3d48fdf3882ead2e2316fa135772b7f997108937c526c`.
+  - `npm run package:linux` → **exit 0**, artifact `dist/omp-desktop-1.0.0-amd64.deb`, SHA-256 `6aa9abfd9a41c7b4beef5bdbad6bf11373a156dd5ad6dc2469ca501c70e1b002`.
   - `npm run test:package-linux` → **exit 0** (root-owned Chromium sandbox helper, AppArmor policy, sandboxed app-menu entry, all 7 `codex-dot` runtime assets packaged, zero `*.test.cjs` files packaged).
   - Packaged-binary UI run: `OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_CLI="$(command -v omp)" OMP_DESKTOP_TEST_BINARY="$PWD/dist/linux-unpacked/omp-desktop" node --test desktop/features/codex-dot/codex-dot-ui.test.cjs` → **1 passed, 0 failed, exit 0**.
 - Offline roadmap / parity checks:
