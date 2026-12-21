@@ -8,6 +8,8 @@ const {
   isAllowedNavigationUrl,
   isAllowedPopupUrl,
   chromeCompatibleUserAgent,
+  chromeMajorVersion,
+  sanitizeDotRequestHeaders,
 } = require('./dot-url.cjs');
 
 const PERSISTENT_PARTITION = 'persist:omp-dot';
@@ -116,6 +118,22 @@ function createDotSurface({
     callback(false);
   });
 
+  const cleanUa = chromeCompatibleUserAgent(isolatedSession.getUserAgent());
+  const chromeMajor = chromeMajorVersion(cleanUa);
+  if (cleanUa) isolatedSession.setUserAgent(cleanUa);
+
+  isolatedSession.webRequest.onBeforeSendHeaders((details, callback) => {
+    if (disposed) {
+      callback({ requestHeaders: details.requestHeaders });
+      return;
+    }
+    const requestHeaders = sanitizeDotRequestHeaders(details.url, details.requestHeaders, {
+      userAgent: cleanUa,
+      chromeMajor,
+    });
+    callback({ requestHeaders });
+  });
+
   const view = new WebContentsView({
     webPreferences: {
       partition,
@@ -129,7 +147,6 @@ function createDotSurface({
   });
 
   const contents = view.webContents;
-  const cleanUa = chromeCompatibleUserAgent(contents.getUserAgent());
   if (cleanUa) contents.setUserAgent(cleanUa);
 
   function popupOptions() {
@@ -295,6 +312,7 @@ function createDotSurface({
     try {
       isolatedSession.setPermissionRequestHandler(null);
       isolatedSession.setPermissionCheckHandler(null);
+      isolatedSession.webRequest.onBeforeSendHeaders(null);
     } catch { /* ignore */ }
     if (!contents.isDestroyed()) {
       try { contents.close({ waitForBeforeUnload: false }); } catch { /* ignore */ }

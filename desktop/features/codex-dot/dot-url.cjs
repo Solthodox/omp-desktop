@@ -86,11 +86,59 @@ function isSafeExternalUrl(rawUrl) {
 
 function chromeCompatibleUserAgent(rawUa) {
   if (typeof rawUa !== 'string' || !rawUa.trim()) return '';
+  const chromeMatch = rawUa.match(/Chrome\/([0-9]+(?:\.[0-9]+)*)/i);
+  const safariMatch = rawUa.match(/Safari\/([0-9]+(?:\.[0-9]+)*)/i);
+  const geckoIdx = rawUa.indexOf('(KHTML, like Gecko)');
+  if (chromeMatch && geckoIdx >= 0) {
+    const prefix = rawUa.slice(0, geckoIdx + '(KHTML, like Gecko)'.length).trim();
+    const safari = safariMatch ? ` Safari/${safariMatch[1]}` : ' Safari/537.36';
+    return `${prefix} Chrome/${chromeMatch[1]}${safari}`;
+  }
   return rawUa
     .replace(/\s+Electron\/[^\s]+/gi, '')
-    .replace(/\s+omp-desktop\/[^\s]+/gi, '')
+    .replace(/\s+(?:omp-desktop|OMPDesktop|OMP\s+Desktop)\/[^\s]+/gi, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
+}
+
+function chromeMajorVersion(rawUa) {
+  const match = String(rawUa || '').match(/Chrome\/([0-9]+)/i);
+  return match ? match[1] : '136';
+}
+
+function platformClientHint(platform = process.platform) {
+  if (platform === 'darwin') return '"macOS"';
+  if (platform === 'win32') return '"Windows"';
+  return '"Linux"';
+}
+
+function isGoogleAuthUrl(rawUrl) {
+  const parsed = parseSafeUrl(rawUrl);
+  if (!parsed || parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  return host === 'accounts.google.com' ||
+    host.endsWith('.accounts.google.com') ||
+    host === 'accounts.youtube.com';
+}
+
+function sanitizeDotRequestHeaders(url, headers, { userAgent, chromeMajor, platform = process.platform } = {}) {
+  const next = { ...(headers || {}) };
+  if (userAgent) {
+    for (const key of Object.keys(next)) {
+      if (key.toLowerCase() === 'user-agent') delete next[key];
+    }
+    next['User-Agent'] = userAgent;
+  }
+  if (isGoogleAuthUrl(url)) {
+    for (const key of Object.keys(next)) {
+      if (key.toLowerCase().startsWith('sec-ch-ua')) delete next[key];
+    }
+    const major = chromeMajor || chromeMajorVersion(userAgent);
+    next['Sec-CH-UA'] = `"Google Chrome";v="${major}", "Chromium";v="${major}", "Not_A Brand";v="24"`;
+    next['Sec-CH-UA-Mobile'] = '?0';
+    next['Sec-CH-UA-Platform'] = platformClientHint(platform);
+  }
+  return next;
 }
 
 module.exports = {
@@ -104,4 +152,7 @@ module.exports = {
   isAllowedPopupUrl,
   isSafeExternalUrl,
   chromeCompatibleUserAgent,
+  chromeMajorVersion,
+  isGoogleAuthUrl,
+  sanitizeDotRequestHeaders,
 };

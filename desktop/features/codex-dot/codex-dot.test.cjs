@@ -16,6 +16,7 @@ const {
   isAllowedPopupUrl,
   isSafeExternalUrl,
   chromeCompatibleUserAgent,
+  sanitizeDotRequestHeaders,
 } = require('./dot-url.cjs');
 const { createCodexRemoteHost } = require('./remote-host.cjs');
 const { createCodexDotHost, toSurfaceBounds } = require('./dot-host.cjs');
@@ -141,9 +142,26 @@ test('dot-url enforces production URL, loopback-only test override, strict schem
   assert.equal(isSafeExternalUrl('https://chatgpt.com/dots'), true);
   assert.equal(isSafeExternalUrl('file:///tmp/x'), false);
 
-  const ua = chromeCompatibleUserAgent('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 omp-desktop/1.0.0 Chrome/134.0.0.0 Electron/35.0.0 Safari/537.36');
-  assert.doesNotMatch(ua, /Electron|omp-desktop/i);
-  assert.match(ua, /Chrome\/134\.0\.0\.0/);
+  const ua = chromeCompatibleUserAgent('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) OMPDesktop/1.0.0 Chrome/145.0.7632.0 Electron/45.6.1 Safari/537.36');
+  assert.equal(ua, 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.7632.0 Safari/537.36');
+  assert.doesNotMatch(ua, /Electron|omp-desktop|OMPDesktop|OMP Desktop/i);
+
+  const googleHeaders = sanitizeDotRequestHeaders('https://accounts.google.com/v3/signin/identifier', {
+    'User-Agent': 'OMPDesktop/1.0.0',
+    'sec-ch-ua': '"Not:A-Brand";v="99", "Chromium";v="145"',
+    'sec-ch-ua-full-version-list': '"Chromium";v="145.0.0.0"',
+  }, { userAgent: ua, chromeMajor: '145', platform: 'linux' });
+  assert.equal(googleHeaders['User-Agent'], ua);
+  assert.equal(googleHeaders['Sec-CH-UA'], '"Google Chrome";v="145", "Chromium";v="145", "Not_A Brand";v="24"');
+  assert.equal(googleHeaders['Sec-CH-UA-Platform'], '"Linux"');
+  assert.equal('sec-ch-ua-full-version-list' in googleHeaders, false);
+
+  const chatgptHeaders = sanitizeDotRequestHeaders('https://chatgpt.com/dots', {
+    'User-Agent': 'OMPDesktop/1.0.0',
+    'sec-ch-ua': '"Chromium";v="145"',
+  }, { userAgent: ua, chromeMajor: '145', platform: 'linux' });
+  assert.equal(chatgptHeaders['User-Agent'], ua);
+  assert.equal(chatgptHeaders['sec-ch-ua'], '"Chromium";v="145"');
 });
 
 test('remote-host inspects read-only auth without token leakage and honors single-owner daemon safety', async t => {
