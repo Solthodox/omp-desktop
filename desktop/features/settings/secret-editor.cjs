@@ -5,6 +5,10 @@ const { BrowserWindow, ipcMain, session, dialog } = require('electron');
 
 const page = path.join(__dirname, 'secret.html');
 const pageUrl = pathToFileURL(page).href;
+const designAssets = require('../workspace/design-assets.cjs');
+const files = new Set(['secret.html', 'secret.css', 'secret-renderer.js',
+  ...designAssets.map(file => `../workspace/renderer/${file}`),
+].map(file => pathToFileURL(path.join(__dirname, file)).href));
 let active;
 
 async function openSecretEditor({ parent, info, scopeLabel, apply, isCurrent }) {
@@ -13,14 +17,7 @@ async function openSecretEditor({ parent, info, scopeLabel, apply, isCurrent }) 
   const partition = `omp-secret-${randomUUID()}`;
   const isolated = session.fromPartition(partition);
   isolated.setPermissionRequestHandler((_contents, _permission, reply) => reply(false));
-  isolated.webRequest.onBeforeRequest((request, reply) => {
-    let allowed = false;
-    try {
-      const url = new URL(request.url);
-      allowed = url.protocol === 'file:' && path.resolve(decodeURIComponent(url.pathname)).startsWith(`${__dirname}${path.sep}`);
-    } catch { /* No network, navigation, or user-selected files in this editor. */ }
-    reply({ cancel: !allowed });
-  });
+  isolated.webRequest.onBeforeRequest((request, reply) => reply({ cancel: !files.has(request.url) }));
   const child = new BrowserWindow({
     parent, modal: true, show: false, width: 440, height: 440, minWidth: 380, minHeight: 340,
     title: 'OMP credential setting',

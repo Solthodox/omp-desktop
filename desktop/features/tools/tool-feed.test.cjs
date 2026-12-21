@@ -372,21 +372,37 @@ test('tool view links only safe-helper targets and result snippets while preserv
   const firstDetails = first.querySelector('details');
   firstDetails.open = true;
   first.querySelector('.tool-card-details > summary').focus();
+  view.putTool({ ...base, progress: 'Step 1' });
+  const withProgress = item.querySelector(':scope > .tool-card-presenter');
+  const detailsWithProgress = withProgress.querySelector('details');
+  detailsWithProgress.open = true;
+  const summaryWithProgress = withProgress.querySelector('.tool-card-details > summary');
+  summaryWithProgress.focus();
+  const targetsBeforeNarrow = linkedTargets.length;
+  const resultsBeforeNarrow = linkedResults.length;
+  view.putTool({ ...base, progress: 'Step 2' });
+  view.putTool({ ...base, progress: 'Step 3' });
+  const afterNarrow = item.querySelector(':scope > .tool-card-presenter');
+  assert.equal(afterNarrow, withProgress, 'progress-only update reuses presenter element');
+  assert.equal(afterNarrow.querySelector('details').open, true);
+  assert.equal(document.activeElement, summaryWithProgress);
+  assert.equal(turns.scrollTop, 22);
+  assert.equal(afterNarrow.descendants().find(n => n.className === 'tool-card-progress').textContent, 'Step 3');
+  assert.equal(linkedTargets.length, targetsBeforeNarrow, 'progress-only update skips safe-link rebuild');
+  assert.equal(linkedResults.length, resultsBeforeNarrow, 'progress-only update skips result link rebuild');
   view.putTool({ ...base, resultText: 'Updated plain result text' });
   const updated = item.querySelector(':scope > .tool-card-presenter');
+  assert.notEqual(updated, withProgress, 'result change triggers full rebuild');
   assert.equal(updated.querySelector('details').open, true);
   assert.equal(document.activeElement, updated.querySelector('.tool-card-details > summary'));
   assert.equal(turns.scrollTop, 22);
-  assert.deepEqual(linkedTargets, [
-    ['https://example.test/path', 'https://example.test/path'],
-    ['https://example.test/path', 'https://example.test/path'],
-  ]);
-  assert.deepEqual(linkedResults, ['See https://result.test/path', 'Updated plain result text']);
+  assert.equal(linkedTargets.length, targetsBeforeNarrow + 1);
+  assert.equal(linkedResults.at(-1), 'Updated plain result text');
   const truncatedTarget = `https://example.test/${'x'.repeat(200)}`.slice(0, 160);
   view.putTool({ ...base, primaryTarget: truncatedTarget,
     resultText: `See https://clipped.test/${'x'.repeat(200)}\n[Preview truncated]` });
-  assert.equal(linkedTargets.length, 2);
-  assert.deepEqual(linkedResults, ['See https://result.test/path', 'Updated plain result text']);
+  assert.equal(linkedTargets.length, targetsBeforeNarrow + 1);
+  assert.equal(linkedResults.at(-1), 'Updated plain result text');
   view.putTool({ toolCallId: 't', name: 'wait', state: 'completed', children: [
     { key: 'NumericLabels', name: 'NumericLabels', status: 'completed', durationMs: 4600 },
     { key: 'PointerCancel', status: 'running' },

@@ -1,4 +1,4 @@
-/* Full-page Codex-style Settings shell */
+/* Full-page Settings shell */
 .omp-settings-full {
   display: grid;
   grid-template-columns: 15.5rem minmax(0, 1fr);
@@ -6,29 +6,37 @@
   min-height: 0;
   background: var(--canvas);
   color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
 }
 
 .omp-settings-sidebar {
   display: flex;
   flex-direction: column;
-  gap: .75rem;
-  padding: 1rem .75rem;
+  gap: .7rem;
+  padding: .85rem .7rem 1rem;
   border-right: 1px solid var(--line);
   background: var(--rail);
   overflow-y: auto;
+  scrollbar-width: thin;
 }
 
 .omp-settings-back {
   justify-content: flex-start;
   gap: .5rem;
   width: 100%;
+  min-height: 2.15rem;
   border: 0;
   background: transparent;
   color: var(--secondary);
-  font-weight: 520;
-  padding: .4rem .55rem;
+  font-size: .93rem;
+  font-weight: 500;
+  padding: .3rem .55rem;
+  box-shadow: none;
 }
+.omp-settings-back .icon { width: 1rem; height: 1rem; color: var(--muted); }
 .omp-settings-back:hover { background: var(--hover); color: var(--ink); }
+.omp-settings-back:hover .icon { color: var(--ink); }
 
 .omp-settings-search-wrap {
   position: relative;
@@ -38,50 +46,63 @@
 .omp-settings-search-wrap .icon {
   position: absolute;
   left: .65rem;
-  width: .95rem;
-  height: .95rem;
+  width: .92rem;
+  height: .92rem;
   color: var(--muted);
   pointer-events: none;
 }
 .omp-settings-search {
-  padding-left: 2.1rem;
+  width: 100%;
+  min-height: 2.15rem;
+  padding: .3rem .6rem .3rem 2.05rem;
   background: var(--surface);
-  border-color: var(--line);
-  border-radius: .55rem;
-  font-size: .88rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  font-size: .93rem;
 }
+.omp-settings-search:hover { border-color: var(--line-strong); }
+.omp-settings-search:focus { border-color: var(--edge); background: var(--surface-soft); }
 
 .omp-settings-nav {
   display: flex;
   flex-direction: column;
-  gap: .15rem;
+  gap: .125rem;
 }
 .omp-settings-nav-group {
-  margin: .75rem .55rem .25rem;
+  margin: .8rem .55rem .2rem;
   color: var(--muted);
-  font-size: .75rem;
+  font-size: .86rem;
   font-weight: 600;
-  letter-spacing: .03em;
 }
+.omp-settings-nav-group:first-child { margin-top: .3rem; }
 .omp-settings-nav button {
   justify-content: flex-start;
   gap: .6rem;
   width: 100%;
-  min-height: 2.1rem;
-  padding: .35rem .6rem;
+  min-height: 2.15rem;
+  padding: .3rem .55rem;
   border: 0;
-  border-radius: .5rem;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--secondary);
-  font-size: .9rem;
-  font-weight: 480;
+  font-size: .93rem;
+  font-weight: 500;
+  box-shadow: none;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.omp-settings-nav button .icon { width: 1.02rem; height: 1.02rem; color: var(--muted); }
+.omp-settings-nav button .icon {
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted);
+  transition: color var(--fast) var(--ease);
+}
 .omp-settings-nav button:hover { background: var(--hover); color: var(--ink); }
+.omp-settings-nav button:hover .icon { color: var(--secondary); }
 .omp-settings-nav button[aria-pressed="true"] {
-  background: var(--surface);
+  background: var(--active);
   color: var(--ink);
-  font-weight: 560;
+  font-weight: 600;
 }
 .omp-settings-nav button[aria-pressed="true"] .icon { color: var(--ink); }
 
@@ -89,7 +110,8 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 2rem clamp(1.25rem, 4vw, 3.5rem) 3rem;
+  padding: 1.75rem clamp(1.25rem, 3.5vw, 3rem) 3rem;
+  scrollbar-width: thin;
 }
 .omp-settings-main-inner {
   max-width: 46rem;
@@ -102,24 +124,41 @@
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding-bottom: .4rem;
+  min-height: 2.15rem;
 }
-.omp-settings-title { margin: 0; font-size: 1.4rem; font-weight: 620; letter-spacing: -.02em; }
-.omp-settings-scope { width: auto; max-width: 18rem; font-size: .86rem; background: var(--surface); }
-.omp-settings-status { color: var(--muted); font-size: .84rem; margin: 0; }
+.omp-settings-title {
+  margin: 0;
+  font-size: 1.14rem;
+  font-weight: 600;
+  letter-spacing: -.012em;
+  line-height: 1.3;
+}
+.omp-settings-scope {
+  width: auto;
+  max-width: 18rem;
+  min-height: 2.15rem;
+  padding: .3rem .55rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .86rem;
+}
+.omp-settings-scope:hover { border-color: var(--edge); }
+.omp-settings-status { color: var(--muted); font-size: .86rem; margin: 0; }
 .omp-settings-group-label {
-  margin: .6rem 0 -.45rem .15rem;
+  margin: .35rem 0 -.35rem .1rem;
   color: var(--secondary);
-  font-size: .84rem;
+  font-size: .93rem;
   font-weight: 600;
 }
 
-/* Grouped rounded cards (Codex-style) */
+/* Grouped rounded cards */
 .omp-settings-card {
   display: grid;
   border: 1px solid var(--line);
-  border-radius: .85rem;
-  background: color-mix(in srgb, var(--surface) 62%, var(--canvas));
+  border-radius: var(--radius-lg);
+  background: var(--surface-soft);
   overflow: hidden;
 }
 .omp-settings-card-row {
@@ -127,22 +166,47 @@
   align-items: center;
   justify-content: space-between;
   gap: 1.25rem;
-  padding: .95rem 1.15rem;
+  padding: .9rem 1.1rem;
 }
 .omp-settings-card-row + .omp-settings-card-row,
 .omp-settings-card-row + .omp-settings-browser-data {
   border-top: 1px solid var(--line);
 }
 .omp-settings-card-copy { min-width: 0; flex: 1; }
-.omp-settings-card-copy strong { display: block; font-size: .92rem; font-weight: 560; color: var(--ink); }
-.omp-settings-card-copy p { margin: .18rem 0 0; font-size: .82rem; color: var(--muted); line-height: 1.45; }
-.omp-settings-card-row select { width: auto; min-width: 10.5rem; background: var(--surface); border-color: var(--edge); }
+.omp-settings-card-copy strong {
+  display: block;
+  font-size: .93rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.omp-settings-card-copy p {
+  margin: .18rem 0 0;
+  font-size: .86rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.omp-settings-card-row select {
+  width: auto;
+  min-width: 10.5rem;
+  min-height: 2.15rem;
+  background: var(--surface);
+  border-color: var(--line-strong);
+  color: var(--ink);
+  font-size: .93rem;
+}
+.omp-settings-card-row select:hover:not(:disabled) { border-color: var(--edge); }
+.omp-settings-card-row > button,
+.omp-settings-card button {
+  min-height: 2.15rem;
+  font-size: .93rem;
+}
 .omp-settings-inline-status {
   margin: 0;
-  padding: .65rem 1.15rem;
+  padding: .65rem 1.1rem;
   border-top: 1px solid var(--line);
-  font-size: .8rem;
+  font-size: .86rem;
   color: var(--muted);
+  line-height: 1.45;
 }
 
 /* On/off toggle slider */
@@ -151,8 +215,8 @@
   display: inline-flex;
   align-items: center;
   flex: none;
-  width: 2.55rem;
-  height: 1.42rem;
+  width: 2.3rem;
+  height: 1.36rem;
   cursor: pointer;
 }
 .omp-switch-input {
@@ -170,30 +234,38 @@
   height: 100%;
   border-radius: 999px;
   background: var(--edge);
-  transition: background .16s ease;
+  transition: background-color var(--fast) var(--ease);
 }
 .omp-switch-track::after {
   content: "";
   position: absolute;
   top: .16rem;
   left: .16rem;
-  width: 1.1rem;
-  height: 1.1rem;
+  width: 1.04rem;
+  height: 1.04rem;
   border-radius: 50%;
-  background: #f5f4f0;
-  box-shadow: 0 1px 3px #0006;
-  transition: transform .16s ease;
+  background: var(--secondary);
+  transition: transform var(--fast) var(--ease), background-color var(--fast) var(--ease);
 }
-.omp-switch-input:checked + .omp-switch-track { background: var(--accent-strong, #ff7b5c); }
-.omp-switch-input:checked + .omp-switch-track::after { transform: translateX(1.13rem); }
+.omp-switch-input:checked + .omp-switch-track { background: var(--accent-strong); }
+.omp-switch-input:checked + .omp-switch-track::after {
+  transform: translateX(.94rem);
+  background: var(--on-accent);
+}
+.omp-switch:hover .omp-switch-input:not(:disabled) + .omp-switch-track { background: var(--line-strong); }
+.omp-switch:hover .omp-switch-input:not(:disabled):checked + .omp-switch-track {
+  background: var(--accent-strong);
+  filter: brightness(.94);
+}
 .omp-switch-input:focus-visible + .omp-switch-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 .omp-switch-input:disabled + .omp-switch-track { opacity: .45; cursor: not-allowed; }
+.omp-switch-input:disabled { cursor: not-allowed; }
 .omp-switch-row { display: inline-flex; align-items: center; gap: .6rem; }
-.omp-switch-state { font-size: .84rem; color: var(--secondary); min-width: 2rem; }
+.omp-switch-state { font-size: .86rem; color: var(--secondary); min-width: 2rem; }
 
 /* Browser browsing data details inside card */
-.omp-settings-browser-card { display: grid; gap: 1rem; }
-.omp-settings-browser-data { padding: .85rem 1.15rem; }
+.omp-settings-browser-card { display: grid; gap: .7rem; }
+.omp-settings-browser-data { padding: .85rem 1.1rem; }
 .omp-settings-browser-data > summary {
   display: flex;
   align-items: center;
@@ -201,13 +273,15 @@
   gap: 1rem;
   cursor: pointer;
   list-style: none;
+  border-radius: var(--radius-sm);
 }
 .omp-settings-browser-data > summary::-webkit-details-marker { display: none; }
+.omp-settings-browser-data > summary:hover .omp-settings-card-copy strong { color: var(--ink); }
 .omp-settings-browser-data-list {
   display: grid;
-  gap: .5rem;
-  margin-top: .85rem;
-  padding-top: .75rem;
+  gap: .45rem;
+  margin-top: .8rem;
+  padding-top: .7rem;
   border-top: 1px solid var(--line);
 }
 .omp-settings-browser-subrow {
@@ -215,45 +289,90 @@
   align-items: center;
   justify-content: space-between;
   gap: .75rem;
-  font-size: .86rem;
+  font-size: .93rem;
   color: var(--secondary);
+}
+.omp-settings-browser-subrow button {
+  min-height: 2.15rem;
+  padding: .25rem .65rem;
+  font-size: .86rem;
 }
 
 /* All OMP settings list */
-.omp-settings-content { display: grid; gap: .75rem; }
+.omp-settings-content { display: grid; gap: .65rem; }
 .omp-settings-content fieldset {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: .55rem .9rem;
+  min-width: 0;
   margin: 0;
-  padding: .95rem 1.1rem;
+  padding: .9rem 1.05rem;
   border: 1px solid var(--line);
-  border-radius: .75rem;
-  background: color-mix(in srgb, var(--surface) 62%, var(--canvas));
+  border-radius: var(--radius);
+  background: var(--surface-soft);
 }
 .omp-settings-content legend {
   float: left;
   grid-column: 1 / -1;
   width: 100%;
   padding: 0;
-  margin-bottom: .15rem;
-  font-size: .92rem;
+  margin-bottom: .1rem;
+  font-size: .93rem;
   font-weight: 600;
   color: var(--ink);
+  overflow-wrap: anywhere;
 }
-.omp-settings-content p, .omp-settings-content small { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: .82rem; }
-.omp-settings-content .omp-settings-consent { grid-column: 1 / -1; display: flex; align-items: start; gap: .45rem; font-size: .82rem; color: var(--secondary); font-weight: 450; }
+.omp-settings-content p,
+.omp-settings-content small {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+  font-size: .86rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.omp-settings-content select,
+.omp-settings-content input:not([type="checkbox"]),
+.omp-settings-content textarea {
+  min-height: 2.15rem;
+  background: var(--surface);
+  border-color: var(--line-strong);
+  font-size: .93rem;
+}
+.omp-settings-content select:hover:not(:disabled),
+.omp-settings-content input:not([type="checkbox"]):hover:not(:disabled),
+.omp-settings-content textarea:hover:not(:disabled) { border-color: var(--edge); }
+.omp-settings-content button { min-height: 2.15rem; font-size: .93rem; }
+.omp-settings-content .omp-settings-consent {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: start;
+  gap: .45rem;
+  font-size: .86rem;
+  color: var(--secondary);
+  font-weight: 400;
+  line-height: 1.45;
+}
 .omp-settings-content .omp-settings-consent input { width: auto; margin-top: .2rem; }
 .omp-settings-content textarea { min-height: 4.5rem; resize: vertical; }
-.omp-settings-record-entry { display: grid; grid-template-columns: minmax(8rem, .7fr) minmax(0, 1.3fr) auto auto; align-items: start; gap: .5rem; grid-column: 1 / -1; }
-.omp-settings-more { justify-self: start; }
+.omp-settings-record-entry {
+  display: grid;
+  grid-template-columns: minmax(8rem, .7fr) minmax(0, 1.3fr) auto auto;
+  align-items: start;
+  gap: .5rem;
+  grid-column: 1 / -1;
+}
+.omp-settings-record-entry textarea { min-height: 3.5rem; }
+.omp-settings-more { justify-self: start; min-height: 2.15rem; font-size: .93rem; }
 
 /* Compact Models & Subagents modal */
 .omp-settings-modal {
   display: grid;
-  gap: .85rem;
+  gap: .8rem;
   color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
 }
 .omp-settings-modal-header {
   display: flex;
@@ -265,30 +384,43 @@
   display: flex;
   align-items: center;
   gap: .55rem;
+  min-width: 0;
 }
-.omp-settings-modal-title .icon { width: 1.2rem; height: 1.2rem; color: var(--accent); }
-.omp-settings-modal-title h2 { font-size: 1.12rem; margin: 0; }
-.omp-settings-close-x { font-size: 1.35rem; line-height: 1; }
+.omp-settings-modal-title .icon { width: 1.1rem; height: 1.1rem; color: var(--secondary); }
+.omp-settings-modal-title h2 {
+  font-size: 1.14rem;
+  font-weight: 600;
+  letter-spacing: -.012em;
+  margin: 0;
+}
+.omp-settings-close-x {
+  font-size: 1.2rem;
+  line-height: 1;
+  width: 2.15rem;
+  min-height: 2.15rem;
+  color: var(--secondary);
+}
 .omp-settings-toolbar { display: flex; align-items: center; gap: .6rem; }
 .omp-settings-toolbar .omp-settings-scope { width: 100%; max-width: none; }
-.omp-settings-roles { display: grid; gap: .75rem; }
-.omp-settings-roles-status { margin: 0; color: var(--muted); font-size: .84rem; }
-.omp-settings-role-rows { display: grid; gap: .45rem; }
+.omp-settings-roles { display: grid; gap: .7rem; }
+.omp-settings-roles-status { margin: 0; color: var(--muted); font-size: .86rem; line-height: 1.45; }
+.omp-settings-role-rows { display: grid; gap: .4rem; }
 .omp-role-card {
   display: grid;
   grid-template-columns: auto minmax(5.2rem, 6.8rem) minmax(0, 1fr) auto;
   align-items: center;
-  gap: .65rem;
+  gap: .5rem .65rem;
+  min-width: 0;
   margin: 0;
   padding: .55rem .7rem;
   border: 1px solid var(--line);
-  border-radius: .7rem;
-  background: color-mix(in srgb, var(--surface) 66%, var(--canvas));
-  transition: border-color .14s ease, background .14s ease;
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
 }
 .omp-role-card:hover {
-  border-color: color-mix(in srgb, var(--role-color, var(--accent)) 40%, var(--edge));
-  background: color-mix(in srgb, var(--surface) 82%, var(--canvas));
+  border-color: color-mix(in srgb, var(--role-color, var(--accent)) 32%, var(--line-strong));
+  background: var(--surface);
 }
 .omp-role-icon {
   display: inline-grid;
@@ -296,70 +428,227 @@
   flex: none;
   width: 2rem;
   height: 2rem;
-  border-radius: .55rem;
-  border: 1px solid color-mix(in srgb, var(--role-color, var(--accent)) 32%, transparent);
-  background: linear-gradient(145deg,
-    color-mix(in srgb, var(--role-color, var(--accent)) 24%, transparent),
-    color-mix(in srgb, var(--role-color, var(--accent)) 10%, var(--surface)));
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--role-color, var(--accent)) 30%, transparent);
+  background: color-mix(in srgb, var(--role-color, var(--accent)) 13%, var(--surface-soft));
   color: var(--role-color, var(--accent));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 12%, transparent);
 }
-.omp-role-icon .icon { width: 1.05rem; height: 1.05rem; stroke-width: 1.9; }
+.omp-role-icon .icon { width: 1rem; height: 1rem; stroke-width: 1.8; }
 .omp-role-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: .9rem;
+  font-size: .93rem;
   font-weight: 600;
   color: var(--ink);
 }
+.omp-role-source,
+.omp-role-effective {
+  grid-column: 2 / -1;
+  margin-top: -.15rem;
+  color: var(--muted);
+  font-size: .82rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.omp-role-effective { color: var(--secondary); }
 .omp-role-card select {
   min-width: 0;
-  padding: .4rem .6rem;
-  border-color: var(--edge);
-  border-radius: .5rem;
-  background: var(--rail);
-  font-size: .85rem;
+  min-height: 2.15rem;
+  padding: .3rem .55rem;
+  border-color: var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .93rem;
 }
+.omp-role-card select:hover:not(:disabled) { border-color: var(--edge); }
 .omp-role-apply {
-  min-height: 2rem;
+  min-height: 2.15rem;
   padding: .25rem .75rem;
-  border-radius: .5rem;
-  font-size: .84rem;
+  border-radius: var(--radius-sm);
+  font-size: .93rem;
 }
 
 /* Workspace & Archive panels inside full-page Settings */
 .omp-settings-workspace-host section,
 .omp-settings-archive-host section {
   display: grid;
-  gap: .75rem;
-  padding: 1.05rem 1.2rem;
+  gap: .7rem;
+  padding: 1rem 1.1rem;
   border: 1px solid var(--line);
-  border-radius: .85rem;
-  background: color-mix(in srgb, var(--surface) 62%, var(--canvas));
+  border-radius: var(--radius-lg);
+  background: var(--surface-soft);
 }
-.omp-settings-workspace-host { display: grid; gap: 1rem; }
-.omp-settings-workspace-host h3 { font-size: .95rem; margin: 0; }
-.omp-settings-workspace-host dl { display: grid; gap: .45rem; }
-.omp-settings-workspace-host dd { color: var(--secondary); font-family: var(--mono); font-size: .85rem; }
-.omp-settings-roster-card { display: grid; gap: .6rem; margin-bottom: .5rem; }
+.omp-settings-workspace-host { display: grid; gap: .9rem; }
+.omp-settings-workspace-host h3 { font-size: .93rem; font-weight: 600; margin: 0; }
+.omp-settings-workspace-host dl { display: grid; gap: .45rem; margin: 0; }
+.omp-settings-workspace-host dd {
+  margin: 0;
+  color: var(--secondary);
+  font-family: var(--mono);
+  font-size: .86rem;
+  overflow-wrap: anywhere;
+}
+.omp-settings-roster-card { display: grid; gap: .6rem; margin-bottom: .5rem; min-width: 0; }
+.omp-settings-roster-card > p,
+.omp-settings-roster-card > .omp-settings-inline-status {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: .86rem;
+  line-height: 1.5;
+}
+.omp-settings-roster-card > select {
+  width: 100%;
+  min-height: 2.15rem;
+  border-color: var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .93rem;
+}
+.omp-settings-roster-card > select:hover:not(:disabled) { border-color: var(--edge); }
+.omp-settings-roster-card > button { justify-self: start; min-height: 2.15rem; font-size: .93rem; }
+.omp-settings-roster-card details {
+  padding: .6rem .7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.omp-settings-roster-card summary {
+  cursor: pointer;
+  font-size: .93rem;
+  font-weight: 500;
+  color: var(--secondary);
+}
+.omp-settings-roster-card details[open] > summary { color: var(--ink); }
+.omp-settings-roster-card details p {
+  margin: .5rem 0 0;
+  color: var(--muted);
+  font-size: .86rem;
+  line-height: 1.5;
+}
+.omp-settings-roster-card pre {
+  margin: .55rem 0 0;
+  padding: .6rem .7rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--canvas);
+  color: var(--secondary);
+  font: .82rem/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Dictation card and Live preferences share the card surface. */
+.omp-settings-roster-card[data-testid="dictation-card"],
+.live-preferences {
+  gap: .75rem;
+  margin-bottom: 0;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-soft);
+}
+.omp-settings-roster-card[data-testid="dictation-card"] > h3,
+.live-preferences h3 {
+  margin: 0;
+  font-size: .93rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.live-preferences { max-width: 46rem; }
+.live-preferences[hidden] { display: none; }
+.live-preferences h3:not(:first-child) {
+  margin-top: .35rem;
+  padding-top: .75rem;
+  border-top: 1px solid var(--line);
+}
+.live-preferences p { margin: 0; line-height: 1.5; color: var(--secondary); }
+.live-preferences label:not(.omp-switch),
+.live-pref-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .7rem;
+  flex-wrap: wrap;
+  min-height: 2.15rem;
+  font-size: .93rem;
+  font-weight: 500;
+  color: var(--secondary);
+}
+.live-preferences label:not(.omp-switch) > span,
+.live-pref-switch > span { flex: 1 1 8rem; min-width: 0; }
+.live-preferences select {
+  flex: none;
+  width: auto;
+  min-width: 11rem;
+  max-width: 100%;
+  min-height: 2.15rem;
+  padding: .3rem .55rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .93rem;
+}
+.live-preferences select:hover:not(:disabled) { border-color: var(--edge); }
+.live-preferences select:disabled { opacity: .55; }
+#live-gemini-key-status {
+  padding: .5rem .65rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--secondary);
+  font-size: .86rem;
+  line-height: 1.45;
+}
+.live-preferences .omp-settings-inline-status {
+  padding: 0;
+  border: 0;
+  font-size: .86rem;
+  min-height: 1.2em;
+}
 .omp-settings-roster-head { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
 .omp-settings-roster-head .omp-settings-group-label { margin: 0; }
+.omp-settings-roster-head button { min-height: 2.15rem; font-size: .86rem; }
 .omp-roster-pill {
   flex: none;
-  padding: .18rem .55rem;
-  border: 1px solid var(--edge);
+  max-width: 45%;
+  padding: .16rem .5rem;
+  border: 1px solid var(--line-strong);
   border-radius: 999px;
   background: var(--surface);
   color: var(--secondary);
   font-family: var(--mono);
   font-size: .76rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @media (max-width: 760px) {
   .omp-settings-full { grid-template-columns: 1fr; }
-  .omp-settings-sidebar { border-right: 0; border-bottom: 1px solid var(--line); }
+  .omp-settings-sidebar {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    max-height: 40vh;
+  }
   .omp-role-controls { grid-template-columns: 1fr; }
+  .omp-role-card { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .omp-role-card select { grid-column: 1 / -1; }
   .omp-settings-record-entry, .omp-settings-content fieldset { grid-template-columns: 1fr; }
+  .omp-settings-card-row { flex-wrap: wrap; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .omp-settings-nav button,
+  .omp-settings-nav button .icon,
+  .omp-switch-track,
+  .omp-switch-track::after,
+  .omp-role-card { transition: none; }
 }

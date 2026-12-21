@@ -389,7 +389,7 @@ window.createSubagentsView = function createSubagentsView({
     regularRows.forEach(row => {
       const name = displayName(row);
       const task = row.name && row.name !== row.task ? element('span', '', row.task) : null;
-      const color = `hsl(${agentHue(row)} 62% 46%)`;
+      const color = `hsl(${agentHue(row)} 38% 65%)`;
       const button = element('button', 'subagent-row');
       button.type = 'button'; button.style.setProperty('--agent-color', color);
       button.append(element('span', 'agent-glyph', '✦'), element('strong', '', name),

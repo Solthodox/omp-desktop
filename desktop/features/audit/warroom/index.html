@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'" />
+  <meta name="color-scheme" content="dark" />
   <title>OMP Web3 Audit War Room</title>
   <link rel="stylesheet" href="/warroom.css" />
 </head>
@@ -32,9 +34,9 @@
 
       <div class="topbar-actions">
         <div class="tool-chips" id="topbar-tools"></div>
-        <button class="btn btn-ghost" id="btn-refresh" title="Refresh state">↻</button>
-        <button class="btn btn-ghost" id="btn-popout" title="Open in system browser">Pop out ↗</button>
-        <button class="btn btn-danger" id="btn-stop" title="Stop local War Room server">Stop</button>
+        <button class="btn btn-ghost" id="btn-refresh" type="button" title="Refresh state" aria-label="Refresh state">↻</button>
+        <button class="btn btn-ghost" id="btn-popout" type="button" title="Open in system browser">Pop out ↗</button>
+        <button class="btn btn-danger" id="btn-stop" type="button" title="Stop local War Room server">Stop</button>
       </div>
     </header>
 
@@ -118,8 +120,8 @@
       <!-- VIEW 2: FINDINGS & EVIDENCE INSPECTOR -->
       <section class="view" id="view-findings" data-view="findings" hidden>
         <div class="filter-bar">
-          <input type="search" id="filter-search" class="input" placeholder="Search title, file, vulnClass, contract…" />
-          <select id="filter-severity" class="select">
+          <input type="search" id="filter-search" class="input" aria-label="Search findings" placeholder="Search title, file, vulnClass, contract…" />
+          <select id="filter-severity" class="select" aria-label="Filter by severity">
             <option value="">All severities</option>
             <option value="critical">Critical</option>
             <option value="high">High</option>
@@ -127,7 +129,7 @@
             <option value="low">Low</option>
             <option value="info">Info</option>
           </select>
-          <select id="filter-provenance" class="select">
+          <select id="filter-provenance" class="select" aria-label="Filter by provenance">
             <option value="">All provenance</option>
             <option value="poc-proven">PoC Proven</option>
             <option value="poc-compiled">PoC Compiled</option>

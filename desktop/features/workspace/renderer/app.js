@@ -866,6 +866,8 @@ function makeSettingsApi() {
     knownRoles: request => window.ompDesktop.getKnownRoleIds({ ...request, profile: currentProfile() }),
     roleChoices: request => window.ompDesktop.roleChoices({ ...request, profile: currentProfile() }),
     setRole: request => window.ompDesktop.setRole({ ...request, profile: currentProfile() }),
+    readLivePreferences: () => window.ompDesktop.readLivePreferences(),
+    setLivePreference: (name, value) => window.ompDesktop.setLivePreference(name, value),
     browserSkillStatus: () => window.ompDesktop.browserSkillStatus(),
     setBrowserSkillEnabled: enabled => window.ompDesktop.setBrowserSkillEnabled(enabled),
     codexDictationStatus: () => typeof window.ompDesktop.codexDictationStatus === 'function'
@@ -897,6 +899,54 @@ const browserPanelEl = document.getElementById('browser-panel');
 let browserFullscreen = false;
 let browserReplyDismissed = false;
 let browserReplyHasContent = false;
+let browserReplyPending = null;
+const streamingTextNodes = new WeakMap();
+
+function cancelBrowserReply() {
+  if (!browserReplyPending) return;
+  cancelAnimationFrame(browserReplyPending.frame);
+  browserReplyPending = null;
+}
+
+function flushBrowserReply() {
+  const pending = browserReplyPending;
+  if (!pending) return;
+  browserReplyPending = null;
+  cancelAnimationFrame(pending.frame);
+  if (!browserFullscreen || pending.owner !== owner || pending.epoch !== settlementEpoch) return;
+  if (!pending.content?.isConnected || !turns.contains(pending.content)) return;
+  syncBrowserReplyPopup({ text: pending.content.textContent, working: true });
+}
+
+function scheduleBrowserReply(content) {
+  if (!browserFullscreen || !content) return;
+  if (browserReplyPending) {
+    browserReplyPending.content = content;
+    browserReplyPending.owner = owner;
+    browserReplyPending.epoch = settlementEpoch;
+    return;
+  }
+  const entry = { content, owner, epoch: settlementEpoch, frame: 0 };
+  entry.frame = requestAnimationFrame(() => {
+    if (browserReplyPending !== entry) return;
+    browserReplyPending = null;
+    if (!browserFullscreen || entry.owner !== owner || entry.epoch !== settlementEpoch) return;
+    if (!entry.content?.isConnected || !turns.contains(entry.content)) return;
+    syncBrowserReplyPopup({ text: entry.content.textContent, working: true });
+  });
+  browserReplyPending = entry;
+}
+
+function appendStreamingText(content, chunk) {
+  let node = streamingTextNodes.get(content);
+  if (node && node.parentNode === content && node.length < 4096) {
+    node.appendData(chunk);
+    return;
+  }
+  node = document.createTextNode(chunk);
+  content.append(node);
+  streamingTextNodes.set(content, node);
+}
 
 function syncBrowserReplyPopup({ text, working, forceShow = false } = {}) {
   if (!browserFullscreen) return;
@@ -919,6 +969,7 @@ function syncBrowserReplyPopup({ text, working, forceShow = false } = {}) {
 function setBrowserFullscreen(next) {
   const want = Boolean(next) && !browserPanelEl.hidden;
   if (want === browserFullscreen) return;
+  cancelBrowserReply();
   browserFullscreen = want;
   document.body.classList.toggle('browser-fullscreen', want);
   browserExpandBtn.setAttribute('aria-pressed', String(want));
@@ -2583,7 +2634,6 @@ function addTurnMessage(label, text = '') {
   else content.textContent = text;
   item.append(title, content);
   turns.append(item);
-  if (label === 'You') turnRail?.refresh();
   return content;
 }
 
@@ -3189,6 +3239,8 @@ function attachMessageFooter(li, text, at) {
 }
 
 function finishAssistantMessage(content, text, at) {
+  streamingTextNodes.delete(content);
+  cancelBrowserReply();
   for (const release of imageReleasesByContent.get(content) || []) {
     release();
     imagePreviewReleases.delete(release);
@@ -3467,6 +3519,7 @@ function loadOlderHistoryChunk() {
 }
 
 function installHistory(history, match, leafId) {
+  cancelBrowserReply();
   reportedChanges.setHistory(history);
   const matched = match?.entryId && history.findLast(entry =>
     entry.entryId === match.entryId && searchView.matches(entry.text, match.query));
@@ -3775,6 +3828,7 @@ for (const trigger of [modelTrigger, usageTrigger]) trigger.addEventListener('cl
 
 promptText.addEventListener('input', controls);
 function beginSettlementEpoch() {
+  cancelBrowserReply();
   ++settlementEpoch;
   settlingHistory = settledRefreshStarted = false;
 }
@@ -3943,18 +3997,25 @@ function applyTurn(update) {
   } else if (update.kind === 'delta' || update.kind === 'message') {
     if (update.phase) activity.phase(update.phase);
     let content = turnMessages.get(update.messageId);
+    let skipControls = false;
     const finalMedia = update.kind === 'message' && (update.images?.length || update.unavailableAttachments);
     if (!update.text && !finalMedia || (update.kind === 'message' || !content) && !/\S/u.test(update.text) && !finalMedia) {
       if (content && update.kind === 'message') {
+        streamingTextNodes.delete(content);
+        cancelBrowserReply();
         content.parentElement.remove();
         turnMessages.delete(update.messageId);
       }
     } else {
       if (!content) {
-        content = addTurnMessage('OMP', update.kind === 'delta' ? update.text : '');
+        content = addTurnMessage('OMP', '');
         turnMessages.set(update.messageId, content);
-      } else if (update.kind === 'delta') content.append(document.createTextNode(update.text));
-      if (browserFullscreen && update.kind === 'delta') syncBrowserReplyPopup({ text: content.textContent, working: true });
+        if (update.kind === 'delta') appendStreamingText(content, update.text);
+      } else if (update.kind === 'delta') {
+        appendStreamingText(content, update.text);
+        skipControls = true;
+      }
+      if (browserFullscreen && update.kind === 'delta') scheduleBrowserReply(content);
       if (update.kind === 'message') {
         finishAssistantMessage(content, update.text);
         content.parentElement.querySelector('.assistant-media')?.remove();
@@ -3983,7 +4044,9 @@ function applyTurn(update) {
       }
     }
     if (content?.parentElement?.isConnected) activity.assistant(content.parentElement);
+    if (skipControls) return;
   } else if (update.kind === 'result') {
+    flushBrowserReply();
     if (update.settled) {
       sessionInfo.refresh();
       if (interactive) void modelOptions.refresh();
@@ -4007,6 +4070,7 @@ function applyTurn(update) {
     }
     if (update.settled && update.status === 'completed') requestSettledHistory(owner);
   } else if (update.kind === 'settled') {
+    flushBrowserReply();
     sessionInfo.refresh();
     if (update.status !== 'completed') followUps.pause();
     turnBusy = false;
@@ -4022,6 +4086,7 @@ function applyTurn(update) {
     finishActivity();
     if (update.status === 'completed') requestSettledHistory(owner);
   } else if (update.kind === 'error') {
+    flushBrowserReply();
     queueReady = false;
     followUps.pause('', true);
     retryOffer = false;
@@ -5130,6 +5195,7 @@ new ResizeObserver(() => {
 }).observe(document.querySelector('.conversation'));
 function connectionClosed({ generation, message }) {
   if (generation !== owner) return;
+  flushBrowserReply();
   planCard.event({ type: 'closed' });
   planRequested = false;
   activeMode = 'tools';

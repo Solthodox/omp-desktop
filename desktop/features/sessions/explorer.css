@@ -1,29 +1,26 @@
 .rail li button {
   width: 100%;
   min-width: 0;
-  min-height: 2rem;
+  min-height: 32px;
   justify-content: flex-start;
-  gap: .48rem;
-  padding: .3rem .55rem;
+  gap: 8px;
+  padding: 5px 8px;
   border: 1px solid transparent;
-  border-radius: .55rem;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--secondary);
-  font-size: .865rem;
-  font-weight: 450;
+  font-size: 13px;
+  font-weight: 400;
   text-align: start;
   box-shadow: none;
 }
-.rail li button:enabled:hover { color: var(--ink); background: rgba(255, 255, 255, .035); border-color: transparent; }
+.rail li button:enabled:hover { color: var(--ink); background: var(--surface); border-color: transparent; }
 .rail li button:is([aria-current="true"], [aria-pressed="true"]) { background: transparent; color: var(--ink); }
-#sessions-rail .session-line > button:first-child { min-height: 2.3rem; font-size: .9rem; }
+#sessions-rail .session-line > button:first-child { background: transparent; }
 #sessions-rail .session-line button:focus-visible { outline-offset: -2px; }
-.session-line:has([aria-current="true"], [aria-pressed="true"]) {
-  background: var(--active);
-  box-shadow: inset 3px 0 0 var(--accent-strong);
-}
-.session-line:has([aria-current="true"], [aria-pressed="true"]) > :first-child { font-weight: 550; }
-.rail li button .icon { width: .98rem; height: .98rem; color: var(--muted); }
+.session-line:has([aria-current="true"], [aria-pressed="true"]) { background: var(--surface-raised); }
+.session-line:has([aria-current="true"], [aria-pressed="true"]) > :first-child { font-weight: 500; }
+.rail li button .icon { width: 16px; height: 16px; color: var(--muted); }
 .project-name, .project-context, .session-title, .entry-name {
   min-width: 0;
   overflow: hidden;
@@ -35,10 +32,10 @@
   display: flex;
   align-items: center;
   min-width: 0;
-  border-radius: .55rem;
-  transition: background-color .12s ease;
+  border-radius: var(--radius);
+  transition: background-color var(--fast) var(--ease);
 }
-.session-line:hover { background: var(--hover); }
+.session-line:hover { background: var(--surface); }
 .session-line:hover > :first-child { color: var(--ink); }
 .session-line > :first-child { flex: 1; min-width: 0; }
 .row-hover-actions {
@@ -49,7 +46,7 @@
   padding-inline-end: .2rem;
   opacity: 0;
   pointer-events: none;
-  transition: opacity .12s ease;
+  transition: opacity var(--fast) var(--ease);
 }
 .session-line:is(:hover, :focus-within) .row-hover-actions {
   opacity: 1;
@@ -74,8 +71,8 @@
   color: var(--muted);
   background: transparent;
 }
-.rail li .row-action-btn .icon { width: .86rem; height: .86rem; color: inherit; }
-.rail li .row-action-btn:enabled:hover { background: var(--surface); border-color: transparent; color: var(--ink); }
+.rail li .row-action-btn .icon { width: 14px; height: 14px; color: inherit; }
+.rail li .row-action-btn:enabled:hover { background: var(--accent-soft); border-color: transparent; color: var(--ink); }
 .rail li .row-action-btn.is-pinned { color: var(--accent); }
 .rail li .row-action-btn.row-action-danger:enabled:hover { color: var(--negative); }
 .rail li .row-action-btn.row-action-new:enabled:hover { color: var(--ink); }
@@ -89,7 +86,7 @@
 }
 .session-title-row .session-title { flex: 1; min-width: 0; }
 [data-session-id][data-unread="true"] .session-title {
-  font-weight: 680;
+  font-weight: 600;
   color: var(--ink);
 }
 .session-unread-dot {
@@ -116,8 +113,10 @@
 
 #management-status:not(:empty) { margin: .65rem .35rem; font-size: .82rem; overflow-wrap: anywhere; }
 .rename-form, .rename-form label { display: grid; gap: .7rem; }
-#sessions [data-session-group] { color: var(--ink); font-weight: 550; }
-#sessions [data-session-group][aria-expanded="true"] .icon { color: var(--accent); }
+#sessions [data-session-group] { color: var(--secondary); font-weight: 500; }
+#sessions [data-session-group] .icon { transition: fill var(--fast) var(--ease), color var(--fast) var(--ease); }
+#sessions [data-session-group][aria-expanded="true"] { color: var(--ink); }
+#sessions [data-session-group][aria-expanded="true"] .icon { fill: var(--accent-soft); color: var(--secondary); }
 .sessions-inline-search-bar {
   display: flex;
   align-items: center;
@@ -126,8 +125,8 @@
   padding: .2rem .35rem .2rem .58rem;
   border: 1px solid var(--line-strong);
   border-radius: .6rem;
-  background: #0c141d;
-  transition: border-color .14s ease, box-shadow .14s ease;
+  background: var(--surface-soft);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 .sessions-inline-search-bar:focus-within {
   border-color: color-mix(in srgb, var(--accent-strong) 55%, var(--line-strong));
@@ -175,13 +174,13 @@
 .project-name { flex: 0 1 auto; }
 .project-context { flex: 0 3 auto; color: var(--muted); font-size: .78rem; font-weight: 400; }
 .project-context:empty { display: none; }
-#sessions ul { margin: .04rem 0 .5rem 1rem; padding-inline-start: .45rem; border-inline-start: 1px solid #263547; }
-:is(#sessions, #pinned-sessions) [data-session-id] { display: block; padding-inline: .55rem; font-weight: 420; }
+#sessions ul { margin: 1px 0 8px 16px; padding-inline-start: 6px; border-inline-start: 1px solid var(--line); }
+:is(#sessions, #pinned-sessions) [data-session-id] { display: block; padding-inline: 9px; }
 .session-title, .entry-problem { display: block; }
 .session-title { line-height: 1.45; }
 .entry-problem { margin-top: .14rem; color: var(--negative); font-size: .77rem; line-height: 1.4; }
 .pin-context { display: block; margin-top: .08rem; color: var(--muted); font-size: .72rem; }
-.pinned-note { padding: .3rem .55rem; color: var(--muted); font-size: .76rem; }
+.pinned-note { padding: 5px 9px; color: var(--muted); font-size: 12px; line-height: 1.45; }
 
 #sessions-inline-status:empty, #sessions-inline-results:empty { display: none; }
 #sessions-inline-results {

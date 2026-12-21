@@ -139,21 +139,40 @@ window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, {
   }
 
   const observer = new ResizeObserver(geometryChanged);
-  for (const element of [slot, rail, panel, layoutRoot].filter(Boolean)) observer.observe(element);
-  if (typeof IntersectionObserver === 'function') {
-    // A panel can move without resizing when a neighboring rail changes width.
-    const intersections = new IntersectionObserver(geometryChanged);
-    intersections.observe(slot);
-    intersections.observe(rail);
+  const intersections = typeof IntersectionObserver === 'function' ? new IntersectionObserver(geometryChanged) : null;
+  const mutations = new MutationObserver(schedule);
+  let observing = false;
+
+  function attachObservers() {
+    if (observing) return;
+    observing = true;
+    for (const element of [slot, rail, panel, layoutRoot].filter(Boolean)) observer.observe(element);
+    if (intersections) {
+      // A panel can move without resizing when a neighboring rail changes width.
+      intersections.observe(slot);
+      intersections.observe(rail);
+    }
+    window.addEventListener('resize', geometryChanged);
+    window.visualViewport?.addEventListener('resize', geometryChanged);
+    window.addEventListener('scroll', schedule, true);
+    document.addEventListener('toggle', schedule, true);
+    mutations.observe(document.body, {
+      subtree: true, childList: true, attributes: true,
+      attributeFilter: ['open', 'hidden', 'class', 'style', 'inert', 'aria-expanded', 'aria-hidden', 'data-dragging'],
+    });
   }
-  window.addEventListener('resize', geometryChanged);
-  window.visualViewport?.addEventListener('resize', geometryChanged);
-  window.addEventListener('scroll', schedule, true);
-  document.addEventListener('toggle', schedule, true);
-  new MutationObserver(schedule).observe(document.body, {
-    subtree: true, childList: true, attributes: true,
-    attributeFilter: ['open', 'hidden', 'class', 'style', 'inert', 'aria-expanded', 'aria-hidden', 'data-dragging'],
-  });
+
+  function detachObservers() {
+    if (!observing) return;
+    observing = false;
+    observer.disconnect();
+    intersections?.disconnect();
+    mutations.disconnect();
+    window.removeEventListener('resize', geometryChanged);
+    window.visualViewport?.removeEventListener('resize', geometryChanged);
+    window.removeEventListener('scroll', schedule, true);
+    document.removeEventListener('toggle', schedule, true);
+  }
 
   api.onWorkspaceBrowser(event => {
     if (event.lease !== lease) return;
@@ -255,7 +274,9 @@ window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, {
       }
     },
     show() {
+      const wasActive = active;
       active = true;
+      if (!wasActive) attachObservers();
       paint();
       void refreshSkillBanner();
       if (browser?.instance && (browser.url || browser.loading)) {
@@ -266,6 +287,11 @@ window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, {
     },
     hide() {
       active = false;
+      if (frame !== undefined) {
+        cancelAnimationFrame(frame);
+        frame = undefined;
+      }
+      detachObservers();
       layout(null);
     },
     activate() {

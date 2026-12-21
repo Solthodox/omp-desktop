@@ -21,8 +21,13 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
   const items = [];
   let active, workspaceKey, lease, pending = false, serial = 0, queuedOpen, focusOnBind;
 
+  function isNativeKind(kind) {
+    return kind === 'browser' || kind === 'terminal';
+  }
   function show() {
-    if (!pending && active?.panel.checkVisibility()) active.view?.show();
+    if (pending || !active) return;
+    if (active.panel.checkVisibility()) active.view?.show?.();
+    else if (isNativeKind(active.descriptor.kind)) active.view?.hide?.();
   }
   const visibility = new ResizeObserver(show);
   visibility.observe(rail);
@@ -169,6 +174,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
     },
     suspend() {
       if (!pending && items.some(item => item.group.contains(document.activeElement))) focusOnBind = document.activeElement;
+      if (active && isNativeKind(active.descriptor.kind)) active.view?.hide?.();
       pending = true;
       lease = undefined;
       terminal.bind();
@@ -176,6 +182,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
       paint();
     },
     bind(state) {
+      const previousActive = active;
       pending = false;
       lease = state.lease;
       const different = state.workspaceKey !== workspaceKey || !state.workspaceKey;
@@ -194,7 +201,11 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
           items.splice(index, 0, item);
         }
       }
-      active = items.find(item => id(item.descriptor) === state.active) ?? items[0];
+      const nextActive = items.find(item => id(item.descriptor) === state.active) ?? items[0];
+      if (previousActive && previousActive !== nextActive && isNativeKind(previousActive.descriptor.kind)) {
+        previousActive.view?.hide?.();
+      }
+      active = nextActive;
       terminal.bind(lease, state.terminalState ?? (state.status === 'unavailable' ? state : undefined));
       browser?.bind(lease, state.browserState);
       paint(!different && focusOnBind && document.activeElement === document.body);

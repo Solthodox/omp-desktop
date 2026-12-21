@@ -13,10 +13,10 @@
     lineHeight: 1.25,
     scrollback: Number.isInteger(requestedScrollback) ? Math.max(0, Math.min(requestedScrollback, 5000)) : 0,
     theme: {
-      background: '#101216',
+      background: '#1c1c1e',
       foreground: '#e6e8ed',
       cursor: '#e6e8ed',
-      cursorAccent: '#101216',
+      cursorAccent: '#1c1c1e',
       selectionBackground: 'rgba(130, 170, 255, 0.32)',
       black: '#1c1f26',
       red: '#f7768e',

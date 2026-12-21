@@ -13,18 +13,18 @@
 }
 .git-marker:is([data-change="?"], [data-change="A"], [data-change="C"]) { color: var(--positive); }
 .git-marker:is([data-change="D"], [data-change="U"]) { color: var(--negative); }
-.git-marker:is([data-change="M"], [data-change="R"], [data-change="T"]) { color: var(--accent); }
+.git-marker:is([data-change="M"], [data-change="R"], [data-change="T"]) { color: var(--warning); }
 #git-preview h4 { margin-block: .8rem .35rem; color: var(--muted); font-size: .79rem; font-weight: 520; }
 .diff-meta, .diff-limit { color: var(--muted); }
-.omp-diff-syntax .diff-hunk-heading { color: #b2c9f4; background: #1b2941; }
+.omp-diff-syntax .diff-hunk-heading { color: var(--link); background: color-mix(in srgb, var(--link) 10%, var(--rail)); }
 .omp-diff-syntax .diff-add, .omp-diff-syntax .diff-remove {
   color: var(--diff-accent);
-  background: color-mix(in srgb, var(--diff-accent) 15%, #0a1118);
+  background: color-mix(in srgb, var(--diff-accent) 14%, var(--rail));
   box-shadow: inset 2px 0 var(--diff-accent);
 }
 .omp-diff-syntax .diff-add { --diff-accent: var(--positive); }
 .omp-diff-syntax .diff-remove { --diff-accent: var(--negative); }
-.omp-diff-syntax .diff-context { color: #c6d3df; }
+.omp-diff-syntax .diff-context { color: var(--secondary); }
 .omp-diff-syntax .diff-note { color: var(--muted); font-style: italic; }
 .omp-diff-syntax .diff-prefix { color: var(--diff-accent, var(--muted)); }
 
@@ -32,17 +32,21 @@
 .review-tools label { display: flex; gap: .35rem; align-items: center; color: var(--secondary); }
 .review-tools :is(button, select, input), .review-back {
   color: var(--ink); background: var(--surface-raised); border: 1px solid var(--line-strong);
-  border-radius: .5rem; padding: .3rem .52rem; font: inherit; font-size: .82rem;
+  border-radius: var(--radius-sm); padding: .3rem .52rem; font: inherit; font-size: .82rem;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.review-tools :is(button, select, input):hover:not(:disabled), .review-back:hover:not(:disabled) {
+  background: var(--hover); border-color: var(--edge);
 }
 .review-tools :is(button, select):disabled { opacity: .55; }
 .review-tools p { margin: 0; color: var(--muted); }
 #git-file, #file-name { overflow-wrap: anywhere; }
 :is(#chat-title, #git-file, #file-name, #plan-review-title):focus { outline: none; }
-.git-file-count { margin-inline-start: auto; flex: none; font: .72rem var(--mono); color: var(--muted); }
+.git-file-count { margin-inline-start: auto; flex: none; font: .72rem var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
 .diff-reader, #file-text {
   margin: 0; max-height: min(56vh, 48rem); overflow: auto;
   font: .79rem/1.58 var(--mono); white-space: pre; tab-size: 4;
-  border: 1px solid #243548; border-radius: .65rem; background: #0a1118; color: #d2deea;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--rail); color: var(--secondary);
 }
 .diff-metadata, .diff-hunk-heading, .diff-limit { display: block; padding-inline: .5rem; }
 .diff-hunk-heading { padding-block: .22rem; border-block: 1px solid var(--line); }
@@ -74,4 +78,4 @@ button.diff-line-no:hover { color: var(--link); background: var(--hover); }
   #git-panel[data-reading] #git-files, #files-panel[data-reading] #files-list { display: none; }
   #git-panel:not([data-reading]) #git-preview, #files-panel:not([data-reading]) #file-preview { display: none; }
 }
-.diff-side-labels { color: var(--muted); padding: .25rem .5rem; background: var(--surface); }
+.diff-side-labels { color: var(--muted); padding: .25rem .5rem; background: var(--surface-soft); }

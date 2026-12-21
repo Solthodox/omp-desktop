@@ -9,13 +9,14 @@ function normalizeText(text) {
   return text.trim().replace(/\s+/gu, ' ');
 }
 
-function titlePage(rows, query, exact, offset, limit, makeRow) {
+function titlePage(rows, query, exact, offset, limit, makeRow, titleKeys) {
   const hits = [];
   let index = offset;
   while (index < rows.length && hits.length < limit) {
-    const row = rows[index++];
-    if (typeof row.savedTitle !== 'string') continue;
-    const title = normalizeQuery(row.savedTitle);
+    const row = rows[index];
+    if (typeof row.savedTitle !== 'string') { index++; continue; }
+    const title = titleKeys ? (titleKeys[index] ??= normalizeQuery(row.savedTitle)) : normalizeQuery(row.savedTitle);
+    index++;
     if ((title === query) === exact && (exact || title.includes(query)))
       hits.push({ row: makeRow(row), kind: 'title' });
   }

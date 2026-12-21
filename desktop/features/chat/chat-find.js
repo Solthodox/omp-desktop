@@ -45,7 +45,8 @@
       const el = range.startContainer.nodeType === Node.ELEMENT_NODE
         ? range.startContainer
         : range.startContainer.parentElement;
-      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const reduced = global.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
     }
 
     function search() {

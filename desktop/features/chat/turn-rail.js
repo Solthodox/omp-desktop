@@ -69,12 +69,16 @@
         return;
       }
       const marker = scrollerRect.top + Math.min(140, scrollerRect.height * .22);
-      let next = 0;
-      for (let index = 0; index < entries.length; index++) {
-        const rect = entries[index].node.getBoundingClientRect?.();
-        if (!rect) continue;
-        if (rect.top <= marker) next = index;
-        else break;
+      let lo = 0, hi = entries.length - 1, next = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const rect = entries[mid].node.getBoundingClientRect?.();
+        if (!rect || rect.top <= marker) {
+          next = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
       }
       setActive(next);
     }
@@ -102,6 +106,7 @@
     }
 
     function refresh() {
+      observer?.takeRecords?.();
       const nodes = userTurns();
       const texts = nodes.map(node => preview(node.querySelector?.('.message-body')?.textContent));
       if (nodes.length < minTurns) {
@@ -140,8 +145,20 @@
       update();
     }
 
+    const isUserTurn = node => Boolean(node?.matches?.('li[data-role="user"]'));
     const onScroll = () => scheduleUpdate();
-    const onMutation = () => refresh();
+    const onMutation = records => {
+      if (!Array.isArray(records)) { refresh(); return; }
+      for (const record of records) {
+        for (const node of record.addedNodes || []) {
+          if (isUserTurn(node)) { refresh(); return; }
+        }
+        for (const node of record.removedNodes || []) {
+          if (isUserTurn(node)) { refresh(); return; }
+        }
+      }
+      scheduleUpdate();
+    };
     const onResize = () => scheduleUpdate();
     scroller.addEventListener('scroll', onScroll, { passive: true });
     let observer;

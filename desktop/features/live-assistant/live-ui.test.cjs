@@ -103,20 +103,8 @@ test('floating Live assistant opens without startup capture, refuses canceled co
     // Drawer exposes distinct Dictate consent; Cancel returns no text and leaves the draft untouched.
     await callRead('document.querySelector("#drawer-toggle").click()');
     await until(() => callRead('document.querySelector("#call-root").dataset.expanded === "true" && !document.querySelector("#call-drawer").hidden'), 10000);
-    await callRead(`(() => {
-      const service = document.querySelector('#voice-service');
-      service.value = 'gemini';
-      service.dispatchEvent(new Event('change'));
-      document.querySelector('#call-mic').click();
-    })()`);
-    await until(() => callRead('document.querySelector("#call-status").textContent.includes("OMP_DESKTOP_GEMINI_API_KEY")'), 5000);
-    assert.equal(await callRead('window.ompCall.state().then(state => state.voiceService)'), 'omp');
-    await callRead(`(() => {
-      const service = document.querySelector('#voice-service');
-      service.value = 'omp';
-      service.dispatchEvent(new Event('change'));
-      document.querySelector('#choose-model').click();
-    })()`);
+    assert.equal(await callRead('Boolean(document.querySelector("#voice-service, #shortcut-select, #xwayland-toggle"))'), false);
+    await callRead('document.querySelector("#choose-model").click()');
     await until(() => read('document.querySelector("#model-options").matches(":popover-open") && document.querySelector("#model-options-title").textContent === "Model"'), 10000);
     assert.equal(await read('document.querySelector("#prompt-text").value'), 'kept draft');
     await read('document.querySelector("#model-options").hidePopover()');
@@ -170,25 +158,31 @@ test('floating Live assistant opens without startup capture, refuses canceled co
     assert.match(dictationFailure, /Dictation is disabled|stt\.enabled/i);
     assert.equal(/PRIVATE|http|api[_-]?key/i.test(dictationFailure), false);
     assert.equal(await callRead('document.querySelector("#call-input").value'), '');
-    // Accepting Live reaches the real installed OMP RPC; a missing audio backend maps to bounded guidance.
-    await callRead('document.querySelector("#call-mic").click()');
-    await display.button(ui.pid, 'Start OMP Live call', 'Start OMP Live');
-    await until(async () => {
-      const state = await callRead('window.ompCall.state()');
-      return !state.ending && !state.voice.active && Boolean(state.voice.error);
-    }, 20000);
-    const liveFailure = await callRead('window.ompCall.state().then(state => state.voice.error)');
-    assert.match(liveFailure, /microphone|audio device/i);
-    assert.equal(/PulseAudio|ALSA|PRIVATE|http|api[_-]?key/i.test(liveFailure), false);
-    await until(() => callRead('!document.querySelector("#drawer-end").disabled'), 10000);
-    await callRead('document.querySelector("#drawer-end").click()');
-    try {
+    // Only exercise the installed CLI's no-device failure in a VM known to have
+    // no audio hardware. The ordinary fixture never opens a real microphone.
+    if (process.env.OMP_DESKTOP_TEST_NO_AUDIO_DEVICE === '1') {
+      // Accepting Live reaches the real installed OMP RPC; a missing audio backend maps to bounded guidance.
+      await callRead('document.querySelector("#call-mic").click()');
+      await display.button(ui.pid, 'Start OMP Live call', 'Start OMP Live');
       await until(async () => {
         const state = await callRead('window.ompCall.state()');
-        return !state.voice.active && state.voice.phase === 'idle' && !state.voice.error;
-      }, 15000);
-    } catch (cause) {
-      throw new Error(JSON.stringify(await callRead('window.ompCall.state().then(({voice, starting, ending, expanded}) => ({voice, starting, ending, expanded}))')), { cause });
+        return !state.ending && !state.voice.active && Boolean(state.voice.error);
+      }, 20000);
+      const liveFailure = await callRead('window.ompCall.state().then(state => state.voice.error)');
+      assert.match(liveFailure, /microphone|audio device/i);
+      assert.equal(/PulseAudio|ALSA|PRIVATE|http|api[_-]?key/i.test(liveFailure), false);
+      await until(() => callRead('!document.querySelector("#call-hang-up").disabled'), 10000);
+      await callRead('document.querySelector("#call-hang-up").click()');
+      try {
+        await until(async () => {
+          const state = await callRead('window.ompCall.state()');
+          return !state.voice.active && state.voice.phase === 'idle' && !state.voice.error;
+        }, 15000);
+      } catch (cause) {
+        throw new Error(JSON.stringify(await callRead('window.ompCall.state().then(({voice, starting, ending, expanded}) => ({voice, starting, ending, expanded}))')), { cause });
+      }
+    } else {
+      await callRead('document.querySelector("#drawer-toggle").click()');
     }
     await until(() => callRead('document.querySelector("#call-drawer").hidden'), 10000);
 
@@ -222,8 +216,6 @@ test('floating Live assistant opens without startup capture, refuses canceled co
 
     // Close destroys only the floating bar and clears sidebar active state.
     assert.equal(await callRead('document.body.textContent.includes("PRIVATE")'), false);
-    await callRead('document.querySelector("#drawer-toggle").click()');
-    await until(() => callRead('document.querySelector("#call-root").dataset.expanded === "true"'), 5000);
     await callRead('document.querySelector("#drawer-close").click()');
     await until(async () => !(await (await fetch(`http://127.0.0.1:${ui.debugPort}/json/list`)).json())
       .some(item => item.url.endsWith('/desktop/features/live-assistant/renderer/index.html')), 15000);

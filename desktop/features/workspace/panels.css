@@ -1,4 +1,4 @@
-#git-root, #files-location { margin-block: .55rem; color: var(--muted); font: .76rem/1.5 var(--mono); }
+#git-root, #files-location { margin-block: .55rem; color: var(--muted); font: .76rem/1.5 var(--mono); overflow-wrap: anywhere; }
 #files-list:not(:empty), #git-files:not(:empty), #subagents-list:not(:empty) { margin: .7rem 0; }
 #files-list li button, #git-files li button { font-size: .89rem; }
 #git-preview, #file-preview { min-width: 0; padding-block-start: .85rem; border-block-start: 1px solid var(--line); }
@@ -9,10 +9,11 @@
   padding: .65rem .75rem;
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: .5rem;
-  background: var(--canvas);
+  border-radius: var(--radius-sm);
+  background: var(--rail);
   color: var(--secondary);
-  font: .84rem/1.55 var(--mono);
+  font: .82rem/1.55 var(--mono);
   white-space: pre;
   tab-size: 4;
+  scrollbar-gutter: stable;
 }

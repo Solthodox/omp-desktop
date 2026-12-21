@@ -1,8 +1,15 @@
 #file-preview > :not(:first-child) { margin-block-start: .55rem; }
-#file-image { display: block; width: min(100%, 320px); max-height: 420px; object-fit: contain; background: var(--checks); }
+#file-image {
+  display: block;
+  width: min(100%, 320px);
+  max-height: 420px;
+  object-fit: contain;
+  background: var(--checks, repeating-conic-gradient(var(--line) 0 25%, var(--rail) 0 50%) 50% / 14px 14px);
+  border-radius: var(--radius-sm);
+}
 
 
-#file-text .project-html-link { color: var(--link, #4c9ffe); text-decoration: underline; cursor: pointer; }
+#file-text .project-html-link { color: var(--link); text-decoration: underline; cursor: pointer; }
 
 #turns .project-directory-link { color: var(--link); text-underline-offset: .15em; }
 #turns .project-directory-link .icon { margin-inline-end: .25em; vertical-align: -.15em; width: 1em; height: 1em; }
@@ -20,7 +27,7 @@
 
 .file-source-line { grid-template-columns: 6ch minmax(max-content, 1fr); }
 .file-source-line > :last-child { padding-inline: .6ch; }
-.file-line-target { background: color-mix(in srgb, var(--accent) 19%, var(--canvas)); }
+.file-line-target { background: color-mix(in srgb, var(--accent) 14%, var(--canvas)); }
 .file-line-match { outline: 1px solid var(--accent); outline-offset: -1px; }
 #file-search { min-width: 6rem; max-width: 15ch; }
 .file-type-icon { flex: none; display: inline-grid; place-items: center; width: 1.65rem; height: 1.65rem;
@@ -38,12 +45,12 @@
 #files-panel #file-preview { min-inline-size: 0; }
 #file-text, #file-markdown {
   border-color: var(--line);
-  background: var(--canvas);
+  background: var(--rail);
   color: var(--ink);
 }
 #file-text { scrollbar-gutter: stable; }
 #file-text .file-source-line { min-width: max-content; }
-#file-text .diff-line-no { position: sticky; inset-inline-start: 0; background: var(--canvas); }
+#file-text .diff-line-no { position: sticky; inset-inline-start: 0; background: var(--rail); }
 #file-markdown {
   box-sizing: border-box;
   max-block-size: min(62vh, 54rem);
@@ -51,7 +58,9 @@
   scrollbar-gutter: stable;
   padding: clamp(.85rem, 3cqi, 1.55rem);
   border: 1px solid var(--line);
-  border-radius: .65rem;
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+  color: var(--ink);
   font-size: .91rem;
   line-height: 1.65;
   overflow-wrap: anywhere;
@@ -75,7 +84,7 @@
 #file-markdown li + li { margin-block-start: .25em; }
 #file-markdown li > :is(ul, ol) { margin-block: .2em; }
 #file-markdown blockquote {
-  border-inline-start: 3px solid var(--accent);
+  border-inline-start: 3px solid var(--line-strong);
   padding: .1em 0 .1em .85em;
   color: var(--secondary);
 }
@@ -86,13 +95,13 @@
 }
 #file-markdown pre {
   overflow: auto; white-space: pre; tab-size: 4; max-block-size: 26rem;
-  padding: .7rem .85rem; background: var(--surface);
-  border: 1px solid var(--line); border-radius: .5rem;
+  padding: .7rem .85rem; background: var(--rail);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
 }
 #file-markdown .file-mermaid {
   max-inline-size: 100%; max-block-size: min(55vh, 40rem);
   margin: .7em 0; padding: .65rem; overflow: auto;
-  border: 1px solid var(--line); border-radius: .5rem; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--canvas);
 }
 #file-markdown .file-mermaid svg {
   display: block; inline-size: auto; max-inline-size: 100%;

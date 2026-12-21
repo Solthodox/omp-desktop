@@ -138,7 +138,7 @@ class SessionCatalog {
       }
       this.#snapshot = { key, request, scope, tempRoot: canonicalTemp,
         records: pinned.length ? pinned.concat(records.filter(row => !row.pinned)) : records,
-        recencyRecords: records, pinsAvailable: pins !== undefined, byHandle, byPath, unindexed, cursors: new Map() };
+        recencyRecords: records, titleKeys: undefined, pinsAvailable: pins !== undefined, byHandle, byPath, unindexed, cursors: new Map() };
       return pageOf(this.#snapshot, { offset: 0 });
     } catch (error) { return listFailure(error); }
   }
@@ -175,8 +175,9 @@ class SessionCatalog {
     try {
       check();
       while (state.phase !== 'body' && hits.length < SEARCH_PAGE) {
+        const titleKeys = snapshot.titleKeys ??= new Array(snapshot.recencyRecords.length);
         const page = titlePage(snapshot.recencyRecords, state.query, state.phase === 'titleExact', state.titleOffset,
-          SEARCH_PAGE - hits.length, sessionRow);
+          SEARCH_PAGE - hits.length, sessionRow, titleKeys);
         state.titleOffset = page.offset;
         hits.push(...page.hits);
         if (page.done) {

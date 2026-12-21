@@ -520,3 +520,47 @@ test('flat journal scope permits saved search and CLI pins but refuses archive r
   assert.equal(pinned.status, 'done', pinned.message);
   assert.equal((await catalog.list(opts)).sessions[0].pinned, true);
 });
+
+test('saved-title search reuses normalized title keys per snapshot, paginates, refreshes, and rejects stale cursors', async t => {
+  const root = scratch(t), opts = { ...scope(root), sessionDir: 'flat' }, catalog = new SessionCatalog();
+  const flat = path.join(root, 'flat');
+  // 28 matching titles (> SEARCH_PAGE 24), one untitled row, and an exact match.
+  const rows = [];
+  for (let i = 0; i < 28; i++) {
+    const r = journal(flat, root, `body ${i}`, { header: { title: i === 5 ? '  Alpha   Beta  ' : `Alpha Beta Topic ${i}` } });
+    fs.utimesSync(r.file, 1700001000 + i, 1700001000 + i);
+    rows.push(r);
+  }
+  const untitled = journal(flat, root, 'no saved title here');
+  fs.utimesSync(untitled.file, 1700002000, 1700002000);
+  await catalog.list(opts);
+
+  const page1 = await catalog.search({ query: '  ALPHA   beta ' });
+  assert.equal(page1.status, 'ready');
+  assert.equal(page1.hits.length, 24);
+  assert.equal(page1.hits[0].row.id, rows[5].id, 'exact normalized title comes first');
+  assert.ok(page1.nextCursor);
+
+  const page2 = await catalog.search({ query: 'alpha beta', cursor: page1.nextCursor });
+  assert.equal(page2.status, 'ready');
+  assert.equal(page2.hits.length, 4);
+  // Stale cursor rejected
+  const stale = await catalog.search({ query: 'alpha beta', cursor: page1.nextCursor });
+  assert.equal(stale.status, 'unavailable');
+
+  // Repeated normalized and different queries on the same snapshot
+  const topic12 = await catalog.search({ query: 'topic 12' });
+  assert.equal(topic12.status, 'ready');
+  assert.deepEqual(topic12.hits.map(h => h.row.id), [rows[12].id]);
+
+  // Title changed on refresh must not serve stale titleKeys
+  const renamed = fs.readFileSync(rows[5].file, 'utf8').replace('  Alpha   Beta  ', 'Renamed Gamma');
+  fs.writeFileSync(rows[5].file, renamed);
+  fs.utimesSync(rows[5].file, 1700003000, 1700003000);
+  await catalog.list(opts);
+  const afterRefresh = await catalog.search({ query: 'renamed gamma' });
+  assert.equal(afterRefresh.status, 'ready');
+  assert.deepEqual(afterRefresh.hits.map(h => h.row.id), [rows[5].id]);
+  const oldExact = await catalog.search({ query: 'alpha beta' });
+  assert.equal(oldExact.hits.some(h => h.row.id === rows[5].id), false);
+});

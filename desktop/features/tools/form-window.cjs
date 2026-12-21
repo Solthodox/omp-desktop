@@ -4,7 +4,10 @@ const { WebContentsView, session } = require('electron');
 
 const page = path.join(__dirname, 'form.html');
 const pageUrl = pathToFileURL(page).href;
-const files = new Set([pageUrl, ...['form.css', 'form-renderer.js'].map(file => pathToFileURL(path.join(__dirname, file)).href)]);
+const designAssets = require('../workspace/design-assets.cjs');
+const files = new Set(['form.html', 'form.css', 'form-renderer.js',
+  ...designAssets.map(file => `../workspace/renderer/${file}`),
+].map(file => pathToFileURL(path.join(__dirname, file)).href));
 const cancel = { cancelled: true };
 let isolated;
 const active = new WeakMap();

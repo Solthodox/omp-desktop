@@ -157,10 +157,7 @@
         message: snapshot.message, models: snapshot.models, active: snapshot.active,
         operation, noticeValue,
       });
-      if (key === renderKey) {
-        renderChip();
-        return;
-      }
+      if (key === renderKey) return;
       renderKey = key;
 
       const models = Array.isArray(snapshot.models) ? snapshot.models : [];
@@ -206,7 +203,6 @@
         applySnapshot({ status: 'unavailable', available: false, models: [], active: [], message: 'Could not read the local llama.cpp status.' });
       } finally {
         refreshing = false;
-        render();
       }
       return snapshot;
     }

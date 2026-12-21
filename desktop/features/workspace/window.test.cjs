@@ -318,3 +318,44 @@ test('actual OMP boot writer closes on reload; explicit new chat supports PNG pi
     assert.ok((await prop('turns', 'textContent')).includes('RECEIVED_IMAGES:1'));
     assert.equal(writers().length, 2, 'Disconnect leaves the window disconnected');
   });
+
+test('startup detection overlaps initial load once and runs fresh detection on reload', {
+  skip: process.platform !== 'linux' || process.env.OMP_DESKTOP_UI_TEST !== '1' || !omp, timeout: 90000,
+}, async t => {
+  const f = await createResumeFixture(omp);
+  let display, ui;
+  t.after(async () => { try { await ui?.close(); } finally { try { await display?.close(); } finally { await f.close(); } } });
+  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'setupVersion: 3\n');
+  const cwd = f.project('startup-detect');
+  const binDir = path.join(f.root, 'wrapped-bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const versionLog = path.join(f.root, 'version-calls.log');
+  const rpcLog = path.join(f.root, 'rpc-calls.log');
+  const wrapper = path.join(binDir, 'omp');
+  fs.writeFileSync(wrapper, `#!/bin/sh
+case " $* " in
+  *" --version "*) echo "1" >> ${JSON.stringify(versionLog)} ;;
+  *" --mode rpc-ui "*) echo "1" >> ${JSON.stringify(rpcLog)} ;;
+esac
+exec ${JSON.stringify(omp)} "$@"
+`, { mode: 0o755 });
+  const countLines = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).length : 0;
+  display = await privateDisplay(f.root, f.env);
+  ui = await fixtureWindow({
+    ...f.env,
+    PATH: `${binDir}:${f.env.PATH}`,
+    OMP_PROFILE: 'qa',
+    DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS,
+  }, { ...display, cwd });
+  await until(() => ui.evaluate('connected && !busy && !document.querySelector("#prompt-text").disabled'), 25000);
+  const bootVersions = countLines(versionLog);
+  const bootRpcs = countLines(rpcLog);
+  assert.equal(bootVersions, 1, 'untargeted boot runs exactly one --version detection');
+  assert.equal(bootRpcs, 1, 'untargeted boot starts exactly one RPC writer');
+  assert.equal(f.server.completionCalls, 0);
+
+  // Reload must run a fresh detection, not reuse the initial boot promise.
+  await ui.cdp.send('Page.reload');
+  await until(() => ui.evaluate('typeof cliReady !== "undefined" && cliReady && !busy'), 25000);
+  assert.equal(countLines(versionLog), bootVersions + 1, 'reload triggers a fresh --version detection');
+});

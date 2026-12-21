@@ -364,7 +364,7 @@ test('open creates a frameless sandboxed floating bar without starting capture a
   assert.equal(win.loadedFile.endsWith(path.join('live-assistant', 'renderer', 'index.html')), true);
   assert.equal(s.calls.some(call => call[0] === 'startLive' || call[0] === 'startDictation'), false);
   assert.equal(s.window().bounds.width, 410);
-  assert.equal(s.window().bounds.height, 68);
+  assert.equal(s.window().bounds.height, 116); // Pill plus always-visible voice status and close control.
   assert.equal(s.window().bounds.y, 20);
   // Idle opens without any native confirmation.
   assert.equal(s.fake.dialogs.length, 0);
@@ -477,7 +477,13 @@ test('voice frames drive phases, levels, coalesced captions and unexpected live_
   s.fake.dialog.responses.push(1);
   await s.invoke('start');
   s.callHost.voice(s.writer, { type: 'live_phase', phase: 'speaking' });
+  const sentBeforeLevels = s.fake.windows[0].webContents.sent.length;
   s.callHost.voice(s.writer, { type: 'live_levels', input: 0.5, output: 0.25 });
+  const levelPacket = s.fake.windows[0].webContents.sent[sentBeforeLevels];
+  assert.equal(levelPacket.channel, 'omp-call:update');
+  assert.deepEqual(Object.keys(levelPacket.payload), ['levels']);
+  assert.equal(levelPacket.payload.levels.input, 0.5);
+  assert.equal(levelPacket.payload.levels.output, 0.25);
   s.callHost.voice(s.writer, { type: 'live_transcript', role: 'assistant', turn: 2, text: 'Sure', final: false });
   s.callHost.voice(s.writer, { type: 'live_transcript', role: 'assistant', turn: 2, text: 'Sure thing', final: true });
   let state = await s.invoke('state');
@@ -866,4 +872,19 @@ test('openChat, clearInk, expand and keyboard-driven call actions return bounded
   assert.equal(s.fake.ink.clears >= 1, true);
   assert.equal((await s.invoke('expand', 'yes')).status, 'error');
   assert.equal(['idle', 'aborting'].includes((await s.invoke('stop')).status), true);
+});
+
+test('unwritable preferences never report saved changes or enable Gemini', async t => {
+  const s = await setup(t, {hostOptions: {userDataDir: null}});
+  const host = s.callHost;
+  assert.equal((await host.setPreference('preferredVoiceService','gemini')).status, 'unavailable');
+  assert.equal((await host.setPreference('preferredVoiceService','omp')).status, 'error');
+  assert.equal((await host.setPreference('useXwayland',true)).status, 'error');
+  assert.equal(host.readPreferences().useXwayland, false);
+  const shortcut = await host.setPreference('shortcut','off');
+  assert.equal(shortcut.status, 'error');
+  assert.match(shortcut.message, /this launch only/);
+  assert.equal(host.readPreferences().shortcut, 'off');
+  assert.equal(host.readPreferences().preferredVoiceService, 'omp');
+  assert.equal(s.calls.length, 0);
 });

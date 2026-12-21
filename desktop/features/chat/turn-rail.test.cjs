@@ -181,3 +181,54 @@ test('turn rail previews prompts, jumps to the chosen turn, and hides when the c
     f.cleanup();
   }
 });
+
+test('turn rail binary-searches 256 variable-height user rows with exact marker equality and <= 9 rect reads', () => {
+  const f = setup();
+  try {
+    let rectReads = 0;
+    const rows = [];
+    let y = -12000;
+    for (let i = 0; i < 256; i++) {
+      const node = turn(y, `Turn ${i + 1}`);
+      const orig = node.getBoundingClientRect.bind(node);
+      node.getBoundingClientRect = () => { rectReads++; return orig(); };
+      rows.push(node);
+      y += 70 + (i % 5) * 25;
+    }
+    f.scroller.children = rows;
+    f.scroller.scrollHeight = 40000;
+    f.scroller.clientHeight = 500;
+    f.scroller.scrollTop = 10000;
+    const rail = createTurnRail({
+      scroller: f.scroller, rail: f.rail, list: f.list,
+      preview: f.preview, previewIndex: f.previewIndex, previewText: f.previewText,
+    });
+    const marker = f.scroller.getBoundingClientRect().top + Math.min(140, f.scroller.getBoundingClientRect().height * .22);
+    // Shift rows so row 127 lands exactly on the marker.
+    const shift = marker - rows[127].rect.top;
+    for (const row of rows) row.rect.top += shift;
+    rectReads = 0;
+    rail.update();
+    const buttons = f.list.children.map(item => item.children[0]);
+    assert.equal(buttons[127].getAttribute('aria-current'), 'location');
+    assert.ok(rectReads <= 9, `expected <= 9 rect reads, got ${rectReads}`);
+
+    // Verify against linear scan across several offsets.
+    for (const targetIndex of [0, 1, 63, 128, 254, 255]) {
+      const delta = (marker - 1) - rows[targetIndex].rect.top;
+      for (const row of rows) row.rect.top += delta;
+      let expected = 0;
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i].rect.top <= marker) expected = i;
+        else break;
+      }
+      rectReads = 0;
+      rail.update();
+      assert.equal(buttons[expected].getAttribute('aria-current'), 'location');
+      assert.ok(rectReads <= 9, `expected <= 9 rect reads for target ${targetIndex}, got ${rectReads}`);
+    }
+    rail.dispose();
+  } finally {
+    f.cleanup();
+  }
+});

@@ -165,6 +165,7 @@ function createLlamaManager(options = {}) {
   let catalog;
   let catalogAt = 0;
   let busy = null;
+  let pendingStatus = null;
 
   async function root() {
     if (!configuredRoot) configuredRoot = await resolveLlamaRoot({ env, home, statImpl }) || '';
@@ -254,10 +255,21 @@ function createLlamaManager(options = {}) {
     await run(rootPath, ['stop', key], timeouts.stop);
   }
 
+  function readStatus() {
+    if (busy) return snapshot();
+    if (pendingStatus) return pendingStatus;
+    const task = snapshot();
+    pendingStatus = task;
+    return task.finally(() => {
+      if (pendingStatus === task) pendingStatus = null;
+    });
+  }
+
   async function start(key, { replace = false } = {}) {
     if (busy) return { status: 'unavailable', message: 'Another local llama model operation is already in progress.' };
     const rootPath = await root();
     if (!rootPath) return unavailable('No local llama.cpp setup was found (expected ~/Documentos/local-llm/bin/llm).');
+    pendingStatus = null;
     busy = 'start';
     try {
       const checked = await requireModel(rootPath, key);
@@ -308,6 +320,7 @@ function createLlamaManager(options = {}) {
       return { status: 'ready', snapshot: latest };
     } finally {
       busy = null;
+      pendingStatus = null;
     }
   }
 
@@ -315,6 +328,7 @@ function createLlamaManager(options = {}) {
     if (busy) return { status: 'unavailable', message: 'Another local llama model operation is already in progress.' };
     const rootPath = await root();
     if (!rootPath) return unavailable('No local llama.cpp setup was found (expected ~/Documentos/local-llm/bin/llm).');
+    pendingStatus = null;
     busy = 'stop';
     try {
       const checked = await requireModel(rootPath, key);
@@ -327,16 +341,22 @@ function createLlamaManager(options = {}) {
       return { status: 'ready', snapshot: await snapshot() };
     } finally {
       busy = null;
+      pendingStatus = null;
     }
   }
 
   async function refresh() {
+    pendingStatus = null;
     catalog = undefined;
     catalogAt = 0;
-    return snapshot({ refresh: true });
+    try {
+      return await snapshot({ refresh: true });
+    } finally {
+      pendingStatus = null;
+    }
   }
 
-  return { snapshot, refresh, start, stop, root: () => root().then(value => value || null) };
+  return { snapshot, readStatus, refresh, start, stop, root: () => root().then(value => value || null) };
 }
 
 module.exports = {

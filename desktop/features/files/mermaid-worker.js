@@ -20,7 +20,7 @@ self.onmessage = async ({ data }) => {
         /<\/?[a-z][\w:-]*(?:\s[^<>]*|\s*\/?)>/iu.test(source.replace(/<br\s*\/?>/giu, ''))) {
       throw Error('Diagram configuration, active HTML and interactions are not supported in offline preview.');
     }
-    const base = { surface:'#17212d', raised:'#223246', edge:'#61788c', line:'#b9c7d6', ink:'#edf3f9', accent:'#ffad8b', canvas:'#0b1016' };
+    const base = { surface:'#262628', raised:'#303033', edge:'#55555b', line:'#c4c4ca', ink:'#f2f2f3', accent:'#e3e3e7', canvas:'#1c1c1e' };
     for (const key of Object.keys(base)) if (typeof colors?.[key] === 'string' && /^#[a-f\d]{6}$/iu.test(colors[key])) base[key] = colors[key];
     mermaid.initialize({
       startOnLoad: false, securityLevel: 'stricter', deterministic: true, theme: 'base',

@@ -162,7 +162,10 @@ test('Git follows the selected journal and writer, never the picker or a previou
       await ui.see('#git-staged', marker);
     }
     assert.equal(await ui.text('#git-file'), name);
-    return ui.text('#git-unstaged');
+    await ui.evaluate(`${node('#git-layer')}.value = 'unstaged'; ${node('#git-layer')}.dispatchEvent(new Event('change'));`);
+    const unstagedText = await ui.text('#git-unstaged');
+    await ui.evaluate(`${node('#git-layer')}.value = 'staged'; ${node('#git-layer')}.dispatchEvent(new Event('change'));`);
+    return unstagedText;
   };
   const emptyPanes = async () => {
     assert.equal(await ui.evaluate(`${node('#git-preview')}.hidden`), true);

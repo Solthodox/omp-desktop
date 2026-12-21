@@ -202,7 +202,9 @@
     function phase(value) {
       if (!current || current.finished) return;
       const labels = { waiting: 'Waiting', working: 'Working', reasoning: 'Thinking', responding: 'Responding' };
-      current.phase = labels[value] || 'Working';
+      const nextPhase = labels[value] || 'Working';
+      if (current.phase === nextPhase) return;
+      current.phase = nextPhase;
       label(current);
     }
     function archiveTail(group) {
@@ -243,6 +245,7 @@
     function assistant(node) {
       const group = current;
       if (!group || group.finished) return;
+      if (group.lastAssistant === node && group.phase === 'Responding') return;
       if (group.lastAssistant !== node) archiveTail(group);
       group.lastAssistant = node;
       group.phase = 'Responding';

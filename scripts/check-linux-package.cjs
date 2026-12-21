@@ -52,6 +52,8 @@ function inspect(file) {
     const files = listPackage(asar);
     assert.ok(files.includes('/desktop/main.cjs') && files.includes('/desktop/features/workspace/renderer/index.html'),
       'the packaged window must contain its host and renderer');
+    for (const asset of require('../desktop/features/workspace/design-assets.cjs'))
+      assert.ok(files.includes(`/desktop/features/workspace/renderer/${asset}`), `missing desktop style asset: ${asset}`);
     for (const asset of ['vendor/marked.umd.js', 'vendor/marked-LICENSE.txt', 'vendor/NOTICE.txt', 'render-markdown.js'])
       assert.ok(files.includes(`/desktop/features/chat/${asset}`), `missing offline Markdown asset: ${asset}`);
     for (const asset of ['tools/tool-feed.cjs', 'attachments/image-input.cjs'])

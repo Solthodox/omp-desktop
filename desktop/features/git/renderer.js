@@ -139,9 +139,18 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable,
     unstaged.hidden = stagedSelected;
     layer.options[0].disabled = !details.hasStaged;
     layer.options[1].disabled = !details.hasUnstaged;
-    paintDiff(staged, details.staged, 'No staged diff for this file.');
-    paintDiff(unstaged, details.unstaged, details.untracked ? 'Untracked file. Open file to read its contents.' : 'No unstaged diff for this file.');
+    const pre = stagedSelected ? staged : unstaged;
     const patch = details[layer.value];
+    const empty = stagedSelected
+      ? 'No staged diff for this file.'
+      : (details.untracked ? 'Untracked file. Open file to read its contents.' : 'No unstaged diff for this file.');
+    if (!Object.hasOwn(patch, 'syntax')) {
+      patch.syntax = tokensFor(patch.hunks.map(h => h.lines), selected, window.ompFileSyntax, patch.truncated || patch.binary);
+    }
+    if (patch.paintedLayout !== layout.value) {
+      paintDiff(pre, patch, empty);
+      patch.paintedLayout = layout.value;
+    }
     diffStatus.textContent = details.conflict ? 'Unmerged file. Open the working file to inspect conflict markers.' :
       patch.hunks.length ? patch.hunks.length + (patch.hunks.length === 1 ? ' hunk' : ' hunks') : '';
     hunks.replaceChildren(...patch.hunks.map(({ header }, index) => {
@@ -229,9 +238,8 @@ window.createGitView = function createGitView({ inspectGit, text, onUnavailable,
         hasUnstaged: untracked || entry.worktree !== ' ',
         staged: parsePatch(result.staged, result.oversized?.staged),
         unstaged: parsePatch(result.unstaged, result.oversized?.unstaged) };
-      for (const patch of [details.staged, details.unstaged]) {
-        patch.syntax = tokensFor(patch.hunks.map(h => h.lines), file, window.ompFileSyntax, patch.truncated || patch.binary);
-      }
+      staged.replaceChildren();
+      unstaged.replaceChildren();
       layer.value = preserve && details[previousLayer === 'staged' ? 'hasStaged' : 'hasUnstaged'] ? previousLayer :
         details.hasStaged ? 'staged' : 'unstaged';
       if (!preserve) activeHunk = 0;

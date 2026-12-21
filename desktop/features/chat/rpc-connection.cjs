@@ -1172,6 +1172,8 @@ class RpcConnection {
     }
     this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui', ...(mode === 'text' ? ['--no-tools'] : []),
       ...(this.modelRecovery ? ['--model', modelLabel(this.modelRecovery.model)] : []),
+      // OMP may otherwise leave HOME for a temp directory and stamp the wrong cwd in the first journal.
+      ...(this.newSession || this.resume ? ['--cwd', cwd] : []),
       ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(this.resume ? ['--resume', this.resume.path] : []),
       ...(this.settingsEnabled ? ['--extension', this.settingsExtension] : []),
       ...(codexDictationExt ? ['--extension', codexDictationExt] : []),

@@ -466,3 +466,51 @@ test('an intervening CLI turn on the original journal is not lost when a preview
   assert.equal(f.server.completionCalls, calls + 1);
   assert.deepEqual(await ui.transcript(), [...current, ['user', mark], ['assistant', 'DESKTOP-ROUND-TRIP-REPLY']]);
 });
+
+test('sidebar activity handles busy-before-row, pinned/unpinned, multi-busy, busy-to-unread, collapse/reopen, and reset', options, async t => {
+  const f = await fixture(t), ui = await f.open();
+  const result = await ui.evaluate(`(() => {
+    const cwdA = '/tmp/nav-act-a', cwdB = '/tmp/nav-act-b';
+    sessionNavigator.reset();
+    // 1. Busy state arrives before rows exist
+    sessionNavigator.setActivityState({ busyIds: ['a1', 'a2'], unreadIds: ['a1', 'b1'] });
+    sessionNavigator.addRow({ handle: 'h-a1', id: 'a1', cwd: cwdA, title: 'A1 pinned', pinned: true }, '');
+    sessionNavigator.addRow({ handle: 'h-a2', id: 'a2', cwd: cwdA, title: 'A2 normal', pinned: false }, '');
+    sessionNavigator.addRow({ handle: 'h-b1', id: 'b1', cwd: cwdB, title: 'B1 unread', pinned: false }, '');
+    const toggleA = document.querySelector('#sessions button[data-session-group="' + cwdA + '"]');
+    const toggleB = document.querySelector('#sessions button[data-session-group="' + cwdB + '"]');
+    const btnA1 = document.querySelector('#pinned-sessions button[data-session-id="a1"]');
+    const btnB1 = document.querySelector('#sessions button[data-session-id="b1"]');
+    const collapsedBusyA = toggleA.dataset.busy;
+    const busyBeatsUnreadA1 = btnA1.dataset.busy === 'true' && btnA1.dataset.unread === 'false';
+    const unreadB1 = btnB1.dataset.unread === 'true' && toggleB.dataset.busy === 'false';
+    // Expand group A: group busy indicator hides while expanded
+    toggleA.click();
+    const expandedBusyA = toggleA.dataset.busy;
+    // Collapse group A again: still busy
+    toggleA.click();
+    const recollapsedBusyA = toggleA.dataset.busy;
+    // Drop a1 from busy (a2 still busy): group A stays busy; a1 becomes unread
+    sessionNavigator.setActivityState({ busyIds: ['a2'], unreadIds: ['a1'] });
+    const partialBusyA = toggleA.dataset.busy;
+    const a1NowUnread = btnA1.dataset.busy === 'false' && btnA1.dataset.unread === 'true';
+    // Drop a2 from busy: group A clears busy
+    sessionNavigator.setActivityState({ busyIds: [], unreadIds: ['a1'] });
+    const clearedBusyA = toggleA.dataset.busy;
+    // Clear/reset removes all rows and busy group state
+    sessionNavigator.clearRows();
+    const afterClear = document.querySelectorAll('#sessions button[data-session-group]').length;
+    return { collapsedBusyA, busyBeatsUnreadA1, unreadB1, expandedBusyA, recollapsedBusyA, partialBusyA, a1NowUnread, clearedBusyA, afterClear };
+  })()`);
+  assert.deepEqual(result, {
+    collapsedBusyA: 'true',
+    busyBeatsUnreadA1: true,
+    unreadB1: true,
+    expandedBusyA: 'false',
+    recollapsedBusyA: 'true',
+    partialBusyA: 'true',
+    a1NowUnread: true,
+    clearedBusyA: 'false',
+    afterClear: 0,
+  });
+});

@@ -8,7 +8,7 @@ const FILE_NAME = 'live-assistant-preferences.json';
 const MAX_PREFERENCE_BYTES = 64 * 1024;
 const SHORTCUTS = Object.freeze(['Ctrl+Space', 'Ctrl+Shift+Space', 'off']);
 const DEFAULT_SHORTCUT_ATTEMPT = 'Ctrl+Space';
-const DEFAULTS = Object.freeze({ useXwayland: false });
+const DEFAULTS = Object.freeze({ useXwayland: false, preferredVoiceService: 'omp' });
 
 function prefsPath(userDataDir) {
   if (typeof userDataDir !== 'string' || !path.isAbsolute(userDataDir)) {
@@ -19,7 +19,8 @@ function prefsPath(userDataDir) {
 
 function normalizeLiveAssistantPreferences(raw) {
   const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  const out = { useXwayland: input.useXwayland === true };
+  const out = { useXwayland: input.useXwayland === true,
+    preferredVoiceService: input.preferredVoiceService === 'gemini' ? 'gemini' : 'omp' };
   if (SHORTCUTS.includes(input.shortcut)) out.shortcut = input.shortcut;
   return out;
 }
@@ -27,7 +28,7 @@ function normalizeLiveAssistantPreferences(raw) {
 async function readLiveAssistantPreferences(userDataDir) {
   const file = prefsPath(userDataDir);
   try {
-    const stat = await fs.stat(file);
+    const stat = await fs.lstat(file);
     if (!stat.isFile() || stat.size > MAX_PREFERENCE_BYTES) return { ...DEFAULTS };
     const raw = await fs.readFile(file, 'utf8');
     return normalizeLiveAssistantPreferences(JSON.parse(raw));
@@ -48,7 +49,16 @@ function readLiveAssistantPreferencesSync(userDataDir) {
   }
 }
 
-async function writeLiveAssistantPreferences(userDataDir, patch) {
+// Startup shortcut registration and Settings writes may overlap.
+const writes = new Map();
+function writeLiveAssistantPreferences(userDataDir, patch) {
+  const previous = writes.get(userDataDir) || Promise.resolve();
+  const next = previous.catch(() => {}).then(() => replacePreferences(userDataDir, patch));
+  writes.set(userDataDir, next);
+  return next.finally(() => { if (writes.get(userDataDir) === next) writes.delete(userDataDir); });
+}
+
+async function replacePreferences(userDataDir, patch) {
   const file = prefsPath(userDataDir);
   const current = await readLiveAssistantPreferences(userDataDir);
   const merged = { ...current, ...(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {}) };

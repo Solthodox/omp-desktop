@@ -45,11 +45,6 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
       if (box && terminal?.state === 'running') focusFrom = undefined;
     });
   }
-  function hide() {
-    active = false;
-    focusFrom = undefined;
-    layout(null);
-  }
   function geometryChanged() {
     if (active && terminal?.instance) {
       const box = bounds();
@@ -58,15 +53,43 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
     schedule();
   }
   const observer = new ResizeObserver(geometryChanged);
-  observer.observe(slot);
-  observer.observe(rail);
-  window.addEventListener('resize', geometryChanged);
-  window.addEventListener('scroll', schedule, true);
-  document.addEventListener('toggle', schedule, true);
-  new MutationObserver(schedule).observe(document.body, {
-    subtree: true, childList: true, attributes: true,
-    attributeFilter: ['open', 'hidden', 'class', 'inert', 'aria-expanded', 'data-dragging'],
-  });
+  const mutations = new MutationObserver(schedule);
+  let observing = false;
+
+  function attachObservers() {
+    if (observing) return;
+    observing = true;
+    observer.observe(slot);
+    observer.observe(rail);
+    window.addEventListener('resize', geometryChanged);
+    window.addEventListener('scroll', schedule, true);
+    document.addEventListener('toggle', schedule, true);
+    mutations.observe(document.body, {
+      subtree: true, childList: true, attributes: true,
+      attributeFilter: ['open', 'hidden', 'class', 'inert', 'aria-expanded', 'data-dragging'],
+    });
+  }
+
+  function detachObservers() {
+    if (!observing) return;
+    observing = false;
+    observer.disconnect();
+    mutations.disconnect();
+    window.removeEventListener('resize', geometryChanged);
+    window.removeEventListener('scroll', schedule, true);
+    document.removeEventListener('toggle', schedule, true);
+  }
+
+  function hide() {
+    active = false;
+    focusFrom = undefined;
+    if (frame !== undefined) {
+      cancelAnimationFrame(frame);
+      frame = undefined;
+    }
+    detachObservers();
+    layout(null);
+  }
   api.onWorkspaceTerminal(event => {
     if (event.type === 'bind') return refresh();
     if (event.lease !== lease) return;
@@ -117,7 +140,9 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
       paint();
     },
     show() {
+      const wasActive = active;
       active = true;
+      if (!wasActive) attachObservers();
       if (terminal?.instance && terminal.state === 'running') {
         const box = bounds();
         if (box) {

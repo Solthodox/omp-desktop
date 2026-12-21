@@ -729,16 +729,14 @@ test('copy reply and code use the real clipboard for live and saved exact source
     const style = getComputedStyle(pre);
     return { position: getComputedStyle(wrap).position, whiteSpace: style.whiteSpace, overflowWrap: style.overflowWrap,
       scrollWidth: pre.scrollWidth, clientWidth: pre.clientWidth, buttonOpacity: getComputedStyle(button).opacity,
-      buttonPointerEvents: getComputedStyle(button).pointerEvents, hover: matchMedia('(hover: hover)').matches };
+      buttonPointerEvents: getComputedStyle(button).pointerEvents };
   })()`);
   assert.equal(codeLayout.position, 'relative');
   assert.equal(codeLayout.whiteSpace, 'pre-wrap');
   assert.equal(codeLayout.overflowWrap, 'anywhere');
   assert.ok(codeLayout.scrollWidth <= codeLayout.clientWidth + 1, `code wrapped without lateral overflow: ${q(codeLayout)}`);
-  if (codeLayout.hover) {
-    await until(() => ui.evaluate(`getComputedStyle(${node(codeButton)}).opacity === '0' &&
-      getComputedStyle(${node(codeButton)}).pointerEvents === 'none'`));
-  }
+  assert.equal(codeLayout.buttonOpacity, '1', 'Copy code is discoverable before hovering');
+  assert.equal(codeLayout.buttonPointerEvents, 'auto');
   await ui.evaluate(`${node(fencedCode)}.scrollIntoView({block: 'center'})`);
   const codeBox = await ui.evaluate(`(() => { const r = ${node(fencedCode)}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
   await ui.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: codeBox.x, y: codeBox.y });
@@ -892,4 +890,84 @@ test('Session Info reports installed OMP context and priced usage for the curren
   await ui.click(usage);
   await ui.text('#session-info-body', ui.south.id);
   assert.equal(ui.fixture.server.completionCalls, calls, 'opening saved-chat usage never sends a prompt');
+});
+
+test('fullscreen reply batches deltas, handles dismiss/reopen, flushes on interruption, and prevents stale writes', options, async t => {
+  const ui = await setup(t);
+  const res = await ui.evaluate(`(async () => {
+    const browserPanel = document.getElementById('browser-panel');
+    browserPanel.hidden = false;
+    setBrowserFullscreen(true);
+    const popup = document.getElementById('browser-reply-popup');
+    const body = document.getElementById('browser-reply-popup-body');
+    const reopen = document.getElementById('browser-reply-reopen');
+    const closeBtn = document.getElementById('browser-reply-popup-close');
+
+    // Burst of deltas schedules at most one rAF paint.
+    const origRender = window.renderMessageText;
+    let popupRenders = 0;
+    window.renderMessageText = (el, ...rest) => {
+      if (el === body) popupRenders++;
+      return origRender(el, ...rest);
+    };
+    try {
+      const msgId = 'fs-burst-1';
+      for (let i = 0; i < 12; i++) {
+        applyTurn({ kind: 'delta', messageId: msgId, role: 'assistant', text: 'chunk' + i + ' ', generation: owner });
+      }
+      const rendersBeforeFrame = popupRenders;
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const rendersAfterFrame = popupRenders;
+      const textAfterBurst = body.textContent;
+
+      // Dismiss and reopen
+      closeBtn.click();
+      const hiddenWhenDismissed = popup.hidden && !reopen.hidden;
+      reopen.click();
+      const shownWhenReopened = !popup.hidden && reopen.hidden;
+
+      // Pending frame followed by interruption flushes synchronously
+      const msgId2 = 'fs-interrupt-2';
+      applyTurn({ kind: 'delta', messageId: msgId2, role: 'assistant', text: 'partial before abort', generation: owner });
+      applyTurn({ kind: 'result', status: 'interrupted', settled: true, generation: owner });
+      const textAfterInterrupt = body.textContent;
+
+      // Pending frame followed by final renders final once, no stale write after
+      const msgId3 = 'fs-final-3';
+      applyTurn({ kind: 'delta', messageId: msgId3, role: 'assistant', text: 'stale partial', generation: owner });
+      applyTurn({ kind: 'message', messageId: msgId3, role: 'assistant', text: 'canonical final text', generation: owner });
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const textAfterFinal = body.textContent;
+
+      // Pending frame followed by exiting fullscreen produces zero deferred writes
+      const msgId4 = 'fs-exit-4';
+      const rendersBeforeExit = popupRenders;
+      applyTurn({ kind: 'delta', messageId: msgId4, role: 'assistant', text: 'must not write after exit', generation: owner });
+      setBrowserFullscreen(false);
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const rendersAfterExit = popupRenders - rendersBeforeExit;
+
+      return {
+        rendersBeforeFrame,
+        rendersAfterFrame,
+        hasBurstText: textAfterBurst.includes('chunk0') && textAfterBurst.includes('chunk11'),
+        hiddenWhenDismissed,
+        shownWhenReopened,
+        hasInterruptText: textAfterInterrupt.includes('partial before abort'),
+        textAfterFinal: textAfterFinal.trim(),
+        rendersAfterExit,
+      };
+    } finally {
+      window.renderMessageText = origRender;
+      setBrowserFullscreen(false);
+    }
+  })()`);
+  assert.equal(res.rendersBeforeFrame, 0);
+  assert.equal(res.rendersAfterFrame, 1);
+  assert.equal(res.hasBurstText, true);
+  assert.equal(res.hiddenWhenDismissed, true);
+  assert.equal(res.shownWhenReopened, true);
+  assert.equal(res.hasInterruptText, true);
+  assert.equal(res.textAfterFinal, 'canonical final text');
+  assert.equal(res.rendersAfterExit, 0);
 });

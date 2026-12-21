@@ -176,3 +176,76 @@ test('unavailable setups fail closed without running a command', async () => {
   const started = await manager.start('qwen3');
   assert.equal(started.available, false);
 });
+
+test('readStatus coalesces concurrent calls, sees subsequent external changes, recovers from failure, and does not stall refresh/start/stop', async t => {
+  const root = await fixtureRoot(t);
+  let statusCalls = 0;
+  let running = null;
+  let failNextStatus = false;
+  let releaseGate = null;
+  const manager = createLlamaManager({
+    root, timeouts: { poll: 1, wait: 200 }, delay: async () => {},
+    exec: async (_file, args) => {
+      if (args[0] === 'list') return { stdout: LIST_OUTPUT, stderr: '' };
+      if (args[0] === 'status') {
+        statusCalls++;
+        if (releaseGate) {
+          const wait = releaseGate;
+          releaseGate = null;
+          await wait;
+        }
+        if (failNextStatus) {
+          failNextStatus = false;
+          throw new Error('transient status error');
+        }
+        return {
+          stdout: statusOutput([
+            { key: 'qwen3', state: running === 'qwen3' ? 'running' : 'stopped', pid: 42, port: 8080 },
+            { key: 'heretic', state: 'stopped' },
+            { key: 'r1', state: 'stopped' },
+          ]), stderr: '',
+        };
+      }
+      if (args[0] === 'start') { running = args[1]; return { stdout: 'started', stderr: '' }; }
+      if (args[0] === 'stop') { running = null; return { stdout: 'stopped', stderr: '' }; }
+      throw new Error(`unexpected ${args.join(' ')}`);
+    },
+  });
+
+  // Simultaneous readStatus calls share one status invocation.
+  let unlock;
+  releaseGate = new Promise(resolve => { unlock = resolve; });
+  const p1 = manager.readStatus();
+  const p2 = manager.readStatus();
+  unlock();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(statusCalls, 1);
+  assert.deepEqual(r1.active, []);
+  assert.deepEqual(r2.active, []);
+
+  // Next readStatus sees externally changed state (no extra TTL).
+  running = 'qwen3';
+  const r3 = await manager.readStatus();
+  assert.equal(statusCalls, 2);
+  assert.deepEqual(r3.active, ['qwen3']);
+
+  // Failures do not poison retries.
+  failNextStatus = true;
+  const failed = await manager.readStatus();
+  assert.equal(failed.available, false);
+  const recovered = await manager.readStatus();
+  assert.equal(recovered.available, true);
+  assert.deepEqual(recovered.active, ['qwen3']);
+
+  // Explicit refresh and stop observe fresh results despite an earlier pending readStatus.
+  let unlockPending;
+  releaseGate = new Promise(resolve => { unlockPending = resolve; });
+  const pendingRead = manager.readStatus();
+  const stopped = await manager.stop('qwen3');
+  assert.equal(stopped.status, 'ready');
+  assert.deepEqual(stopped.snapshot.active, []);
+  const refreshed = await manager.refresh();
+  assert.deepEqual(refreshed.active, []);
+  unlockPending();
+  await pendingRead;
+});

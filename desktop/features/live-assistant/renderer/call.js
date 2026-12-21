@@ -10,7 +10,10 @@
   const sendLabel = $('send-label');
   const micButton = $('call-mic');
   const levelsButton = $('levels-button');
-  const levelBars = Array.from(document.querySelectorAll('#level-bars span'));
+  const waveforms = Array.from(document.querySelectorAll('.level-bars'), wave => wave.children);
+  const envelope = new Float32Array(waveforms[0].length);
+  const hangUpButtons = [$('call-hang-up'), $('orb-hang-up')];
+  let hangUpPending = false;
   const stopButton = $('stop-button');
   const foldButton = $('fold-button');
   const drawerToggle = $('drawer-toggle');
@@ -30,31 +33,24 @@
   const drawer = $('call-drawer');
   const drawerElapsed = $('drawer-elapsed');
   const drawerModel = $('drawer-model');
-  const serviceSelect = $('voice-service');
-  let selectedVoiceService = 'omp';
   const drawerComputer = $('drawer-computer');
   const drawerApproval = $('drawer-approval');
   const reviewButton = $('drawer-review-omp');
   const muteButton = $('drawer-mute');
-  const endButton = $('drawer-end');
   const dictateButton = $('drawer-dictate');
   const clearInkButton = $('drawer-clear-ink');
   const openChatButton = $('drawer-open-chat');
   const closeButton = $('drawer-close');
   const captionsDetails = $('captions-details');
   const captionList = $('caption-list');
-  const shortcutSelect = $('shortcut-select');
-  const shortcutStatus = $('shortcut-status');
-  const xwaylandToggle = $('xwayland-toggle');
-  const xwaylandStatus = $('xwayland-status');
   const emergencyStatus = $('emergency-status');
 
   let state = null;
   let draft = '';
   let localFolded = false;
   let localError = '';
-  let localShortcutMessage = '';
-  let localXwaylandMessage = '';
+  let startPending = false;
+  let actionPending = false;
   let inputMode = 'voice';
   let lastActivityAt = Date.now();
   let hover = false;
@@ -64,6 +60,11 @@
   let callStartedAt = 0;
   let wasLive = false;
   let captionSignature = '';
+  let tickTimer = null;
+  let lastElapsedText = '';
+  let lastDictationTimerText = '';
+  let waveformFlat = false;
+  const lastAmplitudes = new Array(envelope.length).fill('');
 
   function clean(value, limit = 200) {
     return typeof value === 'string' ? value.slice(0, limit) : '';
@@ -90,12 +91,29 @@
   function currentError() {
     return localError || clean(state?.voice?.error, 400) || clean(state?.dictation?.error, 400);
   }
+  function voicePhase(s) {
+    if (s.ending) return 'ending';
+    if (s.starting) return 'confirming';
+    if (s.voice?.phase === 'connecting') return 'connecting';
+    if (s.voice?.active && s.voice.muted) return 'muted';
+    if (s.voice?.active) return s.voice.phase === 'speaking' ? 'speaking' : s.voice.phase === 'working' ? 'working' : 'listening';
+    if (startPending) return 'confirming';
+    if (s.voice?.phase === 'error' || currentError()) return 'error';
+    return 'idle';
+  }
+  function voiceLabel() {
+    const phase = voicePhase(state);
+    const provider = ((isLive(state) && !state.starting ? state.voiceService : state.preferredVoiceService) === 'gemini') ? 'Gemini Live' : 'OMP Live';
+    const label = { idle: 'Mic off', confirming: 'Waiting for microphone consent', connecting: 'Connecting',
+      listening: 'Listening', muted: 'Mic muted', error: 'Error', ending: 'Ending', working: 'Working', speaking: 'Speaking' }[phase];
+    return `${provider} · ${label}`;
+  }
   function statusText() {
     if (!state) return '';
-    if (state.starting) return 'Confirming Live call…';
+    if (voicePhase(state) === 'confirming') return voiceLabel();
     if (state.ending) return 'Ending…';
     const error = currentError();
-    if (error) return error;
+    if (error) return `Error: ${error}`;
     if (state.dictation?.active) {
       if (state.dictation.state === 'starting') return 'Starting microphone and speech model…';
       if (state.dictation.state === 'transcribing') return 'Transcribing…';
@@ -103,7 +121,7 @@
     if (sendingLocal || state.sending) return 'Sending…';
     if (state.uncertain) return 'OMP did not confirm admission. Check the chat before sending from Live again.';
     if (state.pendingApproval) return 'Approval waiting in OMP.';
-    return '';
+    return voiceLabel();
   }
   function compactText() {
     const s = state;
@@ -115,7 +133,8 @@
     if (s.pendingApproval) return 'Approval needed';
     if (s.voice?.phase === 'speaking') return 'Speaking';
     if (s.busy || s.voice?.phase === 'working') return 'Working';
-    if (s.starting || s.voice?.phase === 'connecting') return 'Connecting';
+    if (s.starting) return 'Confirm microphone';
+    if (s.voice?.phase === 'connecting') return 'Connecting';
     if (s.voice?.muted) return 'Muted';
     if (isLive(s)) return 'Listening';
     return 'Live assistant';
@@ -182,7 +201,7 @@
     if (!live) localFolded = false;
     const explicit = Boolean((state.folded || localFolded) && live);
     const blockers = Boolean(currentError() || state.pendingApproval || state.starting || state.sending ||
-      state.ending || state.expanded || hover || focusInside || document.activeElement === input);
+      state.ending || hangUpPending || state.expanded || hover || focusInside || document.activeElement === input);
     const auto = live && !blockers && Date.now() - lastActivityAt >= 2800;
     const compact = Boolean(explicit || auto);
     root.dataset.compact = String(compact);
@@ -191,24 +210,31 @@
     orbStop.hidden = !live;
     orbStop.disabled = Boolean(state.ending);
   }
+  function paintWaveform() {
+    const center = (envelope.length - 1) / 2;
+    let allZero = true;
+    for (let i = 0; i < envelope.length; i++) {
+      if (envelope[i] !== 0) allZero = false;
+      const taper = 1 - Math.abs(i - center) * .16;
+      const scale = (.14 + .86 * taper * envelope[i]).toFixed(2);
+      if (lastAmplitudes[i] !== scale) {
+        lastAmplitudes[i] = scale;
+        for (const bars of waveforms) bars[i].style.setProperty('--amplitude', scale);
+      }
+    }
+    waveformFlat = allZero;
+  }
   function updateLevels() {
-    if (!state) return;
-    const levels = state.levels || { input: 0, output: 0, at: 0 };
-    const age = levels.at ? Date.now() - levels.at : 1e9;
-    const decay = age > 160 ? Math.pow(0.78, Math.min(12, (age - 160) / 110)) : 1;
-    const muted = Boolean(state.voice?.muted);
-    const inputLevel = muted ? 0 : Math.max(0, Math.min(1, Number(levels.input) || 0)) * decay;
-    const outputLevel = Math.max(0, Math.min(1, Number(levels.output) || 0)) * decay;
-    const values = [
-      inputLevel,
-      inputLevel * 0.55 + outputLevel * 0.55,
-      outputLevel,
-      outputLevel * 0.72 + inputLevel * 0.28,
-    ];
-    levelBars.forEach((bar, index) => {
-      const height = 4 + Math.round(Math.min(1, values[index] || 0) * 18);
-      bar.style.height = `${height}px`;
-    });
+    if (!state?.voice?.active || state.ending || hangUpPending) return;
+    const levels = state.levels;
+    const age = levels?.at ? Date.now() - levels.at : Infinity;
+    const decay = Math.max(0, 1 - Math.max(0, age - 180) / 480);
+    const inputLevel = state.voice.muted ? 0 : Number(levels?.input) || 0;
+    const outputLevel = Number(levels?.output) || 0;
+    // Scroll recent amplitude samples. No oscillation when neither side is audible.
+    envelope.copyWithin(0, 1);
+    envelope[envelope.length - 1] = Math.sqrt(Math.min(1, Math.max(0, inputLevel, outputLevel) * decay));
+    paintWaveform();
   }
   function updateDictationTimer() {
     if (!state) return;
@@ -219,7 +245,11 @@
       state.dictation.startedAt : Date.now();
     const elapsed = Math.max(0, Date.now() - startedAt);
     const seconds = Math.min(state.dictation.capSeconds || 120, Math.floor(elapsed / 1000));
-    dictationTimer.textContent = formatTime(seconds * 1000);
+    const nextTimer = formatTime(seconds * 1000);
+    if (lastDictationTimerText !== nextTimer) {
+      lastDictationTimerText = nextTimer;
+      dictationTimer.textContent = nextTimer;
+    }
     dictationTimer.title = `Recording cap ${state.dictation.capSeconds || 120} seconds`;
     const dictState = state.dictation.state || 'idle';
     dictationState.textContent = dictState === 'starting' ? 'Starting' : dictState === 'transcribing' ? 'Transcribing' : 'Dictating';
@@ -233,7 +263,30 @@
     const live = isLive(state);
     if (live && !callStartedAt) callStartedAt = Date.now();
     if (!live) callStartedAt = 0;
-    drawerElapsed.textContent = `Elapsed ${formatTime(callStartedAt ? Date.now() - callStartedAt : 0)}`;
+    const nextElapsed = `Elapsed ${formatTime(callStartedAt ? Date.now() - callStartedAt : 0)}`;
+    if (lastElapsedText !== nextElapsed) {
+      lastElapsedText = nextElapsed;
+      drawerElapsed.textContent = nextElapsed;
+    }
+  }
+  function stopTickTimer() {
+    if (tickTimer !== null) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+  }
+  function syncTickTimer() {
+    const shouldRun = Boolean(state && (isLive(state) || state.dictation?.active));
+    if (shouldRun && tickTimer === null) {
+      tickTimer = setInterval(() => {
+        updateCompact();
+        updateLevels();
+        updateDictationTimer();
+        updateElapsed();
+      }, 120);
+    } else if (!shouldRun) {
+      stopTickTimer();
+    }
   }
   function updateDrawer() {
     if (!state) return;
@@ -242,7 +295,6 @@
     drawerToggle.setAttribute('aria-expanded', String(expanded));
     drawerToggle.title = expanded ? 'Hide Live assistant details' : 'Live assistant details';
     drawerToggle.setAttribute('aria-label', expanded ? 'Hide Live assistant details' : 'Live assistant details');
-    endButton.disabled = Boolean(state.ending);
     const share = state.screenShare || {};
     const sharePhase = share.phase || 'idle';
     $('screen-strip').hidden = sharePhase === 'idle' && !share.message;
@@ -260,8 +312,6 @@
     $('screen-note').hidden = !share.note;
     $('screen-note-model').textContent = `Screen · ${share.recipient || ''}`;
     $('screen-note-text').textContent = share.note || '';
-    serviceSelect.disabled = Boolean(isLive(state) || state.starting || state.ending || state.dictation?.active);
-    serviceSelect.value = isLive(state) ? state.voiceService : selectedVoiceService;
     const usage = $('gemini-usage');
     usage.hidden = !google;
     usage.textContent = state.usage?.totalTokenCount !== undefined
@@ -289,7 +339,7 @@
     drawerApproval.hidden = !state.pendingApproval;
     reviewButton.hidden = !state.pendingApproval;
     const live = isLive(state);
-    muteButton.disabled = !live || state.starting || state.ending || state.voice?.phase === 'connecting';
+    muteButton.disabled = actionPending || !live || state.starting || state.ending || state.voice?.phase === 'connecting';
     muteButton.textContent = state.voice?.muted ? 'Unmute mic' : 'Mute mic';
     muteButton.setAttribute('aria-pressed', String(Boolean(state.voice?.muted)));
     dictateButton.disabled = Boolean(live || state.dictation?.active || state.starting || state.ending || sendingLocal);
@@ -297,23 +347,6 @@
     clearInkButton.disabled = Boolean(state.ending);
     openChatButton.disabled = false;
     closeButton.disabled = false;
-    shortcutSelect.value = state.shortcut?.choice || 'off';
-    const shortcutNote = localShortcutMessage || state.shortcut?.message ||
-      (state.shortcut?.registered ? `Registered ${state.shortcut.choice}.` :
-        state.shortcut?.choice === 'off' ? 'Off — use the tray or sidebar.' : 'Unavailable — use the tray or sidebar.');
-    shortcutStatus.textContent = shortcutNote;
-    shortcutStatus.dataset.error = String(Boolean(localShortcutMessage || state.shortcut?.unavailable || (state.shortcut?.message && !state.shortcut?.registered)));
-    xwaylandToggle.checked = Boolean(state.useXwayland);
-    const platform = state.platform || {};
-    const baseXwayland = state.useXwayland
-      ? `Enabled for the next manual launch (${platform.xwaylandCommand || 'omp-desktop --ozone-platform=x11'}). No automatic relaunch.`
-      : platform.wayland
-        ? `Native Wayland placement, topmost and click-through ink can be limited by the compositor. If you have XWayland installed, launch \`${platform.xwaylandCommand || 'omp-desktop --ozone-platform=x11'}\`. This affects only Desktop’s next launch and never changes the Linux helper environment.`
-        : !platform.display
-          ? 'DISPLAY is not set. XWayland screen ink needs an X11 display; restart from a session where DISPLAY is available.'
-          : 'Optional for Wayland sessions where screen ink cannot be positioned reliably. Applies only at the next manual launch.';
-    xwaylandStatus.textContent = localXwaylandMessage || baseXwayland;
-    xwaylandStatus.dataset.error = String(Boolean(localXwaylandMessage));
     emergencyStatus.textContent = state.emergencyStop?.registered
       ? 'Ctrl+Shift+Esc emergency stop: registered while this call window is open.'
       : `Ctrl+Shift+Esc emergency stop: ${state.emergencyStop?.message || 'unavailable. Stop and End remain available in the bar and tray.'}`;
@@ -331,6 +364,7 @@
     const error = currentError();
     const status = statusText();
     root.dataset.live = String(live);
+    root.dataset.voicePhase = voicePhase(state);
     root.dataset.dictating = String(dictating);
     root.dataset.muted = String(Boolean(state.voice?.muted));
     root.dataset.expanded = String(Boolean(state.expanded));
@@ -347,31 +381,54 @@
     sendButton.setAttribute('aria-label', state.sendMode === 'steer' ? 'Steer current call-owned reply' : 'Send to OMP');
     sendButton.title = state.sendMode === 'steer' ? 'Steer current call-owned reply' : 'Send to OMP';
     micButton.hidden = live || dictating;
-    micButton.disabled = Boolean(state.starting || state.ending);
+    micButton.disabled = Boolean(startPending || state.starting || state.ending);
+    micButton.title = state.preferredVoiceService === 'gemini' ? 'Start Gemini Live voice' : 'Start OMP Live voice';
+    micButton.setAttribute('aria-label', micButton.title);
     levelsButton.hidden = !live || dictating;
-    levelsButton.disabled = Boolean(state.ending);
+    levelsButton.disabled = actionPending || state.ending || !state.voice?.active;
+    levelsButton.title = state.voice?.muted ? 'Unmute mic' : 'Mute mic';
+    levelsButton.setAttribute('aria-label', levelsButton.title);
+    levelsButton.setAttribute('aria-pressed', String(Boolean(state.voice?.muted)));
+    for (const button of hangUpButtons) {
+      button.hidden = !(live || state.voice?.error || state.ending);
+      button.disabled = Boolean(state.starting || state.ending || hangUpPending);
+    }
     stopButton.hidden = !(live || state.busy || state.activity || state.pendingApproval) || dictating;
     stopButton.disabled = Boolean(state.ending);
     foldButton.hidden = !live;
     orbStop.hidden = !live;
     orbStop.disabled = Boolean(state.ending);
     statusLine.hidden = !status;
-    statusLine.textContent = status;
+    if (statusLine.textContent !== status) statusLine.textContent = status;
+    statusLine.title = status;
     statusLine.dataset.error = String(Boolean(error));
     updateNote();
     updateDictationTimer();
+    updateElapsed();
     updateDrawer();
-    updateLevels();
+    if (!state.voice?.active || state.ending || hangUpPending) {
+      if (!waveformFlat) {
+        envelope.fill(0);
+        paintWaveform();
+      }
+    }
     if (!live && state.folded) {
       state.folded = false;
       void api.expand(false).catch(() => {});
     }
     wasLive = live;
     updateCompact();
+    syncTickTimer();
   }
 
   function applyState(next) {
     if (!next || typeof next !== 'object') return;
+    if (Object.keys(next).length === 1 && Object.hasOwn(next, 'levels') &&
+        next.levels && typeof next.levels === 'object') {
+      if (!state) return;
+      state.levels = next.levels;
+      return;
+    }
     const prevShare = state?.screenShare;
     const nextShare = next.screenShare;
     if (nextShare?.mode === 'watch' && (prevShare?.note !== nextShare.note ||
@@ -401,8 +458,12 @@
     localError = '';
     lastActivityAt = Date.now();
     localFolded = false;
-    const google = selectedVoiceService === 'gemini';
+    if (startPending || isLive(state) || state.ending || state.dictation?.active) return;
+    const google = state.preferredVoiceService === 'gemini';
+    startPending = true;
+    render();
     const result = await callApi(google ? api.startGemini() : api.start(), 'Could not start Live voice.');
+    startPending = false;
     if (result.message && result.status !== 'ready') localError = result.message;
     render();
   }
@@ -444,18 +505,28 @@
     render();
   }
   async function endLiveAction() {
+    if (hangUpPending || state?.starting || state?.ending) return;
+    const restoreFocus = hangUpButtons.includes(document.activeElement);
+    hangUpPending = true;
     localError = '';
     lastActivityAt = Date.now();
+    render();
     const result = await callApi(api.end(), 'Could not end the Live call.');
+    hangUpPending = false;
     if (result.message && result.status === 'error') localError = result.message;
     localFolded = false;
     render();
+    if (restoreFocus && !micButton.hidden && !micButton.disabled) micButton.focus();
   }
   async function muteAction() {
     localError = '';
+    if (actionPending || !state?.voice?.active || state.ending) return;
+    actionPending = true;
+    render();
     const muted = !(state?.voice?.muted);
     const result = await callApi(api.mute(muted), 'Could not change microphone mute.');
-    if (result.status === 'error' && result.message) localError = result.message;
+    actionPending = false;
+    if (result.status !== 'ready' && result.message) localError = result.message;
     render();
   }
   async function dictateAction() {
@@ -566,22 +637,17 @@
 
   micButton.addEventListener('click', () => void startLiveAction());
   sendButton.addEventListener('click', () => void submitDraft());
-  levelsButton.addEventListener('click', () => void endLiveAction());
+  levelsButton.addEventListener('click', () => void muteAction());
   stopButton.addEventListener('click', () => void stopWorkAction());
   orbStop.addEventListener('click', event => { event.stopPropagation(); void stopWorkAction(); });
   foldButton.addEventListener('click', () => void foldAction());
   orbButton.addEventListener('click', () => void expandOrbAction());
   drawerToggle.addEventListener('click', () => void toggleDrawerAction());
   muteButton.addEventListener('click', () => void muteAction());
-  endButton.addEventListener('click', () => void endLiveAction());
+  for (const button of hangUpButtons) button.addEventListener('click', () => void endLiveAction());
   dictateButton.addEventListener('click', () => void dictateAction());
   clearInkButton.addEventListener('click', () => void clearInkAction());
   openChatButton.addEventListener('click', () => void openChatAction());
-  serviceSelect.addEventListener('change', () => {
-    selectedVoiceService = serviceSelect.value === 'gemini' ? 'gemini' : 'omp';
-    localError = '';
-    render();
-  });
   $('use-voice-review').addEventListener('click', () => {
     if (draft.trim() || !state?.voiceReview) return;
     draft = input.value = state.voiceReview;
@@ -608,26 +674,6 @@
   closeButton.addEventListener('click', () => void closeAction());
   dictationFinish.addEventListener('click', () => void finishAction());
   dictationCancel.addEventListener('click', () => void cancelAction());
-  shortcutSelect.addEventListener('change', async () => {
-    localError = '';
-    localShortcutMessage = '';
-    const result = await callApi(api.setShortcut(shortcutSelect.value), 'Could not change the Live assistant shortcut.');
-    if (result.status !== 'ready') localShortcutMessage = result.message || 'That shortcut is unavailable.';
-    render();
-  });
-  xwaylandToggle.addEventListener('change', async () => {
-    localError = '';
-    localXwaylandMessage = '';
-    const result = await callApi(api.setUseXwayland(xwaylandToggle.checked), 'Could not change the screen ink launch preference.');
-    if (result.status !== 'ready') {
-      localXwaylandMessage = result.message || 'That launch preference is unavailable.';
-      xwaylandToggle.checked = Boolean(state?.useXwayland);
-    } else {
-      localXwaylandMessage = result.message || '';
-    }
-    render();
-  });
-  shortcutSelect.addEventListener('pointerdown', event => event.stopPropagation());
   window.addEventListener('focus', () => { focusInside = true; lastActivityAt = Date.now(); updateCompact(); });
   window.addEventListener('blur', () => {
     focusInside = root.contains(document.activeElement);
@@ -635,12 +681,10 @@
     updateCompact();
   });
 
+  window.addEventListener('pagehide', stopTickTimer);
   api.onState(applyState);
-  void api.state().then(applyState).catch(() => { root.hidden = true; });
-  setInterval(() => {
-    updateCompact();
-    updateLevels();
-    updateDictationTimer();
-    updateElapsed();
-  }, 120);
+  void api.state().then(initial => { if (!state) applyState(initial); }).catch(() => {
+    if (!state) root.hidden = true;
+    stopTickTimer();
+  });
 })();

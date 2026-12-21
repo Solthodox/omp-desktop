@@ -47,23 +47,23 @@ window.createSettingsPage = function createSettingsPage({
   };
 
   const ROLE_STYLES = {
-    default: { icon: 'model', color: '#ff7052' },
-    smol: { icon: 'bolt', color: '#f5b942' },
-    slow: { icon: 'clock', color: '#a78bfa' },
-    vision: { icon: 'eye', color: '#38bdf8' },
-    plan: { icon: 'plan', color: '#34d399' },
-    task: { icon: 'layers', color: '#60a5fa' },
-    commit: { icon: 'git', color: '#f472b6' },
-    advisor: { icon: 'advisor', color: '#2dd4bf' },
-    explore: { icon: 'search', color: '#a3e635' },
-    oracle: { icon: 'shield', color: '#e879f9' },
+    default: { icon: 'model', color: 'hsl(215 38% 68%)' },
+    smol: { icon: 'bolt', color: 'hsl(38 50% 68%)' },
+    slow: { icon: 'clock', color: 'hsl(268 36% 72%)' },
+    vision: { icon: 'eye', color: 'hsl(198 40% 68%)' },
+    plan: { icon: 'plan', color: 'hsl(148 32% 64%)' },
+    task: { icon: 'layers', color: 'hsl(214 42% 70%)' },
+    commit: { icon: 'git', color: 'hsl(330 36% 70%)' },
+    advisor: { icon: 'advisor', color: 'hsl(174 32% 62%)' },
+    explore: { icon: 'search', color: 'hsl(92 32% 64%)' },
+    oracle: { icon: 'shield', color: 'hsl(288 34% 72%)' },
   };
   const roleStyleFor = role => {
     const key = String(role || '').toLowerCase();
     if (ROLE_STYLES[key]) return ROLE_STYLES[key];
     let hash = 0;
     for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
-    return { icon: 'skill', color: `hsl(${hash % 360} 72% 65%)` };
+    return { icon: 'skill', color: `hsl(${hash % 360} 34% 68%)` };
   };
 
   const root = document.createElement('section');
@@ -115,6 +115,7 @@ window.createSettingsPage = function createSettingsPage({
       items: [
         ['browser', 'Browser', 'globe'],
         ['dictation', 'Speech to text', 'mic'],
+        ['live-assistant', 'Live assistant', 'mic'],
         ...(computerUseAvailable ? [['computer-use', 'Computer Use', 'computer']] : []),
         ['skills', 'Skills', 'skill'],
         ['mcp', 'MCP Servers', 'mcp'],
@@ -143,6 +144,7 @@ window.createSettingsPage = function createSettingsPage({
     security: 'Security & Auth',
     browser: 'Browser',
     dictation: 'Speech to text',
+    'live-assistant': 'Live assistant',
     'computer-use': 'Computer Use',
     skills: 'Skills',
     mcp: 'MCP Servers',
@@ -562,6 +564,86 @@ window.createSettingsPage = function createSettingsPage({
       }
     }
   });
+  const liveCard = document.createElement('section');
+  liveCard.className = 'omp-settings-roster-card live-preferences';
+  liveCard.dataset.testid = 'live-preferences';
+  const liveSelect = (id, label, options) => {
+    const row = document.createElement('label');
+    row.htmlFor = id;
+    const control = document.createElement('select');
+    control.id = id;
+    for (const [value, title] of options) {
+      const option = text('option', title);
+      option.value = value;
+      control.append(option);
+    }
+    row.append(text('span', label), control);
+    return { row, control };
+  };
+  const service = liveSelect('live-preferred-service', 'Voice service for the next call', [
+    ['omp', 'OMP Live (default)'], ['gemini', 'Gemini Live · Google'],
+  ]);
+  const shortcut = liveSelect('live-shortcut', 'Open or fold the bar', [
+    ['Ctrl+Space', 'Ctrl+Space'], ['Ctrl+Shift+Space', 'Ctrl+Shift+Space'], ['off', 'Off'],
+  ]);
+  const wayland = makeSwitch('live-xwayland', false, true, 'Use XWayland for screen ink');
+  const waylandRow = text('div', '', 'live-pref-switch');
+  waylandRow.append(text('span', 'Use XWayland for screen ink (next launch)'), wayland.label);
+  const keyStatus = text('p', 'Checking launch configuration…');
+  keyStatus.id = 'live-gemini-key-status';
+  keyStatus.setAttribute('role', 'status');
+  const saveStatus = text('p', '', 'omp-settings-inline-status');
+  saveStatus.setAttribute('role', 'status');
+  const details = document.createElement('details');
+  details.append(text('summary', 'Set up Gemini Live'),
+    text('p', '1. In your browser, open aistudio.google.com/apikey. Sign in, choose or import your Google Cloud project, then create an API key. Review its Gemini API access, quota and billing.'),
+    text('p', '2. Quit OMP Desktop completely, including the tray. In Bash, run the command below and enter the key at the hidden prompt. Do not paste it into a command, chat, settings file or shell profile.'),
+    text('pre', '( set +x; IFS= read -rs -p "Gemini API key: " OMP_DESKTOP_GEMINI_API_KEY && { printf "\\n"; export OMP_DESKTOP_GEMINI_API_KEY; exec omp-desktop; } )'),
+    text('p', '3. Return here and choose Gemini Live. The key is supplied to this launch only. To remove it, fully quit and relaunch without OMP_DESKTOP_GEMINI_API_KEY.'));
+  liveCard.append(text('h3', 'Live voice'), service.row,
+    text('p', 'OMP Live is the default and uses your OMP configuration. Choosing a service changes future starts, not your chat model or an active call.'),
+    keyStatus, details,
+    text('p', 'Starting Gemini voice asks permission to send microphone audio to Google. Sharing a display requires a separate confirmation and screen selection; choosing Gemini here grants neither. Delegated spoken tasks may return public task results to Google. Gemini API usage is billed under your Google project, not an OMP or ChatGPT subscription.'),
+    text('h3', 'Desktop controls'), shortcut.row, waylandRow, saveStatus);
+  const liveControls = [service.control, shortcut.control, wayland.input];
+  let liveLoad = 0;
+  function lockLiveControls(value) { for (const el of liveControls) el.disabled = value; }
+  async function loadLivePrefs(notice = '') {
+    const serial = ++liveLoad;
+    lockLiveControls(true);
+    let prefs;
+    try { prefs = await api.readLivePreferences(); } catch { /* fixed status below */ }
+    if (serial !== liveLoad || selectedSection !== 'live-assistant') return;
+    if (prefs?.status !== 'ready') {
+      keyStatus.textContent = 'Live preferences unavailable. Reopen Settings to retry.';
+      saveStatus.textContent = '';
+      return;
+    }
+    service.control.value = prefs.preferredVoiceService;
+    service.control.options[1].disabled = !prefs.geminiAvailable;
+    keyStatus.textContent = prefs.geminiAvailable
+      ? 'Gemini key supplied for this launch. Account access and billing are not verified.'
+      : 'Gemini unavailable: no key supplied for this launch. OMP Live needs no Gemini key.';
+    shortcut.control.value = prefs.shortcut;
+    wayland.input.checked = prefs.useXwayland === true;
+    saveStatus.textContent = [notice, prefs.shortcutMessage].filter(Boolean).join(' ');
+    lockLiveControls(false);
+  }
+  async function saveLivePref(name, value) {
+    if (selectedSection !== 'live-assistant') return;
+    ++liveLoad;
+    lockLiveControls(true);
+    saveStatus.textContent = 'Saving…';
+    let result;
+    try { result = await api.setLivePreference(name, value); } catch { /* fixed failure */ }
+    if (selectedSection === 'live-assistant') await loadLivePrefs(result?.message ||
+      (result?.status === 'ready' ? 'Preference updated.' : 'Could not save this preference.'));
+  }
+  service.control.addEventListener('change', () => void saveLivePref('preferredVoiceService', service.control.value));
+  shortcut.control.addEventListener('change', () => void saveLivePref('shortcut', shortcut.control.value));
+  wayland.input.addEventListener('change', () => void saveLivePref('useXwayland', wayland.input.checked));
+  lockLiveControls(true);
+
   const computerUseCard = computerUseAvailable ? window.createComputerUseSettingsCard({ api }) : null;
 
   async function saveBrowserPatch(patch) {
@@ -666,6 +748,7 @@ window.createSettingsPage = function createSettingsPage({
     roles.hidden = !isModels;
     browserCard.hidden = !isBrowser;
     dictationCard.hidden = selectedSection !== 'dictation';
+    liveCard.hidden = selectedSection !== 'live-assistant';
     if (computerUseCard) computerUseCard.element.hidden = !isComputerUse;
     workspaceHost.hidden = !isWorkspace;
     archiveHost.hidden = !isArchived;
@@ -724,6 +807,7 @@ window.createSettingsPage = function createSettingsPage({
           ++epoch;
           selectedSection = id;
           syncSectionVisibility();
+          if (selectedSection === 'live-assistant') { void loadLivePrefs(); return; }
           if (selectedSection === 'browser') { void loadBrowserSkill(); return; }
           if (selectedSection === 'computer-use') { void computerUseCard?.load(); return; }
           if (selectedSection === 'skills') { void loadSkillsRoster(); invalidate(); void load(); return; }
@@ -743,7 +827,7 @@ window.createSettingsPage = function createSettingsPage({
     const headerRow = document.createElement('header');
     headerRow.className = 'omp-settings-main-header';
     headerRow.append(sectionTitleEl, scopeSelect);
-    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, dictationCard, ...(computerUseCard ? [computerUseCard.element] : []), skillsCard, mcpCard, archiveHost, body, more);
+    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, dictationCard, liveCard, ...(computerUseCard ? [computerUseCard.element] : []), skillsCard, mcpCard, archiveHost, body, more);
     mainPane.append(mainInner);
     root.append(sidebar, mainPane);
   }
@@ -751,8 +835,9 @@ window.createSettingsPage = function createSettingsPage({
   container.replaceChildren(root);
   syncSectionVisibility();
   if (!isModelsModal) {
-    if (selectedSection === 'computer-use') void computerUseCard?.load();
-    else void loadBrowserSkill();
+    if (selectedSection === 'live-assistant') void loadLivePrefs();
+    else if (selectedSection === 'computer-use') void computerUseCard?.load();
+    else if (selectedSection === 'browser') void loadBrowserSkill();
   }
   if (selectedSection === 'all') {
     status.textContent = 'Loading settings…';
@@ -1217,6 +1302,7 @@ window.createSettingsPage = function createSettingsPage({
     }
     if (validSections.includes(section)) selectedSection = section;
     syncSectionVisibility();
+    if (selectedSection === 'live-assistant') return loadLivePrefs();
     if (selectedSection === 'browser') return loadBrowserSkill();
     if (selectedSection === 'computer-use') return computerUseCard?.load();
     if (selectedSection === 'skills') { void loadSkillsRoster(); invalidate(); return load(true); }

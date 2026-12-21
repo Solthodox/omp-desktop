@@ -37,6 +37,48 @@ test('returning configured CLI profile goes straight to a real chat without an o
   assert.equal(await read('document.querySelector("#prompt-text").disabled'), false);
 });
 
+test('default home workspace: a new chat sends once and its saved reply reopens in Sessions', options, async t => {
+  const f = await createResumeFixture(omp);
+  let launched;
+  t.after(async () => { try { await launched?.window.close(); } finally { try { await launched?.display.close(); } finally { await f.close(); } } });
+  const agent = path.join(f.env.HOME, '.omp', 'agent');
+  fs.mkdirSync(agent, { recursive: true });
+  for (const name of ['config.yml', 'models.yml']) fs.copyFileSync(path.join(f.agent, name), path.join(agent, name));
+  fs.appendFileSync(path.join(agent, 'config.yml'), 'setupVersion: 3\n');
+  launched = await windowFor(f, f.env.HOME);
+  const { evaluate, cdp } = launched.window;
+  const prop = (id, key) => evaluate(`document.getElementById(${JSON.stringify(id)}).${key}`);
+  const click = id => prop(id, 'click()');
+  const enabled = id => until(() => prop(id, 'disabled').then(disabled => !disabled), 20000);
+  await enabled('prompt-text');
+  await cdp.send('Page.reload');
+  await enabled('new-chat');
+  await click('new-chat');
+  await enabled('prompt-text');
+  assert.equal(await prop('connection-project', 'textContent'), f.env.HOME);
+  const id = await prop('connection-session', 'textContent');
+  await prop('prompt-text', 'focus()');
+  await cdp.send('Input.insertText', { text: 'Remember this home workspace greeting' });
+  await enabled('send-prompt');
+  await click('send-prompt');
+  await until(() => prop('turns', 'textContent').then(s => s.includes('Hello from OMP.')));
+  assert.equal(f.server.completionCalls, 1);
+
+  // Drop the renderer and its writer, then reopen the persisted session from the sidebar.
+  await cdp.send('Page.reload');
+  await enabled('refresh-sessions');
+  await click('refresh-sessions');
+  const group = `document.querySelector(${JSON.stringify('#sessions button[data-session-group=' + JSON.stringify(f.env.HOME) + ']')})`;
+  const row = `document.querySelector(${JSON.stringify('#sessions button[data-session-id=' + JSON.stringify(id) + ']')})`;
+  await until(() => evaluate(`Boolean(${group})`));
+  if (await evaluate(`${group}.getAttribute('aria-expanded') !== 'true'`)) await evaluate(`${group}.click()`);
+  await until(() => evaluate(`!!${row} && !${row}.disabled`));
+  await evaluate(`${row}.click()`);
+  await until(() => prop('turns', 'textContent').then(s => s.includes('Hello from OMP.') && s.includes('Remember this home workspace greeting')));
+  assert.equal(await evaluate(`${row}.getAttribute('aria-current')`), 'true');
+  assert.equal(f.server.completionCalls, 1);
+});
+
 test('unconfigured profile offers setup or existing configuration, never silently starts a writer', options, async t => {
   const fixture = await createResumeFixture(omp);
   let launched;

@@ -94,7 +94,7 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
     button.setAttribute('aria-label', button.title);
     button.addEventListener('click', () => kind === 'directory' || kind === 'parent' ? load(path) : previewFile(path));
     item.append(button);
-    list.append(item);
+    return item;
   }
 
   function showError(result) {
@@ -122,14 +122,16 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
       location.textContent = `Project: ${result.root}${directory ? ` / ${directory}` : ''}`;
       status.textContent = result.entries.length ?
         `${result.entries.length} ${result.entries.length === 1 ? 'entry' : 'entries'}. Select a directory or file.` : 'This directory is empty.';
+      const fragment = document.createDocumentFragment();
       if (directory) {
         const parent = directory.split('/').slice(0, -1).join('/');
-        fileButton('parent', 'Parent directory', parent);
+        fragment.append(fileButton('parent', 'Parent directory', parent));
       }
       for (const entry of result.entries) {
         const itemPath = directory ? `${directory}/${entry.name}` : entry.name;
-        fileButton(entry.kind, entry.name, itemPath);
+        fragment.append(fileButton(entry.kind, entry.name, itemPath));
       }
+      list.append(fragment);
       if (navigating && document.activeElement === document.body) {
         const back = list.querySelector(`[data-path="${CSS.escape(previous)}"]`);
         (back || list.querySelector('button') || refresh).focus();

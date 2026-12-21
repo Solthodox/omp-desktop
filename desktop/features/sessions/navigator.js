@@ -22,6 +22,7 @@ window.createSessionNavigator = function ({
   const listed = new Map();
   let selectedButton, rowsLocked, pinsAvailable = false;
   let busyIds = new Set(), unreadIds = new Set();
+  const busyGroups = new Set();
 
   refresh.addEventListener('click', () => onRefresh());
   more.addEventListener('click', () => onMore());
@@ -47,6 +48,7 @@ window.createSessionNavigator = function ({
     selectedButton = undefined;
     groups.clear();
     groupMeta.clear();
+    busyGroups.clear();
     projectLabels.clear();
     emptyNotes.clear();
     listed.clear();
@@ -134,25 +136,32 @@ window.createSessionNavigator = function ({
     return { line, actions };
   }
 
-  function syncGroupIndicators() {
-    for (const [cwd, meta] of groupMeta) {
-      let hasBusy = false;
-      for (const entry of listed.values()) {
-        if (entry.cwd === cwd && busyIds.has(entry.id)) { hasBusy = true; break; }
-      }
-      meta.spinner.hidden = !(hasBusy && meta.list.hidden);
-      meta.toggle.dataset.busy = (hasBusy && meta.list.hidden) ? 'true' : 'false';
+  function rebuildBusyGroups() {
+    busyGroups.clear();
+    for (const entry of listed.values()) {
+      if (busyIds.has(entry.id)) busyGroups.add(entry.cwd);
     }
+  }
+
+  function syncGroupIndicator(cwd) {
+    const meta = groupMeta.get(cwd);
+    if (!meta) return;
+    const showBusy = busyGroups.has(cwd) && meta.list.hidden;
+    if (meta.spinner.hidden !== !showBusy) meta.spinner.hidden = !showBusy;
+    const nextBusy = showBusy ? 'true' : 'false';
+    if (meta.toggle.dataset.busy !== nextBusy) meta.toggle.dataset.busy = nextBusy;
   }
 
   function applyActivityToRow(entry) {
     if (!entry) return;
     const isBusy = busyIds.has(entry.id);
     const isUnread = !isBusy && unreadIds.has(entry.id);
-    entry.spinner.hidden = !isBusy;
-    entry.unreadDot.hidden = !isUnread;
-    entry.button.dataset.busy = isBusy ? 'true' : 'false';
-    entry.button.dataset.unread = isUnread ? 'true' : 'false';
+    if (entry.spinner.hidden !== !isBusy) entry.spinner.hidden = !isBusy;
+    if (entry.unreadDot.hidden !== !isUnread) entry.unreadDot.hidden = !isUnread;
+    const nextBusy = isBusy ? 'true' : 'false';
+    const nextUnread = isUnread ? 'true' : 'false';
+    if (entry.button.dataset.busy !== nextBusy) entry.button.dataset.busy = nextBusy;
+    if (entry.button.dataset.unread !== nextUnread) entry.button.dataset.unread = nextUnread;
   }
 
   function addRow(row, activeProject) {
@@ -182,7 +191,7 @@ window.createSessionNavigator = function ({
         list.hidden = !list.hidden;
         expandedGroups.set(cwd, !list.hidden);
         toggle.setAttribute('aria-expanded', String(!list.hidden));
-        syncGroupIndicators();
+        syncGroupIndicator(cwd);
       });
       groups.set(cwd, list);
       groupMeta.set(cwd, { toggle, list, spinner: groupSpinner });
@@ -215,9 +224,17 @@ window.createSessionNavigator = function ({
     button.addEventListener('click', () => onNavigate(row));
     const { line, actions } = sessionItem(button, row, 'session');
     const entry = { id: row.id, cwd, button, actions, spinner, unreadDot };
+    const previous = listed.get(row.handle);
     listed.set(row.handle, entry);
     applyActivityToRow(entry);
-    syncGroupIndicators();
+    if (previous) {
+      rebuildBusyGroups();
+      syncGroupIndicator(previous.cwd);
+      if (previous.cwd !== cwd) syncGroupIndicator(cwd);
+    } else {
+      if (busyIds.has(entry.id)) busyGroups.add(cwd);
+      syncGroupIndicator(cwd);
+    }
     item.append(line);
     if (row.pinned) {
       pinnedRows.append(item);
@@ -279,8 +296,12 @@ window.createSessionNavigator = function ({
     setActivityState(state) {
       busyIds = new Set(Array.isArray(state?.busyIds) ? state.busyIds : []);
       unreadIds = new Set(Array.isArray(state?.unreadIds) ? state.unreadIds : []);
-      for (const entry of listed.values()) applyActivityToRow(entry);
-      syncGroupIndicators();
+      busyGroups.clear();
+      for (const entry of listed.values()) {
+        applyActivityToRow(entry);
+        if (busyIds.has(entry.id)) busyGroups.add(entry.cwd);
+      }
+      for (const cwd of groupMeta.keys()) syncGroupIndicator(cwd);
     },
     reset() {
       expandedGroups.clear();

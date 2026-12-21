@@ -81,6 +81,30 @@ async function desktopTurn(c, message, { checkIdentity = false } = {}) {
   } finally { clearTimeout(timer); }
 }
 
+test('first admission in the home workspace persists the selected identity and never reopens a missing journal', options, async t => {
+  const f = await fixture(t);
+  for (const cwd of [f.env.HOME, f.project('ordinary workspace')]) {
+    const before = f.server.completionCalls;
+    const c = f.desktop(cwd, { newSession: true, version: f.version });
+    const ready = await c.start(), message = 'First prompt in this workspace';
+    const events = await desktopTurn(c, message, { checkIdentity: true });
+    assert.equal(events.find(e => e.kind === 'identity').sessionId, ready.sessionId);
+    await c.stop();
+    const saved = { cwd, id: ready.sessionId, file: c.sessionFile };
+    const resume = await f.checked(saved);
+    const restored = f.desktop(cwd, { resume });
+    const reopened = await restored.start();
+    assert.deepEqual(reopened.history.map(m => [m.role, m.text]),
+      [['user', message], ['assistant', 'Hello from OMP.']]);
+    await restored.stop();
+    assert.equal(f.server.completionCalls, before + 1);
+    fs.unlinkSync(saved.file);
+    await assert.rejects(f.desktop(cwd, { resume }).start(), /selected journal was removed, replaced/i);
+    assert.equal(fs.existsSync(saved.file), false);
+    assert.equal(f.server.completionCalls, before + 1);
+  }
+});
+
 test('CLI → desktop → fresh CLI: exact identity, active leaf, hydrated PNG and one durable desktop reply; New chat is separate', options, async t => {
   const f = await fixture(t);
   const corpus = path.join(f.root, 'pictures');

@@ -1,0 +1,81 @@
+@font-face {
+  font-family: "Inter";
+  src: url("./fonts/Inter-Regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./fonts/Inter-Italic.otf") format("opentype");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./fonts/Inter-Medium.otf") format("opentype");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./fonts/Inter-SemiBold.otf") format("opentype");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./fonts/Inter-Bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+/* Shared by the workspace and the isolated desktop windows. */
+:root {
+  color-scheme: dark;
+  --sans: "Inter", "Cantarell", system-ui, sans-serif;
+  --mono: "SFMono-Regular", "Cascadia Mono", "Liberation Mono", ui-monospace, monospace;
+  --canvas: #1c1c1e;
+  --rail: #161618;
+  --side: #19191b;
+  --surface-soft: #222224;
+  --surface: #262628;
+  --surface-raised: #303033;
+  --hover: #343437;
+  --active: #39393d;
+  --line: #303033;
+  --line-strong: #414145;
+  --edge: #55555b;
+  --ink: #f2f2f3;
+  --secondary: #c4c4ca;
+  --muted: #a0a0a8;
+  --accent: #e3e3e7;
+  --accent-strong: #f3f3f5;
+  --on-accent: #19191b;
+  --accent-soft: rgb(255 255 255 / 8%);
+  --link: #a9c9ed;
+  --positive: #8dcaac;
+  --negative: #f19b94;
+  --warning: #e5bf86;
+  --shadow-popover: 0 12px 36px rgb(0 0 0 / 30%), 0 2px 6px rgb(0 0 0 / 18%);
+  --radius-sm: 6px;
+  --radius: 9px;
+  --radius-lg: 14px;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --fast: 120ms;
+  --normal: 180ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after, *::backdrop {
+    animation-duration: .01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}

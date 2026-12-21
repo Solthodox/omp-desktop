@@ -1,11 +1,189 @@
-:root { color-scheme: dark; font: 14px/1.5 system-ui,sans-serif; background: #19191b; color: #efefed; }
+@import url("../workspace/renderer/design.css");
+
 * { box-sizing: border-box; }
-body { height: 100dvh; display: flex; flex-direction: column; margin: 0; border: 1px solid #575759; }
-header, main, footer { padding: 1rem 1.4rem; }
-header { border-bottom: 1px solid #414144; } header h1 { margin: 0; font-size: 1.25rem; } header p { margin: .25rem 0 0; color: #aaa9a5; }
+:root { color-scheme: dark; }
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+}
+body {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-strong);
+}
+
+header, main, footer { padding: .9rem 1.25rem; }
+header {
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--line);
+  background: var(--side);
+}
+header h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink);
+}
+header p {
+  margin: .2rem 0 0;
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
 form { min-height: 0; display: flex; flex-direction: column; flex: 1; }
-main { flex: 1; overflow: auto; overflow-wrap: anywhere; } pre { white-space: pre-wrap; }
-fieldset { min-width: 0; margin: .5rem 0; padding: .65rem 1rem; border: 1px solid #454547; border-radius: .5rem; }
-legend { font-weight: 600; } label { display: block; margin: .35rem 0; } label:has(input[type=radio],input[type=checkbox]) { cursor: pointer; }
-button,input,textarea,select { font: inherit; } input:not([type=radio],[type=checkbox]),textarea,select { max-width: 100%; border: 1px solid #575759; border-radius: .3rem; padding: .35rem; } textarea { width: 100%; }
-footer { display: flex; align-items: center; gap: .6rem; border-top: 1px solid #414144; } footer span { flex: 1; font-size: .8rem; color: #ccc; } button { padding: .45rem .8rem; border: 1px solid #555; border-radius: .45rem; cursor: pointer; } #submit { background: #ddd6cd; color: #252323; } :focus-visible { outline: 2px solid #d9bfa8; outline-offset: 2px; }
+main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--canvas);
+}
+pre {
+  white-space: pre-wrap;
+  margin: .6rem 0;
+  padding: .7rem .8rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+}
+code { font-family: var(--mono); font-size: 12.5px; }
+p { margin: .5rem 0; }
+ul, ol { margin: .5rem 0; padding-left: 1.3rem; }
+small { display: block; margin-top: .35rem; color: var(--muted); font-size: 12px; }
+blockquote {
+  margin: .6rem 0;
+  padding-left: .75rem;
+  border-left: 2px solid var(--line-strong);
+  color: var(--secondary);
+}
+table { border-collapse: collapse; max-width: 100%; font-size: 13px; }
+th, td { padding: .35rem .5rem; border: 1px solid var(--line); text-align: left; }
+th { background: var(--surface-soft); font-weight: 600; }
+
+fieldset {
+  min-width: 0;
+  margin: 0 0 .75rem;
+  padding: .75rem .9rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-soft);
+}
+fieldset:disabled { opacity: .6; }
+fieldset > select { width: 100%; }
+legend { padding: 0 .35rem; font-size: 13px; font-weight: 600; color: var(--ink); }
+label {
+  display: block;
+  margin: .4rem 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--secondary);
+}
+label:has(input[type=radio], input[type=checkbox]) {
+  display: flex;
+  align-items: flex-start;
+  gap: .5rem;
+  cursor: pointer;
+  color: var(--ink);
+}
+label:has(> input:not([type=radio],[type=checkbox]), > select, > textarea) {
+  display: grid;
+  gap: .35rem;
+}
+
+button, input, textarea, select { font: inherit; color: inherit; }
+input:not([type=radio],[type=checkbox]), textarea, select {
+  max-width: 100%;
+  min-height: 32px;
+  padding: .35rem .55rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.4;
+  transition: border-color var(--fast) var(--ease);
+}
+input:not([type=radio],[type=checkbox]):hover:not(:disabled),
+textarea:hover:not(:disabled), select:hover:not(:disabled) { border-color: var(--edge); }
+textarea { width: 100%; min-height: 76px; resize: vertical; }
+select { min-width: 8rem; }
+select option { background: var(--surface); color: var(--ink); }
+input[type=radio], input[type=checkbox] {
+  flex: none;
+  margin: .15rem 0 0;
+  accent-color: var(--accent-strong);
+}
+input:disabled, select:disabled, textarea:disabled { opacity: .5; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+
+footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  border-top: 1px solid var(--line);
+  background: var(--side);
+  padding-top: .7rem;
+  padding-bottom: .7rem;
+}
+footer span {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+button {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background var(--fast) var(--ease),
+    border-color var(--fast) var(--ease),
+    color var(--fast) var(--ease);
+}
+button:hover:not(:disabled) { background: var(--hover); border-color: var(--edge); }
+button:active:not(:disabled) { background: var(--active); }
+button:disabled { opacity: .45; cursor: default; }
+#hide {
+  border-color: transparent;
+  background: transparent;
+  color: var(--secondary);
+}
+#hide:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+#cancel { background: transparent; color: var(--secondary); }
+#cancel:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+#submit {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+#submit:hover:not(:disabled) { background: var(--accent); border-color: var(--accent); }

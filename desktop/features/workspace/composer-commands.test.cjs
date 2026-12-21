@@ -350,9 +350,9 @@ test('Electron curates scoped commands and invokes the same OMP writer in ordina
   await check(() => read(`(() => {
     const chip = document.querySelector('#prompt-skill'), css = getComputedStyle(chip);
     return chip.checkVisibility() && chip.textContent === 'Manual Check' &&
-      css.color === 'rgb(137, 196, 255)' && chip.querySelector('use').getAttribute('href') === '#i-skill' &&
+      css.color !== getComputedStyle(promptText).color && chip.querySelector('use').getAttribute('href') === '#i-skill' &&
       parseFloat(getComputedStyle(promptText).textIndent) > chip.getBoundingClientRect().width;
-  })()`), 'selected skill was not rendered in blue with space for inline instructions');
+  })()`), 'selected skill was not distinct from the inline instructions or lacked space');
   assert.equal(await opened(), false);
   assert.equal(fixture.server.completionCalls, beforeBrowse);
   await enter();

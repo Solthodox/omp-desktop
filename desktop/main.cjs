@@ -282,6 +282,7 @@ function createWorkspace(initialTarget) {
   let generation = 0;
   let highlightedHandle;
   let project, proposedFolder, bootPending;
+  let initialDetection = null;
   let faviconCache = new Map();
   let faviconInFlight = new Map();
   const capacityCache = new Map();
@@ -481,6 +482,7 @@ function createWorkspace(initialTarget) {
   }
 
   function invalidateScope() {
+    initialDetection = null;
     modelRetries.clear();
     nextGeneration();
     highlightedHandle = undefined;
@@ -1095,7 +1097,8 @@ function createWorkspace(initialTarget) {
     if (!mainWindow || mainWindow.isDestroyed()) {
       mainWindow = foregroundWindow = new BrowserWindow({
         width: 1080, height: 750, minWidth: 520, minHeight: 510,
-        show: false, backgroundColor: '#0b1016',
+        autoHideMenuBar: process.platform === 'linux',
+        show: false, backgroundColor: '#1c1c1e',
         title: 'OMP desktop',
         icon: path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png'),
       });
@@ -1233,6 +1236,12 @@ function createWorkspace(initialTarget) {
       }
     };
     contents.on('did-start-navigation', discardDocument);
+    if (!initialTarget?.executable) {
+      contents.once('did-start-navigation', details => {
+        if (!details?.isMainFrame || details.isSameDocument || details.url !== pageUrl) return;
+        initialDetection = { generation, promise: detect().catch(() => null) };
+      });
+    }
     contents.on('render-process-gone', discardDocument);
     chatWindows.register(view, target => {
       if ((selectedExecutable ?? initialTarget?.executable) !== target.executable) return false;
@@ -1278,7 +1287,10 @@ function createWorkspace(initialTarget) {
       }
     }, { key: profileKey, release: releaseProfile });
     registerHandlers(contents.ipc);
-    void contents.loadFile(page).catch(error => console.error('Could not load OMP workspace:', error));
+    void contents.loadFile(page).catch(error => {
+      initialDetection = null;
+      console.error('Could not load OMP workspace:', error);
+    });
     return view;
   }
 
@@ -1356,6 +1368,22 @@ function createWorkspace(initialTarget) {
           },
           send: message => { if (current()) contents.send('omp:inline-dictation-event', {owner, ...message}); }};
       },
+    });
+    // App-wide preferences never start a writer or grant media access.
+    ipcMain.handle('omp:live-preferences-read', (event, ...extra) => {
+      trusted(event);
+      if (extra.length || !callHost) return stale();
+      return callHost.readPreferences();
+    });
+    ipcMain.handle('omp:live-preference-set', async (event, name, value, ...extra) => {
+      trusted(event);
+      const valid = (name === 'preferredVoiceService' && (value === 'omp' || value === 'gemini')) ||
+        (name === 'shortcut' && ['off', 'Ctrl+Space', 'Ctrl+Shift+Space'].includes(value)) ||
+        (name === 'useXwayland' && typeof value === 'boolean');
+      if (extra.length || !valid || !callHost) return stale();
+      const result = await callHost.setPreference(name, value);
+      trusted(event);
+      return result;
     });
     ipcMain.handle('omp:live-assistant-open', async (event, owner, ...extra) => {
       trusted(event);
@@ -2028,7 +2056,16 @@ function createWorkspace(initialTarget) {
       trusted(event);
       if (connection || setupProcess) return { status: 'error', message: 'Close OMP before changing the executable.' };
       const revision = generation;
-      const result = initialTarget?.executable && bootPending ? await probe(initialTarget.executable) : await detect();
+      const pending = initialDetection;
+      initialDetection = null;
+      let result;
+      if (initialTarget?.executable && bootPending) {
+        result = await probe(initialTarget.executable);
+      } else if (bootPending && !initialTarget?.executable && pending && pending.generation === revision) {
+        result = (await pending.promise) || await detect();
+      } else {
+        result = await detect();
+      }
       trusted(event);
       if (revision !== generation || connection || setupProcess) return stale();
       invalidateScope();
@@ -2193,7 +2230,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:llama-status', async (event, ...extra) => {
       trusted(event);
       if (extra.length) return stale();
-      return getLlamaManager().snapshot();
+      return getLlamaManager().readStatus();
     });
     ipcMain.handle('omp:llama-refresh', async (event, ...extra) => {
       trusted(event);

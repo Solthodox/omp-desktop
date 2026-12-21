@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   finishInlineDictation: (owner, id) => ipcRenderer.invoke('omp:inline-dictation-finish', owner, id),
   cancelInlineDictation: (owner, id) => ipcRenderer.invoke('omp:inline-dictation-cancel', owner, id),
   onInlineDictation: callback => ipcRenderer.on('omp:inline-dictation-event', (_event, state) => callback(state)),
+  readLivePreferences: () => ipcRenderer.invoke('omp:live-preferences-read'),
+  setLivePreference: (name, value) => ipcRenderer.invoke('omp:live-preference-set', name, value),
   openLiveAssistant: owner => ipcRenderer.invoke('omp:live-assistant-open', owner),
   stopLiveAssistant: () => ipcRenderer.invoke('omp:live-assistant-stop'),
   onLiveAssistantToggle: callback => ipcRenderer.on('omp:live-assistant-toggle', () => callback()),

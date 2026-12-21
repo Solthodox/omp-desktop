@@ -30,6 +30,7 @@ const {
 } = require('./web3-tools.cjs');
 const { exportBountyReport } = require('./bounty-report.cjs');
 
+const designAssets = require('../workspace/design-assets.cjs');
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_ACTIVITY = 80;
 const STATIC_ASSETS = {
@@ -39,6 +40,13 @@ const STATIC_ASSETS = {
   '/static-analysis.js': {file:'static-analysis.js', contentType:'application/javascript; charset=utf-8'},
   '/warroom.js': { file: 'warroom.js', contentType: 'application/javascript; charset=utf-8' },
 };
+
+for (const name of designAssets) {
+  STATIC_ASSETS[`/workspace/renderer/${name}`] = {
+    file: `../../workspace/renderer/${name}`,
+    contentType: name.endsWith('.otf') ? 'font/otf' : 'text/css; charset=utf-8',
+  };
+}
 
 function warroomAssetDir() {
   return path.join(__dirname, 'warroom');
@@ -354,7 +362,7 @@ function createAuditWarroomServer({
       }
       const asset = STATIC_ASSETS[pathname];
       try {
-        const content = await fs.readFile(path.join(warroomAssetDir(), asset.file), 'utf8');
+        const content = await fs.readFile(path.join(warroomAssetDir(), asset.file));
         res.writeHead(200, {
           'Content-Type': asset.contentType,
           'Cache-Control': 'no-store',

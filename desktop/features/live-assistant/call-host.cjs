@@ -154,7 +154,7 @@ function createCallHost(options = {}) {
     levels: (input, output) => {
       state.levels = { input, output, at: Date.now() };
       // State snapshots are not part of the PCM transport.
-      if (Date.now() - lastGeminiLevels >= 100) { lastGeminiLevels = Date.now(); pushUpdate(); }
+      if (Date.now() - lastGeminiLevels >= 100) { lastGeminiLevels = Date.now(); pushLevels(); }
     },
     timing: stage => timing?.mark(STAGE[stage]),
     failure: message => { if (!state.ending) void teardownCall({ keepOpen: true, reason: 'gemini-error', stopVoice: false, error: message }); },
@@ -282,6 +282,7 @@ function createCallHost(options = {}) {
       ending: state.ending,
       voice: { ...state.voice },
       voiceService: state.voiceService,
+      preferredVoiceService: preferences.preferredVoiceService === 'gemini' ? 'gemini' : 'omp',
       geminiAvailable: Boolean(options.geminiConnection),
       usage: state.usage,
       voiceReview: state.voiceReview,
@@ -321,6 +322,12 @@ function createCallHost(options = {}) {
       maxDraftLength: MAX_DRAFT,
     };
   }
+  function pushLevels() {
+    if (!windowAlive()) return;
+    try {
+      win.webContents.send('omp-call:update', { levels: { ...state.levels } });
+    } catch { /* renderer delivery is best-effort */ }
+  }
   function pushUpdate(extra) {
     resizeCallHeight();
     screenShare.layout();
@@ -356,11 +363,10 @@ function createCallHost(options = {}) {
     return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
   }
   function desiredHeight() {
-    let height = BASE_HEIGHT;
+    let height = BASE_HEIGHT + 48; // Always reserve the lifecycle/status line, including renderer refusals.
     if (state.note && state.note.text) height += NOTE_HEIGHT;
     if (state.dictation && state.dictation.active) height += DICTATION_HEIGHT;
-    if (state.starting || state.ending || state.sending || state.uncertain || state.pendingApproval ||
-        state.voice.error || state.dictation.error) height += STATUS_HEIGHT;
+
     if (screenShare.state.phase !== 'idle' || screenShare.state.message) height += STATUS_HEIGHT;
     if (screenShare.state.note) height += NOTE_HEIGHT;
     if (state.expanded) height += DRAWER_HEIGHT + 100;
@@ -603,7 +609,7 @@ function createCallHost(options = {}) {
       if (!finite(frame.input) || !finite(frame.output)) return;
       if (frame.output > 0 && state.levels.output === 0) timing?.mark(STAGE.outputLevel);
       state.levels = { input: clamp(frame.input, 0, 1), output: clamp(frame.output, 0, 1), at: Date.now() };
-      pushUpdate();
+      pushLevels();
       return;
     }
     if (frame.type === 'live_transcript') {
@@ -905,7 +911,7 @@ function createCallHost(options = {}) {
     const taskModel = modelLabel(writer) || 'the selected task model';
     const startToken = voiceStart = {};
     state.starting = true;
-    notifyState();
+    pushUpdate();
     let response = 0;
     try {
       response = await confirm({
@@ -1089,7 +1095,7 @@ function createCallHost(options = {}) {
   async function startGemini() {
     if (!state.open || !bound || !windowVisible()) return stale();
     if (!options.geminiConnection) return {
-      status: 'unavailable', message: 'Set OMP_DESKTOP_GEMINI_API_KEY before launching Desktop.',
+      status: 'unavailable', message: 'Set OMP_DESKTOP_GEMINI_API_KEY, then restart Desktop.',
     };
     if (state.starting || state.ending || state.voice.active || state.voice.phase === 'connecting' ||
         dictationConfirming || state.dictation.active || state.pendingApproval || state.sending || screenShare.active())
@@ -1458,8 +1464,28 @@ function createCallHost(options = {}) {
     }
   }
   async function persistPreference(patch) {
-    if (!userDataDir) return;
-    try { await writeLiveAssistantPreferences(userDataDir, patch); } catch { /* best-effort */ }
+    if (!userDataDir) return false;
+    try { await writeLiveAssistantPreferences(userDataDir, patch); return true; } catch { return false; }
+  }
+  function readPreferences() {
+    return { status: 'ready', preferredVoiceService: preferences.preferredVoiceService === 'gemini' ? 'gemini' : 'omp',
+      geminiAvailable: Boolean(options.geminiConnection), shortcut: state.shortcut.choice,
+      shortcutMessage: state.shortcut.message, useXwayland: preferences.useXwayland === true };
+  }
+  async function setPreference(name, value) {
+    if (name === 'shortcut') return setShortcut(value);
+    if (name === 'useXwayland') return setUseXwayland(value);
+    if (name !== 'preferredVoiceService' || !['omp', 'gemini'].includes(value))
+      return { status: 'error', message: 'Choose a valid Live assistant preference.' };
+    if (value === 'gemini' && !options.geminiConnection)
+      return { status: 'unavailable', message: 'Restart with OMP_DESKTOP_GEMINI_API_KEY before choosing Gemini Live.' };
+    try {
+      if (!userDataDir) throw new Error();
+      await writeLiveAssistantPreferences(userDataDir, { preferredVoiceService: value });
+    } catch { return { status: 'error', message: 'Could not save the Live voice preference.' }; }
+    preferences = { ...preferences, preferredVoiceService: value };
+    pushUpdate();
+    return readPreferences();
   }
   function registerEmergency() {
     if (emergencyShortcutRegistered) return;
@@ -1493,7 +1519,12 @@ function createCallHost(options = {}) {
     const result = applyShortcutChoice(choice);
     if (result.status === 'ready') {
       preferences = { ...preferences, shortcut: choice };
-      await persistPreference({ shortcut: choice });
+      if (!await persistPreference({ shortcut: choice })) {
+        const message = 'Shortcut changed for this launch only. The preference could not be saved.';
+        if (state.shortcut.choice === choice) state.shortcut.message = message;
+        pushUpdate();
+        return { status: 'error', message };
+      }
     }
     pushUpdate();
     return result;
@@ -1508,8 +1539,9 @@ function createCallHost(options = {}) {
         return { status: 'unavailable', message: 'An explicit --ozone-platform switch is already set for this launch. Remove it or choose --ozone-platform=x11 manually, then relaunch.' };
       }
     }
+    if (!await persistPreference({ useXwayland: value }))
+      return { status: 'error', message: 'Could not save the XWayland preference.' };
     preferences = { ...preferences, useXwayland: value };
-    await persistPreference({ useXwayland: value });
     pushUpdate();
     return {
       status: 'ready', useXwayland: value,
@@ -1741,7 +1773,7 @@ function createCallHost(options = {}) {
   state.shortcut = { ...state.shortcut, choices: [...SHORTCUTS] };
   state.emergencyStop = { ...state.emergencyStop };
 
-  return { open, owns, visibleFor, voice, turn, computer, invalidate, shutdown, changeModel, modelChanged,
+  return { open, owns, visibleFor, voice, turn, computer, invalidate, shutdown, changeModel, modelChanged, readPreferences, setPreference,
     markTiming: (writer, stage) => {
       if (owns(writer) && Object.hasOwn(STAGE, stage)) timing?.mark(STAGE[stage]);
     },
