@@ -1,0 +1,58 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const path = require('node:path');
+
+const FILE_NAME = 'codex-dot-preferences.json';
+
+const DEFAULTS = Object.freeze({
+  enabled: false,
+  persistSession: true,
+});
+
+function prefsPath(userDataDir) {
+  if (typeof userDataDir !== 'string' || !path.isAbsolute(userDataDir)) {
+    throw new TypeError('userDataDir must be an absolute path');
+  }
+  return path.join(userDataDir, FILE_NAME);
+}
+
+function normalizeCodexDotPrefs(raw) {
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return {
+    enabled: input.enabled === true,
+    persistSession: input.persistSession !== false,
+  };
+}
+
+async function getCodexDotPrefs(userDataDir) {
+  try {
+    const raw = await fs.readFile(prefsPath(userDataDir), 'utf8');
+    return normalizeCodexDotPrefs(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULTS };
+  }
+}
+
+async function updateCodexDotPrefs(userDataDir, patch) {
+  const current = await getCodexDotPrefs(userDataDir);
+  const next = normalizeCodexDotPrefs({
+    ...current,
+    ...(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {}),
+  });
+  const file = prefsPath(userDataDir);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  await fs.writeFile(temp, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  await fs.rename(temp, file);
+  return next;
+}
+
+module.exports = {
+  DEFAULTS,
+  FILE_NAME,
+  prefsPath,
+  normalizeCodexDotPrefs,
+  getCodexDotPrefs,
+  updateCodexDotPrefs,
+};

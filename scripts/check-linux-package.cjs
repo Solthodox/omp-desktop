@@ -81,6 +81,12 @@ function inspect(file) {
       assert.ok(files.includes(`/desktop/features/computer-use/${asset}`),
         `computer-use feature presenter must be packaged: ${asset}`);
     }
+    for (const asset of ['preferences.cjs', 'dot-url.cjs', 'dot-surface.cjs', 'remote-host.cjs', 'dot-host.cjs', 'renderer.js', 'renderer.css']) {
+      assert.ok(files.includes(`/desktop/features/codex-dot/${asset}`),
+        `codex-dot feature asset must be packaged: ${asset}`);
+    }
+    assert.ok(!files.some(f => f.startsWith('/desktop/features/codex-dot/') && f.endsWith('.test.cjs')),
+      'codex-dot test files must not be packaged');
     for (const asset of [
       'call-host.cjs', 'ink-host.cjs', 'call-preload.cjs', 'ink-preload.cjs', 'preferences.cjs', 'workspace.css',
       'inline-host.cjs', 'inline-dictation.js',

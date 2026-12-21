@@ -91,6 +91,8 @@ window.createSettingsPage = function createSettingsPage({
   const computerUseAvailable = typeof api.computerUseStatus === 'function' &&
     typeof api.checkComputerUse === 'function' && typeof api.setComputerUseEnabled === 'function' &&
     typeof api.stopComputerUse === 'function' && typeof window.createComputerUseSettingsCard === 'function';
+  const codexDotAvailable = typeof api.codexDotStatus === 'function' &&
+    typeof api.codexDotSetEnabled === 'function' && typeof window.createCodexDotSettingsCard === 'function';
 
   const navGroups = isModelsModal ? [] : [
     {
@@ -116,6 +118,7 @@ window.createSettingsPage = function createSettingsPage({
         ['browser', 'Browser', 'globe'],
         ['dictation', 'Speech to text', 'mic'],
         ['live-assistant', 'Live assistant', 'mic'],
+        ...(codexDotAvailable ? [['codex-dot', 'Codex Dot', 'dot']] : []),
         ...(computerUseAvailable ? [['computer-use', 'Computer Use', 'computer']] : []),
         ['skills', 'Skills', 'skill'],
         ['mcp', 'MCP Servers', 'mcp'],
@@ -145,6 +148,7 @@ window.createSettingsPage = function createSettingsPage({
     browser: 'Browser',
     dictation: 'Speech to text',
     'live-assistant': 'Live assistant',
+    'codex-dot': 'Codex Dot',
     'computer-use': 'Computer Use',
     skills: 'Skills',
     mcp: 'MCP Servers',
@@ -645,6 +649,13 @@ window.createSettingsPage = function createSettingsPage({
   lockLiveControls(true);
 
   const computerUseCard = computerUseAvailable ? window.createComputerUseSettingsCard({ api }) : null;
+  const codexDotCard = codexDotAvailable
+    ? window.createCodexDotSettingsCard({
+      api,
+      makeToggleRow,
+      onStateChange: state => api.onCodexDotSettingsChange?.(state),
+    })
+    : null;
 
   async function saveBrowserPatch(patch) {
     if (typeof api.updateBrowserPrefs !== 'function') return;
@@ -740,6 +751,7 @@ window.createSettingsPage = function createSettingsPage({
     const isList = isSettingsListSection(selectedSection);
     const isModels = selectedSection === 'models';
     const isBrowser = selectedSection === 'browser';
+    const isCodexDot = selectedSection === 'codex-dot';
     const isComputerUse = selectedSection === 'computer-use';
     const isWorkspace = selectedSection === 'workspace';
     const isArchived = selectedSection === 'archived';
@@ -749,6 +761,7 @@ window.createSettingsPage = function createSettingsPage({
     browserCard.hidden = !isBrowser;
     dictationCard.hidden = selectedSection !== 'dictation';
     liveCard.hidden = selectedSection !== 'live-assistant';
+    if (codexDotCard) codexDotCard.element.hidden = !isCodexDot;
     if (computerUseCard) computerUseCard.element.hidden = !isComputerUse;
     workspaceHost.hidden = !isWorkspace;
     archiveHost.hidden = !isArchived;
@@ -809,6 +822,7 @@ window.createSettingsPage = function createSettingsPage({
           syncSectionVisibility();
           if (selectedSection === 'live-assistant') { void loadLivePrefs(); return; }
           if (selectedSection === 'browser') { void loadBrowserSkill(); return; }
+          if (selectedSection === 'codex-dot') { void codexDotCard?.load(); return; }
           if (selectedSection === 'computer-use') { void computerUseCard?.load(); return; }
           if (selectedSection === 'skills') { void loadSkillsRoster(); invalidate(); void load(); return; }
           if (selectedSection === 'mcp') { void loadMcpRoster(); invalidate(); void load(); return; }
@@ -827,7 +841,7 @@ window.createSettingsPage = function createSettingsPage({
     const headerRow = document.createElement('header');
     headerRow.className = 'omp-settings-main-header';
     headerRow.append(sectionTitleEl, scopeSelect);
-    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, dictationCard, liveCard, ...(computerUseCard ? [computerUseCard.element] : []), skillsCard, mcpCard, archiveHost, body, more);
+    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, dictationCard, liveCard, ...(codexDotCard ? [codexDotCard.element] : []), ...(computerUseCard ? [computerUseCard.element] : []), skillsCard, mcpCard, archiveHost, body, more);
     mainPane.append(mainInner);
     root.append(sidebar, mainPane);
   }
@@ -836,6 +850,7 @@ window.createSettingsPage = function createSettingsPage({
   syncSectionVisibility();
   if (!isModelsModal) {
     if (selectedSection === 'live-assistant') void loadLivePrefs();
+    else if (selectedSection === 'codex-dot') void codexDotCard?.load();
     else if (selectedSection === 'computer-use') void computerUseCard?.load();
     else if (selectedSection === 'browser') void loadBrowserSkill();
   }
@@ -1304,6 +1319,7 @@ window.createSettingsPage = function createSettingsPage({
     syncSectionVisibility();
     if (selectedSection === 'live-assistant') return loadLivePrefs();
     if (selectedSection === 'browser') return loadBrowserSkill();
+    if (selectedSection === 'codex-dot') return codexDotCard?.load();
     if (selectedSection === 'computer-use') return computerUseCard?.load();
     if (selectedSection === 'skills') { void loadSkillsRoster(); invalidate(); return load(true); }
     if (selectedSection === 'mcp') { void loadMcpRoster(); invalidate(); return load(true); }

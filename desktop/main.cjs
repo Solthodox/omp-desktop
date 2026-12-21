@@ -74,6 +74,7 @@ const { createMascotHost } = require('./features/mascot/mascot-host.cjs');
 const { createCallHost } = require('./features/live-assistant/call-host.cjs');
 const { createInkHost } = require('./features/live-assistant/ink-host.cjs');
 const { createCodexDictationBridge } = require('./features/settings/codex-dictation-bridge.cjs');
+const { createCodexDotHost } = require('./features/codex-dot/dot-host.cjs');
 const { readLiveAssistantPreferencesSync } = require('./features/live-assistant/preferences.cjs');
 const settingsManifest = require('./features/settings/settings-coverage.cjs').manifest
   .filter(row => row.surface !== 'terminal-only')
@@ -97,6 +98,7 @@ const callBindings = new Map();
 let foregroundWindow;
 let workspaceShells;
 let workspaceBrowsers;
+let codexDotHost;
 let browserBridge;
 let browserTabStore;
 let browserPrefs = { ...BROWSER_PREF_DEFAULTS };
@@ -416,11 +418,13 @@ function createWorkspace(initialTarget) {
     ++nativeOverlays;
     workspaceShells?.suspend(contents);
     workspaceBrowsers?.suspend(contents);
+    codexDotHost?.suspend();
     try { return await action(); }
     finally {
       if (!--nativeOverlays && contents && !contents.isDestroyed()) {
         workspaceShells?.relayout(contents);
         workspaceBrowsers?.relayout(contents);
+        codexDotHost?.relayout();
       }
     }
   }
@@ -1125,6 +1129,32 @@ function createWorkspace(initialTarget) {
         },
       });
       void getBrowserPrefs(app.getPath('userData')).then(prefs => { browserPrefs = prefs; }).catch(() => {});
+      codexDotHost = createCodexDotHost({
+        window: mainWindow,
+        userDataDir: app.getPath('userData'),
+        env: process.env,
+        confirm: async ({ type = 'question', title, message, detail, confirmLabel = 'Continue' }) => {
+          const { response } = await workspaceMessageBox({
+            type,
+            title,
+            message,
+            detail,
+            buttons: ['Cancel', confirmLabel],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          return response === 1;
+        },
+        openExternal: targetUrl => shell.openExternal(targetUrl),
+        onState: state => {
+          for (const candidateView of allWorkspaceViews) {
+            if (!candidateView.webContents.isDestroyed() && candidateView.webContents.mainFrame.url === pageUrl) {
+              try { candidateView.webContents.send('omp:codex-dot-state', state); } catch { /* ignore */ }
+            }
+          }
+        },
+      });
       browserBridge = createBrowserBridge({
         dispatch: (workspaceKey, payload) => workspaceBrowsers.runAgentAction(workspaceKey, payload),
       });
@@ -2093,6 +2123,67 @@ function createWorkspace(initialTarget) {
         return { available: false, status: 'unavailable', message: 'Codex Desktop dictation bridge is not running.', model: 'omp-codex-dictation/codex-dictation' };
       }
       return codexDictationBridge.status();
+    });
+    ipcMain.handle('omp:codex-dot-status', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length || !codexDotHost) return stale();
+      return codexDotHost.status();
+    });
+    ipcMain.handle('omp:codex-dot-set-enabled', async (event, enabled, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof enabled !== 'boolean' || !codexDotHost) return stale();
+      return codexDotHost.setEnabled(enabled);
+    });
+    ipcMain.handle('omp:codex-dot-set-persist', async (event, persist, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof persist !== 'boolean' || !codexDotHost) return stale();
+      return codexDotHost.setPersistSession(persist);
+    });
+    ipcMain.handle('omp:codex-dot-open', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length || !codexDotHost) return stale();
+      workspaceShells?.suspend(contents);
+      workspaceBrowsers?.suspend(contents);
+      return codexDotHost.open();
+    });
+    ipcMain.handle('omp:codex-dot-hide', (event, deactivate = false, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof deactivate !== 'boolean' || !codexDotHost) return stale();
+      const result = codexDotHost.hide({ deactivate });
+      if (deactivate && !nativeOverlays) {
+        workspaceShells?.relayout(contents);
+        workspaceBrowsers?.relayout(contents);
+      }
+      return result;
+    });
+    ipcMain.handle('omp:codex-dot-layout', async (event, bounds, ...extra) => {
+      trusted(event);
+      if (extra.length || !codexDotHost) return stale();
+      if (nativeOverlays || compatibilityShown || setupProcess) {
+        codexDotHost.hide({ deactivate: false });
+        return { status: 'hidden' };
+      }
+      return codexDotHost.layout(contents, bounds);
+    });
+    ipcMain.handle('omp:codex-dot-control', async (event, action, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof action !== 'string' || !codexDotHost) return stale();
+      return codexDotHost.control(action);
+    });
+    ipcMain.handle('omp:codex-dot-clear-session', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length || !codexDotHost) return stale();
+      return codexDotHost.clearSession();
+    });
+    ipcMain.handle('omp:codex-dot-remote-status', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length || !codexDotHost) return stale();
+      return codexDotHost.remoteStatus();
+    });
+    ipcMain.handle('omp:codex-dot-remote-action', async (event, action, ...extra) => {
+      trusted(event);
+      if (extra.length || typeof action !== 'string' || !codexDotHost) return stale();
+      return codexDotHost.remoteAction(action);
     });
     ipcMain.handle('omp:list-settings', (event, request) => settingsAction(event, request, 'read'));
     ipcMain.handle('omp:apply-setting', (event, request) => settingsAction(event, request, 'apply', true));
@@ -3359,6 +3450,7 @@ app.on('before-quit', event => {
     }
     workspaceShells?.shutdown();
     workspaceBrowsers?.shutdown();
+    codexDotHost?.dispose();
     void browserBridge?.close();
     management?.abort();
     const bridgeShutdown = codexDictationBridge?.shutdown?.().catch(() => {}) ?? Promise.resolve();

@@ -29,6 +29,7 @@
   <link rel="stylesheet" href="../../llama/llama-panel.css">
   <link rel="stylesheet" href="../../computer-use/renderer.css">
   <link rel="stylesheet" href="../../live-assistant/workspace.css">
+  <link rel="stylesheet" href="../../codex-dot/renderer.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/vendor/marked.umd.js"></script>
   <script defer src="../../chat/render-markdown.js"></script>
@@ -80,6 +81,7 @@
   <script defer src="../../llama/llama-panel.js"></script>
   <script defer src="../../sessions/session-load-status.js"></script>
   <script defer src="../../live-assistant/inline-dictation.js"></script>
+  <script defer src="../../codex-dot/renderer.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -143,6 +145,7 @@
     <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 12a8.5 8.5 0 0 1-8.5 8.5c-1.4 0-2.7-.3-3.9-.9L3 21l1.4-5.6A8.5 8.5 0 1 1 21 12Z"/></symbol>
     <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></symbol>
     <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></symbol>
+    <symbol id="i-dot" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></symbol>
   </svg>
   <div id="app-boot-splash" class="app-boot-splash" role="status" aria-label="Loading OMP Desktop">
     <div class="boot-loader">
@@ -252,6 +255,11 @@
           <ul id="sessions-inline-results" aria-label="Matching saved chats"></ul>
           <button type="button" id="session-search-more" hidden>Search more</button>
         </section>
+        <button id="codex-dot-nav" class="codex-dot-nav" type="button" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
+          <span class="codex-dot-nav-label">Dot</span>
+          <span id="codex-dot-nav-badge" class="codex-dot-nav-badge">Codex</span>
+        </button>
         <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
         <button id="return-to-other-chat" type="button" hidden aria-hidden="true" style="display:none"></button>
         <section id="unsent-section" aria-labelledby="unsent-heading" hidden>
@@ -348,6 +356,61 @@
       </div>
     </nav>
     <div id="resize-sessions" class="rail-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Sessions width" aria-controls="sessions-rail" title="Drag to resize Sessions, or use the arrow keys"></div>
+    <section id="codex-dot-view" class="codex-dot-view" aria-label="Codex Dot" hidden>
+      <header class="codex-dot-header">
+        <div class="codex-dot-heading">
+          <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
+          <h2>Dot</h2>
+          <span class="codex-dot-tag">Codex · experimental</span>
+        </div>
+        <div class="codex-dot-toolbar">
+          <button id="codex-dot-pc-toggle" class="codex-dot-pc-btn" type="button" aria-expanded="false" aria-controls="codex-dot-pc-drawer">
+            <span class="codex-dot-pc-dot" aria-hidden="true"></span>
+            <span id="codex-dot-pc-label">Connect PC</span>
+          </button>
+          <button id="codex-dot-back" type="button" title="Back" disabled>Back</button>
+          <button id="codex-dot-reload" type="button" title="Reload Dot">Reload</button>
+          <button id="codex-dot-home" type="button" title="Go to Dot home">Home</button>
+          <button id="codex-dot-external" type="button" title="Open in external browser">Browser</button>
+          <button id="codex-dot-settings" type="button" title="Codex Dot settings">Settings</button>
+          <button id="codex-dot-return" type="button" title="Return to OMP chat">OMP chat</button>
+        </div>
+      </header>
+      <section id="codex-dot-pc-drawer" class="codex-dot-pc-drawer" aria-label="Local PC remote control" hidden>
+        <div class="codex-dot-pc-drawer-inner">
+          <div class="codex-dot-pc-drawer-head">
+            <h3>Connect this Linux PC to Dot</h3>
+            <button id="codex-dot-pc-close" type="button">Close</button>
+          </div>
+          <p class="scope-note">Uses your installed <code>codex</code> CLI and read-only Codex sign-in so you can command Dot from your phone to use this PC while away. OMP Desktop never copies credentials or starts a competing daemon if Codex Desktop or systemd already runs one.</p>
+          <dl class="codex-dot-pc-dl">
+            <div class="codex-dot-pc-dl-row"><dt>Codex sign-in</dt><dd id="codex-dot-pc-auth">Checking…</dd></div>
+            <div class="codex-dot-pc-dl-row"><dt>Installed CLI</dt><dd id="codex-dot-pc-cli">Checking…</dd></div>
+            <div class="codex-dot-pc-dl-row"><dt>Remote host</dt><dd id="codex-dot-pc-daemon">Checking…</dd></div>
+          </dl>
+          <p id="codex-dot-pc-message" class="scope-note" role="status"></p>
+          <div class="codex-dot-pc-actions">
+            <button id="codex-dot-pc-start" type="button" disabled>Start remote host</button>
+            <button id="codex-dot-pc-pair" type="button" disabled>Pair phone / Get code</button>
+            <button id="codex-dot-pc-stop" type="button" disabled>Stop remote host</button>
+            <button id="codex-dot-pc-refresh" type="button">Refresh status</button>
+          </div>
+          <div id="codex-dot-pairing-box" class="codex-dot-pairing-box" hidden>
+            <div>
+              <div class="scope-note">Short-lived pairing code</div>
+              <div id="codex-dot-pairing-code" class="codex-dot-pairing-code"></div>
+            </div>
+            <div class="codex-dot-pairing-actions">
+              <button id="codex-dot-pairing-copy" type="button">Copy code</button>
+              <button id="codex-dot-pairing-clear" type="button">Clear</button>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div id="codex-dot-stage" class="codex-dot-stage">
+        <p id="codex-dot-stage-message" class="codex-dot-stage-message" role="status">Loading Codex Dot…</p>
+      </div>
+    </section>
     <section class="conversation" aria-labelledby="chat-title">
       <header class="chat-overview">
         <div class="conversation-heading">

@@ -872,6 +872,14 @@ function makeSettingsApi() {
     setBrowserSkillEnabled: enabled => window.ompDesktop.setBrowserSkillEnabled(enabled),
     codexDictationStatus: () => typeof window.ompDesktop.codexDictationStatus === 'function'
       ? window.ompDesktop.codexDictationStatus() : Promise.resolve(null),
+    ...(typeof window.ompDesktop.codexDotStatus === 'function' ? {
+      codexDotStatus: () => window.ompDesktop.codexDotStatus(),
+      codexDotSetEnabled: enabled => window.ompDesktop.codexDotSetEnabled(enabled),
+      codexDotSetPersist: persist => window.ompDesktop.codexDotSetPersist(persist),
+      codexDotClearSession: () => window.ompDesktop.codexDotClearSession(),
+      codexDotRemoteStatus: () => window.ompDesktop.codexDotRemoteStatus(),
+      onCodexDotSettingsChange: state => codexDot?.applyState(state),
+    } : {}),
     ...(/linux/i.test(navigator.platform || '') && typeof window.ompDesktop.computerUseStatus === 'function' ? {
       computerUseStatus: () => window.ompDesktop.computerUseStatus(),
       checkComputerUse: () => window.ompDesktop.checkComputerUse(),
@@ -1012,6 +1020,7 @@ function closeFullSettings() {
   if (settingsView.hidden) return;
   settingsView.hidden = true;
   workspaceLayout.hidden = false;
+  codexDot?.resumeSurface();
   settingsReturnFocus?.focus();
   settingsReturnFocus = undefined;
 }
@@ -1029,6 +1038,7 @@ async function openSettings(section, trigger) {
   const settingsScopeKey = JSON.stringify([project, currentProfile(), connected, owner, selected?.id]);
   if (section === 'models') {
     if (!cliReady || !project) return;
+    codexDot?.pauseSurface();
     settingsDialog.showModal();
     if (!modelsSettingsPage) modelsSettingsPage = window.createSettingsPage({
       api: makeSettingsApi(),
@@ -1041,10 +1051,14 @@ async function openSettings(section, trigger) {
     });
     else void modelsSettingsPage.openSection('models', settingsScopeKey);
     modelsSettingsPage.focus();
-    settingsDialog.addEventListener('close', () => trigger?.focus(), { once: true });
+    settingsDialog.addEventListener('close', () => {
+      if (settingsView.hidden) codexDot?.resumeSurface();
+      trigger?.focus();
+    }, { once: true });
     return;
   }
   settingsReturnFocus = trigger || document.activeElement;
+  codexDot?.pauseSurface();
   workspaceLayout.hidden = true;
   settingsView.hidden = false;
   if (!fullSettingsPage) fullSettingsPage = window.createSettingsPage({
@@ -1066,6 +1080,59 @@ document.getElementById('model-settings-gear').addEventListener('click', event =
 
 // Profile footer & popover
 const profilePopover = document.getElementById('profile-popover');
+const codexDot = typeof window.createCodexDotController === 'function'
+  ? window.createCodexDotController({
+    api: window.ompDesktop,
+    navButton: document.getElementById('codex-dot-nav'),
+    navBadge: document.getElementById('codex-dot-nav-badge'),
+    view: document.getElementById('codex-dot-view'),
+    stage: document.getElementById('codex-dot-stage'),
+    stageMessage: document.getElementById('codex-dot-stage-message'),
+    backBtn: document.getElementById('codex-dot-back'),
+    reloadBtn: document.getElementById('codex-dot-reload'),
+    homeBtn: document.getElementById('codex-dot-home'),
+    externalBtn: document.getElementById('codex-dot-external'),
+    settingsBtn: document.getElementById('codex-dot-settings'),
+    returnBtn: document.getElementById('codex-dot-return'),
+    pcToggleBtn: document.getElementById('codex-dot-pc-toggle'),
+    pcStatusLabel: document.getElementById('codex-dot-pc-label'),
+    pcDrawer: document.getElementById('codex-dot-pc-drawer'),
+    pcAuthState: document.getElementById('codex-dot-pc-auth'),
+    pcCliState: document.getElementById('codex-dot-pc-cli'),
+    pcDaemonState: document.getElementById('codex-dot-pc-daemon'),
+    pcMessage: document.getElementById('codex-dot-pc-message'),
+    pcRefreshBtn: document.getElementById('codex-dot-pc-refresh'),
+    pcStartBtn: document.getElementById('codex-dot-pc-start'),
+    pcPairBtn: document.getElementById('codex-dot-pc-pair'),
+    pcStopBtn: document.getElementById('codex-dot-pc-stop'),
+    pcCloseBtn: document.getElementById('codex-dot-pc-close'),
+    pcPairingBox: document.getElementById('codex-dot-pairing-box'),
+    pcPairingCode: document.getElementById('codex-dot-pairing-code'),
+    pcPairingCopyBtn: document.getElementById('codex-dot-pairing-copy'),
+    pcPairingClearBtn: document.getElementById('codex-dot-pairing-clear'),
+    onActivate: () => {
+      if (browserFullscreen) setBrowserFullscreen(false);
+      document.getElementById('profile-popover')?.hidePopover?.();
+      document.getElementById('model-options')?.hidePopover?.();
+      const closeView = document.getElementById('close-interactive-view');
+      if (interactive && closeView && !closeView.hidden) {
+        void window.ompDesktop.hideInteractive(owner);
+        closeView.hidden = true;
+      }
+      closeSessionsRail();
+    },
+    onOpenSettings: (section, trigger) => {
+      void openSettings(section, trigger);
+    },
+  })
+  : null;
+profilePopover?.addEventListener('toggle', event => {
+  if (event.newState === 'open') codexDot?.pauseSurface();
+  else if (settingsView.hidden && !settingsDialog.open) codexDot?.resumeSurface();
+});
+document.getElementById('toggle-sessions')?.addEventListener('click', () => {
+  requestAnimationFrame(() => codexDot?.syncBounds());
+});
 const profileAvatar = document.getElementById('profile-avatar');
 const profilePopoverAvatar = document.getElementById('profile-popover-avatar');
 const profileLabel = document.getElementById('profile-label');
@@ -5439,6 +5506,7 @@ async function startWriter(row, recovery) {
 
 function chooseNewChatWorkspace() {
   if (!canNavigate()) return;
+  if (codexDot?.isActive()) void codexDot.deactivate();
   document.getElementById('new-chat-folder').textContent = project;
   newChatDialog.returnValue = '';
   newChatDialog.showModal();
@@ -5461,6 +5529,7 @@ newChatDialog.addEventListener('close', async () => {
 
 async function navigate(row, match, unsentKey, folder, localTarget = false) {
   if (!canNavigate()) return;
+  if (codexDot?.isActive()) await codexDot.deactivate();
   if (row && !match && !sessionNavigator.has(row.handle)) return;
   const sameChat = row && selected?.handle === row.handle;
   if (!match && sameChat && !selectionProblem && (connected || highlightedHandle === row.handle)) {
@@ -5609,6 +5678,7 @@ function dismissBootSplash() {
 }
 const bootSafetyTimer = setTimeout(dismissBootSplash, 3000);
 controls();
+void codexDot?.init();
 void runCli(() => window.ompDesktop.detect()).finally(() => {
   clearTimeout(bootSafetyTimer);
   dismissBootSplash();
