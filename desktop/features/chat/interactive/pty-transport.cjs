@@ -146,10 +146,11 @@ async function createPtyTransport({ executable, cwd, args = [], env = process.en
     close() {
       if (closed) return closed;
       closed = (async () => {
-        if (mode === 'shell') {
-          broker.stdout.resume();
-          broker.stderr.resume();
-        }
+        // A hidden view may have paused the terminal stream. Drain it so
+        // broker writes cannot block termination and leave its child alive.
+        broker.stdout.resume();
+        broker.stderr.resume();
+        if (mode === 'omp') broker.stdio[4].resume();
         for (const fd of Object.values(channels)) if (!broker.stdio[fd].destroyed && !broker.stdio[fd].writableEnded) broker.stdio[fd].end();
         if (broker.exitCode === null && broker.signalCode === null) {
           broker.kill('SIGTERM');

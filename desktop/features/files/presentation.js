@@ -7,7 +7,7 @@
     json: ['json', 'json'], jsonc: ['json', 'json'], css: ['css', 'css'], scss: ['css', 'css'],
     html: ['html', 'html'], htm: ['html', 'html'], xml: ['xml', 'xml'], svg: ['image', 'image'],
     md: ['markdown', 'markdown'], mdx: ['markdown', 'markdown'], txt: ['text', 'text'],
-    py: ['python', 'python'], rb: ['ruby', 'ruby'], go: ['go', 'go'], rs: ['rust', 'rust'],
+    sol: ['solidity', 'solidity'], py: ['python', 'python'], rb: ['ruby', 'ruby'], go: ['go', 'go'], rs: ['rust', 'rust'],
     java: ['java', 'java'], kt: ['kotlin', 'kotlin'], c: ['c', 'c'], h: ['c', 'c'],
     cc: ['cpp', 'cpp'], cpp: ['cpp', 'cpp'], hpp: ['cpp', 'cpp'], sh: ['shell', 'shell'],
     bash: ['shell', 'shell'], zsh: ['shell', 'shell'], yml: ['yaml', 'yaml'], yaml: ['yaml', 'yaml'],
@@ -100,7 +100,7 @@
     javascript: 'JS', typescript: 'TS', json: '{}', css: '#', html: '<>', markdown: 'M↓',
     python: 'Py', image: '▣', yaml: 'Y', toml: 'T', shell: '$', git: 'G',
     lock: '◇', env: 'E', docker: 'D', sql: 'DB', rust: 'Rs', go: 'Go',
-    c: 'C', cpp: 'C+', ruby: 'Rb', java: 'J', kotlin: 'Kt', xml: '<>',
+    c: 'C', cpp: 'C+', solidity: 'Sol', ruby: 'Rb', java: 'J', kotlin: 'Kt', xml: '<>',
   };
   function icon(document, filename) {
     const type = classify(filename).icon;

@@ -79,16 +79,29 @@ function inspect(file) {
       assert.ok(files.includes(`/desktop/features/computer-use/${asset}`),
         `computer-use feature presenter must be packaged: ${asset}`);
     }
+    for (const asset of [
+      'call-host.cjs', 'ink-host.cjs', 'call-preload.cjs', 'ink-preload.cjs', 'preferences.cjs', 'workspace.css',
+      'inline-host.cjs', 'inline-dictation.js',
+      'timing.cjs', 'screen-host.cjs', 'screen-observer.mjs', 'screen-share.cjs', 'renderer/media.js',
+      'voice-media.cjs', 'gemini-live.cjs', 'delegation.cjs', 'renderer/audio-worklet.js',
+      'renderer/index.html', 'renderer/call.js', 'renderer/call.css',
+      'renderer/ink.html', 'renderer/ink.js', 'renderer/ink.css',
+    ]) {
+      assert.ok(files.includes(`/desktop/features/live-assistant/${asset}`),
+        `Live assistant asset must be packaged: ${asset}`);
+    }
+    assert.deepEqual(fs.readdirSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'live-assistant')),
+      ['screen-observer.mjs'], 'only the installed OMP screen extension is unpacked');
     const computerUsePlugin = path.join(`${asar}.unpacked`, 'desktop', 'features', 'computer-use', 'plugin');
     const computerUseManifest = JSON.parse(fs.readFileSync(path.join(computerUsePlugin, 'package.json'), 'utf8'));
     assert.equal(computerUseManifest.name, 'computer-use-linux');
     assert.equal(computerUseManifest.version, '0.1.0');
     assert.deepEqual(computerUseManifest.omp?.extensions, ['./index.mjs']);
-    for (const entry of ['index.mjs', 'desktop.mjs', 'backend.mjs', 'tool.mjs', 'controller.mjs', 'helper-supervisor.py', 'NOTICE']) {
+    for (const entry of ['index.mjs', 'desktop.mjs', 'backend.mjs', 'tool.mjs', 'controller.mjs', 'annotation.mjs', 'helper-supervisor.py', 'NOTICE']) {
       assert.ok(fs.statSync(path.join(computerUsePlugin, entry)).isFile(),
         `the self-contained computer-use plugin must ship outside ASAR: ${entry}`);
     }
-    for (const entry of ['index.mjs', 'desktop.mjs', 'backend.mjs', 'tool.mjs', 'controller.mjs']) {
+    for (const entry of ['index.mjs', 'desktop.mjs', 'backend.mjs', 'tool.mjs', 'controller.mjs', 'annotation.mjs']) {
       const source = fs.readFileSync(path.join(computerUsePlugin, entry), 'utf8');
       for (const match of source.matchAll(/(?:^|\n)\s*import\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]/g)) {
         assert.ok(match[1].startsWith('./') || match[1].startsWith('node:'),
@@ -108,14 +121,14 @@ function inspect(file) {
       'the installed interactive extension must resolve todo-state.cjs outside ASAR');
     assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'chat', 'error-text.cjs')).isFile(),
       'the installed interactive extension must resolve error-text.cjs outside ASAR');
-    for (const helper of ['settings-bridge.mjs', 'live-settings-bridge.mjs']) {
+    for (const helper of ['settings-bridge.mjs', 'live-settings-bridge.mjs', 'codex-dictation-extension.mjs']) {
       assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'settings', helper)).isFile(),
         `the installed settings adapter must open ${helper} outside ASAR`);
     }
     assert.ok(files.includes('/desktop/features/settings/settings-manifest.json'),
       'the settings classification manifest must ship beside its host and cold helper');
     const unpackedSettings = fs.readdirSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'settings')).sort();
-    assert.deepEqual(unpackedSettings, ['live-settings-bridge.mjs', 'settings-bridge.mjs'],
+    assert.deepEqual(unpackedSettings, ['codex-dictation-extension.mjs', 'codex-provider.cjs', 'dictation-provider.cjs', 'live-settings-bridge.mjs', 'settings-bridge.mjs'],
       'only the fixed settings extension entrypoints may be unpacked');
     assert.ok(!files.some(name => name.startsWith('/node_modules/@xterm/')), 'do not package unrestricted xterm dependencies');
     assert.ok(!files.some(name => name.endsWith('.test.cjs') || /^\/(?:references|node_modules|sessions|desktop\/test)(?:\/|$)/.test(name)),

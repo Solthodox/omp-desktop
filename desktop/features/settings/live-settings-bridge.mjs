@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import dictationModule from './dictation-provider.cjs';
 import fs from 'node:fs';
 import readline from 'node:readline';
 import { lookup, all as registryAll } from '@oh-my-pi/pi-coding-agent/config/registry';
@@ -142,9 +143,56 @@ async function readOperation(ctx, settings, modelRegistry, request) {
     if (!roles.includes(role)) return fail('unsupported');
     const result = readRole(role);
     delete result.catalogIndexes;
+    if (role === 'dictation' && !payload.query) {
+      let cache;
+      try { ({ isSttModelCached: cache } = await import('@oh-my-pi/pi-coding-agent/stt/downloader')); } catch {}
+      result.providers = await dictationModule.dictationProviders({
+        all: modelRegistry.getAll('stt'), available: roleCandidatePool(role, settings, modelRegistry), cache,
+        effective: settings.getModelRole(role),
+      });
+      if (!assertScope(ctx, settings, scope)) return fail('stale');
+    }
     return ok(result);
   }
   return fail('unsupported');
+}
+
+// Shared by an authenticated live writer and an explicitly confirmed, sessionless
+// operation. The caller selects the OMP Settings object and verifies its scope.
+export async function applyGlobalSetting(settings, scope, payload, scopeMatches) {
+  if (!scopeMatches()) return fail('stale');
+  if (scope.requested !== 'global') return fail('unavailable');
+  const settingId = payload.settingId;
+  const row = orderedSettings().find(item => item.id === settingId);
+  const setting = lookup(settingId);
+  if (!row || !setting || row.definition?.readOnly === true || typeof payload.token !== 'string' || !payload.expectedLeaf ||
+      typeof payload.expectedLeaf.fingerprint !== 'string' || !payload.edit || typeof payload.edit !== 'object') return fail('unsupported');
+  const beforeLeaf = pathValue(globalLayer(settings), row.segments);
+  const beforeFingerprint = createHash('sha256').update(JSON.stringify(beforeLeaf.present ? beforeLeaf.value : { absent: true })).digest('base64url');
+  if (beforeLeaf.present !== payload.expectedLeaf.present || beforeFingerprint !== payload.expectedLeaf.fingerprint)
+    return { status: 'conflict', message: 'The persisted value changed. Reload and review it before saving.' };
+  if (setting.isCredential && setting.type === 'record' && payload.edit.kind === 'set') return fail('unsupported');
+  const { kind, value } = payload.edit;
+  if (kind === 'set') setting.set(settings, value);
+  else if (kind === 'unset') setting.unset(settings);
+  else if (kind === 'setEntry' && setting.type === 'record' && typeof payload.edit.key === 'string') setting.setEntry(settings, payload.edit.key, value);
+  else if (kind === 'setMember' && setting.type === 'array' && typeof payload.edit.item === 'string' && typeof payload.edit.member === 'boolean') setting.setMember(settings, payload.edit.item, { member: payload.edit.member });
+  else return fail('unsupported');
+  await settings.flush();
+  if (!scopeMatches()) return fail('stale');
+  const afterLeaf = pathValue(globalLayer(settings), row.segments);
+  if (kind === 'unset' && afterLeaf.present) return fail('conflict');
+  if (kind === 'set' && (!afterLeaf.present || (!same(afterLeaf.value, value) && beforeFingerprint === createHash('sha256').update(JSON.stringify(afterLeaf.present ? afterLeaf.value : { absent: true })).digest('base64url')))) return fail('conflict');
+  if (kind === 'setEntry') {
+    const entry = pathValue(afterLeaf.value, [payload.edit.key]);
+    if (value === undefined ? entry.present : !entry.present || !same(entry.value, value)) return fail('conflict');
+  }
+  if (kind === 'setMember') {
+    const contains = Array.isArray(afterLeaf.value) && afterLeaf.value.includes(payload.edit.item);
+    if (contains !== payload.edit.member) return fail('conflict');
+  }
+  const effective = setting.get(settings);
+  return { status: 'saved', present: afterLeaf.present, persistedFingerprint: createHash('sha256').update(JSON.stringify(afterLeaf.present ? afterLeaf.value : { absent: true })).digest('base64url'), value: setting.isCredential ? null : clone(effective), provenance: setting.provenance(settings) };
 }
 
 async function mutateOperation(ctx, settings, modelRegistry, request) {
@@ -155,40 +203,8 @@ async function mutateOperation(ctx, settings, modelRegistry, request) {
   await settings.reloadFromDisk?.();
   request.stage = 'scope-recheck';
   if (!assertScope(ctx, settings, scope)) return fail('stale');
-  if (operation === 'applySetting') {
-    if (scope.requested !== 'global') return fail('unavailable');
-    const settingId = payload.settingId;
-    const row = orderedSettings().find(item => item.id === settingId);
-    const setting = lookup(settingId);
-    if (!row || !setting || typeof payload.token !== 'string' || !payload.expectedLeaf ||
-        typeof payload.expectedLeaf.fingerprint !== 'string' || !payload.edit || typeof payload.edit !== 'object') return fail('unsupported');
-    const beforeLeaf = pathValue(globalLayer(settings), row.segments);
-    const beforeFingerprint = createHash('sha256').update(JSON.stringify(beforeLeaf.present ? beforeLeaf.value : { absent: true })).digest('base64url');
-    if (beforeLeaf.present !== payload.expectedLeaf.present || beforeFingerprint !== payload.expectedLeaf.fingerprint)
-      return { status: 'conflict', message: 'The persisted value changed. Reload and review it before saving.' };
-    if (setting.isCredential && setting.type === 'record' && payload.edit.kind === 'set') return fail('unsupported');
-    const { kind, value } = payload.edit;
-    if (kind === 'set') setting.set(settings, value);
-    else if (kind === 'unset') setting.unset(settings);
-    else if (kind === 'setEntry' && setting.type === 'record' && typeof payload.edit.key === 'string') setting.setEntry(settings, payload.edit.key, value);
-    else if (kind === 'setMember' && setting.type === 'array' && typeof payload.edit.item === 'string' && typeof payload.edit.member === 'boolean') setting.setMember(settings, payload.edit.item, { member: payload.edit.member });
-    else return fail('unsupported');
-    await settings.flush();
-    if (!assertScope(ctx, settings, scope)) return fail('stale');
-    const afterLeaf = pathValue(globalLayer(settings), row.segments);
-    if (kind === 'unset' && afterLeaf.present) return fail('conflict');
-    if (kind === 'set' && (!afterLeaf.present || (!same(afterLeaf.value, value) && beforeFingerprint === createHash('sha256').update(JSON.stringify(afterLeaf.present ? afterLeaf.value : { absent: true })).digest('base64url')))) return fail('conflict');
-    if (kind === 'setEntry') {
-      const entry = pathValue(afterLeaf.value, [payload.edit.key]);
-      if (value === undefined ? entry.present : !entry.present || !same(entry.value, value)) return fail('conflict');
-    }
-    if (kind === 'setMember') {
-      const contains = Array.isArray(afterLeaf.value) && afterLeaf.value.includes(payload.edit.item);
-      if (contains !== payload.edit.member) return fail('conflict');
-    }
-    const effective = setting.get(settings);
-    return { status: 'saved', present: afterLeaf.present, persistedFingerprint: createHash('sha256').update(JSON.stringify(afterLeaf.present ? afterLeaf.value : { absent: true })).digest('base64url'), value: setting.isCredential ? null : clone(effective), provenance: setting.provenance(settings) };
-  }
+  if (operation === 'applySetting')
+    return applyGlobalSetting(settings, scope, payload, () => assertScope(ctx, settings, scope));
   if (operation === 'setRole') {
     const role = payload.role, selection = payload.selection;
     if (typeof role !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(role) || !selection || typeof selection !== 'object' || !payload.expected) return fail('unsupported');
@@ -197,12 +213,20 @@ async function mutateOperation(ctx, settings, modelRegistry, request) {
     const expectedValue = payload.expected.value === null ? undefined : payload.expected.value;
     if (payload.expected.storage !== roleStorage || !same(target, expectedValue)) return fail('conflict');
     const selected = selection.value === '' || selection.value === null ? undefined : selection.value;
+    if (role === 'dictation' && selected === 'codex') return fail('unsupported');
     if (selected !== undefined) {
       if (typeof selected !== 'string') return fail('unsupported');
       if (selected.startsWith('@')) {
         const referencedRole = selected.slice(1);
         if (!getKnownRoleIds(settings).includes(referencedRole) || referencedRole === role) return fail('unsupported');
-      } else if (!roleCandidatePool(role, settings, modelRegistry).some(model => formatModelString(model) === selected)) return fail('unsupported');
+      } else {
+        const codexBridgeModel = role === 'dictation' && selected === 'omp-codex-dictation/codex-dictation' &&
+          typeof modelRegistry.getAll === 'function' &&
+          modelRegistry.getAll('stt').some(model => formatModelString(model) === selected);
+        if (!codexBridgeModel && !roleCandidatePool(role, settings, modelRegistry).some(model => formatModelString(model) === selected)) {
+          return fail('unsupported');
+        }
+      }
     }
     if (roleStorage === 'project') {
       if (selected === undefined) settings.clearProjectModelRole(role);

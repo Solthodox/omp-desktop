@@ -1,3 +1,5 @@
+const { stopRpcProcess } = require('./rpc-process-stop.cjs');
+const { createScreenHost } = require('../live-assistant/screen-host.cjs');
 const { spawn } = require('node:child_process');
 const { constants } = require('node:fs');
 const fs = require('node:fs/promises');
@@ -20,8 +22,9 @@ const { projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation,
 const { authoredSkill, skillTurn } = require('../sessions/authored-skill.cjs');
 const { readSessionBranch } = require('../sessions/session-branch.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
-const { PICKER_LIMIT, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, optionChoice } = require('../models/chat-options.cjs');
+const { PICKER_LIMIT, pickerRead, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, modelEfforts, optionChoice } = require('../models/chat-options.cjs');
 const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('./session-info.cjs');
+const { VOICE_COMMANDS, VOICE_FAILURE_TEXT, mapVoiceFailure } = require('./voice-errors.cjs');
 
 const { SubagentRoster } = require('../subagents/roster.cjs');
 const { openChildTranscript, readTranscriptPage, projectChildMessages, DIRECT_LIMIT } =
@@ -145,7 +148,7 @@ class RpcConnection {
   // it NEVER supplies resume/new-session flags, an existing journal or a writer cwd.
   constructor(executable, selection, {
     env = process.env, launch = spawn, resume, newSession = false, version, showDialog, showAsk, isOwner = () => true,
-    settingsExtension, browserExtension, computerUse, showForm,
+    settingsExtension, browserExtension, computerUse, codexDictationExtension, observerExtension, showForm, modelRecovery, onVoice = () => {},
   } = {}) {
     this.executable = executable;
     this.selection = selection;
@@ -153,10 +156,13 @@ class RpcConnection {
     this.launch = launch;
     if (resume && newSession) throw new Error('Choose either an existing session or a new chat.');
     this.resume = resume;
+    this.modelRecovery = modelRecovery;
     this.newSession = newSession;
     this.version = resume?.version ?? version;
     this.target = resume;
     this.settingsExtension = settingsExtension;
+    this.observerExtension = observerExtension;
+    this.codexDictationExtension = codexDictationExtension;
     this.browserExtension = browserExtension;
     this.computerUse = computerUse;
     this.computerUseEnabled = false;
@@ -181,6 +187,22 @@ class RpcConnection {
     this.stopping = false;
     this.onClose = () => {};
     this.onTurn = () => {};
+    this.onVoice = typeof onVoice === 'function' ? onVoice : () => {};
+    this._voiceState = {
+      epoch: 0,
+      live: {
+        stage: 'idle', phase: null, muted: false, epoch: 0, commandId: null,
+        startPending: false, stopPending: false, stopRequested: false, terminalSeen: false, terminalError: '',
+        stopPromise: null, drainTimer: null, drainMessage: '',
+      },
+      dictation: {
+        stage: 'idle', captureId: null, transcript: '', startPending: false, stopPending: false,
+        terminalSeen: false, terminalError: '', terminalText: '', stopRequested: false,
+        stopPromise: null, drainTimer: null, recordTimer: null,
+      },
+    };
+    this._pendingLiveDelegation = null;
+    this._seenLiveDelegations = new Set();
     this.nextRequest = 0;
     this.subagents = new SubagentRoster();
     this.subagentCursors = new Map();
@@ -244,6 +266,7 @@ class RpcConnection {
   async #command(type, params, message, id = `desktop-${type}-${++this.nextRequest}`, timeout) {
     this.#assertOpen();
     const mutating = ['prompt', 'abort', 'abort_and_restore_queue', 'abort_and_prompt', 'branch', 'compact'].includes(type);
+    const voiceCommand = VOICE_COMMANDS.has(type);
     const response = this.waitFor(frame => frame.type === 'response' && frame.id === id && frame.command === type, timeout);
     try { this.child.stdin.write(JSON.stringify({ id, type, ...params }) + '\n'); }
     catch { response.cancel(); throw new CommandRejected(message); }
@@ -251,11 +274,13 @@ class RpcConnection {
     try { frame = await response; }
     catch (error) {
       if (mutating) throw this.#uncertainInput();
+      if (voiceCommand) throw new CommandRejected(mapVoiceFailure(type, error?.message || '', error?.code));
       throw error;
     }
     this.#assertOpen();
     if (frame.success !== true) {
       if (frame.success === false) {
+        if (voiceCommand) throw new CommandRejected(mapVoiceFailure(type, frame.error, frame.code));
         if ((type === 'get_messages_page' && ['stale_cursor', 'session_busy'].includes(frame.code)) ||
             (type === 'get_entries' && (frame.code === 'session_busy' || (params.since !== undefined && frame.code === 'unknown_since')))) throw new SnapshotChanged();
         if (type === 'compact') throw new CommandRejected(compactError(frame.error));
@@ -286,6 +311,7 @@ class RpcConnection {
       (typeof queued.liveSteered === 'boolean' || Number.isSafeInteger(queued.liveSteered) && queued.liveSteered >= 0);
     return { sessionId: state.sessionId, sessionFile: typeof state.sessionFile === 'string' ? state.sessionFile : null,
       model: modelOf(state.model), effort: effortOf(state.configuredThinkingLevel ?? state.thinkingLevel),
+      modelLevels: modelEfforts(state.model),
       effectiveEffort: effortOf(state.thinkingLevel), messageCount: state.messageCount, isSettled: state.isSettled,
       queuedMessageCount: Number.isSafeInteger(state.queuedMessageCount) ? state.queuedMessageCount : undefined,
       hasPendingAsyncWork: typeof state.hasPendingAsyncWork === 'boolean' ? state.hasPendingAsyncWork : undefined,
@@ -549,6 +575,134 @@ class RpcConnection {
     }
     this.waiters.clear();
     this.dialogs.close();
+    this.#clearVoiceTimers();
+  }
+
+  #clearVoiceTimers() {
+    for (const kind of [this._voiceState.live, this._voiceState.dictation]) {
+      if (kind.drainTimer) { clearTimeout(kind.drainTimer); kind.drainTimer = null; }
+      if (kind.recordTimer) { clearTimeout(kind.recordTimer); kind.recordTimer = null; }
+    }
+  }
+
+  #voiceEmit(frame) {
+    try { this.onVoice(frame); } catch { /* call window delivery is best-effort */ }
+  }
+
+  #voiceArmDrain(kind, message) {
+    const state = this._voiceState[kind];
+    clearTimeout(state.drainTimer);
+    state.drainMessage = message;
+    state.drainTimer = setTimeout(() => {
+      state.drainTimer = null;
+      if (state.stage === 'idle' || this.closed) return;
+      this.fail(message);
+      void this.stop();
+    }, 10_000);
+    state.drainTimer.unref?.();
+  }
+
+  #voiceClearDrain(kind) {
+    const state = this._voiceState[kind];
+    if (state.drainTimer) { clearTimeout(state.drainTimer); state.drainTimer = null; }
+    state.drainMessage = '';
+  }
+
+  #voiceTryIdle(kind) {
+    const state = this._voiceState[kind];
+    if (state.stage === 'idle') return;
+    if (!state.terminalSeen || state.startPending || state.stopPending) return;
+    if (state.drainTimer) { clearTimeout(state.drainTimer); state.drainTimer = null; }
+    if (state.recordTimer) { clearTimeout(state.recordTimer); state.recordTimer = null; }
+    state.stage = 'idle';
+    if (kind === 'live') {
+      state.phase = null;
+      state.muted = false;
+      state.terminalError = '';
+      state.terminalSeen = false;
+      state.commandId = null;
+      state.epoch = 0;
+      state.stopRequested = false;
+      state.stopPromise = null;
+      this._pendingLiveDelegation = null;
+    } else {
+      state.captureId = null;
+      state.transcript = '';
+      state.terminalError = '';
+      state.terminalText = '';
+      state.terminalSeen = false;
+      state.stopRequested = false;
+      state.startPending = false;
+      state.stopPending = false;
+    }
+  }
+
+  #voiceFrame(frame) {
+    const live = this._voiceState.live, dictation = this._voiceState.dictation;
+    if (frame.type === 'live_phase') {
+      if (live.stage === 'idle' || live.terminalSeen === true) return true;
+      if (!['connecting', 'listening', 'working', 'speaking', 'muted', 'error'].includes(frame.phase)) return true;
+      live.phase = frame.phase;
+      this.#voiceEmit({ type: 'live_phase', phase: frame.phase });
+      return true;
+    }
+    if (frame.type === 'live_levels') {
+      if (live.stage === 'idle' || live.terminalSeen) return true;
+      if (!Number.isFinite(frame.input) || !Number.isFinite(frame.output)) return true;
+      const input = Math.min(1, Math.max(0, frame.input));
+      const output = Math.min(1, Math.max(0, frame.output));
+      this.#voiceEmit({ type: 'live_levels', input, output });
+      return true;
+    }
+    if (frame.type === 'live_transcript') {
+      if (live.stage === 'idle') return true;
+      if (!['user', 'assistant'].includes(frame.role) ||
+          !Number.isSafeInteger(frame.turn) || frame.turn < 0 || frame.turn > 1_000_000_000 ||
+          typeof frame.text !== 'string' || typeof frame.final !== 'boolean') return true;
+      this.#voiceEmit({ type: 'live_transcript', role: frame.role, turn: frame.turn,
+        text: frame.text.slice(0, 8192), final: frame.final });
+      return true;
+    }
+    if (frame.type === 'live_end') {
+      if (live.terminalSeen) return true;
+      live.terminalSeen = true;
+      const mapped = typeof frame.error === 'string' && frame.error.trim()
+        ? mapVoiceFailure('live_start', frame.error, frame.code) : '';
+      live.terminalError = mapped;
+      this.#voiceEmit({ type: 'live_end', ...(mapped && { error: mapped }) });
+      this.#voiceTryIdle('live');
+      return true;
+    }
+    if (frame.type === 'dictation_state') {
+      if (dictation.stage === 'idle' || dictation.terminalSeen) return true;
+      if (frame.captureId !== dictation.captureId || !['starting', 'recording', 'transcribing'].includes(frame.state)) return true;
+      if (frame.state === 'recording' && !dictation.startPending && !dictation.stopPending) dictation.stage = 'active';
+      this.#voiceEmit({ type: 'dictation_state', captureId: frame.captureId, state: frame.state });
+      return true;
+    }
+    if (frame.type === 'dictation_transcript') {
+      if (dictation.stage === 'idle' || dictation.terminalSeen) return true;
+      if (frame.captureId !== dictation.captureId || typeof frame.text !== 'string') return true;
+      const text = frame.text.slice(0, 8192);
+      dictation.transcript = text;
+      this.#voiceEmit({ type: 'dictation_transcript', captureId: frame.captureId, text });
+      return true;
+    }
+    if (frame.type === 'dictation_end') {
+      if (dictation.terminalSeen) return true;
+      if (dictation.stage === 'idle' || frame.captureId !== dictation.captureId || typeof frame.text !== 'string') return true;
+      dictation.terminalSeen = true;
+      const text = frame.text.slice(0, 8192);
+      dictation.terminalText = text;
+      const mapped = typeof frame.error === 'string' && frame.error.trim()
+        ? mapVoiceFailure('dictation_start', frame.error, frame.code) : '';
+      dictation.terminalError = mapped;
+      if (dictation.recordTimer) { clearTimeout(dictation.recordTimer); dictation.recordTimer = null; }
+      this.#voiceEmit({ type: 'dictation_end', captureId: frame.captureId, text, ...(mapped && { error: mapped }) });
+      this.#voiceTryIdle('dictation');
+      return true;
+    }
+    return false;
   }
 
   frame(frame) {
@@ -562,6 +716,7 @@ class RpcConnection {
       return;
     }
     if (this.stopping || this.failure) return;
+    if (this.#voiceFrame(frame)) return;
     if (frame.type.startsWith('subagent_')) {
       const payload = frame.payload && typeof frame.payload === 'object' ? frame.payload : frame;
       const enriched = { ...frame, payload: { ...payload,
@@ -611,6 +766,7 @@ class RpcConnection {
     if (frame.type === 'notice' && frame.source === 'session-model-restore') {
       const expected = typeof frame.message === 'string' &&
         /^Could not restore model ([\w./:@+-]{1,256})$/.exec(frame.message)?.[1];
+      this.unavailableSavedModel = expected || null;
       this.terminalReason = `OMP could not restore the saved model. Expected: ${expected || 'unverifiable'}; actual: unavailable. Repair the session model in the CLI.`;
       this.fail(this.terminalReason);
       void this.stop();
@@ -673,10 +829,40 @@ class RpcConnection {
     if (this.toolFeed) this.#emitTools(this.toolFeed.interrupt());
   }
 
+  #liveDelegationFrame(frame) {
+    if (frame.type !== 'message_start' && frame.type !== 'message_end') return;
+    const message = frame.message;
+    if (!message || message.role !== 'custom' || message.customType !== 'live-delegation' ||
+        message.attribution !== 'agent' || message.display !== true || typeof message.content !== 'string') return;
+    const live = this._voiceState.live;
+    if (live.stage === 'idle' || live.terminalSeen) return;
+    const text = message.content.trim().slice(0, 8192);
+    if (!text) return;
+    const messageId = typeof frame.messageId === 'string' && frame.messageId.length <= 256 ? frame.messageId : null;
+    const key = messageId || `live:${live.epoch}:${text}`;
+    const first = !this._seenLiveDelegations.has(key);
+    if (first) {
+      this._seenLiveDelegations.add(key);
+      while (this._seenLiveDelegations.size > 32)
+        this._seenLiveDelegations.delete(this._seenLiveDelegations.values().next().value);
+      this.onTurn({ kind: 'live-delegation', messageId: messageId || key, text });
+    }
+    if (!this.activeTurn) {
+      if (!this._pendingLiveDelegation || this._pendingLiveDelegation.epoch !== live.epoch)
+        this._pendingLiveDelegation = { epoch: live.epoch };
+    } else if (this.activeTurn.autonomous) {
+      this.activeTurn.liveEpoch = live.epoch;
+    }
+  }
+
   turnFrame(frame) {
+    this.#liveDelegationFrame(frame);
     let turn = this.activeTurn;
     if (!turn) {
       if (frame.type !== 'agent_start' || !this.validated || this.stopping || this.closed) return;
+      const live = this._voiceState.live;
+      const pendingDelegation = this._pendingLiveDelegation && live.stage !== 'idle' &&
+        this._pendingLiveDelegation.epoch === live.epoch ? this._pendingLiveDelegation : null;
       turn = {
         tickets: new Map(),
         pendingAdmissions: 0,
@@ -687,7 +873,11 @@ class RpcConnection {
         quiescent: false,
         streamedMessages: new Set(),
         lastResult: { status: 'completed', invoked: true },
+        callId: undefined,
+        liveEpoch: pendingDelegation?.epoch,
+        callAbortPending: false,
       };
+      if (pendingDelegation) this._pendingLiveDelegation = null;
       this.activeTurn = turn;
       this.onTurn({ kind: 'turn-active' });
     }
@@ -967,17 +1157,34 @@ class RpcConnection {
       this.computerUse.writer && typeof this.computerUse.writer.attach === 'function'
       ? this.computerUse.extension : null;
     this.computerUseEnabled = Boolean(computerUseExt);
+    const codexDictationExt = typeof this.codexDictationExtension === 'string' &&
+      path.isAbsolute(this.codexDictationExtension) ? this.codexDictationExtension : null;
     const stdio = computerUseExt
       ? ['pipe', 'pipe', 'pipe', this.settingsEnabled ? 'pipe' : 'ignore', this.settingsEnabled ? 'pipe' : 'ignore', 'pipe', 'pipe']
       : this.settingsEnabled ? ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'];
+    // The installed CLI rejects --no-tools together with --extension.
+    const observerExt = process.platform === 'linux' && mode === 'tools' &&
+      supportsNativeDesktopFeatures(this.version) && typeof this.observerExtension === 'string' &&
+      path.isAbsolute(this.observerExtension) ? this.observerExtension : null;
+    if (observerExt) {
+      while (stdio.length < 7) stdio.push('ignore');
+      stdio.push('pipe', 'pipe');
+    }
     this.child = this.launch(this.executable, [...profile, '--mode', 'rpc-ui', ...(mode === 'text' ? ['--no-tools'] : []),
+      ...(this.modelRecovery ? ['--model', modelLabel(this.modelRecovery.model)] : []),
       ...(sessionDir ? ['--session-dir', sessionDir] : []), ...(this.resume ? ['--resume', this.resume.path] : []),
       ...(this.settingsEnabled ? ['--extension', this.settingsExtension] : []),
+      ...(codexDictationExt ? ['--extension', codexDictationExt] : []),
       ...(browserExt ? ['--extension', browserExt] : []),
-      ...(computerUseExt ? ['--extension', computerUseExt] : [])], {
-      cwd, env: this.env, shell: false, windowsHide: true, stdio,
+      ...(computerUseExt ? ['--extension', computerUseExt] : []),
+      ...(observerExt ? ['--extension', observerExt] : [])], {
+      cwd, env: this.env, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio,
     });
     if (computerUseExt) this.computerUse.writer.attach(this.child);
+    if (observerExt) this.screenObserver = createScreenHost(this.child, scope =>
+      Boolean(scope && this.isOwner() && this.validated && !this.stopping && !this.closed && !this.failure &&
+        !this.proposed && !this.checking && this.verifiedRevision === this.revision &&
+        this.target?.id === scope.sessionId && this.model?.provider === scope.provider && this.model?.id === scope.modelId));
     this.cwd = cwd;
     this.child.stdout.setEncoding('utf8');
     this.child.stdout.on('data', chunk => this.output(chunk));
@@ -997,6 +1204,7 @@ class RpcConnection {
     this.child.stdin.on('error', () => this.fail('OMP closed its input before it became ready.'));
     this.child.on('error', () => this.fail('Could not start the installed OMP CLI.'));
     this.child.on('close', () => {
+      this.screenObserver?.close();
       for (const pending of this.settingsRequests.values()) pending.resolve({ status: 'unavailable' });
       this.settingsRequests.clear();
       this.closed = true;
@@ -1041,7 +1249,32 @@ class RpcConnection {
       if (mode === 'tools' && supportsNativeDesktopFeatures(this.version) && this.dialogs.showAsk)
         await this.#command('set_ask_dialog', { enabled: true }, 'OMP could not enable interactive questions.');
       const startupRevision = this.revision;
-      const state = await this.#state('desktop-state-1');
+      let state = await this.#state('desktop-state-1');
+      if (this.modelRecovery) {
+        const { model, from } = this.modelRecovery;
+        requireModel(model, state.model);
+        if (!(await this.#models(modelLabel(model))).models.some(row => sameModel(row, model)))
+          throw new Error('That model is not offered by this OMP profile. No prompt was sent.');
+        if (this.resume) {
+          if (state.sessionId !== this.resume.id || state.sessionFile !== this.resume.path) throw new Error(JOURNAL_CHANGED);
+          const journal = await this.#journal(state);
+          const entries = await this.#readEntriesForSnapshot(journal, state);
+          if (!from || modelLabel(modelOf(expectedModel(entries))) !== from)
+            throw new Error('The saved model changed before replacement. Refresh the chat.');
+          const fence = await this.#command('get_entries', { since: entries.leafId }, 'OMP could not verify this branch.');
+          const before = await this.#state();
+          if (fence?.leafId !== entries.leafId || before.isSettled === false ||
+              before.sessionId !== journal.id || before.sessionFile !== journal.path ||
+              (await this.#journal(before)).identity !== journal.identity) throw new Error(JOURNAL_CHANGED);
+          requireModel(model, before.model);
+          this.#assertOpen();
+          const ack = await this.#command('set_model', { provider: model.provider, modelId: model.id },
+            'OMP could not persist the replacement for this chat.');
+          requireModel(model, modelOf(ack));
+          state = await this.#state();
+          if (state.sessionId !== journal.id || state.sessionFile !== journal.path) throw new Error(JOURNAL_CHANGED);
+        }
+      }
       if (this.resume) {
         const snapshot = await this.#snapshot(state);
         this.#assertOpen();
@@ -1089,7 +1322,19 @@ class RpcConnection {
 
   async #levels() {
     return pickerLevels(await this.#command('get_available_thinking_levels', {},
-      'The installed OMP CLI could not report supported thinking levels.'));
+      'The installed OMP CLI could not report supported thinking levels.', undefined, 1500));
+  }
+
+  async #optionalLevels() {
+    try { return { levels: await this.#levels() }; }
+    catch { return { levels: [], effortUnavailable: true }; }
+  }
+
+  #liveLevels(probe, state) {
+    // Only use explicit offers from the exact model in this gated get_state
+    // response. Do not infer a vocabulary for an unknown reasoning model.
+    return probe.effortUnavailable && state.modelLevels !== undefined ?
+      { levels: state.modelLevels } : probe;
   }
 
   #blockOptions(message) {
@@ -1103,20 +1348,25 @@ class RpcConnection {
       this.#blockOptions('The OMP writer or its model no longer matches this chat. Reconnect before sending.');
     }
     if (!this.activeTurn && state.isSettled !== true) throw new Error('OMP could not confirm that this chat is idle. Retry after it settles.');
-    if (state.effort === undefined || state.effectiveEffort === undefined) throw new Error('OMP reported an unrecognized effort.');
+    // Effort metadata is advisory, never a writer identity or model-selection gate.
   }
 
   async getChatOptions(query = '') {
     this.#optionGate();
     const epoch = this.optionEpoch, revision = this.revision;
-    const [catalog, levels] = await Promise.all([this.#models(pickerQuery(query)), this.#levels()]);
+    const read = pickerRead(query);
+    const [catalog, levelInfo] = await Promise.all([
+      read.view === 'effort' ? { models: [], total: 0, catalogOmitted: true } :
+        this.#models(read.query).catch(() => ({ models: [], total: 0, catalogUnavailable: true })),
+      ['all', 'effort'].includes(read.view) ? this.#optionalLevels() : { levels: [] },
+    ]);
     const state = await this.#state();
     // Search requests may overlap each other. A turn, selection or persistence
     // notice invalidates a pending read without holding the composer hostage.
     this.#optionGate();
     if (epoch !== this.optionEpoch || revision !== this.revision) throw new Error('This chat changed. Reopen its model picker.');
     this.#checkOptionState(state, this.model);
-    return { status: 'ready', current: state.model, effort: state.effort, levels, ...catalog };
+    return { status: 'ready', current: state.model, effort: state.effort ?? null, ...this.#liveLevels(levelInfo, state), ...catalog };
   }
   #childCapabilities(child) {
     const id = child?.progress?.id ?? child?.id;
@@ -1235,15 +1485,17 @@ class RpcConnection {
     this.checking = true;
     this.optionEpoch++;
     try {
-      const [offers, oldLevels] = await Promise.all([this.#models(modelPick ? modelLabel(choice) : ''), this.#levels()]);
-      if (modelPick ? !offers.models.some(model => sameModel(model, choice)) : !oldLevels.includes(choice.effort)) {
-        throw new Error('That choice is not offered by this OMP session. Refresh its model picker.');
-      }
+      const candidates = modelPick ? await this.#models(modelLabel(choice)) : await this.#optionalLevels();
       const before = await this.#state();
       this.#optionGate(true);
       this.#checkOptionState(before, this.model);
+      const offered = modelPick ? candidates.models.some(model => sameModel(model, choice)) :
+        this.#liveLevels(candidates, before).levels.includes(choice.effort);
+      if (!offered) {
+        throw new Error('That choice is not offered by this OMP session. Refresh its model picker.');
+      }
 
-      let refused, state, levels;
+      let refused, state;
       try {
         let ack;
         try {
@@ -1256,12 +1508,11 @@ class RpcConnection {
         }
         // An error can follow a partial switch. Even an explicit rejection
         // is recoverable only if the writer still reports the old selection.
-        levels = await this.#levels();
         state = await this.#state();
         const pendingMove = !!this.target && this.revision !== this.verifiedRevision;
         this.#checkOptionState(state, !refused && modelPick ? choice : before.model, pendingMove);
         const confirmed = refused ? state.effort === before.effort && state.effectiveEffort === before.effectiveEffort :
-          modelPick ? sameModel(modelOf(ack), choice) : ack === undefined && levels.includes(choice.effort) &&
+          modelPick ? sameModel(modelOf(ack), choice) : ack === undefined &&
             state.effort === choice.effort && state.effectiveEffort === choice.effort;
         if (!confirmed) throw new Error('Unconfirmed selection.');
         // #checkWhenIdle must compare against the confirmed new model, not
@@ -1273,9 +1524,11 @@ class RpcConnection {
       }
       if (refused) throw refused;
       this.#optionGate(true);
-      const catalog = modelPick ? await this.#models('') : offers;
+      const [catalog, levelInfo] = await Promise.all([
+        this.#models('').catch(() => ({ models: [], total: 0, catalogUnavailable: true })), this.#optionalLevels(),
+      ]);
       this.#optionGate(true);
-      return { status: 'ready', current: state.model, effort: state.effort, levels, ...catalog };
+      return { status: 'ready', current: state.model, effort: state.effort ?? null, ...this.#liveLevels(levelInfo, state), ...catalog };
     } finally {
       this.checking = false;
       this.#checkWhenIdle();
@@ -1703,14 +1956,32 @@ class RpcConnection {
   async #submitPrompt(kind, payload) {
     let turn = this.activeTurn;
     if (!turn) {
-      turn = { tickets: new Map(), pendingAdmissions: 0, quiescent: false, aborting: false, streamedMessages: new Set() };
+      turn = { tickets: new Map(), pendingAdmissions: 0, quiescent: false, aborting: false, streamedMessages: new Set(),
+        callId: payload.callId, liveEpoch: undefined, callAbortPending: false };
       this.activeTurn = turn;
     } else if (turn.autonomous) {
       turn.autonomous = false;
       turn.lastResult = undefined;
+      if (payload.callId) {
+        if (!(turn.callId === payload.callId || turn.liveEpoch))
+          throw new Error('This chat is working on an unrelated task. Wait for it to settle before sending from Live.');
+        turn.callId = payload.callId;
+      } else {
+        turn.callId = undefined;
+        turn.liveEpoch = undefined;
+      }
+    } else if (kind === 'steer') {
+      const owned = payload.callId && (turn.callId === payload.callId || Boolean(turn.liveEpoch));
+      if (payload.callId && !owned)
+        throw new Error('This chat is working on an unrelated task. Wait for it to settle before sending from Live.');
+      if (payload.callId) turn.callId = payload.callId;
+      else { turn.callId = undefined; turn.liveEpoch = undefined; }
+    } else if (payload.callId) {
+      throw new Error('Wait for the current reply to settle before sending.');
     }
+    if (turn.callId === undefined && payload.callId) turn.callId = payload.callId;
     const id = `desktop-${kind}-${++this.nextRequest}`;
-    const ticket = { kind, result: null };
+    const ticket = { kind, result: null, callId: payload.callId || undefined };
     turn.tickets.set(id, ticket);
     turn.pendingAdmissions++;
     turn.quiescent = false;
@@ -1766,12 +2037,25 @@ class RpcConnection {
       throw error;
     } finally { confirmSkill?.cancel(); }
     turn.pendingAdmissions--;
-    if (!ticket.result) this.onTurn({ kind: 'admitted', promptKind: kind });
+    if (!ticket.result) {
+      this.onTurn({ kind: 'admitted', promptKind: kind });
+      if (turn.callAbortPending) {
+        turn.callAbortPending = false;
+        const ownsTurn = ticket.callId ? turn.callId === ticket.callId : Boolean(turn.liveEpoch);
+        if (this.activeTurn === turn && ownsTurn) {
+          queueMicrotask(() => {
+            if (this.activeTurn !== turn || this.closed || this.stopping) return;
+            if (ticket.callId ? turn.callId !== ticket.callId : !turn.liveEpoch) return;
+            void this.#abortOwnedTurn(turn).catch(() => {});
+          });
+        }
+      }
+    }
     this.#settleTickets();
     return { status: 'admitted' };
   }
 
-  async #submitUserPrompt(message, images, steering) {
+  async #submitUserPrompt(message, images, steering, options = {}) {
     this.#promptGate({ steering });
     const validatedImages = validatePngImages(images);
     if (typeof message !== 'string' || (!message.trim() && !validatedImages?.length) || message.length > 10000 ||
@@ -1786,7 +2070,8 @@ class RpcConnection {
       this.#promptGate({ steering });
       if (epoch !== this.optionEpoch || revision !== this.revision) throw new Error(FILE_ERROR);
     } else if (/^@\S/.test(message.trimStart())) throw new Error(FILE_ERROR);
-    return this.#submitPrompt(steering ? 'steer' : 'ordinary', { message, images: validatedImages });
+    return this.#submitPrompt(steering ? 'steer' : 'ordinary', { message, images: validatedImages,
+      ...(options.callId && { callId: options.callId }) });
   }
 
   prompt(message, images) { return this.#submitUserPrompt(message, images, false); }
@@ -1796,11 +2081,274 @@ class RpcConnection {
     return this.#submitUserPrompt(message, images, true);
   }
 
-  async abortTurn() {
-    if (this.closed || this.stopping) return { status: 'idle' };
+  async promptFromCall(message, callId) {
+    if (!this.dailyWire || !this.hasVerifiedProject()) {
+      throw new Error('Connect to a verified OMP RPC v2 chat before using the Live assistant.');
+    }
+    if (typeof callId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(callId)) {
+      throw new Error('This Live call is no longer active.');
+    }
+    if (typeof message !== 'string' || !message.trim() || message.length > 10000 ||
+        /^[\/!$^]/.test(message.trimStart())) {
+      throw new Error('Enter plain text (no slash commands, shell shortcuts or delegated input; max 10000 characters).');
+    }
     const turn = this.activeTurn;
-    if (!turn) return { status: 'idle' };
-    if (turn.pendingAdmissions) throw new Error('Wait for OMP to acknowledge the prompt before stopping.');
+    if (turn) {
+      const owned = turn.callId === callId || Boolean(turn.liveEpoch);
+      if (!owned) throw new Error('This chat is working on something else. Wait for it to settle before sending from Live.');
+      return this.#submitUserPrompt(message, undefined, true, { callId });
+    }
+    return this.#submitUserPrompt(message, undefined, false, { callId });
+  }
+
+  async startLive() {
+    const live = this._voiceState.live, dictation = this._voiceState.dictation;
+    if (live.stage !== 'idle' || dictation.stage !== 'idle') throw new CommandRejected(VOICE_FAILURE_TEXT.busy);
+    const epoch = ++this._voiceState.epoch;
+    Object.assign(live, {
+      stage: 'starting', phase: 'connecting', muted: false, epoch, commandId: null,
+      startPending: true, stopPending: false, stopRequested: false, terminalSeen: false,
+      terminalError: '', stopPromise: null,
+    });
+    this.#voiceClearDrain('live');
+    const id = `desktop-live-start-${++this.nextRequest}`;
+    try {
+      return await this.#withComposerAction(async verify => {
+        await verify();
+        live.commandId = id;
+        const request = this.#command('live_start', {}, 'OMP could not start Live voice.', id, 60_000);
+        // Audio connection can take a while; admission is settled, so do not
+        // hold the composer lock for the whole signaling exchange.
+        this.checking = false;
+        this.#checkWhenIdle();
+        let data;
+        try { data = await request; }
+        catch (error) {
+          const stopped = live.stopRequested;
+          const terminalError = live.terminalError;
+          const hadTerminal = live.terminalSeen;
+          const mapped = error instanceof CommandRejected ? error.message : mapVoiceFailure('live_start', error?.message || '', error?.code);
+          live.startPending = false;
+          if (hadTerminal) {
+            this.#voiceTryIdle('live');
+            if (stopped) throw new CommandRejected(VOICE_FAILURE_TEXT.liveStopped);
+            if (terminalError) throw new CommandRejected(terminalError);
+            if (error instanceof CommandRejected) throw error;
+            throw new CommandRejected(mapped);
+          }
+          if (stopped) throw new CommandRejected(VOICE_FAILURE_TEXT.liveStopped);
+          if (mapped === VOICE_FAILURE_TEXT.unsupportedLive || mapped === VOICE_FAILURE_TEXT.busy) {
+            // The command was never admitted to a live controller, so no
+            // terminal live_end is guaranteed to drain it.
+            live.stage = 'idle';
+            live.epoch = 0;
+            live.terminalSeen = false;
+            live.stopRequested = false;
+            live.stopPending = false;
+            live.commandId = null;
+            live.phase = null;
+          } else {
+            live.stage = 'draining';
+            this.#voiceArmDrain('live', VOICE_FAILURE_TEXT.liveStopUnconfirmed);
+            if (mapped === VOICE_FAILURE_TEXT.timeout) {
+              // The server may still be opening the realtime call. Cancel it.
+              try { await this.#command('live_stop', {}, 'OMP could not cancel Live voice.', undefined, 10_000); }
+              catch { /* the drain deadline disconnects an uncertain writer */ }
+            }
+          }
+          if (terminalError) throw new CommandRejected(terminalError);
+          if (error instanceof CommandRejected) throw error;
+          throw new CommandRejected(mapped);
+        }
+        live.startPending = false;
+        if (live.terminalSeen || live.stopRequested || live.epoch !== epoch || live.stage !== 'starting') {
+          const terminalError = live.terminalError;
+          const stopped = live.stopRequested;
+          live.stopPending = false;
+          this.#voiceTryIdle('live');
+          throw new CommandRejected(terminalError || (stopped ? VOICE_FAILURE_TEXT.liveStopped : VOICE_FAILURE_TEXT.liveStopped));
+        }
+        live.stage = 'active';
+        return { status: 'ready', voice: typeof data?.voice === 'string' ? data.voice.slice(0, 64) : '' };
+      });
+    } catch (error) {
+      if (live.epoch === epoch && live.stage === 'starting' && live.startPending && !live.commandId) {
+        live.startPending = false;
+        live.stage = 'idle';
+        live.epoch = 0;
+      }
+      throw error instanceof CommandRejected ? error : new CommandRejected(mapVoiceFailure('live_start', error?.message || '', error?.code));
+    }
+  }
+
+  async stopLive() {
+    const live = this._voiceState.live;
+    if (live.stage === 'idle') return { status: 'idle' };
+    if (live.stopPromise) return live.stopPromise;
+    live.stopRequested = true;
+    live.stopPending = true;
+    const id = `desktop-live-stop-${++this.nextRequest}`;
+    live.stopPromise = (async () => {
+      try {
+        await this.#command('live_stop', {}, 'OMP could not stop Live voice.', id, 10_000);
+        live.stopPending = false;
+        live.stopPromise = null;
+        if (live.terminalSeen) this.#voiceTryIdle('live');
+        else {
+          live.stage = 'draining';
+          this.#voiceArmDrain('live', VOICE_FAILURE_TEXT.liveStopUnconfirmed);
+        }
+        return { status: 'stopped' };
+      } catch {
+        live.stopPending = false;
+        live.stopPromise = null;
+        const message = VOICE_FAILURE_TEXT.liveStopUnconfirmed;
+        if (live.terminalSeen) this.#voiceTryIdle('live');
+        else {
+          live.stage = 'draining';
+          this.#voiceArmDrain('live', message);
+        }
+        // Never leave a possibly live microphone behind an unacknowledged stop.
+        this.fail(message);
+        void this.stop();
+        throw new CommandRejected(message);
+      }
+    })();
+    return live.stopPromise;
+  }
+
+  async muteLive(muted) {
+    if (typeof muted !== 'boolean') throw new CommandRejected('Choose whether to mute the microphone.');
+    const live = this._voiceState.live;
+    if (live.stage !== 'active') throw new CommandRejected(VOICE_FAILURE_TEXT.busy);
+    let data;
+    try {
+      data = await this.#command('live_mute', { muted }, 'OMP could not change the microphone mute state.', undefined, 10_000);
+    } catch (error) {
+      throw error instanceof CommandRejected ? error : new CommandRejected(mapVoiceFailure('live_mute', error?.message || '', error?.code));
+    }
+    if (typeof data?.muted !== 'boolean') throw new CommandRejected(VOICE_FAILURE_TEXT.unknownLive);
+    live.muted = data.muted;
+    return { status: 'ready', muted: data.muted };
+  }
+
+  dictationIdle() { return this._voiceState.dictation.stage === 'idle'; }
+
+  async startDictation(captureId) {
+    if (typeof captureId !== 'string' || !captureId.trim() || captureId.length > 128) {
+      throw new CommandRejected('Choose a valid dictation capture id.');
+    }
+    const live = this._voiceState.live, d = this._voiceState.dictation;
+    if (live.stage !== 'idle' || d.stage !== 'idle') throw new CommandRejected(VOICE_FAILURE_TEXT.busy);
+    Object.assign(d, {
+      stage: 'starting', captureId, transcript: '', startPending: true, stopPending: false,
+      terminalSeen: false, terminalError: '', terminalText: '', stopRequested: false, stopPromise: null,
+    });
+    this.#voiceClearDrain('dictation');
+    const id = `desktop-dictation-start-${++this.nextRequest}`;
+    try {
+      return await this.#withComposerAction(async verify => {
+        await verify();
+        const request = this.#command('dictation_start', { captureId }, 'OMP could not start Dictation.', id, 600_000);
+        this.checking = false;
+        this.#checkWhenIdle();
+        let data;
+        try { data = await request; }
+        catch (error) {
+          const stopped = d.stopRequested;
+          const terminalError = d.terminalError;
+          const hadTerminal = d.terminalSeen;
+          const mapped = error instanceof CommandRejected ? error.message : mapVoiceFailure('dictation_start', error?.message || '', error?.code);
+          d.startPending = false;
+          if (hadTerminal) {
+            this.#voiceTryIdle('dictation');
+            if (stopped) throw new CommandRejected(VOICE_FAILURE_TEXT.dictationStopped);
+            if (terminalError) throw new CommandRejected(terminalError);
+            if (error instanceof CommandRejected) throw error;
+            throw new CommandRejected(mapped);
+          }
+          if (stopped) throw new CommandRejected(VOICE_FAILURE_TEXT.dictationStopped);
+          if (mapped === VOICE_FAILURE_TEXT.unsupportedDictation || mapped === VOICE_FAILURE_TEXT.sttDisabled ||
+              mapped === VOICE_FAILURE_TEXT.busy) {
+            d.stage = 'idle';
+            d.captureId = null;
+            d.terminalSeen = false;
+            d.stopRequested = false;
+            d.stopPending = false;
+          } else {
+            d.stage = 'draining';
+            this.#voiceArmDrain('dictation', VOICE_FAILURE_TEXT.dictationStopUnconfirmed);
+          }
+          if (error instanceof CommandRejected) throw error;
+          throw new CommandRejected(mapped);
+        }
+        d.startPending = false;
+        if (d.terminalSeen || d.stopRequested || d.stage !== 'starting' || d.captureId !== captureId) {
+          const terminalError = d.terminalError;
+          d.stopPending = false;
+          this.#voiceTryIdle('dictation');
+          throw new CommandRejected(terminalError || VOICE_FAILURE_TEXT.dictationStopped);
+        }
+        d.stage = 'active';
+        d.recordTimer = setTimeout(() => {
+          d.recordTimer = null;
+          void this.stopDictation().catch(() => {});
+        }, 120_000);
+        d.recordTimer.unref?.();
+        return { status: 'ready', captureId, ...(typeof data?.captureId === 'string' && data.captureId !== captureId ? {} : {}) };
+      });
+    } catch (error) {
+      if (d.captureId === captureId && d.stage === 'starting' && d.startPending && !d.terminalSeen) {
+        d.startPending = false;
+        d.stage = 'idle';
+        d.captureId = null;
+      }
+      throw error instanceof CommandRejected ? error : new CommandRejected(mapVoiceFailure('dictation_start', error?.message || '', error?.code));
+    }
+  }
+
+  async stopDictation() {
+    const d = this._voiceState.dictation;
+    if (d.stage === 'idle') return { status: 'idle', text: '' };
+    if (d.stopPromise) return d.stopPromise;
+    d.stopRequested = true;
+    d.stopPending = true;
+    clearTimeout(d.recordTimer);
+    d.recordTimer = null;
+    const id = `desktop-dictation-stop-${++this.nextRequest}`;
+    d.stopPromise = (async () => {
+      try {
+        const data = await this.#command('dictation_stop', {}, 'OMP could not stop Dictation.', id, 600_000);
+        d.stopPending = false;
+        d.stopPromise = null;
+        if (d.terminalSeen) this.#voiceTryIdle('dictation');
+        else {
+          d.stage = 'draining';
+          this.#voiceArmDrain('dictation', VOICE_FAILURE_TEXT.dictationStopUnconfirmed);
+        }
+        return { status: 'ready', text: typeof data?.text === 'string' ? data.text.slice(0, 8192) : '' };
+      } catch (error) {
+        d.stopPending = false;
+        d.stopPromise = null;
+        const hadTerminal = d.terminalSeen;
+        const terminalError = d.terminalError;
+        if (hadTerminal) this.#voiceTryIdle('dictation');
+        else {
+          d.stage = 'draining';
+          this.#voiceArmDrain('dictation', VOICE_FAILURE_TEXT.dictationStopUnconfirmed);
+          this.fail(VOICE_FAILURE_TEXT.dictationStopUnconfirmed);
+          void this.stop();
+        }
+        if (hadTerminal && terminalError) throw new CommandRejected(terminalError);
+        if (error instanceof CommandRejected) throw error;
+        throw new CommandRejected(mapVoiceFailure('dictation_stop', error?.message || '', error?.code));
+      }
+    })();
+    return d.stopPromise;
+  }
+
+  async #abortOwnedTurn(turn) {
+    if (this.closed || this.stopping) return { status: 'idle' };
     turn.aborting = true;
     this.#interruptTools();
     this.dialogs.cancelAll();
@@ -1834,24 +2382,30 @@ class RpcConnection {
     return { status: 'aborting', restored, truncated, imagesDropped };
   }
 
-  async stop() {
-    if (this.stopping) return this.closePromise;
-    this.stopping = true;
+  async abortTurn() {
+    if (this.closed || this.stopping) return { status: 'idle' };
+    const turn = this.activeTurn;
+    if (!turn) return { status: 'idle' };
+    if (turn.pendingAdmissions) {
+      if (turn.callId || turn.liveEpoch) {
+        turn.callAbortPending = true;
+        return { status: 'aborting' };
+      }
+      throw new Error('Wait for OMP to acknowledge the prompt before stopping.');
+    }
+    return this.#abortOwnedTurn(turn);
+  }
+
+ async stop() {
+  if (this.stopping) return this.closePromise;
+  this.stopping = true;
+    this.screenObserver?.close();
     this.echoIds.clear();
     this.dialogs.close();
     this.#interruptTools();
     if (!this.child || this.closed) return;
-    this.closePromise = new Promise(resolve => {
-      const graceful = setTimeout(() => this.child.kill(), 5000);
-      const forced = setTimeout(() => this.child.kill('SIGKILL'), 7000);
-      this.child.once('close', () => {
-        clearTimeout(graceful);
-        clearTimeout(forced);
-        resolve();
-      });
-    });
     if (this.settingsEnabled && !this.child.stdio[3].writableEnded) this.child.stdio[3].end();
-    this.child.stdin.end();
+    this.closePromise = stopRpcProcess(this.child, { group: process.platform !== 'win32' && this.launch === spawn });
     return this.closePromise;
   }
 }

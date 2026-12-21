@@ -125,12 +125,13 @@ function createInteractiveOwner({
   if (resume && newSession) throw new Error('Choose either an existing journal or an explicitly new chat.');
   if (!resume && !newSession) throw new Error('Interactive OMP requires an explicitly selected new chat or verified resume.');
   if (typeof isOwner !== 'function' || typeof validateIdentity !== 'function') throw new TypeError('Host ownership validators are required.');
-  let transport, started = false, closed = false, identity, sessionId, sessionFile, cwd, effectiveProfile;
+  let transport, startingTransport, started = false, closed = false, identity, sessionId, sessionFile, cwd, effectiveProfile;
   let pendingReview = null, reviewBusy = false, nextId = 0, nextUserMessage = 0, freshApproval;
   let activeTurn = false, composerBusy = false;
   let journalCheck = Promise.resolve(), awaitingJournal = false;
   let resolveSession, rejectSession;
   const sessionReady = new Promise((resolve, reject) => { resolveSession = resolve; rejectSession = reject; });
+  sessionReady.catch(() => {});
   const requests = new Map();
   const emit = (type, fields = {}) => { if (!closed && isOwner()) onEvent({ type, ...fields }); };
   const outputStreams = [];
@@ -451,7 +452,13 @@ function createInteractiveOwner({
     }
     if (selection?.mode === 'text') args.push('--no-tools');
     else args.push('--extension', extensionEntry || BRIDGE);
-    transport = await transportFactory({ executable, cwd, args, env, rows, cols });
+    if (closed || !isOwner()) throw new Error('Interactive OMP opening was cancelled.');
+    startingTransport = Promise.resolve(transportFactory({ executable, cwd, args, env, rows, cols }));
+    transport = await startingTransport;
+    if (closed || !isOwner()) {
+      await transport.close();
+      throw new Error('Interactive OMP opening was cancelled.');
+    }
     const failTransport = () => {
       if (closed) return;
       dismissQuestion();
@@ -502,7 +509,7 @@ function createInteractiveOwner({
       ]);
     }
     const modeResult = selection?.mode === 'text' ? null : await request('getMode').catch(() => null);
-    const options = selection?.mode === 'text' ? null : await getChatOptions().catch(() => null);
+    const options = selection?.mode === 'text' ? null : await getChatOptions({ query: '', view: 'summary' }).catch(() => null);
     return { status: 'ready', sessionId, sessionFile, cwd, mode: 'interactive',
       activeMode: modeResult?.mode || 'tools', activeObjective: modeResult?.objective,
       model: options?.current ? `${options.current.provider}/${options.current.id}` : undefined,
@@ -829,12 +836,14 @@ function createInteractiveOwner({
   }
   async function close() {
     closed = true;
+    rejectSession(new Error('Interactive OMP opening was cancelled.'));
     dismissQuestion();
     freshApproval = undefined;
     pendingReview = null;
     for (const pending of requests.values()) pending.reject(new Error('Interactive OMP closed.'));
     requests.clear();
-    if (transport) await transport.close();
+    const owned = transport || (startingTransport && await startingTransport.catch(() => null));
+    if (owned) await owned.close();
   }
   return {
     async abortTurn() {

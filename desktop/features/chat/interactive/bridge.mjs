@@ -311,7 +311,7 @@ function safeModel(model) {
   return chatOptions.modelOf(model) ? { provider: model.provider, id: model.id } : null;
 }
 function currentModel(ctx) {
-  return piRef.getModel?.() ?? ctx.model;
+  try { return piRef.getModel?.() ?? ctx.model; } catch { return ctx.model; }
 }
 
 function currentEffort(ctx) {
@@ -325,41 +325,54 @@ function currentEffort(ctx) {
 async function currentChatOptions(ctx, query = '') {
   const model = currentModel(ctx);
   const current = safeModel(model);
-  if (!current) return { status: 'unavailable', message: 'OMP has no active model. Check provider setup.' };
+  const read = chatOptions.pickerRead(query);
   const effort = currentEffort(ctx);
-  let levels = [], catalog = { models: [], total: 0 };
-  let catalogUnavailable = false;
-  try {
-    const models = await ctx.modelRegistry.getAvailable('chat');
-    catalog = chatOptions.interactiveCatalog(models, query);
-  } catch { catalogUnavailable = true; }
-  try {
-    const available = await ctx.getAvailableThinkingLevels?.();
-    levels = chatOptions.interactiveLevels(available ?? model.thinking?.efforts ?? model.reasoningLevels);
-  } catch { /* The model picker remains usable without an effort selector. */ }
-  return { status: 'ready', current, effort, levels, ...catalog, ...(catalogUnavailable && { catalogUnavailable }) };
+  const catalog = read.view === 'effort' ? { models: [], total: 0, catalogOmitted: true } :
+    await Promise.resolve().then(() => ctx.modelRegistry.getAvailable('chat')).then(
+      models => chatOptions.interactiveCatalog(models, read.query)
+    ).catch(() => ({ models: [], total: 0, catalogUnavailable: true }));
+  let levelInfo = { levels: [] };
+  if (['all', 'effort'].includes(read.view)) {
+    levelInfo = await chatOptions.resolveEfforts(model, async () => {
+      // The CLI selector calls AgentSession.getAvailableThinkingLevels(). An
+      // ExtensionContext is not an AgentSession and often lacks that method.
+      const session = getMainSession();
+      if (session && ctx === rootContext && session.sessionId === ctx.sessionManager.getSessionId() &&
+          session.sessionFile === ctx.sessionManager.getSessionFile() && session.sessionManager.getCwd() === ctx.cwd &&
+          chatOptions.sameModel(session.model, model) && typeof session.getAvailableThinkingLevels === 'function') {
+        return session.getAvailableThinkingLevels();
+      }
+      return ctx.getAvailableThinkingLevels?.();
+    });
+  }
+  return { status: 'ready', current, effort, ...levelInfo, ...catalog };
 }
 
 async function changeChatOption(ctx, args) {
   const choice = chatOptions.optionChoice(args.choice);
   const modelPick = Object.hasOwn(choice, 'id');
   const refused = message => ({ status: 'refused', message });
-  let selected;
+  let selected, validatedModel;
   if (modelPick) {
     const models = await ctx.modelRegistry.getAvailable('chat');
     selected = models.find(model => chatOptions.sameModel(model, choice));
     if (!selected) return refused('This model is no longer offered. Refresh the model list.');
     if (typeof piRef.setModel !== 'function') return refused('This OMP version cannot switch models here.');
   } else {
-    const before = await currentChatOptions(ctx);
-    if (!before.levels?.includes(choice.effort) || typeof piRef.setThinkingLevel !== 'function')
+    const before = await currentChatOptions(ctx, { query: '', view: 'effort' });
+    validatedModel = before.current;
+    if (!validatedModel || !before.levels?.includes(choice.effort) || typeof piRef.setThinkingLevel !== 'function')
       return refused('This effort is unavailable for the active model.');
   }
   const { ctx: active } = await verifiedRootSession(args);
   if (active.getPendingPlanReview?.()) return refused('Resolve the current plan review before changing model options.');
   if (modelPick) {
     if (await piRef.setModel(selected) === false) return refused('OMP declined this model. Check provider availability.');
-  } else await piRef.setThinkingLevel(choice.effort);
+  } else {
+    if (!chatOptions.sameModel(currentModel(active), validatedModel))
+      return refused('The active model changed. Reopen its effort picker.');
+    await piRef.setThinkingLevel(choice.effort);
+  }
   const after = await currentChatOptions((await verifiedRootSession(args)).ctx);
   if (after.status !== 'ready' || (modelPick ? !chatOptions.sameModel(after.current, choice) : after.effort !== choice.effort))
     return { status: 'uncertain', message: 'OMP did not confirm this selection. Refresh before sending.' };

@@ -1,0 +1,15 @@
+{
+  "id": "vault-rounding",
+  "kind": "vulnerable",
+  "scopeInclude": ["src/"],
+  "scopeExclude": ["test/"],
+  "truth": [
+    {
+      "id": "TRUTH-VAULT-ROUNDING",
+      "severity": "high",
+      "file": "src/Vault.sol",
+      "lineStart": 20,
+      "lineEnd": 41
+    }
+  ]
+}

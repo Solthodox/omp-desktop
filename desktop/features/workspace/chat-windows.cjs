@@ -56,7 +56,7 @@ function createChatWindows(limit = 8) {
       waiters.push({ resolve, reject });
     });
   }
-  function register(view, matches, stop, window, onActivate, onDeactivate, onResize) {
+  function register(view, matches, stop, window, onActivate, onDeactivate, onResize, profileLifecycle) {
     if (!host) host = window;
     if (host !== window) throw new Error('Workspace views must share the foreground window.');
     let readyResolve;
@@ -80,7 +80,7 @@ function createChatWindows(limit = 8) {
     view.webContents.once('destroyed', destroyed);
     let stopped = false;
     const entry = {
-      matches, onActivate, onDeactivate, onResize, ready,
+      matches, onActivate, onDeactivate, onResize, ready, profileLifecycle,
       stop: () => {
         if (stopped) return;
         stopped = true;
@@ -102,7 +102,7 @@ function createChatWindows(limit = 8) {
   }
   async function activate(view) {
     const entry = entries.get(view);
-    if (!entry || quitting || host?.isDestroyed()) return { status: 'unavailable' };
+    if (!entry || quitting || leaving || host?.isDestroyed()) return { status: 'unavailable' };
     const request = ++activationRequest;
     if (!await entry.ready) {
       if (entries.has(view)) {
@@ -141,12 +141,12 @@ function createChatWindows(limit = 8) {
     return { status: 'activated' };
   }
   function back(from) {
-    if (!entries.has(from) || active !== from || quitting) return { status: 'unavailable' };
+    if (!entries.has(from) || active !== from || quitting || leaving) return { status: 'unavailable' };
     const previous = [...entries.keys()].findLast(view => view !== from);
     return previous ? activate(previous) : { status: 'unavailable' };
   }
   function route(from, target, retain, create) {
-    if (!entries.has(from) || active !== from || quitting)
+    if (!entries.has(from) || active !== from || quitting || leaving)
       return { status: 'unavailable', message: 'This workspace is no longer active.' };
     let destination;
     if (target.id) for (const [view, entry] of entries) {
@@ -165,6 +165,38 @@ function createChatWindows(limit = 8) {
     if (!promise) return;
     closing.add(promise);
     promise.then(() => closing.delete(promise), () => closing.delete(promise));
+  }
+  // Keep the foreground document (its draft store/UI survives) but retire all
+  // writers and retained documents for the profile we are *leaving*. Never
+  // accept a renderer-provided profile or signal unrelated terminal OMPs.
+  let leaving;
+  async function leaveProfile(from) {
+    const current = entries.get(from);
+    if (quitting || from !== active || !current?.profileLifecycle) return { status: 'unavailable' };
+    if (leaving) return { status: 'unavailable', message: 'A profile switch is already in progress.' };
+    const key = current.profileLifecycle.key();
+    const group = [...entries].filter(([view, e]) => view === from || e.profileLifecycle?.key() === key);
+    leaving = true;
+    ++activationRequest;
+    let timer;
+    try {
+      const work = group.map(async ([view, e]) => {
+        settleActivation(view, new Error('The profile is closing.'));
+        await e.profileLifecycle.release();
+        if (view !== from && entries.get(view) === e) {
+          e.stop();
+          if (host && !host.isDestroyed()) host.contentView.removeChildView(view);
+          if (!view.webContents.isDestroyed()) view.webContents.close();
+        } else viewActivity.delete(view);
+      });
+      await Promise.race([Promise.all(work), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Close timeout')), 9500);
+      })]);
+      announce();
+      return { status: 'released' };
+    } catch {
+      return { status: 'unavailable', message: 'Could not finish closing the previous profile. Retry the switch.' };
+    } finally { clearTimeout(timer); leaving = false; }
   }
   function closeViews() {
     for (const [view, entry] of entries) {
@@ -193,7 +225,7 @@ function createChatWindows(limit = 8) {
     }
   }
   return {
-    register, route, back, closeAll, shutdown, drain, resize, waitForActive, reportActivity, markSeen,
+    register, route, back, leaveProfile, closeAll, shutdown, drain, resize, waitForActive, reportActivity, markSeen,
     get active() { return active; },
     get size() { return entries.size; },
   };

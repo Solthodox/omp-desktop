@@ -8,11 +8,17 @@ const path = require('node:path');
 
 const {
   auditPaths,
+  resolveAuditDir,
+  readRegularText,
   readScope,
-  writeScope,
   readFindings,
   postLead,
+  normalizeRelPath,
 } = require('./audit-schema.cjs');
+const {getReconStatus} = require('./audit-recon.cjs');
+const { startHunt, cancelHunt, getHuntStatus } = require('./audit-hunt.cjs');
+const auditUi = require('./audit-ui-state.cjs');
+const { buildPlaybookPrompt } = require('./audit-playbooks.js');
 const {
   resolveInsideWorkspace,
   citeCheckFinding,
@@ -20,7 +26,6 @@ const {
 } = require('./solidity-verify.cjs');
 const {
   detectWeb3Tools,
-  runSlither,
   runForgePoc,
 } = require('./web3-tools.cjs');
 const { exportBountyReport } = require('./bounty-report.cjs');
@@ -31,6 +36,7 @@ const STATIC_ASSETS = {
   '/': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
   '/index.html': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
   '/warroom.css': { file: 'warroom.css', contentType: 'text/css; charset=utf-8' },
+  '/static-analysis.js': {file:'static-analysis.js', contentType:'application/javascript; charset=utf-8'},
   '/warroom.js': { file: 'warroom.js', contentType: 'application/javascript; charset=utf-8' },
 };
 
@@ -56,15 +62,15 @@ function isAllowedHost(hostHeader, port) {
   );
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, limit = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
     req.on('data', chunk => {
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
+      if (total > limit) {
         reject(Object.assign(new Error('Request body too large.'), { statusCode: 413 }));
-        req.destroy();
+        chunks.length = 0;
         return;
       }
       chunks.push(chunk);
@@ -95,14 +101,18 @@ function sendJson(res, statusCode, payload) {
 }
 
 async function listSavedReports(cwd) {
-  const { reportsDir } = auditPaths(cwd);
   try {
+    const dir = await resolveAuditDir(cwd, { create: false });
+    if (!dir) return [];
+    const reportsDir = path.join(dir, 'reports');
+    const reportsDirStat = await fs.lstat(reportsDir);
+    if (reportsDirStat.isSymbolicLink() || !reportsDirStat.isDirectory()) return [];
     const entries = await fs.readdir(reportsDir, { withFileTypes: true });
     const reports = [];
     for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+      if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.md')) continue;
       const fullPath = path.join(reportsDir, entry.name);
-      const stat = await fs.stat(fullPath).catch(() => null);
+      const stat = await fs.lstat(fullPath).catch(() => null);
       reports.push({
         name: entry.name,
         relPath: `.omp-audit/reports/${entry.name}`,
@@ -158,47 +168,6 @@ async function readSourceSnippet(cwd, relFile, lineNumber, radius = 35) {
   };
 }
 
-function buildPlaybookPrompt(kind, scope, finding) {
-  const inScope = Array.isArray(scope?.include) && scope.include.length
-    ? scope.include.join(', ')
-    : 'src/, contracts/';
-
-  if (kind === 'recon') {
-    return [
-      'Run Stage 1 (Recon & Invariants) for this Web3 audit:',
-      '1. Call `audit_situation_report` first.',
-      `2. Inspect the in-scope contracts (${inScope}) and map actors, privileges, external calls, token flows, and core value-conservation invariants.`,
-      '3. Post any initial architectural leads via `audit_post_lead` with `provenance: "source-anchored"`.',
-    ].join('\n');
-  }
-  if (kind === 'vibe-hunt') {
-    return [
-      'Run Stage 2 (Multi-Lane Parallel Hunt) using Vibe mode if available:',
-      '1. Every lane MUST call `audit_situation_report` first so we do not duplicate existing leads or re-investigate refuted dead-ends.',
-      `2. Split in-scope contracts (${inScope}) into parallel audit lanes: (a) Access Control & Privileges, (b) Accounting, Shares & Rounding, (c) Oracles, Price Manipulation & Flash Loans, (d) Reentrancy & Cross-Contract State Machine.`,
-      '3. Post every concrete lead via `audit_post_lead` (exact file + line + vulnClass + summary + impact).',
-    ].join('\n');
-  }
-  if (kind === 'refute') {
-    return [
-      'Run Stage 3 (Adversarial Refutation & Deterministic Cite-Check):',
-      '1. Call `audit_situation_report` to list all active non-proven leads.',
-      '2. For each lead, actively try to disprove it. Use `audit_cite_check` to verify every claimed guard or modifier against executable Solidity code (never trust comments).',
-      '3. Update disproven leads with `audit_post_lead` setting `provenance: "refuted"` and `refutationReason`. Promote surviving leads to `provenance: "survived"`.',
-    ].join('\n');
-  }
-  if (kind === 'poc' && finding) {
-    const loc = finding.file ? `${finding.file}${finding.line ? `:${finding.line}` : ''}` : finding.id;
-    return [
-      `Build a minimal, fork-only Foundry PoC for finding ${finding.id} ("${finding.title}" at ${loc}):`,
-      '1. Write a clean Foundry test under `test/` demonstrating concrete exploit impact.',
-      `2. Run \`audit_run_poc\` with \`findingId: "${finding.id}"\`, \`testPath\`, and \`testName\` (strictly local/fork-only; never broadcast).`,
-      '3. If the test fails because the bug is actually guarded, mark the finding `provenance: "refuted"` with `audit_post_lead`.',
-    ].join('\n');
-  }
-  return '';
-}
-
 function createAuditWarroomServer({
   cwd,
   profile = 'security',
@@ -213,6 +182,7 @@ function createAuditWarroomServer({
 
   const token = crypto.randomBytes(24).toString('hex');
   const sseClients = new Set();
+  const staticRuns = auditUi.createStaticRunGroup();
   const activity = [];
   let server = null;
   let port = null;
@@ -221,6 +191,10 @@ function createAuditWarroomServer({
   let rootWatcher = null;
   let auditWatcher = null;
   let debounceTimer = null;
+  let generationTimer = null;
+  let readingGeneration = false;
+  let lastPushedMarker = null;
+  let generationError = false;
   let cachedTools = null;
 
   function pushActivity(kind, message, meta = null) {
@@ -238,6 +212,7 @@ function createAuditWarroomServer({
   }
 
   function broadcast(eventName, data) {
+    if (eventName === 'state') lastPushedMarker = data.refreshMarker;
     const frame = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of sseClients) {
       try {
@@ -255,11 +230,7 @@ function createAuditWarroomServer({
         (Array.isArray(list) ? list : []).map(item => [item.name, item]),
       );
     }
-    const [{ scope }, { findings }, reports] = await Promise.all([
-      readScope(cwd),
-      readFindings(cwd),
-      listSavedReports(cwd),
-    ]);
+    const [view, reports] = await Promise.all([auditUi.readState(cwd), listSavedReports(cwd)]);
     return {
       status: 'ready',
       cwd,
@@ -268,8 +239,7 @@ function createAuditWarroomServer({
       url,
       port,
       tools: cachedTools,
-      scope,
-      findings,
+      ...view,
       reports,
       activity: activity.slice(0, 40),
       updatedAt: new Date().toISOString(),
@@ -313,6 +283,24 @@ function createAuditWarroomServer({
 
   function startWatchers() {
     attachAuditWatcher();
+    // Scope proposals and canonical source/dependency inputs can change without
+    // a DB commit. Check the same freshness digest as Recon before pushing state.
+    generationTimer = setInterval(async () => {
+      if (!running || !sseClients.size || readingGeneration) return;
+      readingGeneration = true;
+      try {
+        const marker = await auditUi.readRefreshMarker(cwd);
+        if (running && (marker.refreshMarker !== lastPushedMarker || generationError)) {
+          const view = await buildStateSnapshot();
+          if (running) broadcast('state', view);
+        }
+        generationError = false;
+      } catch {
+        if (running && !generationError) broadcast('state-error', {message:'Audit state is unavailable. Refresh before acting.'});
+        generationError = true;
+      } finally { readingGeneration = false; }
+    }, 1500);
+    generationTimer.unref?.();
     try {
       rootWatcher = fsSync.watch(cwd, { persistent: false }, (_eventType, filename) => {
         if (filename === '.omp-audit') {
@@ -330,6 +318,7 @@ function createAuditWarroomServer({
   }
 
   function stopWatchers() {
+    clearInterval(generationTimer); generationTimer = null;
     if (debounceTimer) {
       clearTimeout(debounceTimer);
       debounceTimer = null;
@@ -398,6 +387,8 @@ function createAuditWarroomServer({
       });
       try {
         const snapshot = await buildStateSnapshot();
+        // A newly joined client must not consume a generation update on behalf of existing subscribers.
+        if (sseClients.size === 1) lastPushedMarker = snapshot.refreshMarker;
         res.write(`event: state\ndata: ${JSON.stringify(snapshot)}\n\n`);
       } catch {
         // Initial push failed; client can still call /api/state
@@ -426,10 +417,20 @@ function createAuditWarroomServer({
         sendJson(res, 400, { ok: false, error: 'Invalid report name.' });
         return;
       }
-      const { reportsDir } = auditPaths(cwd);
-      const fullPath = path.join(reportsDir, name);
       try {
-        const markdown = await fs.readFile(fullPath, 'utf8');
+        const dir = await resolveAuditDir(cwd, { create: false });
+        if (!dir) {
+          sendJson(res, 404, { ok: false, error: 'Report not found.' });
+          return;
+        }
+        const reportsDir = path.join(dir, 'reports');
+        const reportsDirStat = await fs.lstat(reportsDir);
+        if (reportsDirStat.isSymbolicLink() || !reportsDirStat.isDirectory()) {
+          sendJson(res, 404, { ok: false, error: 'Report not found.' });
+          return;
+        }
+        const fullPath = path.join(reportsDir, name);
+        const markdown = await readRegularText(fullPath);
         sendJson(res, 200, { ok: true, name, relPath: `.omp-audit/reports/${name}`, markdown });
       } catch {
         sendJson(res, 404, { ok: false, error: 'Report not found.' });
@@ -439,43 +440,38 @@ function createAuditWarroomServer({
 
     if (req.method === 'POST' && pathname === '/api/scope') {
       const body = await readJsonBody(req);
-      const saved = await writeScope(cwd, body);
+      const saved = await auditUi.approveScope(cwd, body.scope || body, 'warroom-human', body.expectedScopeRevision);
       attachAuditWatcher();
       pushActivity('scope', 'Updated .omp-audit/scope.json');
       const snapshot = await buildStateSnapshot();
       broadcast('state', snapshot);
-      sendJson(res, 200, { ok: true, scope: saved.scope });
+      sendJson(res, 200, {
+        ok: true,
+        ...saved,
+      });
       return;
     }
 
     if (req.method === 'POST' && pathname === '/api/slither') {
-      pushActivity('slither', 'Running Slither static analysis…');
-      const { scope } = await readScope(cwd);
-      const result = await runSlither(cwd, scope, { env });
-      if (!result.ok) {
-        pushActivity('slither', `Slither failed: ${result.error}`);
-        sendJson(res, 400, { ok: false, error: result.error || 'Slither run failed.' });
-        return;
-      }
-      let created = 0;
-      let updated = 0;
-      for (const lead of result.leads) {
-        const resLead = await postLead(cwd, lead);
-        if (resLead.action === 'created') created++;
-        else updated++;
-      }
-      attachAuditWatcher();
-      pushActivity('slither', `Slither finished: ${result.leads.length} in-scope (${created} new, ${updated} corroborated)`);
+      const result = await staticRuns.run(signal => auditUi.runLegacySlither(cwd, {}, {signal}));
       const snapshot = await buildStateSnapshot();
+      pushActivity('slither', 'Slither: ' + result.status);
       broadcast('state', snapshot);
-      sendJson(res, 200, {
-        ok: true,
-        totalDetectors: result.totalDetectors,
-        inScopeLeads: result.leads.length,
-        created,
-        updated,
-        findings: snapshot.findings,
-      });
+      sendJson(res, result.ok ? 200 : 400, {...result, findings:snapshot.findings});
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/api/static/artifacts') {
+      const body = await readJsonBody(req, 4 * 1024 * 1024);
+      const result = await auditUi.registerReport(cwd, body);
+      sendJson(res, 201, {ok:true, result});
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/api/static/run') {
+      const body = await readJsonBody(req);
+      const result = await staticRuns.run(signal => auditUi.startStatic(cwd, body, {signal}));
+      pushActivity('static', 'Static batch: ' + result.status);
+      broadcast('state', await buildStateSnapshot());
+      sendJson(res, 200, {ok:true, result});
       return;
     }
 
@@ -486,30 +482,46 @@ function createAuditWarroomServer({
         line: body.line,
         claimedGuard: body.claimedGuard || '',
       });
+      let locationMismatch = false;
+      let expectedLocation = null;
       if (body.findingId) {
         const { findings } = await readFindings(cwd);
         const existing = findings.find(f => f.id === body.findingId);
         if (existing) {
-          await postLead(cwd, {
-            id: existing.id,
-            title: existing.title,
-            file: existing.file,
-            line: existing.line,
-            vulnClass: existing.vulnClass,
-            enclosing: result.enclosing,
-            citeCheck: result,
-            provenance: result.verified && existing.provenance === 'hypothesis' ? 'source-anchored' : existing.provenance,
-            incrementSmoke: false,
-          });
+          const reqFile = normalizeRelPath(body.file, cwd);
+          const storedFile = normalizeRelPath(existing.file || '', cwd);
+          const reqLine = Math.max(0, Math.floor(Number(body.line) || 0));
+          const storedLine = Math.max(0, Math.floor(Number(existing.line) || 0));
+          const fileMatches = Boolean(storedFile) && reqFile === storedFile;
+          const lineMatches = storedLine > 0 && reqLine === storedLine;
+          if (!fileMatches || !lineMatches) {
+            locationMismatch = true;
+            expectedLocation = `${storedFile}${storedLine ? `:${storedLine}` : ''}`;
+          } else {
+            await postLead(cwd, {
+              id: existing.id, expectedRowVersion: body.expectedRowVersion ?? existing.rowVersion,
+              title: existing.title,
+              file: existing.file,
+              line: existing.line,
+              vulnClass: existing.vulnClass,
+              enclosing: result.enclosing,
+              citeCheck: result,
+              provenance: result.verified && existing.provenance === 'hypothesis' ? 'source-anchored' : existing.provenance,
+              incrementSmoke: false,
+            });
+          }
         }
       }
+      const payload = locationMismatch
+        ? { ...result, locationMismatch: true, findingNotUpdated: true, expectedLocation }
+        : result;
       pushActivity(
         'cite-check',
-        `Cite-check ${result.file || body.file}:${result.line || body.line} → ${result.verified ? 'VERIFIED' : 'NOT VERIFIED'}`,
+        `Cite-check ${result.file || body.file}:${result.line || body.line} → ${result.verified ? 'VERIFIED' : 'NOT VERIFIED'}${locationMismatch ? ` (mismatch; expected ${expectedLocation})` : ''}`,
       );
       const snapshot = await buildStateSnapshot();
       broadcast('state', snapshot);
-      sendJson(res, 200, { ok: true, result, findings: snapshot.findings });
+      sendJson(res, 200, { ok: true, result: payload, findings: snapshot.findings });
       return;
     }
 
@@ -539,6 +551,7 @@ function createAuditWarroomServer({
             line: existing.line,
             vulnClass: existing.vulnClass,
             provenance: result.passed ? 'poc-proven' : (result.compiled ? 'poc-compiled' : existing.provenance),
+            internalEvidence: true,
             poc: {
               testPath: body.testPath || null,
               testName: body.testName || null,
@@ -576,18 +589,38 @@ function createAuditWarroomServer({
         sendJson(res, 404, { ok: false, error: 'Finding not found.' });
         return;
       }
-      const updated = await postLead(cwd, {
-        id: existing.id,
-        title: existing.title,
-        file: existing.file,
-        line: existing.line,
-        vulnClass: existing.vulnClass,
-        provenance: body.provenance || existing.provenance,
-        refutationReason: body.refutationReason !== undefined ? body.refutationReason : existing.refutationReason,
-        note: body.note || '',
-        lane: 'human-triage',
-        incrementSmoke: false,
-      });
+      const provenance = body.provenance || existing.provenance;
+      const reason = typeof body.reopenReason === 'string' ? body.reopenReason.trim() : '';
+      const evidence = typeof body.reopenEvidence === 'string' ? body.reopenEvidence.trim() : '';
+      const reopening = existing.provenance === 'refuted' && provenance !== 'refuted';
+      if (reopening && (!reason || !evidence || reason.length > 1000 || evidence.length > 1000)) {
+        sendJson(res, 400, { ok:false, error:'Reopening requires a reason and a new evidence reference (1–1000 characters each).' });
+        return;
+      }
+      let updated;
+      try {
+        updated = await postLead(cwd, {
+          id: existing.id, expectedRowVersion: body.expectedRowVersion ?? existing.rowVersion ?? 0,
+          title: existing.title,
+          file: existing.file,
+          line: existing.line,
+          vulnClass: existing.vulnClass,
+          provenance,
+          refutationReason: reopening ? null : (body.refutationReason !== undefined ? body.refutationReason : existing.refutationReason),
+          ...(reopening ? {reopenReason:reason,reopenEvidence:evidence} : {}),
+          note: body.note || '',
+          lane: 'human-triage',
+          incrementSmoke: false,
+        });
+      } catch (error) {
+        if (error.code !== 'STALE_FINDING') throw error;
+        sendJson(res,409,{ok:false,error:error.message});
+        return;
+      }
+      if (reopening && updated.finding.provenance === 'refuted') {
+        sendJson(res,409,{ok:false,error:'Finding remains refuted. Refresh and review the current evidence.'});
+        return;
+      }
       pushActivity('triage', `Updated ${existing.id} → ${updated.finding.provenance}`);
       const snapshot = await buildStateSnapshot();
       broadcast('state', snapshot);
@@ -612,28 +645,101 @@ function createAuditWarroomServer({
       return;
     }
 
+    if (req.method === 'POST' && pathname === '/api/hunt/start') {
+      await readJsonBody(req);
+      try {
+        const started = await startHunt(cwd, { approvedBy: 'warroom-human', surface: 'warroom' });
+        const status = await getHuntStatus(cwd);
+        const result = { ...status, prompt: started.prompt, reused: started.reused, huntStatus: status.state };
+        pushActivity('hunt', `Hunt ${result.runId || ''} ${started.reused ? 'reused' : 'started'} (${status.state})`);
+        broadcast('state', await buildStateSnapshot());
+        sendJson(res, 200, { ok: true, result });
+      } catch (error) {
+        sendJson(res, 409, { ok: false, error: error?.message || 'Could not start Stage 2 hunt.' });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/hunt/cancel') {
+      await readJsonBody(req);
+      try {
+        const status = await cancelHunt(cwd, { approvedBy: 'warroom-human', surface: 'warroom' });
+        pushActivity('hunt', `Hunt ${status.runId || ''} cancelled`);
+        broadcast('state', await buildStateSnapshot());
+        sendJson(res, 200, { ok: true, result: status });
+      } catch (error) {
+        sendJson(res, 409, { ok: false, error: error?.message || 'Could not cancel Stage 2 hunt.' });
+      }
+      return;
+    }
+
     if (req.method === 'POST' && pathname === '/api/prompt') {
       const body = await readJsonBody(req);
-      const { scope } = await readScope(cwd);
-      let finding = null;
-      if (body.findingId) {
-        const { findings } = await readFindings(cwd);
-        finding = findings.find(f => f.id === body.findingId) || null;
-      }
-      const prompt = typeof body.prompt === 'string' && body.prompt.trim()
-        ? body.prompt.trim()
-        : buildPlaybookPrompt(body.kind, scope, finding);
-      if (!prompt) {
-        sendJson(res, 400, { ok: false, error: 'Unknown playbook kind or empty prompt.' });
+      const [scopeRes, reconStatus] = await Promise.all([readScope(cwd), getReconStatus(cwd)]);
+      if (body.kind === 'vibe-hunt' && reconStatus.state !== 'ready') {
+        const errMsg = `Stage 2 Vibe Hunt requires a ready Recon snapshot (current state: "${reconStatus.state}"). Publish Stage 1 Recon first.`;
+        pushActivity('prompt', `Blocked "vibe-hunt" dispatch: ${errMsg}`);
+        sendJson(res, 409, { ok: false, error: errMsg, reconState: reconStatus.state, reasons: reconStatus.reasons });
         return;
       }
       if (typeof onDispatchPrompt !== 'function') {
         sendJson(res, 503, { ok: false, error: 'OMP chat dispatch is unavailable.' });
         return;
       }
-      onDispatchPrompt({ kind: body.kind || 'custom', prompt, findingId: finding?.id || null });
-      pushActivity('prompt', `Dispatched "${body.kind || 'custom'}" playbook to active OMP chat`);
-      sendJson(res, 200, { ok: true, dispatched: true });
+      let huntDispatch = null;
+      if (body.kind === 'vibe-hunt') {
+        try {
+          const started = await startHunt(cwd, { approvedBy: 'warroom-human', surface: 'warroom' });
+          const huntStatus = await getHuntStatus(cwd);
+          huntDispatch = {
+            huntRunId: started.hunt.runId,
+            reused: started.reused,
+            huntStatus: huntStatus.state,
+            prompt: started.prompt,
+          };
+        } catch (error) {
+          sendJson(res, 409, { ok: false, error: error?.message || 'Could not start Stage 2 hunt.' });
+          return;
+        }
+      }
+      let finding = null;
+      if (body.findingId) {
+        const { findings } = await readFindings(cwd);
+        finding = findings.find(f => f.id === body.findingId) || null;
+      }
+      const prompt = huntDispatch
+        ? huntDispatch.prompt
+        : (typeof body.prompt === 'string' && body.prompt.trim()
+          ? body.prompt.trim()
+          : buildPlaybookPrompt(body.kind, {
+              scope: scopeRes.scope,
+              scopeStatus: scopeRes.status,
+              reconStatus,
+              finding,
+            }));
+      if (!prompt) {
+        sendJson(res, 400, { ok: false, error: 'Unknown playbook kind or empty prompt.' });
+        return;
+      }
+      onDispatchPrompt({
+        kind: body.kind || 'custom',
+        prompt,
+        findingId: finding?.id || null,
+        ...(huntDispatch ? {
+          huntRunId: huntDispatch.huntRunId,
+          reused: huntDispatch.reused,
+          huntStatus: huntDispatch.huntStatus,
+        } : {}),
+      });
+      if (huntDispatch) {
+        pushActivity('hunt', `Hunt ${huntDispatch.huntRunId} ${huntDispatch.reused ? 'reused' : 'started'} (${huntDispatch.huntStatus}); dispatched Vibe director prompt`);
+        broadcast('state', await buildStateSnapshot());
+      } else {
+        pushActivity('prompt', `Dispatched "${body.kind || 'custom'}" playbook to active OMP chat`);
+      }
+      sendJson(res, 200, { ok: true, dispatched: true, ...(huntDispatch ? {
+        huntRunId: huntDispatch.huntRunId, reused: huntDispatch.reused, huntStatus: huntDispatch.huntStatus,
+      } : {}) });
       return;
     }
 
@@ -689,6 +795,7 @@ function createAuditWarroomServer({
   async function stop() {
     if (!running && !server) return;
     running = false;
+    const cancelling = staticRuns.abort();
     stopWatchers();
     for (const res of sseClients) {
       try { res.end(); } catch {}
@@ -706,6 +813,7 @@ function createAuditWarroomServer({
         }
       });
     }
+    await cancelling;
   }
 
   return {

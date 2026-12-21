@@ -1,0 +1,15 @@
+{
+  "id": "reentrancy-claim",
+  "kind": "vulnerable",
+  "scopeInclude": ["src/"],
+  "scopeExclude": ["test/"],
+  "truth": [
+    {
+      "id": "TRUTH-REENTRANCY-CLAIM",
+      "severity": "high",
+      "file": "src/ClaimVault.sol",
+      "lineStart": 11,
+      "lineEnd": 17
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+/* A live region in the chat header, never a modal or an input interceptor. */
+#session-load-status { pointer-events: none; color: var(--secondary); font-size: .8rem; line-height: 1.5; }
+#session-load-status:not(:empty) { display: flex; align-items: center; gap: .45rem; margin-top: .25rem; }
+#session-load-status[data-state="loading"]::before {
+  content: ""; width: .85em; height: .85em; flex: none; border: 2px solid currentColor;
+  border-right-color: transparent; border-radius: 50%; animation: omp-session-spin .8s linear infinite;
+}
+@keyframes omp-session-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  #session-load-status[data-state="loading"]::before { animation: none; }
+}

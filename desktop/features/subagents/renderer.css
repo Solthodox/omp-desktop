@@ -15,7 +15,7 @@
 #activity-float { position: absolute; z-index: 3; inset: .7rem .65rem auto auto; max-width: calc(100% - 1.3rem); }
 .timeline:has(#turns:empty) #activity-float { display: none; }
 .conversation:has(.timeline.activity-gutter) :is(.timeline, .composer, .chat-overview, .welcome) {
-  --chat-right-reserve: max(calc(var(--inspector-width, 0px) + var(--chat-gutter)), 332px);
+  --chat-card-space: 316px; /* 300px floating card plus its inset */
 }
 .timeline:has(#activity-float:not([hidden]) #activity-trigger:not([hidden])) #turns:not(:empty) { margin-block-start: 2.6rem; }
 

@@ -37,10 +37,12 @@ async function homeAllowsSkillBootstrap(home) {
  * resolveScope returns the host-selected executable/version/cwd/profile,
  * actual agentDir, ordered configFiles, environment allowlist and generation
  * token. Cold reads use an isolated OMP bootstrap and Settings.loadReadOnly;
- * mutations are exclusively sent to the matching live OMP writer bridge.
+ * writes use the matching live writer or an explicitly enabled, settings-only global worker.
  */
-function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__dirname, 'settings-bridge.mjs'), spawnImpl = spawn } = {}) {
+function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__dirname, 'settings-bridge.mjs'), spawnImpl = spawn, allowDetachedGlobalWrites = false } = {}) {
   if (typeof resolveScope !== 'function') throw new TypeError('resolveScope is required');
+  const canWriteDetached = () => typeof allowDetachedGlobalWrites === 'function'
+    ? allowDetachedGlobalWrites() === true : allowDetachedGlobalWrites === true;
   let serial = 0;
   const PAGE_SIZE = 100;
   const tokenSecret = randomBytes(32);
@@ -143,15 +145,22 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
       }
     });
     const request = { operation: op, scope: { cwd: scope.cwd, agentDir: scope.agentDir, configFiles: scope.configFiles, home: scope.home, env: scope.readEnv || {}, requested: scope.requested, version: scope.version,
+      ...(op === 'applyGlobalSetting' && { expectedConfigFiles: scope.expectedConfigFiles, token: scope.token }),
       ...(discoverSkills && { profile: scope.profile }) }, payload };
     const inputFrame = JSON.stringify(request) + '\n';
     let timeout;
     try {
+      // Scratch startup is asynchronous. Recheck authority immediately before
+      // sending the mutation to OMP, including unfiled writers without a session id.
+      if (op === 'applyGlobalSetting' &&
+          ((await resolve(scope.requested)).token !== scope.token || !canWriteDetached())) return safeStatus('stale');
       if (Buffer.byteLength(inputFrame) > MAX_FRAME) return safeStatus('unavailable');
       timeout = setTimeout(() => { if (child.exitCode === null) child.kill('SIGKILL'); }, 30000);
       child.stdio[3].end(inputFrame);
       const answer = await Promise.race([response, closed.then(() => null)]);
       if (!answer) return { status: 'unavailable', failure: 'worker-exit' };
+      if (op === 'applyGlobalSetting' && ['saved','stale','conflict','invalid','unsupported','unavailable'].includes(answer.status) &&
+          answer.result?.status === answer.status) return answer.result;
       if (answer.status === 'too-large') return safeStatus('too-large');
       if (answer.status !== 'ok') return { status: 'unavailable', failure: answer.result?.failure || 'helper-refused' };
       return answer.result;
@@ -195,8 +204,12 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
           return [{ id: item.id, label: item.label, type: 'terminal', writable: false,
             unavailableReason: 'Available in the OMP terminal only.' }];
         }
-        return [{ ...item, writable: Boolean(bridge?.request) && item.writable === true,
-          unavailableReason: bridge?.request ? item.unavailableReason : 'Open a configured-tools chat to edit this profile.' }];
+        const detached = canWriteDetached() && scope.requested === 'global' && !item.sensitive;
+        return [{ ...item, writable: Boolean(bridge?.request || detached) && item.writable === true,
+          unavailableReason: bridge?.request || detached ? item.unavailableReason :
+            scope.requested === 'project' ? 'Project settings are read-only.' :
+            item.sensitive ? 'Open a configured-tools chat to use the isolated credential editor.' :
+            'Open a configured-tools chat to edit this profile.' }];
       });
       return { ...result, items };
     }
@@ -257,7 +270,9 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
       if (!binding.writable || s.requested !== 'global') return safeStatus('unavailable');
       const requestScope = { token: s.token, cwd: s.cwd, agentDir: s.agentDir, configFiles: s.expectedConfigFiles, requested: s.requested, sessionId: s.sessionId };
       const payload = { token, settingId: binding.id, expectedLeaf: binding.expectedLeaf, edit };
-      return bridge?.request ? bridge.request('settings', { operation: 'applySetting', scope: requestScope, payload }) : safeStatus('unavailable');
+      if (bridge?.request) return bridge.request('settings', { operation: 'applySetting', scope: requestScope, payload });
+      if (!canWriteDetached() || binding.sensitive || s.sessionId) return safeStatus('unavailable');
+      return cold(s, 'applyGlobalSetting', payload);
     }, true);
   };
   const roleChoices = async ({ scope = 'global', role, query = '' } = {}) => {

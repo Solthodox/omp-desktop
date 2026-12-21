@@ -494,20 +494,12 @@ label { display: block; font-size: .88rem; font-weight: 500; }
     var(--canvas);
 }
 .timeline, .composer, .chat-overview, .welcome {
-  --chat-left-inset: var(--sessions-width, 18.5vw);
-  --chat-right-inset: var(--inspector-width, 22vw);
+  /* Center inside the available pane, not the window. Only spend space on
+     gutters once the text reaches its reading measure or a real card is open. */
   --chat-gutter: clamp(.75rem, 2.2cqi, 1.5rem);
-  --chat-right-reserve: calc(var(--chat-right-inset) + var(--chat-gutter));
-  --chat-global-pad: max(
-    calc((100vw - var(--measure)) / 2),
-    calc(var(--chat-left-inset) + var(--chat-gutter)),
-    var(--chat-right-reserve)
-  );
-  /* Keep the chat window-centered until mirroring a wide rail would squeeze
-     the reading column. Then spend the available space on content instead. */
-  --chat-pad-limit: calc(100cqi - 34rem - var(--chat-gutter));
-  --chat-pad-start: clamp(var(--chat-gutter), calc(var(--chat-global-pad) - var(--chat-left-inset)), var(--chat-pad-limit));
-  --chat-pad-end: clamp(var(--chat-gutter), calc(var(--chat-global-pad) - var(--chat-right-inset)), var(--chat-pad-limit));
+  --chat-card-space: 0px;
+  --chat-pad-start: max(var(--chat-gutter), calc((100cqi - var(--chat-card-space) - var(--measure)) / 2));
+  --chat-pad-end: calc(var(--chat-pad-start) + var(--chat-card-space));
 }
 #turns, .composer, .chat-overview, .welcome { scrollbar-gutter: stable both-edges; }
 .chat-overview {

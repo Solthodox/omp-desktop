@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Web3 Audit Harness — Architecture Flow</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --ink: #0f172a;
+      --muted: #475569;
+      --line: #e2e8f0;
+      --accent: #1d4ed8;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.55;
+    }
+    header.top {
+      position: sticky; top: 0; z-index: 10;
+      background: rgba(15, 23, 42, 0.95);
+      color: #f8fafc;
+      padding: 12px 24px;
+      display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+      box-shadow: 0 2px 10px rgba(15, 23, 42, 0.18);
+    }
+    header.top h1 { font-size: 16px; margin: 0; font-weight: 650; }
+    header.top nav { display: flex; gap: 6px; flex-wrap: wrap; }
+    header.top nav a {
+      color: #cbd5e1; text-decoration: none; font-size: 12px;
+      padding: 3px 8px; border-radius: 999px; border: 1px solid rgba(148, 163, 184, 0.35);
+    }
+    header.top nav a:hover { color: #fff; background: rgba(59, 130, 246, 0.35); }
+    header.top .links { margin-left: auto; display: flex; gap: 10px; font-size: 12px; }
+    header.top .links a { color: #93c5fd; }
+    main { max-width: 1480px; margin: 0 auto; padding: 22px 24px 80px; }
+    .intro { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; margin-bottom: 22px; }
+    .intro h1 { margin: 0 0 8px; font-size: 24px; }
+    .intro p { margin: 8px 0; color: var(--muted); }
+    .intro code { background: #eef2ff; color: #1e3a8a; padding: 1px 5px; border-radius: 5px; font-size: 0.9em; }
+    section.diagram-card {
+      background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+      padding: 16px 20px 20px; margin: 20px 0;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    }
+    section.diagram-card > h2 { margin: 0 0 6px; font-size: 19px; }
+    section.diagram-card > p, section.diagram-card li { color: var(--muted); }
+    .diagram-toolbar { display: flex; gap: 6px; align-items: center; margin: 10px 0 8px; }
+    .diagram-toolbar button {
+      border: 1px solid #cbd5e1; background: #f8fafc; color: #0f172a;
+      padding: 4px 10px; border-radius: 8px; cursor: pointer; font-size: 12px;
+    }
+    .diagram-toolbar button:hover { background: #e2e8f0; }
+    .diagram-toolbar span { font-size: 12px; color: #64748b; margin-left: 4px; }
+    .diagram-viewport {
+      border: 1px solid var(--line); border-radius: 10px; background: #fff;
+      overflow: auto; max-height: 78vh; padding: 12px;
+    }
+    .diagram-viewport svg { max-width: none !important; height: auto; display: block; transform-origin: top left; }
+    .diagram-error {
+      background: #fef2f2; border: 1px solid #fecaca; color: #991b1b;
+      padding: 10px 12px; border-radius: 8px; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px;
+    }
+    .loading { color: var(--muted); padding: 12px; }
+    footer { color: #64748b; font-size: 12px; margin-top: 40px; text-align: center; }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <h1>Web3 Audit Harness — Architecture Flow</h1>
+    <nav id="nav"></nav>
+    <div class="links">
+      <a href="./audit-harness-flow.md" target="_blank" rel="noopener">Markdown source</a>
+      <a href="./audit-harness-flow.excalidraw" target="_blank" rel="noopener">Excalidraw JSON</a>
+    </div>
+  </header>
+  <main>
+    <div class="intro" id="intro"><div class="loading">Loading diagrams…</div></div>
+    <div id="content"></div>
+    <footer>Rendered locally from <code>docs/audit-harness-flow.md</code> with Mermaid.</footer>
+  </main>
+
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
+
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: 'strict',
+      theme: 'default',
+      flowchart: { useMaxWidth: false, htmlLabels: true, curve: 'basis' },
+    });
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function inlineMarkdown(s) {
+      let out = escapeHtml(s);
+      out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+      out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+      return out;
+    }
+
+    function renderViewport(section, source) {
+      const toolbar = document.createElement('div');
+      toolbar.className = 'diagram-toolbar';
+      const minus = document.createElement('button'); minus.type = 'button'; minus.textContent = '− Zoom out';
+      const plus = document.createElement('button'); plus.type = 'button'; plus.textContent = '+ Zoom in';
+      const reset = document.createElement('button'); reset.type = 'button'; reset.textContent = 'Reset';
+      const label = document.createElement('span'); label.textContent = '100%';
+      toolbar.append(minus, plus, reset, label);
+
+      const viewport = document.createElement('div');
+      viewport.className = 'diagram-viewport';
+      const pre = document.createElement('pre');
+      pre.className = 'mermaid';
+      pre.textContent = source;
+      viewport.appendChild(pre);
+
+      let scale = 1;
+      const applyScale = () => {
+        label.textContent = `${Math.round(scale * 100)}%`;
+        const svg = viewport.querySelector('svg');
+        if (svg) svg.style.width = `${Math.round(svg.viewBox?.baseVal?.width || svg.getBoundingClientRect().width || 1000) * scale}px`;
+      };
+      minus.addEventListener('click', () => { scale = Math.max(0.35, scale - 0.15); applyScale(); });
+      plus.addEventListener('click', () => { scale = Math.min(2.5, scale + 0.15); applyScale(); });
+      reset.addEventListener('click', () => { scale = 1; applyScale(); });
+
+      section.append(toolbar, viewport);
+      return pre;
+    }
+
+    async function main() {
+      const res = await fetch('./audit-harness-flow.md', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`Failed to fetch markdown: ${res.status}`);
+      const md = await res.text();
+      const lines = md.split(/\r?\n/);
+
+      const intro = document.getElementById('intro');
+      intro.innerHTML = '';
+      intro.style.display = 'none';
+
+      const content = document.getElementById('content');
+      const nav = document.getElementById('nav');
+      let currentSection = null;
+      let currentList = null;
+      let paragraph = [];
+      let i = 0;
+
+      const flushParagraph = () => {
+        if (!paragraph.length) return;
+        const p = document.createElement('p');
+        p.innerHTML = inlineMarkdown(paragraph.join(' '));
+        (currentSection || intro).appendChild(p);
+        paragraph = [];
+      };
+
+      const pendingDiagrams = [];
+
+      while (i < lines.length) {
+        const line = lines[i];
+        if (line.startsWith('```')) {
+          flushParagraph();
+          currentList = null;
+          const lang = line.slice(3).trim();
+          const buf = [];
+          i++;
+          while (i < lines.length && !lines[i].startsWith('```')) { buf.push(lines[i]); i++; }
+          i++;
+          if (lang === 'mermaid') {
+            if (!currentSection) {
+              currentSection = document.createElement('section');
+              currentSection.className = 'diagram-card';
+              content.appendChild(currentSection);
+            }
+            const pre = renderViewport(currentSection, buf.join('\n'));
+            pendingDiagrams.push(pre);
+          } else {
+            const pre = document.createElement('pre');
+            pre.textContent = buf.join('\n');
+            (currentSection || intro).appendChild(pre);
+          }
+          continue;
+        }
+        if (line.startsWith('## ')) {
+          flushParagraph();
+          currentList = null;
+          const title = line.slice(3).trim();
+          currentSection = document.createElement('section');
+          currentSection.className = 'diagram-card';
+          const id = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+          currentSection.id = id;
+          const h2 = document.createElement('h2');
+          h2.textContent = title;
+          currentSection.appendChild(h2);
+          content.appendChild(currentSection);
+          const a = document.createElement('a');
+          a.href = `#${id}`;
+          a.textContent = title.split('·')[0].trim();
+          nav.appendChild(a);
+          i++;
+          continue;
+        }
+        if (line.startsWith('# ')) {
+          flushParagraph();
+          const h1 = document.createElement('h1');
+          h1.textContent = line.slice(2).trim();
+          intro.appendChild(h1);
+          intro.style.display = '';
+          i++;
+          continue;
+        }
+        if (line.startsWith('- ')) {
+          flushParagraph();
+          if (!currentList) {
+            currentList = document.createElement('ul');
+            (currentSection || intro).appendChild(currentList);
+          }
+          const li = document.createElement('li');
+          li.innerHTML = inlineMarkdown(line.slice(2).trim());
+          currentList.appendChild(li);
+          i++;
+          continue;
+        }
+        if (!line.trim()) {
+          flushParagraph();
+          currentList = null;
+          i++;
+          continue;
+        }
+        paragraph.push(line.trim());
+        i++;
+      }
+      flushParagraph();
+
+      await mermaid.run({ nodes: pendingDiagrams });
+
+      // Ensure each rendered SVG is clear and supports scaling.
+      for (const pre of pendingDiagrams) {
+        const viewport = pre.closest('.diagram-viewport');
+        const svg = viewport?.querySelector('svg');
+        if (svg) {
+          const vb = svg.viewBox?.baseVal;
+          const w = vb && vb.width ? vb.width : 1200;
+          svg.style.width = `${w}px`;
+          svg.style.height = 'auto';
+        }
+      }
+    }
+
+    main().catch((err) => {
+      const content = document.getElementById('content');
+      const box = document.createElement('div');
+      box.className = 'diagram-error';
+      box.textContent = `Failed to render diagrams: ${err?.message || err}`;
+      content.appendChild(box);
+    });
+  </script>
+</body>
+</html>

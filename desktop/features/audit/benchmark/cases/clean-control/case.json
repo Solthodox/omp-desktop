@@ -1,0 +1,7 @@
+{
+  "id": "clean-control",
+  "kind": "clean",
+  "scopeInclude": ["src/"],
+  "scopeExclude": ["test/"],
+  "truth": []
+}

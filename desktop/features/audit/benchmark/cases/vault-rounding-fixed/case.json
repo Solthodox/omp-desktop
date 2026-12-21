@@ -1,0 +1,7 @@
+{
+  "id": "vault-rounding-fixed",
+  "kind": "clean",
+  "scopeInclude": ["src/"],
+  "scopeExclude": ["test/"],
+  "truth": []
+}

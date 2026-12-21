@@ -22,6 +22,8 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   fs.writeFileSync(path.join(cwd, 'marker.txt'), marker + '\n');
   const change = path.join(cwd, 'change.txt');
   fs.writeFileSync(change, 'before\n');
+  const palette = path.join(cwd, 'Palette.sol');
+  fs.writeFileSync(palette, 'contract Palette {\n  uint256 public value = 1;\n}\n');
   fs.appendFileSync(path.join(f.agent, 'config.yml'), 'setupVersion: 3\ntools:\n  approvalMode: always-ask\nedit:\n  mode: apply_patch\n');
   const chat = await f.seedChat(cwd, { text: 'Native tools test anchor' });
   // OMP itself emits this opaque data in a real tool result and persists it.
@@ -120,6 +122,43 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   assert.equal(editCards.at(-1).summary.includes('edit'), true);
   assert.equal((await reported()).filter(text => text.includes('change.txt') && text.includes('after')).length, 1,
     'applied OMP edit diff is shown separately from Git');
+  // A real edit in the disposable OMP project, not a DOM-injected diff.
+  // Its result uses OMP's numbered patch, not Git unified patch headers.
+  await turn('fixture edit palette', ['completed'], 'Approve');
+  assert.match(fs.readFileSync(palette, 'utf8'), /value = 2/);
+  const detail = "Array.from(document.querySelectorAll('#reported-changes-list details')).find(d=>d.querySelector('.entry-name').textContent.endsWith('Palette.sol'))";
+  await until(() => evaluate('!!' + detail)).catch(async () => { throw new Error('Missing applied Solidity edit: ' + (await reported()).join('; ')); });
+  if (!await evaluate("document.querySelector('#workspace-rail').checkVisibility()")) await click('#toggle-workspace');
+  await click('#tab-changes');
+  await evaluate(detail + ".querySelector('summary').click()");
+  await until(() => evaluate(detail + ".querySelector('.diff-add .syntax-keyword')?.textContent==='public'"));
+  const observed = await evaluate(`(() => {
+    const box=${detail}.querySelector('pre'), add=box.querySelector('.diff-add'), del=box.querySelector('.diff-remove');
+    const ctx=document.createElement('canvas').getContext('2d');
+    function rgb(el) { ctx.fillStyle=getComputedStyle(el).backgroundColor; ctx.fillRect(0,0,1,1); return [...ctx.getImageData(0,0,1,1).data]; }
+    return {add:rgb(add),del:rgb(del), literal:box.querySelector('b') === null && add.textContent.includes('<b>literal</b>'),
+      marker:add.querySelector('.diff-prefix').textContent, oldNum:del.querySelector('.syntax-number').textContent,
+      type:getComputedStyle(add.querySelector('.syntax-type')).color, keyword:getComputedStyle(add.querySelector('.syntax-keyword')).color,
+      shown:box.checkVisibility(), text:box.textContent};
+  })()`);
+  assert.equal(observed.literal && observed.shown, true);
+  assert.match(observed.marker, /^\+ *\d+\|$/); assert.equal(observed.oldNum, '1');
+  assert.ok(observed.add[1] > observed.add[0], 'green addition'); assert.ok(observed.del[0] > observed.del[1], 'red deletion');
+  assert.notEqual(observed.keyword, observed.type, 'syntax palette is active on top of the diff background');
+  if (path.isAbsolute(process.env.OMP_DESKTOP_REVIEW_SCREENSHOTS || '')) {
+    await ui.cdp.send('Emulation.setDeviceMetricsOverride', {width: 1440, height: 840, deviceScaleFactor: 1, mobile: false});
+    await until(() => evaluate('innerWidth === 1440'));
+    await evaluate("document.querySelector('#resize-workspace').dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}))");
+    await evaluate(detail + ".scrollIntoView({block:'nearest'})");
+    const { data } = await ui.cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    fs.mkdirSync(process.env.OMP_DESKTOP_REVIEW_SCREENSHOTS, { recursive: true });
+    fs.writeFileSync(path.join(process.env.OMP_DESKTOP_REVIEW_SCREENSHOTS, 'reported-solidity-diff.png'), Buffer.from(data, 'base64'));
+  }
+  // Unrelated tool activity must leave the current disclosure and DOM intact.
+  await evaluate("window.__fixtureOpenDiff = " + detail);
+  await turn('fixture read', ['completed']);
+  assert.equal(await evaluate(detail + "===window.__fixtureOpenDiff && window.__fixtureOpenDiff.open"), true);
+  if (await evaluate("document.querySelector('#workspace-rail').checkVisibility()")) await click('#toggle-workspace');
   await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width: 520, height: 740, deviceScaleFactor: 1, mobile: false });
   await until(() => evaluate('innerWidth === 520 && document.querySelector(".conversation").checkVisibility()'));
   const activity = `Array.from(document.querySelectorAll('#turns li[data-tool-name="edit"]')).at(-1)?.closest('.processing-activity')`;

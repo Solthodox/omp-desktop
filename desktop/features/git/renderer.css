@@ -16,9 +16,17 @@
 .git-marker:is([data-change="M"], [data-change="R"], [data-change="T"]) { color: var(--accent); }
 #git-preview h4 { margin-block: .8rem .35rem; color: var(--muted); font-size: .79rem; font-weight: 520; }
 .diff-meta, .diff-limit { color: var(--muted); }
-.diff-hunk { color: #a4bbe0; }
-.diff-add { color: var(--positive); background: color-mix(in srgb, var(--positive) 7%, transparent); }
-.diff-remove { color: var(--negative); background: color-mix(in srgb, var(--negative) 7%, transparent); }
+.omp-diff-syntax .diff-hunk-heading { color: #b2c9f4; background: #1b2941; }
+.omp-diff-syntax .diff-add, .omp-diff-syntax .diff-remove {
+  color: var(--diff-accent);
+  background: color-mix(in srgb, var(--diff-accent) 15%, #0a1118);
+  box-shadow: inset 2px 0 var(--diff-accent);
+}
+.omp-diff-syntax .diff-add { --diff-accent: var(--positive); }
+.omp-diff-syntax .diff-remove { --diff-accent: var(--negative); }
+.omp-diff-syntax .diff-context { color: #c6d3df; }
+.omp-diff-syntax .diff-note { color: var(--muted); font-style: italic; }
+.omp-diff-syntax .diff-prefix { color: var(--diff-accent, var(--muted)); }
 
 .review-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .65rem; margin-block: .5rem; }
 .review-tools label { display: flex; gap: .35rem; align-items: center; color: var(--secondary); }

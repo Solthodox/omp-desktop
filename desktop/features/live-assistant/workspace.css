@@ -1,0 +1,90 @@
+.profile-footer-row {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+  min-width: 0;
+}
+.profile-footer-row .profile-trigger {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.live-assistant-btn {
+  flex: 0 0 auto;
+  width: 2.55rem;
+  height: 2.55rem;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, .14);
+  border-radius: 50%;
+  background: radial-gradient(circle at 34% 28%, rgba(150, 200, 255, .26), rgba(24, 34, 52, .36));
+  display: inline-grid;
+  place-items: center;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .22), 0 2px 8px rgba(0, 0, 0, .22);
+  transition: border-color 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+.live-assistant-btn:hover {
+  border-color: rgba(255, 255, 255, .3);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .3), 0 4px 12px rgba(0, 0, 0, .28);
+}
+.live-assistant-btn:focus-visible {
+  outline: 2px solid #78b6ff;
+  outline-offset: 2px;
+}
+.live-assistant-btn.is-open {
+  border-color: rgba(124, 184, 255, .72);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .32), 0 0 0 2px rgba(90, 155, 255, .18);
+}
+.live-assistant-orb {
+  display: inline-grid;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+}
+.live-assistant-orb-art {
+  display: block;
+  width: 1.75rem;
+  height: 1.75rem;
+}
+.live-assistant-orb-stop {
+  display: none;
+  width: .68rem;
+  height: .68rem;
+  border-radius: 2px;
+  background: #18243a;
+}
+.live-assistant-btn.is-busy {
+  background: #f5f9ff;
+  border-color: rgba(255, 255, 255, .9);
+}
+.live-assistant-btn.is-busy .live-assistant-orb-art { display: none; }
+.live-assistant-btn.is-busy .live-assistant-orb-stop { display: block; }
+.live-assistant-btn.is-listening:not(.is-busy) {
+  border-color: rgba(130, 190, 255, .8);
+  background: linear-gradient(180deg, rgba(132, 184, 255, .45), rgba(54, 94, 205, .42));
+}
+#voice-prompt.is-active {
+  color: #8cc2ff;
+  background: color-mix(in srgb, #5a9bff 18%, transparent);
+}
+#voice-prompt.is-busy {
+  color: #ffd9d5;
+}
+.live-delegation-turn {
+  border-left: 2px solid rgba(111, 168, 255, .72);
+  padding-left: .55rem;
+}
+.live-delegation-turn > strong {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  color: #9fc8ff;
+}
+.live-delegation-turn > strong::before {
+  content: "";
+  width: .42rem;
+  height: .42rem;
+  border-radius: 50%;
+  background: linear-gradient(140deg, #cfe8ff, #4c83f0);
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-assistant-btn, .live-assistant-btn * { transition: none !important; animation: none !important; }
+}

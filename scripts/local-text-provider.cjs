@@ -13,6 +13,7 @@ const toolPrompts = new Map([
   ['fixture read', [['read', { path: 'marker.txt' }]]],
   ['fixture write', [['write', { path: 'approved.txt', content: 'APPROVED\n' }]]],
   ['fixture edit feed', [['edit', { input: '*** Begin Patch\n*** Update File: change.txt\n@@\n-before\n+after\n*** End Patch' }]]],
+  ['fixture edit palette', [['edit', { input: '*** Begin Patch\n*** Update File: Palette.sol\n@@\n-  uint256 public value = 1;\n+  uint256 public value = 2; // <b>literal</b>\n*** End Patch' }]]],
   ['fixture missing', [['read', { path: 'missing-marker.txt' }]]],
   ['fixture pair', [['read', { path: 'marker.txt' }], ['read', { path: 'missing-marker.txt' }]]],
 ]);

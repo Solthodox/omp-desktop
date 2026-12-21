@@ -53,13 +53,219 @@ function loadModules(pluginDir) {
   return Promise.all([
     import(pathToFileURL(path.join(dir, 'backend.mjs')).href),
     import(pathToFileURL(path.join(dir, 'controller.mjs')).href),
-  ]).then(([backend, controller]) => ({
+    import(pathToFileURL(path.join(dir, 'annotation.mjs')).href).catch(() => null),
+  ]).then(([backend, controller, annotation]) => ({
     probeBackend: backend.probeBackend,
     createBackend: backend.createBackend,
     resolveHelper: backend.resolveHelper,
     sanitizeMessage: backend.sanitizeMessage,
     createTurnController: controller.createTurnController,
+    validateAnnotationParams: typeof annotation?.validateAnnotationParams === 'function' ?
+      annotation.validateAnnotationParams : null,
   }));
+}
+
+function snapshotDisplays(screen) {
+  if (!screen || typeof screen.getAllDisplays !== 'function') return null;
+  try {
+    const displays = screen.getAllDisplays().map(display => {
+      const bounds = display?.bounds;
+      if (!bounds || !Number.isFinite(bounds.x) || !Number.isFinite(bounds.y) ||
+          !(bounds.width > 0) || !(bounds.height > 0)) return null;
+      const workArea = display.workArea && Number.isFinite(display.workArea.x) && Number.isFinite(display.workArea.y) &&
+        display.workArea.width > 0 && display.workArea.height > 0 ? {
+        x: display.workArea.x, y: display.workArea.y,
+        width: display.workArea.width, height: display.workArea.height,
+      } : { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+      return {
+        id: Number.isSafeInteger(display.id) ? display.id : displaysFallbackId(display),
+        bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height },
+        workArea,
+        scaleFactor: Number.isFinite(display.scaleFactor) && display.scaleFactor > 0 ? display.scaleFactor : 1,
+        rotation: Number.isFinite(display.rotation) ? display.rotation : 0,
+      };
+    }).filter(Boolean);
+    if (!displays.length) return null;
+    return displays.sort((a, b) => a.id - b.id || a.bounds.x - b.bounds.x || a.bounds.y - b.bounds.y);
+  } catch { return null; }
+}
+function displaysFallbackId(display) {
+  return Math.round((display?.bounds?.x || 0) * 1000 + (display?.bounds?.y || 0));
+}
+
+function layoutSignature(displays) {
+  if (!Array.isArray(displays)) return '';
+  return JSON.stringify(displays.map(display => [display.id, display.bounds, display.workArea, display.scaleFactor, display.rotation]));
+}
+
+function rectEqual(a, b) {
+  return Boolean(a && b) && Math.abs(a.x - b.x) <= 1 && Math.abs(a.y - b.y) <= 1 &&
+    Math.abs(a.width - b.width) <= 1 && Math.abs(a.height - b.height) <= 1;
+}
+function unionRect(rects) {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const rect of rects) {
+    left = Math.min(left, rect.x); top = Math.min(top, rect.y);
+    right = Math.max(right, rect.x + rect.width); bottom = Math.max(bottom, rect.y + rect.height);
+  }
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+function matchDisplaySpace(rects, target) {
+  const singles = [];
+  for (let index = 0; index < rects.length; index += 1) {
+    if (rectEqual(rects[index], target)) singles.push(index);
+  }
+  const union = unionRect(rects);
+  const unionMatches = rectEqual(union, target);
+  if (singles.length > 1 && rects.length > 1) return { ambiguous: true };
+  if (singles.length === 1 && unionMatches && rects.length > 1) {
+    const only = singles[0];
+    const others = rects.filter((_, index) => index !== only);
+    if (!rectEqual(rects[only], unionRect(others))) return { ambiguous: true };
+  }
+  if (singles.length === 1) return { indices: singles, union: false };
+  if (unionMatches) return { indices: rects.map((_, index) => index), union: true };
+  return null;
+}
+function pointInRect(point, rect) {
+  return point.x >= rect.x - 0.5 && point.x <= rect.x + rect.width + 0.5 &&
+    point.y >= rect.y - 0.5 && point.y <= rect.y + rect.height + 0.5;
+}
+function clipSegmentToRect(a, b, width, height) {
+  let t0 = 0, t1 = 1;
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const clip = (p, q) => {
+    if (Math.abs(p) < 1e-12) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  if (clip(-dx, a.x) && clip(dx, width - a.x) && clip(-dy, a.y) && clip(dy, height - a.y)) {
+    const start = { x: a.x + t0 * dx, y: a.y + t0 * dy };
+    const end = { x: a.x + t1 * dx, y: a.y + t1 * dy };
+    if (Math.hypot(end.x - start.x, end.y - start.y) < 0.25) return null;
+    return [start, end];
+  }
+  return null;
+}
+function samePoint(a, b) { return Math.abs(a.x - b.x) < 0.05 && Math.abs(a.y - b.y) < 0.05; }
+
+function projectAnnotationScene({ displays, image, marks }) {
+  if (!Array.isArray(displays) || !displays.length) {
+    return { ok: false, error: 'No current display layout is available for screen ink. Take a fresh screenshot and try again.' };
+  }
+  if (!image || image.relative === true || image.relative === undefined && image.windowId != null) {
+    return { ok: false, error: 'Window screenshots are relative and cannot anchor screen ink. Take a full-desktop screenshot without window_id.' };
+  }
+  const { coordinateWidth, coordinateHeight, scale, originX = 0, originY = 0 } = image;
+  if (!Number.isInteger(coordinateWidth) || coordinateWidth <= 0 || coordinateWidth > 16384 ||
+      !Number.isInteger(coordinateHeight) || coordinateHeight <= 0 || coordinateHeight > 16384 ||
+      typeof scale !== 'number' || !(scale > 0 && scale <= 1) ||
+      !Number.isFinite(originX) || !Number.isFinite(originY) || !Array.isArray(marks) || !marks.length) {
+    return { ok: false, error: 'The screenshot bounds are incomplete. Take a fresh full-desktop screenshot without window_id.' };
+  }
+  if (displays.length > 1 && new Set(displays.map(display => display.scaleFactor)).size > 1) {
+    return { ok: false, error: 'Screen ink does not support mixed-DPI display layouts. Use one display scale and take a fresh screenshot.' };
+  }
+  const target = { x: originX, y: originY, width: coordinateWidth, height: coordinateHeight };
+  const logicalRects = displays.map(display => display.bounds);
+  const physicalRects = displays.map(display => ({
+    x: display.bounds.x * display.scaleFactor, y: display.bounds.y * display.scaleFactor,
+    width: display.bounds.width * display.scaleFactor, height: display.bounds.height * display.scaleFactor,
+  }));
+  const logical = matchDisplaySpace(logicalRects, target);
+  const physical = matchDisplaySpace(physicalRects, target);
+  if ((logical && logical.ambiguous) || (physical && physical.ambiguous)) {
+    return { ok: false, error: 'The screenshot does not identify a unique display. Arrange the displays clearly and take a fresh screenshot.' };
+  }
+  if (!logical && !physical) {
+    return { ok: false, error: 'The screenshot does not match the current display layout. Take a fresh screenshot and try again.' };
+  }
+  const uniform = displays.every(display => display.scaleFactor === 1);
+  if (logical && physical && !uniform) {
+    return { ok: false, error: 'The screenshot coordinate space is ambiguous for this display layout. Take a fresh screenshot.' };
+  }
+  const usePhysical = Boolean(physical && !logical);
+  const match = usePhysical ? physical : logical;
+  const rects = usePhysical ? physicalRects : logicalRects;
+  const matched = match.indices.map(index => ({ display: displays[index], rect: rects[index] }));
+  const localWidth = display => display.bounds.width;
+  const localHeight = display => display.bounds.height;
+  const toLocal = (point, display, rect) => usePhysical
+    ? { x: (point.x - rect.x) / display.scaleFactor, y: (point.y - rect.y) / display.scaleFactor }
+    : { x: point.x - display.bounds.x, y: point.y - display.bounds.y };
+  for (const mark of marks) {
+    for (const point of mark.points) {
+      if (!matched.some(({ rect }) => pointInRect(point, rect))) {
+        return { ok: false, error: 'The drawing extends outside the captured displays. Take a fresh screenshot and try again.' };
+      }
+    }
+  }
+  const result = [];
+  let totalMarks = 0;
+  for (const { display, rect } of matched) {
+    const width = localWidth(display), height = localHeight(display);
+    if (!(width > 0) || !(height > 0)) continue;
+    const localMarks = [];
+    for (const mark of marks) {
+      const points = mark.points.map(point => toLocal(point, display, rect));
+      if (mark.kind === 'pointer' || mark.kind === 'note') {
+        const point = points[0];
+        if (!pointInRect(point, { x: 0, y: 0, width, height })) continue;
+        const clamped = { x: Math.min(width, Math.max(0, point.x)), y: Math.min(height, Math.max(0, point.y)) };
+        localMarks.push({ kind: mark.kind, color: mark.color, points: [clamped],
+          ...(mark.kind === 'note' ? { text: mark.text } : {}) });
+      } else if (mark.kind === 'stroke') {
+        let current = [];
+        const flush = () => {
+          if (current.length >= 2) localMarks.push({ kind: 'stroke', color: mark.color, points: current });
+          current = [];
+        };
+        for (let index = 0; index < points.length - 1; index += 1) {
+          const clipped = clipSegmentToRect(points[index], points[index + 1], width, height);
+          if (!clipped) { flush(); continue; }
+          const [start, end] = clipped;
+          if (!current.length) current = [start, end];
+          else if (samePoint(current[current.length - 1], start)) current.push(end);
+          else { flush(); current = [start, end]; }
+        }
+        flush();
+      } else if (mark.kind === 'arrow') {
+        const clipped = clipSegmentToRect(points[0], points[1], width, height);
+        if (!clipped) continue;
+        localMarks.push({ kind: 'arrow', color: mark.color, points: clipped });
+      } else if (mark.kind === 'box' || mark.kind === 'circle') {
+        const left = Math.max(0, Math.min(points[0].x, points[1].x));
+        const top = Math.max(0, Math.min(points[0].y, points[1].y));
+        const right = Math.min(width, Math.max(points[0].x, points[1].x));
+        const bottom = Math.min(height, Math.max(points[0].y, points[1].y));
+        if (right - left < 0.5 || bottom - top < 0.5) continue;
+        localMarks.push({ kind: mark.kind, color: mark.color, points: [
+          { x: left, y: top }, { x: right, y: bottom },
+        ] });
+      }
+      if (localMarks.length > 256) {
+        return { ok: false, error: 'The drawing is too complex for the display layout. Use fewer marks.' };
+      }
+    }
+    totalMarks += localMarks.length;
+    if (localMarks.length) {
+      result.push({
+        id: display.id, bounds: { ...display.bounds }, width, height,
+        scaleFactor: display.scaleFactor, marks: localMarks,
+      });
+    }
+  }
+  if (!result.length || !totalMarks) {
+    return { ok: false, error: 'The drawing falls outside the visible displays. Take a fresh screenshot and try again.' };
+  }
+  return { ok: true, displays: result };
 }
 
 function createComputerUseHost(options = {}) {
@@ -67,6 +273,8 @@ function createComputerUseHost(options = {}) {
   const platform = options.platform || process.platform;
   const supported = platform === 'linux';
   const pluginDir = options.pluginDir;
+  const screen = options.screen || null;
+  const inkHost = options.inkHost || null;
   let modulesPromise;
   const modules = () => {
     if (!modulesPromise) modulesPromise = loadModules(pluginDir);
@@ -163,7 +371,132 @@ function createComputerUseHost(options = {}) {
     };
   }
 
-  function openWriter({ isCurrent = () => false, confirm = async () => false, publish = () => {} } = {}) {
+  const observationSnapshots = new Map();
+  let inkOwner = null;
+  let inkTimer = null;
+  let displayListenersAttached = false;
+  let removeDisplayListeners = null;
+
+  function clearInk() {
+    clearTimeout(inkTimer);
+    inkTimer = null;
+    inkOwner = null;
+    try { inkHost?.clear?.(); } catch { /* ink display is best-effort */ }
+  }
+  function clearInkForWriter(writer) {
+    if (inkOwner === writer.id) clearInk();
+  }
+  function attachDisplayListeners() {
+    if (displayListenersAttached || !screen || typeof screen.on !== 'function') return;
+    displayListenersAttached = true;
+    const changed = () => {
+      clearInk();
+      observationSnapshots.clear();
+    };
+    screen.on('display-added', changed);
+    screen.on('display-removed', changed);
+    screen.on('display-metrics-changed', changed);
+    removeDisplayListeners = () => {
+      screen.removeListener?.('display-added', changed);
+      screen.removeListener?.('display-removed', changed);
+      screen.removeListener?.('display-metrics-changed', changed);
+    };
+  }
+  function recordObservation(event) {
+    if (!plain(event) || typeof event.observationId !== 'string' || !plain(event.image)) return;
+    attachDisplayListeners();
+    const displays = snapshotDisplays(screen);
+    observationSnapshots.set(event.observationId, {
+      epoch: Number.isSafeInteger(event.epoch) ? event.epoch : 0,
+      sessionId: safeText(event.sessionId, 128),
+      image: {
+        width: event.image.width, height: event.image.height,
+        coordinateWidth: event.image.coordinateWidth, coordinateHeight: event.image.coordinateHeight,
+        scale: event.image.scale, relative: event.image.relative === true,
+        originX: event.image.originX || 0, originY: event.image.originY || 0,
+      },
+      displays, layout: layoutSignature(displays), at: Date.now(),
+    });
+    while (observationSnapshots.size > 32)
+      observationSnapshots.delete(observationSnapshots.keys().next().value);
+    // A fresh capture invalidates the previous drawing scene.
+    clearInk();
+  }
+  function clearActivity(writer) {
+    const pending = writer.lastActivity;
+    if (!pending) return;
+    writer.lastActivity = null;
+    try { writer.publishActivity({ ...pending, active: false }); } catch { /* activity is best-effort */ }
+  }
+  async function applyWriterAnnotation(writer, payload) {
+    if (!inkHost) return { status: 'error', message: 'Screen ink is not available on this Desktop.' };
+    if (writer.closed || writer.failed || writer.disabled || !writer.ready || !writer.instrumented) {
+      return { status: 'error', message: 'Screen ink is not available for this connection.' };
+    }
+    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : '';
+    if (!writer.isLiveAuthorized(sessionId) || !writer.isCallTurnActive(sessionId)) {
+      return { status: 'error', message: 'Screen ink requires the visible Live assistant and its active turn.' };
+    }
+    if (payload?.op === 'clear') {
+      clearInk();
+      return { status: 'cleared' };
+    }
+    if (payload?.op !== 'replace') return { status: 'error', message: 'Unsupported screen-ink request.' };
+    const mods = await modules().catch(() => null);
+    if (!mods?.validateAnnotationParams) return { status: 'error', message: 'Screen ink validation is unavailable.' };
+    const validation = mods.validateAnnotationParams({
+      op: 'replace', observation_id: payload.observationId, marks: payload.marks,
+    });
+    if (!validation.ok) return { status: 'error', message: validation.error };
+    const snapshot = observationSnapshots.get(payload.observationId);
+    if (!snapshot || !snapshot.displays) {
+      return { status: 'error', message: 'Take a fresh full-desktop screenshot without window_id before drawing.' };
+    }
+    const current = snapshotDisplays(screen);
+    if (!current || layoutSignature(current) !== snapshot.layout) {
+      clearInk();
+      return { status: 'error', message: 'The display layout changed since the screenshot. Take a fresh screenshot and try again.' };
+    }
+    const scene = projectAnnotationScene({ displays: current, image: snapshot.image, marks: validation.params.marks });
+    if (!scene.ok) {
+      clearInk();
+      return { status: 'error', message: scene.error };
+    }
+    writer.annotationSeq = (writer.annotationSeq || 0) + 1;
+    const request = {
+      sequence: writer.annotationSeq,
+      callId: typeof payload.callId === 'string' ? payload.callId.slice(0, 64) : '',
+      displays: scene.displays,
+    };
+    let shown = false;
+    try { shown = await inkHost.show(request); } catch { shown = false; }
+    const after = snapshotDisplays(screen);
+    const currentScope = !writer.closed && !writer.failed && !writer.disabled && writer.ready && writer.instrumented &&
+      writer.isLiveAuthorized(sessionId) && writer.isCallTurnActive(sessionId) &&
+      Boolean(after) && layoutSignature(after) === snapshot.layout;
+    if (!shown || !currentScope) {
+      clearInk();
+      return { status: 'error', message: !shown
+        ? 'Screen ink was not acknowledged in time; the drawing was cleared.'
+        : 'The Live assistant or display layout changed before the ink was shown. Take a fresh screenshot and try again.' };
+    }
+    inkOwner = writer.id;
+    clearTimeout(inkTimer);
+    inkTimer = setTimeout(() => {
+      inkTimer = null;
+      if (inkOwner !== writer.id) return;
+      inkOwner = null;
+      try { inkHost.clear?.(); } catch { /* best-effort expiry */ }
+    }, 90_000);
+    inkTimer.unref?.();
+    return { status: 'shown' };
+  }
+
+  function openWriter({
+    isCurrent = () => false, confirm = async () => false, publish = () => {},
+    isLiveAuthorized = () => false, isCallTurnActive = () => false,
+    ensureLiveReady = null, publishActivity = () => {}, onTiming = () => {},
+  } = {}) {
     const writer = {
       id: ++writerSeq,
       closed: false,
@@ -184,6 +517,12 @@ function createComputerUseHost(options = {}) {
       isCurrent: typeof isCurrent === 'function' ? isCurrent : () => false,
       confirm: typeof confirm === 'function' ? confirm : async () => false,
       publish: typeof publish === 'function' ? publish : () => {},
+      isLiveAuthorized: typeof isLiveAuthorized === 'function' ? isLiveAuthorized : () => false,
+      isCallTurnActive: typeof isCallTurnActive === 'function' ? isCallTurnActive : () => false,
+      ensureLiveReady: typeof ensureLiveReady === 'function' ? ensureLiveReady : null,
+      publishActivity: typeof publishActivity === 'function' ? publishActivity : () => {},
+      lastActivity: null,
+      annotationSeq: 0,
       attach,
       release,
       close,
@@ -231,6 +570,7 @@ function createComputerUseHost(options = {}) {
           createBackend: createBackendForTurn,
           probeBackend: probeForTurn,
           combinedConsent: true,
+          onTiming,
           sessionConsent: desktopSessionConsent,
           confirm: async (dialog, meta = {}) => {
             if (writer.closed || writer.failed || writer.disabled) return false;
@@ -238,8 +578,10 @@ function createComputerUseHost(options = {}) {
             if (!writer.isCurrent(sessionId)) return false;
             if (typeof writer.confirm !== 'function') return false;
             let answer = false;
+            onTiming('approvalStart');
             try { answer = Boolean(await writer.confirm(dialog, { sessionId })); }
             catch { answer = false; }
+            finally { onTiming('approvalEnd'); }
             if (writer.closed || writer.failed || writer.disabled) return false;
             if (!writer.isCurrent(sessionId)) return false;
             return answer;
@@ -251,8 +593,52 @@ function createComputerUseHost(options = {}) {
             }
             publishWriterState(writer, event.state, event.actionLabel, event.diagnostic);
           },
-          guard: info => Boolean(!writer.closed && !writer.failed && !writer.disabled && writer.ready &&
-            writer.instrumented && writer.isCurrent(info?.sessionId || '')),
+          onActivity: event => {
+            if (writer.closed || writer.failed || writer.disabled || !writer.ready || !writer.instrumented) return;
+            const sessionId = safeText(event?.sessionId || writer.readySessionId, 128);
+            if (event?.source === 'live' && (!writer.isLiveAuthorized(sessionId) || !writer.isCallTurnActive(sessionId))) return;
+            const safe = {
+              active: event?.active === true,
+              callId: safeText(event?.callId, 128),
+              action: safeText(event?.action, 64),
+              label: safeText(event?.label, 80),
+              epoch: Number.isSafeInteger(event?.epoch) ? event.epoch : 0,
+              sessionId,
+              source: event?.source === 'live' ? 'live' : 'prompt',
+            };
+            if (safe.active) writer.lastActivity = safe;
+            else if (!writer.lastActivity || writer.lastActivity.callId !== safe.callId) return;
+            else writer.lastActivity = null;
+            try { writer.publishActivity(safe); } catch { /* bar delivery is best-effort */ }
+          },
+          onObservation: event => recordObservation(event),
+          beforeDispatch: async info => {
+            if (writer.closed || writer.failed || writer.disabled || !writer.ready || !writer.instrumented) return false;
+            const sessionId = info?.sessionId || writer.readySessionId || '';
+            if (info?.source === 'live') {
+              if (!writer.isLiveAuthorized(sessionId) || !writer.isCallTurnActive(sessionId)) return false;
+              if (writer.ensureLiveReady) {
+                try { if ((await writer.ensureLiveReady(info)) !== true) return false; } catch { return false; }
+                if (writer.closed || writer.failed || writer.disabled || !writer.ready || !writer.instrumented) return false;
+                if (!writer.isLiveAuthorized(sessionId) || !writer.isCallTurnActive(sessionId)) return false;
+              }
+              return true;
+            }
+            return writer.isCurrent(sessionId);
+          },
+          applyAnnotation: async payload => {
+            const shown = await applyWriterAnnotation(writer, payload);
+            if (shown.status === 'shown') onTiming('inkAck');
+            return shown;
+          },
+          guard: info => {
+            if (writer.closed || writer.failed || writer.disabled || !writer.ready ||
+                !writer.instrumented || !writer.isCurrent(info?.sessionId || '')) return false;
+            if (info?.source === 'live') {
+              return writer.isLiveAuthorized(info.sessionId || '') && writer.isCallTurnActive(info.sessionId || '');
+            }
+            return true;
+          },
         });
         writer.controller = controller;
         return controller;
@@ -322,6 +708,8 @@ function createComputerUseHost(options = {}) {
       writer.instrumented = false;
       writer.ready = false;
       clearHandshakeTimer();
+      clearActivity(writer);
+      clearInkForWriter(writer);
       refusePending(message);
       if (writer.controller) {
         void writer.controller.close().catch(() => {});
@@ -374,7 +762,8 @@ function createComputerUseHost(options = {}) {
       if (frame.type === 'begin') {
         if (!Number.isSafeInteger(frame.epoch) || frame.epoch < 0 || frame.epoch > 1_000_000_000 ||
             typeof frame.sessionId !== 'string' || frame.sessionId.length > 128 ||
-            (frame.mode !== undefined && typeof frame.mode !== 'string')) {
+            (frame.mode !== undefined && typeof frame.mode !== 'string') ||
+            (frame.source !== undefined && frame.source !== 'live')) {
           failWriter('The computer-use extension sent an invalid turn start frame.');
           return;
         }
@@ -382,11 +771,21 @@ function createComputerUseHost(options = {}) {
           failWriter('The computer-use session identity changed. Start a new connection.');
           return;
         }
+        if (frame.source === 'live' && !writer.isLiveAuthorized(frame.sessionId)) {
+          failWriter('The computer-use extension opened a live turn without an authorized Live assistant call.');
+          return;
+        }
+        const source = frame.source === 'live' ||
+          writer.isCallTurnActive(frame.sessionId) && writer.isLiveAuthorized(frame.sessionId) ? 'live' : 'prompt';
         void ensureController().then(controller => {
           if (writer.closed || writer.failed || writer.disabled) return;
+          if (source === 'live' && (!writer.isLiveAuthorized(frame.sessionId) || !writer.isCallTurnActive(frame.sessionId))) {
+            failWriter('The Live assistant is no longer authorized for computer use.');
+            return;
+          }
           controller.beginTurn({
             epoch: frame.epoch, sessionId: frame.sessionId, mode: frame.mode || '',
-            agentKind: 'main', context: { agentKind: 'main', mode: frame.mode || 'rpc' },
+            agentKind: 'main', source, context: { agentKind: 'main', mode: frame.mode || 'rpc' },
           });
         }).catch(() => {});
         return;
@@ -409,16 +808,28 @@ function createComputerUseHost(options = {}) {
         }
         writer.pendingCalls.add(frame.id);
         const callId = frame.id;
-        void ensureController().then(controller => {
+        const isAnnotation = frame.action === 'annotate_screen';
+        void ensureController().then(async controller => {
           if (writer.closed || writer.failed || writer.disabled) {
             return textRefusal('Computer Use is not available for this connection.');
+          }
+          let params = frame.params;
+          if (isAnnotation) {
+            if (!writer.isLiveAuthorized(frame.sessionId) || !writer.isCallTurnActive(frame.sessionId)) {
+              return textRefusal('Screen ink requires the visible Live assistant and its active turn.');
+            }
+            const mods = await modules().catch(() => null);
+            if (!mods?.validateAnnotationParams) return textError('Screen ink validation is unavailable.');
+            const validation = mods.validateAnnotationParams(params);
+            if (!validation.ok) return textRefusal(validation.error);
+            params = validation.params;
           }
           return controller.execute({
             callId,
             epoch: frame.epoch,
             sessionId: frame.sessionId,
-            action: frame.action,
-            params: frame.params,
+            action: isAnnotation ? 'annotate_screen' : frame.action,
+            params,
             context: { agentKind: 'main', mode: frame.mode || 'rpc' },
           });
         }).catch(error => textError(safeText(error?.message || 'Computer use failed.', 400)))
@@ -494,6 +905,8 @@ function createComputerUseHost(options = {}) {
     }
 
     function revokeSessionConsent(diagnostic = 'Computer Use session permission was revoked.') {
+      clearActivity(writer);
+      clearInkForWriter(writer);
       const controller = writer.controller;
       if (!controller || typeof controller.revokeConsent !== 'function') return;
       try { controller.revokeConsent(diagnostic); } catch { /* ignore */ }
@@ -501,6 +914,7 @@ function createComputerUseHost(options = {}) {
 
     async function release() {
       if (writer.closed || writer.failed || writer.disabled) return;
+      clearActivity(writer);
       const controller = writer.controller;
       if (controller) {
         try { await controller.release('released'); } catch { /* ignore */ }
@@ -518,6 +932,8 @@ function createComputerUseHost(options = {}) {
       }
       const controller = writer.controller;
       if (!controller) return { status: 'stale', ...writerStatus() };
+      clearActivity(writer);
+      clearInkForWriter(writer);
       try { await controller.stop('Computer Use was stopped for this turn.'); }
       catch { return { status: 'error', message: 'Computer Use could not be stopped.' }; }
       return { status: 'stopped', ...writerStatus() };
@@ -530,6 +946,8 @@ function createComputerUseHost(options = {}) {
       writer.instrumented = false;
       writer.ready = false;
       clearHandshakeTimer();
+      clearActivity(writer);
+      clearInkForWriter(writer);
       refusePending('Computer Use was disabled. Enable it in Settings and start a new connection.');
       const controller = writer.controller;
       writer.controller = null;
@@ -547,6 +965,8 @@ function createComputerUseHost(options = {}) {
       writer.instrumented = false;
       writer.ready = false;
       clearHandshakeTimer();
+      clearActivity(writer);
+      clearInkForWriter(writer);
       writers.delete(writer);
       refusePending('The OMP Desktop computer-use writer closed.');
       const controller = writer.controller;
@@ -671,9 +1091,14 @@ function createComputerUseHost(options = {}) {
     return result;
   }
 
-  async function releaseAll() {
-    sessionConsentGranted = false;
+  async function releaseAll(shouldRelease = null) {
+    if (typeof shouldRelease !== 'function') sessionConsentGranted = false;
     for (const writer of [...writers]) {
+      if (typeof shouldRelease === 'function') {
+        let allowed = false;
+        try { allowed = shouldRelease(writer) === true; } catch { allowed = false; }
+        if (!allowed) continue;
+      }
       try { await writer.release(); } catch { /* ignore */ }
     }
   }
@@ -685,6 +1110,11 @@ function createComputerUseHost(options = {}) {
     enabled = false;
     sessionConsentGranted = false;
     nextGeneration();
+    clearInk();
+    observationSnapshots.clear();
+    try { removeDisplayListeners?.(); } catch { /* ignore */ }
+    removeDisplayListeners = null;
+    displayListenersAttached = false;
     const active = [...writers];
     await Promise.allSettled(active.map(writer => writer.close()));
     writers.clear();
@@ -718,6 +1148,7 @@ function createComputerUseHost(options = {}) {
 
 module.exports = {
   createComputerUseHost,
+  projectAnnotationScene,
   MAX_REQUEST_BYTES,
   MAX_REPLY_BYTES,
   HANDSHAKE_TIMEOUT_MS,

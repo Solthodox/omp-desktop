@@ -344,3 +344,246 @@ c.commit();c.close()`, path.join(storage, key + '.db')]);
   assert.equal(await ui.evaluate('document.activeElement.closest("ol")?.getAttribute("aria-label")'), 'Iterations');
   await ui.cdp.send('Emulation.clearDeviceMetricsOverride');
 });
+
+test('Files renders safe Markdown and offline syntax, and collapse preserves the active reader', options, async t => {
+  const markdown = [
+    '# Architecture', '', 'A **read-only** guide with *emphasis* and \x60inline code\x60.', '',
+    '> Boundary: local project.', '', '- [x] Ready', '- [ ] Pending', '',
+    '| Part | Role |', '| --- | --- |', '| Renderer | Read only |', '',
+    '~~~solidity', 'contract Reader { function answer() public pure returns (uint) { return 42; } }', '~~~', '',
+    '[Local contract](src/Reader.sol)', '', '[External site](https://example.invalid/preview-link)', '',
+    '[Unsafe address](javascript:document.body.remove())', '', '![Hidden remote image](https://example.invalid/preview-pixel.png)', '',
+    '<img src="https://example.invalid/raw.png" onerror="window.badFilePreview=true">',
+    '<script>window.badFilePreview=true</script>', '', '---', '',
+    ...Array.from({length: 45}, (_, i) => 'Scrollable paragraph ' + i + '.\n'),
+  ].join('\n');
+  const contract = [
+    'pragma solidity ^0.8.0;', '// Source only', 'contract Reader {',
+    '  function answer() public pure returns (uint) { return 42; }',
+    '  // LONG: ' + 'x'.repeat(800), '}',
+    ...Array.from({length: 1400}, (_, i) => '// sample line ' + i + (i === 1266 ? ' PAGED_MATCH' : '')),
+  ].join('\n');
+  const ui = await fixture(t, async cwd => {
+    await fs.mkdir(path.join(cwd, 'src'));
+    await fs.writeFile(path.join(cwd, 'architecture.md'), markdown);
+    await fs.writeFile(path.join(cwd, 'src/Reader.sol'), contract);
+    await fs.writeFile(path.join(cwd, 'large.js'), 'const plain = 42;\n' + '// keep plain\n'.repeat(20000));
+  });
+  const read = ui.evaluate;
+  const wait = (selector, expression = 'checkVisibility()') => until(() => read(node(selector) + '?.' + expression));
+  const size = width => ui.cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+  const entry = file => '#files-list [data-path=' + q(file) + ']';
+  const search = async value => read(node('#file-search') + '.value=' + q(value) + ';' + node('#file-search') + ".dispatchEvent(new Event('input',{bubbles:true}))");
+  const width = selector => read(node(selector) + '.getBoundingClientRect().width');
+  const capture = async name => {
+    const folder = process.env.OMP_DESKTOP_REVIEW_SCREENSHOTS;
+    if (!folder || !path.isAbsolute(folder)) return;
+    const { data } = await ui.cdp.send('Page.captureScreenshot', { format: 'png' });
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, name + '.png'), Buffer.from(data, 'base64'));
+  };
+
+  await size(1600);
+  await read('promptText.value = "Fixture Files preview"; promptText.dispatchEvent(new Event("input", { bubbles: true }));');
+  await ui.click('#send-prompt');
+  await until(() => read('turns.querySelector("[data-role=assistant]") && !turnBusy'));
+  if (!(await read('workspaceOpen'))) await ui.click('#toggle-workspace');
+  await ui.click('[data-workspace-tool="files"]');
+  await read('document.querySelector(".workspace-layout").style.setProperty("--inspector-width", "680px")');
+  await ui.click(entry('architecture.md'));
+  await wait('#file-markdown h1');
+  assert.equal(await read(node('#file-markdown h1') + '.textContent'), 'Architecture');
+  assert.equal(await read(node('#file-markdown strong') + '.textContent'), 'read-only');
+  assert.equal(await read(node('#file-markdown em') + '.textContent'), 'emphasis');
+  for (const tag of ['blockquote', 'hr', 'table', 'tbody td', 'li', 'pre code']) await wait('#file-markdown ' + tag, 'isConnected');
+  const tasks = await read('Array.from(document.querySelectorAll("#file-markdown input"), x => [x.checked, x.disabled])');
+  assert.deepEqual(tasks, [[true, true], [false, true]]);
+  assert.ok(await read(node('#file-markdown input') + '.getBoundingClientRect().width < 24'), 'task checks fit inline');
+  assert.equal(await read(node('#file-markdown pre code') + '.textContent.trim()'),
+    'contract Reader { function answer() public pure returns (uint) { return 42; } }');
+  await wait('#file-markdown pre code .syntax-keyword');
+  assert.equal(await read('!!document.querySelector("#file-markdown :is(img,script,iframe,object,[onerror],[href^=javascript])")'), false);
+  assert.equal(await read('Boolean(window.badFilePreview)'), false);
+  assert.equal(await read('performance.getEntriesByType("resource").some(e => e.name.includes("example.invalid"))'), false);
+  await capture('files-markdown-expanded');
+
+  const before = await width('#file-markdown');
+  await ui.key('#files-toggle-tree', 'Enter');
+  await until(() => read(node('#files-toggle-tree') + '.getAttribute("aria-expanded") === "false"'));
+  const after = await width('#file-markdown');
+  assert.ok(after > before + 60, JSON.stringify({ before, after }));
+  t.diagnostic('1600px fixture: hiding the Files tree widened Markdown from ' + Math.round(before) + 'px to ' + Math.round(after) + 'px');
+  assert.equal(await read(node(entry('architecture.md')) + '.getAttribute("aria-current")'), 'true');
+
+  await read(node('#file-markdown') + '.scrollTop=250');
+  await ui.click('#file-toggle-raw');
+  await wait('#file-text .file-source-line');
+  assert.match(await read(node('#file-text') + '.textContent'), /# Architecture/);
+  await ui.click('#file-toggle-raw');
+  await wait('#file-markdown');
+  assert.equal(await read(node('#file-markdown') + '.scrollTop'), 250);
+  await capture('files-markdown-collapsed');
+
+  await search('Scrollable paragraph 0');
+  await wait('#file-text .file-line-match');
+  assert.match(await read(node('#file-search-status') + '.textContent'), /1 of 1/);
+  await ui.click('#files-toggle-tree');
+  await wait(entry('architecture.md'));
+  assert.equal(await read(node('#file-search') + '.value'), 'Scrollable paragraph 0');
+  await ui.click('#file-toggle-raw');
+  await wait('#file-markdown');
+  await ui.key('#file-search', 'Enter');
+  await wait('#file-text .file-line-match');
+  await ui.click('#file-toggle-raw');
+  const local = await read('Array.from(document.querySelectorAll("#file-markdown :is(button, a)")).find(x => x.textContent === "Local contract")?.outerHTML');
+  assert.ok(local, 'the in-project Markdown link is keyboard action-capable');
+  await read('Array.from(document.querySelectorAll("#file-markdown :is(button, a)")).find(x => x.textContent === "Local contract").click()');
+  await wait('#file-text .syntax-keyword');
+  assert.equal(await read(node('#file-name') + '.textContent'), 'src/Reader.sol');
+  assert.equal(await read(node('#file-text .syntax-function') + '.textContent'), 'answer');
+  assert.ok(await read('Array.from(document.querySelectorAll("#file-text .syntax-number")).some(x => x.textContent === "42")'));
+  assert.equal(await read(node('#file-text .syntax-comment') + '.textContent'), '// Source only');
+  assert.equal(await read(node('#file-text') + '.scrollWidth > ' + node('#file-text') + '.clientWidth'), true);
+  const foreground = await read('getComputedStyle(' + node('#file-text .syntax-keyword') + ').color');
+  assert.notEqual(foreground, await read('getComputedStyle(' + node('#file-text') + ').color'));
+  await capture('files-solidity');
+
+  await search('PAGED_MATCH');
+  await wait('#file-text .file-line-match');
+  assert.match(await read(node('#file-text .file-line-match') + '.textContent'), /PAGED_MATCH/);
+  assert.equal(await read(node('#file-text .file-line-match') + '.dataset.line'), '1273');
+  await size(900);
+  await until(() => read('innerWidth === 900'));
+  if (!(await read(node('#files-panel') + '.checkVisibility()'))) await ui.click('#toggle-workspace');
+  await wait('#files-panel');
+  assert.equal(await read(node('#file-name') + '.textContent'), 'src/Reader.sol');
+  assert.equal(await read(node('#file-search') + '.value'), 'PAGED_MATCH');
+  assert.equal(await read(node('#file-text .file-line-match') + '.dataset.line'), '1273');
+  await capture('files-compact');
+  await size(1600);
+  await until(() => read('innerWidth === 1600'));
+  await read('document.querySelector(".workspace-layout").style.setProperty("--inspector-width", "680px")');
+  await wait(entry(''));
+  await ui.click(entry(''));
+  await ui.click(entry('large.js'));
+  await wait('#file-text [data-line="1"]');
+  assert.match(await read(node('#file-text [data-line="1"]') + '.textContent'), /const plain/);
+  assert.equal(await read('!!document.querySelector("#file-text .syntax-keyword")'), false);
+  assert.equal(await read('document.querySelectorAll("#file-text .file-source-line").length'), 1000);
+});
+
+test('preview polish renders Mermaid offline and highlights Solidity in Files and Git', options, async t => {
+  const source = [
+    '// SPDX-License-Identifier: MIT',
+    'pragma solidity ^0.8.25;',
+    '/// @notice Demonstrates a local preview.',
+    'contract Ledger {',
+    '    event Stored(address indexed author, uint256 value);',
+    '    error TooSmall(uint256 value);',
+    '    uint256 private total = 42;',
+    '    modifier nonzero(uint256 value) { if (value == 0) revert TooSmall(value); _; }',
+    '    function write(uint256 value) external nonzero(value) {',
+    '        total = value;',
+    '        emit Stored(msg.sender, total);',
+    '    }',
+    '}',
+    'library Helper { function flag() internal pure returns (string memory) { return "preview"; } }',
+    'interface IShape { function area() external view returns (uint256); }',
+  ].join('\n') + '\n';
+  const chart = [
+    '# Preview fixtures', '', '~~~mermaid', 'flowchart LR',
+    '    A["Start here"] --> B{"Validated"}',
+    '    B --> C["Ready"]', '~~~', '',
+    '~~~mermaid', 'flowchart LR', '    A[Broken [ ---> ???', '~~~', '',
+    '~~~mermaid', 'flowchart LR', '    A["No remote image"] --> B["Inert"]',
+    '    click A href "https://example.invalid/preview-request" "unsafe"',
+    '~~~',
+    '', '~~~mermaid', 'flowchart LR',
+    '    A["Wide stage one"] --> B["Wide stage two"] --> C["Wide stage three"] --> D["Wide stage four"] --> E["Wide stage five"] --> F["Wide stage six"]',
+    '~~~',
+  ].join('\n');
+  const ui = await fixture(t, async (cwd, env) => {
+    const git = (...args) => execFileSync('git', args, { cwd, env: { ...env, GIT_CONFIG_NOSYSTEM: '1' } });
+    git('init', '-b', 'fixture');
+    await fs.writeFile(path.join(cwd, 'diagrams.md'), chart);
+    await fs.writeFile(path.join(cwd, 'Ledger.sol'), source.replace('total = 42', 'total = 7'));
+    git('add', '.');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'Fixture');
+    await fs.writeFile(path.join(cwd, 'Ledger.sol'), source);
+    git('add', 'Ledger.sol');
+  });
+  const read = ui.evaluate;
+  const present = selector => until(() => read(node(selector) + '?.checkVisibility()'));
+  const capture = async name => {
+    const folder = process.env.OMP_DESKTOP_REVIEW_SCREENSHOTS;
+    if (!folder || !path.isAbsolute(folder)) return;
+    const { data } = await ui.cdp.send('Page.captureScreenshot', { format: 'png' });
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, name + '.png'), Buffer.from(data, 'base64'));
+  };
+  const open = async kind => {
+    if (await read('!!' + node('#tab-' + kind))) await ui.click('#tab-' + kind);
+    else {
+      if (!(await read(node('#workspace-chooser') + '?.checkVisibility()'))) await ui.click('#workspace-new-tab');
+      await ui.click('[data-workspace-tool=' + q(kind) + ']');
+    }
+  };
+  const entry = (list, name) => list + ' [data-path=' + q(name) + ']';
+  await ui.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 960, deviceScaleFactor: 1, mobile: false });
+  await read('promptText.value="Preview fixtures"; promptText.dispatchEvent(new Event("input",{bubbles:true}));');
+  await ui.click('#send-prompt');
+  await until(() => read('turns.querySelector("[data-role=assistant]") && !turnBusy'));
+  if (!(await read('workspaceOpen'))) await ui.click('#toggle-workspace');
+  await open('files');
+  await read('document.querySelector(".workspace-layout").style.setProperty("--inspector-width", "680px")');
+  await ui.click(entry('#files-list', 'diagrams.md'));
+  await present('#file-markdown');
+  await ui.key('#files-toggle-tree', 'Enter');
+  await until(() => read(node('#files-toggle-tree') + '.ariaExpanded === "false"'));
+  assert.ok(await read(node('#files-toggle-tree svg use') + '?.getAttribute("href")'));
+  assert.equal(await read(node('#files-toggle-tree') + '.getAttribute("aria-controls")'), 'files-list');
+  assert.match(await read(node('#files-toggle-tree') + '.getAttribute("aria-label")'), /tree|directory/i);
+  await until(() => read(node('#file-markdown .file-mermaid svg[role=img]') + '?.textContent.includes("Start here")'), 16000);
+  await until(() => read(node('#file-markdown .file-mermaid-error') + '?.textContent.length > 0'), 16000);
+  assert.match(await read(node('#file-markdown') + '.textContent'), /A\[Broken/);
+  const wide = node('#file-markdown .file-mermaid:last-of-type');
+  await until(() => read(wide + '?.querySelector("svg")?.textContent.includes("Wide stage six")'), 16000);
+  assert.equal(await read(wide + '.tabIndex'), 0);
+  const small = node('#file-markdown .file-mermaid:first-of-type');
+  assert.ok(await read(small + '.scrollWidth <= ' + small + '.clientWidth + 1'), 'compact diagrams fit in the rail');
+  assert.ok(await read(wide + '.scrollWidth > ' + wide + '.clientWidth'), 'wide diagrams scroll instead of shrinking all labels');
+  assert.equal(await read('!!document.querySelector("#file-markdown :is(script,foreignObject,iframe,[onload],[onclick],a[href^=http],img[src^=http])")'), false);
+  assert.equal(await read('performance.getEntriesByType("resource").some(e=>e.name.includes("example.invalid"))'), false);
+  await capture('mermaid-and-tree');
+  await ui.click('#file-toggle-raw');
+  assert.match(await read(node('#file-text') + '.textContent'), /~~~mermaid/);
+  await ui.click('#files-toggle-tree');
+  await ui.click(entry('#files-list', 'Ledger.sol'));
+  await present('#file-text .syntax-keyword');
+  const spans = await read('Array.from(document.querySelectorAll("#file-text span[class^=syntax-]"), n=>[n.textContent,n.className,getComputedStyle(n).color])');
+  for (const lexeme of ['pragma', 'contract', 'event', 'error', 'address', 'uint256', 'private', 'modifier',
+    'function', 'library', 'interface', 'memory', '"preview"', '42']) {
+    assert.ok(spans.some(([content]) => content === lexeme), 'Solidity token: ' + lexeme);
+  }
+  assert.ok(spans.some(([content]) => content.includes('@notice')), 'NatSpec receives syntax color');
+  assert.ok(new Set(spans.map(row => row[2])).size >= 5, 'colors are painted by Electron');
+  await capture('solidity-highlight');
+  await open('git');
+  await ui.click(entry('#git-files', 'Ledger.sol'));
+  await present('#git-staged .diff-add');
+  await present('#git-staged .diff-remove');
+  await present('#git-staged .diff-add .syntax-number');
+  const paint = selector => read('(() => { const canvas = document.createElement("canvas");' +
+    'canvas.width=canvas.height=1;const c=canvas.getContext("2d"); c.fillStyle=getComputedStyle(' +
+    node(selector) + ').backgroundColor;c.fillRect(0,0,1,1);return [...c.getImageData(0,0,1,1).data];})()');
+  const added = await paint('#git-staged .diff-add');
+  const removed = await paint('#git-staged .diff-remove');
+  assert.ok(added[3] && added[1] > added[0], 'additions paint green: ' + added);
+  assert.ok(removed[3] && removed[0] > removed[1], 'deletions paint red: ' + removed);
+  assert.match(await read(node('#git-staged .diff-hunk-heading') + '.textContent'), /@@/);
+  await capture('git-unified-colors');
+  await read(node('#git-layout') + '.value="split";' + node('#git-layout') + '.dispatchEvent(new Event("change",{bubbles:true}))');
+  await present('#git-staged .diff-split-row .diff-add .syntax-number');
+  await present('#git-staged .diff-split-row .diff-remove .syntax-number');
+  await capture('git-split-colors');
+});

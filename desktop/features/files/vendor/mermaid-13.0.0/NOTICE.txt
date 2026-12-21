@@ -1,0 +1,9 @@
+Mermaid 13.0.0 (https://github.com/mermaid-js/mermaid), distributed via
+https://registry.npmjs.org/mermaid/-/mermaid-13.0.0.tgz
+Archive integrity: sha512-0Uk8PJOpT+swi1Pl+tuja0rpeBFNpC8KXNQwFqyBvggxR3ywmM6fA4JJDSJCTjFvPHSjlly7dsuedjHZR4GGIQ==
+Unmodified dist/mermaid.min.js SHA-256: bf855332d909c8a5ec994c173e012110dea009ff1fc5d562cd736a76d4971bc5
+The upstream MIT LICENSE and THIRD_PARTY_NOTICES are included beside the
+unmodified classic bundle. No CDN, npm runtime dependency or install hook.
+The Files preview uses the DOM-less API in a bounded dedicated worker and
+copies only static shape attributes and text into the app's themed SVG.
+Primary docs: https://mermaid.js.org/config/web-worker.html

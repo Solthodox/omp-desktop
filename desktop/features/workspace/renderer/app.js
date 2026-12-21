@@ -14,6 +14,7 @@ const inspect = document.getElementById('inspect-workspace');
 const scopeStatus = document.getElementById('scope-status');
 const scopeDetails = document.getElementById('scope-details');
 const connectionStatus = document.getElementById('connection-status');
+const sessionLoadStatus = window.createSessionLoadStatus(document.getElementById('session-load-status'));
 const connectionDetails = document.getElementById('connection-details');
 const chatMode = document.getElementById('chat-mode');
 const uiLimitation = document.getElementById('ui-limitation');
@@ -279,6 +280,9 @@ const auditPanel = window.createAuditPanel ? window.createAuditPanel({
     promptText.value = promptText.value.trim() ? `${promptText.value.trimEnd()}\n\n${text.trim()}` : text.trim();
     promptText.dispatchEvent(new Event('input', { bubbles: true }));
     promptText.focus();
+  },
+  onStartVibeHunt: (prompt, huntStatus) => {
+    void startAuditVibeHunt({ kind: 'vibe-hunt', prompt, huntStatus });
   },
   onOpenFile: () => {
     if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
@@ -672,10 +676,10 @@ window.ompDesktop.onChatActivityState?.(state => {
   latestBusyIds = new Set(Array.isArray(state?.busyIds) ? state.busyIds : []);
   sessionNavigator.setActivityState(state);
 });
-window.ompDesktop.onRetainedWorkspaces(() => {
-  returnToOtherChat.hidden = true;
+window.ompDesktop.onRetainedWorkspaces(state => {
+  returnToOtherChat.hidden = state?.available !== true;
   if (cliReady && project && !catalogBusy && !busy) {
-    void refreshSessions({ checkSelection: false });
+    void loadSessions(undefined, { background: true });
   }
 });
 returnToOtherChat.addEventListener('click', async () => {
@@ -864,6 +868,8 @@ function makeSettingsApi() {
     setRole: request => window.ompDesktop.setRole({ ...request, profile: currentProfile() }),
     browserSkillStatus: () => window.ompDesktop.browserSkillStatus(),
     setBrowserSkillEnabled: enabled => window.ompDesktop.setBrowserSkillEnabled(enabled),
+    codexDictationStatus: () => typeof window.ompDesktop.codexDictationStatus === 'function'
+      ? window.ompDesktop.codexDictationStatus() : Promise.resolve(null),
     ...(/linux/i.test(navigator.platform || '') && typeof window.ompDesktop.computerUseStatus === 'function' ? {
       computerUseStatus: () => window.ompDesktop.computerUseStatus(),
       checkComputerUse: () => window.ompDesktop.checkComputerUse(),
@@ -1020,7 +1026,7 @@ async function switchToProfile(targetMode, targetName = '', { setupSecurity = fa
   profilePopover?.hidePopover?.();
   if (busy) return;
   const cur = currentProfile();
-  const sameProfile = (targetMode === 'default' && cur.mode !== 'named')
+  const sameProfile = (targetMode === 'default' && cur.mode === 'default')
     || (targetMode === 'named' && cur.mode === 'named' && cur.name === targetName);
 
   if (setupSecurity && targetMode === 'named' && targetName === 'security') {
@@ -1044,7 +1050,26 @@ async function switchToProfile(targetMode, targetName = '', { setupSecurity = fa
   controls();
   try {
     if (hasDraft() && !await confirmDiscard()) return;
-    if (connected && !await closeWriter(true)) return;
+    const leavingOwner = owner;
+    closingWriter = true;
+    followUps.pause();
+    try {
+      const released = await sessionLoadStatus.track('Closing the previous profile…', () => window.ompDesktop.leaveProfile());
+      if (released?.status !== 'released') {
+        connectionStatus.className = 'error';
+        connectionStatus.textContent = released?.message || 'Could not close the previous profile. Try switching again.';
+        return;
+      }
+      if (connected && owner === leavingOwner) {
+        connectionClosed({ generation: leavingOwner, message: 'Disconnected from OMP.' });
+      }
+    } catch {
+      connectionStatus.className = 'error';
+      connectionStatus.textContent = 'Could not close the previous profile. Try switching again.';
+      return;
+    } finally {
+      closingWriter = false;
+    }
     closeFullSettings();
     profileMode.value = targetMode;
     profileName.value = targetMode === 'named' ? targetName : '';
@@ -1052,7 +1077,7 @@ async function switchToProfile(targetMode, targetName = '', { setupSecurity = fa
     rememberScope();
     changedScope();
     updateProfileFooter();
-    await loadSessions();
+    await sessionLoadStatus.track('Loading sessions for this profile…', () => loadSessions());
     if (targetMode === 'named' && targetName === 'security') {
       if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
       workspacePanels.openAudit();
@@ -1213,6 +1238,10 @@ async function stopAuditWarroom() {
 
 window.ompDesktop.onAuditServerState?.(updateAuditServerPill);
 window.ompDesktop.onAuditWarroomPrompt?.(payload => {
+  if (payload?.kind === 'vibe-hunt') {
+    void startAuditVibeHunt(payload);
+    return;
+  }
   const text = payload?.prompt;
   if (typeof text !== 'string' || !text.trim() || promptText.disabled) return;
   promptText.value = promptText.value.trim() ? `${promptText.value.trimEnd()}\n\n${text.trim()}` : text.trim();
@@ -1255,8 +1284,196 @@ document.getElementById('profile-close-btn').addEventListener('click', () => {
   profilePopover?.hidePopover?.();
   void window.ompDesktop.closeWindow?.();
 });
-document.getElementById('voice-prompt')?.addEventListener('click', () => {
-  composerStatus('Voice prompt is coming soon.', false);
+let liveAssistantOpening = false;
+const liveAssistantButton = document.getElementById('live-assistant-btn');
+const liveAssistantMic = document.getElementById('voice-prompt');
+let liveAssistantSummary = { open: false, active: false, voiceActive: false, busy: false, dictationActive: false, phase: 'idle' };
+function applyLiveAssistantState(state) {
+  if (!state || typeof state !== 'object') return;
+  liveAssistantSummary = { ...liveAssistantSummary, ...state };
+  const open = Boolean(state.open);
+  const busy = Boolean(state.busy || state.voiceActive || state.dictationActive || state.sending || state.ending);
+  const listening = Boolean(state.voiceActive || ['connecting', 'listening', 'speaking', 'muted'].includes(state.phase));
+  for (const button of [liveAssistantButton]) {
+    if (!button) continue;
+    button.classList.toggle('is-open', open);
+    button.classList.toggle('is-busy', busy);
+    button.classList.toggle('is-listening', listening);
+    button.classList.toggle('is-active', open);
+    button.setAttribute('aria-pressed', String(open));
+    button.setAttribute('aria-label', 'Open Live assistant');
+    const title = open
+      ? `Open Live assistant${state.phase && state.phase !== 'idle' ? ` · ${state.phase}` : ''}${busy ? ' · working' : ''}`
+      : 'Open Live assistant';
+    button.title = title;
+  }
+}
+window.ompDesktop.onLiveAssistantState?.(applyLiveAssistantState);
+
+async function openLiveAssistant() {
+  if (liveAssistantOpening) return;
+  liveAssistantOpening = true;
+  busy = true;
+  controls();
+  composerStatus('', false);
+  try {
+    if (identityBlocked || selectionProblem) {
+      composerStatus(selectionProblem || identityStatus.textContent || 'Verify the session identity before using the Live assistant.', true);
+      return;
+    }
+    let current = connected ? owner : undefined;
+    if (!connected) {
+      const failedLookup = Boolean(selectionProblem) ||
+        (highlightedHandle && selected?.handle !== highlightedHandle && !unfiledPreview);
+      if (failedLookup) {
+        composerStatus(selectionProblem || 'Could not verify the selected chat. Refresh sessions and retry.', true);
+        return;
+      }
+      current = await openControlWriter(true);
+      if (current === undefined) {
+        if (unfiledPreview || selected || highlightedHandle) {
+          composerStatus('Could not open a verified writer for the selected chat. Refresh sessions and retry.', true);
+          return;
+        }
+        // A fresh empty project with no saved selection uses the normal new-chat path.
+        current = await startWriter();
+        if (current === undefined || owner !== current || identityBlocked || selectionProblem) return;
+      }
+      if (current === undefined || owner !== current || identityBlocked || selectionProblem) return;
+    }
+    if (current === undefined || current !== owner) {
+      composerStatus('This chat is not connected. Reopen the chat before using the Live assistant.', true);
+      return;
+    }
+    const result = await window.ompDesktop.openLiveAssistant(current);
+    if (!result || result.status !== 'ready') {
+      composerStatus(result?.message || 'Could not open the Live assistant for this chat.', true);
+      return;
+    }
+    composerStatus('', false);
+  } catch {
+    composerStatus('Could not open the Live assistant.', true);
+  } finally {
+    liveAssistantOpening = false;
+    busy = false;
+    controls();
+    if (liveAssistantButton) liveAssistantButton.focus({ preventScroll: true });
+  }
+}
+liveAssistantButton?.addEventListener('click', () => void openLiveAssistant());
+// Dictation edits only the selection captured at start. Interim words are a
+// separate text-only composer preview and never enter parked drafts or queues.
+const dictateCancel = document.getElementById('inline-dictation-cancel');
+const dictateLabel = document.getElementById('inline-dictation-label');
+const dictatePreview = document.getElementById('inline-dictation-preview');
+let dictatePhase = 'idle', openingMic = null, dictationOwner, openingSel = null;
+var inlineController = window.ompInlineDictation.create({
+  snapshot() {
+    if (!connected || owner !== dictationOwner || identityBlocked || selectionProblem || !draftKey) return null;
+    return {key:JSON.stringify([owner, draftScope(), draftKey]), revision:chatDrafts.revision(),
+      start:openingSel?.start ?? promptText.selectionStart, end:openingSel?.end ?? promptText.selectionEnd};
+  },
+  commit(base, text) {
+    if (promptText.disabled || owner !== dictationOwner || base.key !== JSON.stringify([owner,draftScope(),draftKey]) ||
+        chatDrafts.revision() !== base.revision || base.end > promptText.value.length ||
+        promptText.value.length - (base.end-base.start) + text.length > promptText.maxLength) return false;
+    promptText.setRangeText(text, base.start, base.end, 'end');
+    promptText.dispatchEvent(new Event('input', {bubbles:true}));
+    return true;
+  },
+  view: renderDictation,
+  host: {
+    start:id => window.ompDesktop.startInlineDictation(dictationOwner, id),
+    finish:id => window.ompDesktop.finishInlineDictation(dictationOwner, id),
+    cancel:id => window.ompDesktop.cancelInlineDictation(dictationOwner, id),
+  },
+});
+function renderDictation({phase, preview = '', message = ''}) {
+  dictatePhase = phase;
+  const active = phase !== 'idle';
+  const captions = {opening:'Opening chat for dictation…', starting:'Starting dictation…', recording:'Recording…', transcribing:'Transcribing…'};
+  dictateLabel.textContent = message || captions[phase] || '';
+  dictatePreview.textContent = preview;
+  dictateCancel.hidden = !active;
+  liveAssistantMic.setAttribute('aria-pressed', String(active));
+  liveAssistantMic.classList.toggle('is-active', active);
+  const title = phase === 'recording' ? 'Finish dictation' : active ? captions[phase] : 'Dictate into draft';
+  liveAssistantMic.setAttribute('aria-label', title);
+  liveAssistantMic.title = title;
+}
+function cancelInline() {
+  if (openingMic) { openingMic = null; renderDictation({phase:'idle'}); return true; }
+  return inlineController.cancel();
+}
+async function toggleInline() {
+  if (dictatePhase === 'recording') { inlineController.finish(); return; }
+  if (dictatePhase !== 'idle' || busy || accepting || admitting || changingOptions) return;
+  if (liveAssistantOpening || liveAssistantSummary.open || liveAssistantSummary.voiceActive || liveAssistantSummary.dictationActive) {
+    renderDictation({phase:'idle', message:'Close the floating Live assistant before dictating here.'}); return;
+  }
+  if (!project || !cliReady || interactive || setupPurpose || turnBusy || dialogWaiting || identityBlocked || selectionProblem ||
+      followUps.editing() || (highlightedHandle && selected?.handle !== highlightedHandle) ||
+      (!connected && selected && !highlightedHandle)) {
+    renderDictation({phase:'idle', message:'Open a verified structured chat before dictating.'}); return;
+  }
+  const token = {}; openingMic = token;
+  const value = promptText.value, revision = chatDrafts.revision(), scope = draftScope();
+  const range = {start:promptText.selectionStart, end:promptText.selectionEnd};
+  // Decide before the await. A failed resume must never fall through to new chat.
+  const intent = { connected, owner, selected, highlighted:highlightedHandle, unfiled:unfiledPreview,
+    openPreview:() => openControlWriter(true), openNew:() => startWriter() };
+  const openingWriter = !connected;
+  renderDictation({phase:'opening'});
+  if (openingWriter) { busy = true; controls(); }
+  try {
+    const next = await window.ompInlineDictation.openWriter(intent);
+    if (openingMic !== token) return;
+    if (next === undefined || owner !== next || !connected || identityBlocked || selectionProblem ||
+        scope !== draftScope() || promptText.value !== value || chatDrafts.revision() !== revision) {
+      renderDictation({phase:'idle', message:'The chat or draft changed, or could not be opened. Dictation did not start.'}); return;
+    }
+    dictationOwner = next; openingSel = range; openingMic = null;
+    inlineController.start();
+  } catch {
+    if (openingMic === token) renderDictation({phase:'idle', message:'Could not open this chat for dictation.'});
+  } finally {
+    if (openingMic === token) openingMic = null;
+    openingSel = null;
+    if (openingWriter) { busy = false; controls(); }
+  }
+}
+liveAssistantMic.addEventListener('click', () => void toggleInline());
+dictateCancel.addEventListener('click', cancelInline);
+promptText.addEventListener('input', () => inlineController.contextChanged());
+window.ompDesktop.onInlineDictation?.(event => {
+  if (event?.owner === dictationOwner && event.owner === owner) inlineController.frame(event);
+});
+window.addEventListener('pagehide', () => { openingMic = null; inlineController.dispose(); }, {once:true});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]') && cancelInline()) {
+    event.preventDefault(); event.stopPropagation();
+  }
+}, {capture:true});
+window.ompDesktop.onLiveAssistantToggle?.(() => void openLiveAssistant());
+window.ompDesktop.onLiveAssistantChooseModel?.(payload => {
+  if (payload?.generation !== owner) return;
+  if (!connected || interactive) return composerStatus('Wait for this chat to be ready to change models.');
+  modelOptions.openView('model');
+});
+window.ompDesktop.onLiveAssistantAbort?.(payload => {
+  if (!payload || payload.generation !== owner) return;
+  followUps.pause();
+  if (payload.result) followUps.recover(payload.result);
+});
+let lastLiveAssistantEscape = 0;
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented) return;
+  if (document.querySelector('dialog[open]')) return;
+  const now = performance.now();
+  if (now - lastLiveAssistantEscape <= 1000) {
+    lastLiveAssistantEscape = 0;
+    void window.ompDesktop.stopLiveAssistant?.().catch(() => {});
+  } else lastLiveAssistantEscape = now;
 });
 
 // Global shortcuts: Ctrl+, (Settings) and Ctrl+F (Find in chat)
@@ -1339,6 +1556,7 @@ function tryDrain() {
 }
 
 function switchDraft(key, filed = false) {
+  if (inlineController) cancelInline();
   draftKey = key;
   filedDraft = filed;
   followUps.bind(key);
@@ -1451,6 +1669,7 @@ function cliSupports(minVersion) {
 }
 
 function controls() {
+  inlineController?.contextChanged();
   rescan.disabled = locate.disabled = profileMode.disabled = profileName.disabled =
     busy || connected || Boolean(setupPurpose);
   document.getElementById('run-setup-again').disabled =
@@ -1518,7 +1737,7 @@ function controls() {
   goalCard.setBusy(busy || turnBusy || Boolean(compaction));
   document.getElementById('open-interactive-omp').disabled = !connected || busy ||
     (!interactive && cannotSwitch()) || chatMode.value !== 'tools';
-  const preview = unfiledPreview || Boolean(highlightedHandle && highlightedHandle === selected?.handle && !catalogBusy);
+  const preview = unfiledPreview || Boolean(highlightedHandle && highlightedHandle === selected?.handle);
   inspect.disabled = busy || connected || !cliReady || !project;
   sessionNavigator.setControls(!canNavigate(), cliReady && project, Boolean(nextCursor));
   chatDrafts.setEnabled(canNavigate());
@@ -1530,8 +1749,13 @@ function controls() {
     !selectionProblem && !dialogWaiting && !reviewPending && !researchBusy();
   modelOptions.enable((connected || savedPreview) && canChangeModel);
   const inFlightQueue = connected && (Boolean(compaction) || (dailyWire || interactive) && turnBusy);
-  chatDrafts.setEditorDisabled((!connected && !preview) || (!pendingPlanLabel && queueMutationBlocked()) ||
-    turnBusy && !inFlightQueue, document.getElementById('prompt-history-dialog').open);
+  // Local draft edits are not sends. Keep the draft writable while processing a
+  // turn, its acknowledgment, or a model change. takeAndCommit checks the edit
+  // revision before clearing an admitted draft. Modal/identity/switch gates stay.
+  const draftBlocked = busy || accepting || dialogWaiting || identityBlocked || Boolean(selectionProblem) ||
+    followUps.editing() || researchBusy();
+  chatDrafts.setEditorDisabled((!connected && !preview) || (!pendingPlanLabel && draftBlocked),
+    document.getElementById('prompt-history-dialog').open);
   document.getElementById('prompt-history').disabled = promptText.disabled || !draftKey;
   fileMentions.setScope(promptText.disabled ? undefined :
     connected && !identityBlocked ? { owner } : highlightedHandle ? { handle: highlightedHandle } : undefined);
@@ -1554,7 +1778,8 @@ function controls() {
   const hasInput = Boolean(composerSkill.name() || promptText.value.trim() || imageComposer.count() || imageComposer.busy());
   const showStop = connected && turnBusy && !compaction;
   sendPrompt.hidden = showStop && (!inFlightQueue || !hasInput);
-  sendPrompt.disabled = Boolean(pendingPlanLabel) || sendPrompt.hidden || promptText.disabled || imageComposer.busy() || !hasInput;
+  sendPrompt.disabled = Boolean(pendingPlanLabel) || sendPrompt.hidden || promptText.disabled ||
+    queueMutationBlocked() || (turnBusy && !inFlightQueue) || imageComposer.busy() || !hasInput;
   stopPrompt.hidden = !showStop;
   stopPrompt.disabled = !showStop || aborting || admitting;
   const activeBusy = Boolean(connected && (turnBusy || backgroundSubagentsBusy));
@@ -1726,8 +1951,10 @@ function saveCustomWorkspaces(list) {
 }
 function renderCustomWorkspaces() {
   const activeCwd = selected?.cwd || project;
+  const more = Boolean(nextCursor);
   for (const dir of loadCustomWorkspaces()) {
     sessionNavigator.ensureWorkspace(dir, activeCwd, {
+      emptyMessage: more ? 'No chats among loaded sessions. Click Load more to check older chats.' : undefined,
       onRemove: target => {
         saveCustomWorkspaces(loadCustomWorkspaces().filter(item => item !== target));
         void loadSessions();
@@ -1771,10 +1998,13 @@ function setSelected(row, problem = '') {
   }
 }
 
-async function loadSessions(cursor) {
+async function loadSessions(cursor, { background = false } = {}) {
   const refresh = cursor === undefined;
   const target = selected;
-  const checkSelection = refresh && !connected && Boolean(target);
+  // Background window announcements refresh rows, not an already-verified
+  // preview. Explicit refresh still invalidates the handle before reading.
+  const keepPreview = background && highlightedHandle && highlightedHandle === target?.handle && !selectionProblem;
+  const checkSelection = refresh && !connected && Boolean(target) && !keepPreview;
   if (checkSelection) {
     highlightedHandle = undefined;
     setPanelScope({ handle: undefined });
@@ -1792,9 +2022,13 @@ async function loadSessions(cursor) {
   try {
     let match;
     const seenIds = new Set();
+    const customProjects = new Set(loadCustomWorkspaces().map(dir => dir.replace(/\/+$/, '')));
+    const seenProjects = new Set();
     let pages = 0;
     do {
-      const result = await window.ompDesktop.listSessions({ profile: currentProfile(), cursor });
+      const readPage = () => window.ompDesktop.listSessions({ profile: currentProfile(), cursor });
+      const result = checkSelection && !target.handle
+        ? await sessionLoadStatus.track('Locating saved chat…', readPage) : await readPage();
       if (revision !== catalogRevision) return;
       nextCursor = undefined;
       if (result.status !== 'ready') {
@@ -1806,6 +2040,7 @@ async function loadSessions(cursor) {
       sessionNavigator.setPinsAvailable(result.pinsAvailable);
       for (const row of result.sessions) {
         seenIds.add(row.id);
+        if (row.cwd) seenProjects.add(row.cwd.replace(/\/+$/, ''));
         sessionNavigator.addRow(row, selected?.cwd || project);
         // Never adopt a same-ID replacement for a catalog selection. Only a
         // newly materialized OMP identity lacks a previously pinned handle.
@@ -1817,7 +2052,10 @@ async function loadSessions(cursor) {
       const missingBusy = latestBusyIds.size > 0 && [...latestBusyIds].some(id => !seenIds.has(id));
       if (!refresh || !cursor) break;
       const needTarget = Boolean(target?.id && target === selected && !match);
-      if (!needTarget && !(missingBusy && pages < 4)) break;
+      const missingCustom = [...customProjects].some(dir => !seenProjects.has(dir));
+      // Custom workspace folders have no separate query; keep reading pages
+      // until their chats appear instead of falsely presenting them as empty.
+      if (!needTarget && !(missingBusy && pages < 4) && !(missingCustom && pages < 8)) break;
     } while (true);
     if (match && target === selected) {
       const hadProblem = Boolean(selectionProblem);
@@ -1832,7 +2070,7 @@ async function loadSessions(cursor) {
       setSelected(selected, 'The selected journal no longer matches this catalog. Select a current row.');
       identityStatus.textContent = selectionProblem;
     }
-    sessionNavigator.showCount();
+    sessionNavigator.showCount(Boolean(nextCursor));
     renderCustomWorkspaces();
   } catch {
     if (revision === catalogRevision) {
@@ -1859,13 +2097,24 @@ function hasDraft() {
   return Boolean(composerSkill.name() || promptText.value || imageComposer.count() || imageComposer.busy());
 }
 
+let discardDecision;
 function confirmDiscard() {
   if (!hasDraft()) return true;
-  return new Promise(resolve => {
+  if (discardDecision) return discardDecision;
+  const decision = new Promise(resolve => {
     discardDialog.returnValue = 'cancel';
-    discardDialog.addEventListener('close', () => resolve(discardDialog.returnValue === 'discard'), { once: true });
-    cancelSwitch.focus();
+    const closed = () => resolve(discardDialog.returnValue === 'discard');
+    discardDialog.addEventListener('close', closed, { once: true });
+    try {
+      if (!discardDialog.open) discardDialog.showModal();
+      cancelSwitch.focus();
+    } catch {
+      discardDialog.removeEventListener('close', closed);
+      resolve(false);
+    }
   });
+  discardDecision = decision.finally(() => { discardDecision = undefined; });
+  return discardDecision;
 }
 
 
@@ -1891,7 +2140,10 @@ function clearConversation() {
   uiLimitation.textContent = '';
   connectionDetails.hidden = true;
   for (const value of connectionDetails.querySelectorAll('dd')) value.textContent = '';
-  turnBusy = admitting = aborting = false;
+  beginSettlementEpoch();
+  turnBusy = accepting = admitting = aborting = backgroundSubagentsBusy = false;
+  pendingPlanLabel = '';
+  queuedModeAction = null;
   compaction = savedContext = undefined;
   dailyWire = dialogWaiting = queueReady = false;
   retryOffer = false;
@@ -1907,6 +2159,7 @@ function clearConversation() {
 }
 
 function resetSelection() {
+  sessionLoadStatus.clear();
   highlightedHandle = undefined;
   clearSessionList();
   clearConversation();
@@ -1978,7 +2231,8 @@ async function openProjectScope(startChat) {
       return;
     }
     const targetScope = draftScope(), targetSelection = selected;
-    const result = await window.ompDesktop.startupEligibility({ profile: currentProfile() })
+    const result = await sessionLoadStatus.track('Checking session and model setup…', () =>
+      window.ompDesktop.startupEligibility({ profile: currentProfile() }))
       .catch(() => ({ status: 'unknown', modelAvailable: null }));
     if (targetScope !== draftScope() || targetSelection !== selected || connected || setupPurpose) return;
     if (result.status === 'ready') void navigate();
@@ -3084,7 +3338,7 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
       appendContextDivider(compactedLabel(entry), entry);
       continue;
     }
-    if (entry.role === 'user') finishGroup();
+    if (entry.role === 'user' || entry.role === 'live') finishGroup();
     if (entry.role === 'subagents') {
       renderChildOutcomes(entry.children);
       if (mergeSavedChild && !entry.archived) for (const child of entry.children || []) mergeSavedChild(child);
@@ -3127,9 +3381,14 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
     const advisor = entry.role === 'advisor';
     const label = entry.planReceipt?.kind === 'preview' ? 'Plan review' :
       entry.planReceipt?.kind === 'decision' ? 'You' :
-        entry.role === 'user' ? 'You' : entry.role === 'notice' ? 'Session notice' : advisor ? 'Advisor' : 'OMP';
+        entry.role === 'user' ? 'You' : entry.role === 'live' ? 'Live request' :
+          entry.role === 'notice' ? 'Session notice' : advisor ? 'Advisor' : 'OMP';
     const assistant = entry.role === 'assistant';
     const content = addTurnMessage(label, assistant || entry.planReceipt || advisor ? '' : entry.text);
+    if (entry.role === 'live') {
+      content.parentElement.dataset.role = 'live';
+      content.parentElement.classList.add('live-delegation-turn');
+    }
     if (entry.planReceipt) {
       content.parentElement.dataset.planReceipt = entry.planReceipt.recordId;
       renderPlanReceipt(content, { ...entry.planReceipt, content: entry.text });
@@ -3142,6 +3401,10 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
     }
     renderAttachments(content.parentElement, entry, 'Saved image');
     if (entry.role === 'user') {
+      attachMessageFooter(content.parentElement, entry.text, entry.at);
+      groupStart = groupEnd = entry.at;
+      activity.start(content.parentElement, { startedAt: entry.at });
+    } else if (entry.role === 'live') {
       attachMessageFooter(content.parentElement, entry.text, entry.at);
       groupStart = groupEnd = entry.at;
       activity.start(content.parentElement, { startedAt: entry.at });
@@ -3535,17 +3798,11 @@ async function refreshSettledHistory(current, epoch) {
 }
 function finishSettledHistory(current, epoch = settlementEpoch) {
   if (current !== owner || epoch !== settlementEpoch || !settlingHistory || admitting || identityBlocked) return;
-  if (interactive) {
-    settlingHistory = false;
-    turnBusy = false;
-    controls();
-    return;
-  }
-  if (!writerPanelHandle) return;
+  if (!interactive && !writerPanelHandle) return;
   settlingHistory = false;
-  void refreshSettledHistory(current, epoch).catch(() => {}).finally(() => {
-    if (current === owner && epoch === settlementEpoch) { turnBusy = false; controls(); }
-  });
+  // Terminal protocol events own the busy flag. A delayed journal read (or an
+  // older turn's deferred refresh) must never acquire/release a newer turn.
+  if (!interactive) void refreshSettledHistory(current, epoch).catch(() => {});
 }
 function requestSettledHistory(current) {
   if (settledRefreshStarted) return;
@@ -3590,6 +3847,10 @@ function applyTurn(update) {
     return;
   }
   if (update.kind === 'queue-ready') {
+    // Both backends issue this only after observing the current writer idle.
+    // Recover if an earlier terminal rendering event was missed. A new send
+    // still awaiting admission is not settled by an older queued notification.
+    if (!admitting && turnBusy) { turnBusy = false; finishActivity(); }
     queueReady = true;
     sessionInfo.refresh();
     controls();
@@ -3628,6 +3889,16 @@ function applyTurn(update) {
     const current = owner, epoch = settlementEpoch;
     const refreshed = selected && !accepting ? loadSessions() : Promise.resolve();
     if (settlingHistory) void refreshed.finally(() => finishSettledHistory(current, epoch));
+  } else if (update.kind === 'live-delegation') {
+    todoCard.setPaused(false);
+    beginSettlementEpoch();
+    const content = addTurnMessage('Live request', update.text || '');
+    content.parentElement.dataset.role = 'live';
+    content.parentElement.classList.add('live-delegation-turn');
+    attachMessageFooter(content.parentElement, update.text || '', Date.now());
+    pendingOptimisticUser = null;
+    activity.start(content.parentElement);
+    activity.phase('waiting');
   } else if (update.kind === 'user') {
     todoCard.setPaused(false);
     beginSettlementEpoch();
@@ -3648,12 +3919,14 @@ function applyTurn(update) {
     activity.phase('waiting');
   } else if (update.kind === 'turn-active') {
     todoCard.setPaused(false);
+    if (!turnBusy) beginSettlementEpoch();
     turnBusy = true;
     queueReady = false;
     if (!activity.current || activity.current.finished) activity.start();
     activity.phase('working');
   } else if (update.kind === 'phase') {
     if (!turnBusy) {
+      beginSettlementEpoch();
       turnBusy = true;
       queueReady = false;
       if (!activity.current || activity.current.finished) activity.start();
@@ -3863,6 +4136,17 @@ async function submitSnapshot(current, { text, images, files = [] }, { row, stee
   } catch { result = uncertain; }
   if (current !== owner || key !== draftKey) {
     if (row && result.status === 'admitted') followUps.complete(key, row, 'admitted');
+    if (current === owner) {
+      // The same writer can acquire a new draft key (e.g. metadata rename).
+      // Do not commit the old snapshot into its replacement, or strand the
+      // writer's admission flag on this early-return path.
+      admitting = false;
+      if (!steer && result.status !== 'admitted') turnBusy = false;
+      if (settlingHistory) finishSettledHistory(current);
+      adoptWriterDraftKey(pendingDraftKey);
+      pendingDraftKey = undefined;
+      controls();
+    }
     return;
   }
   if (row) followUps.complete(key, row, result.status, result.message);
@@ -4059,7 +4343,7 @@ retryReply.addEventListener('click', async () => {
 
 stopPrompt.addEventListener('click', async () => {
   if (stopPrompt.disabled) return;
-  const current = owner;
+  const current = owner, abortEpoch = settlementEpoch;
   followUps.pause();
   aborting = true;
   controls();
@@ -4067,7 +4351,14 @@ stopPrompt.addEventListener('click', async () => {
   try {
     const result = await window.ompDesktop.abortTurn(current);
     if (!['aborting', 'idle'].includes(result.status)) throw new Error(result.message);
-    if (current === owner) followUps.recover(result);
+    if (current === owner) {
+      followUps.recover(result);
+      // If OMP was already idle there will be no further abort/settled event.
+      if (result.status === 'idle' && abortEpoch === settlementEpoch) {
+        turnBusy = false;
+        finishActivity();
+      }
+    }
   } catch {
     if (current !== owner) return;
     turnStatus.className = 'error';
@@ -4243,6 +4534,46 @@ async function changeInteractiveMode(mode, objective, onChanged, options = {}) {
   }
   if (changed) promptText.focus();
 }
+
+async function startAuditVibeHunt(payload) {
+  const prompt = typeof payload?.prompt === 'string' ? payload.prompt.trim() : '';
+  if (!prompt) {
+    composerStatus('Stage 2 hunt prompt is empty.');
+    return { status: 'error', message: 'Empty hunt prompt.' };
+  }
+  const profile = currentProfile();
+  if (!(profile?.mode === 'named' && profile?.name === 'security')) {
+    composerStatus('Switch to the `security` OMP profile to start Stage 2 Vibe Hunt.');
+    auditPanel.refresh?.();
+    return { status: 'error', message: 'Security profile required.' };
+  }
+  if (payload?.reused && payload?.huntStatus && !['pending', 'awaiting_gap_closure'].includes(payload.huntStatus)) {
+    composerStatus(`Hunt ${payload.runId || ''} is already ${payload.huntStatus}; inspect Vibe workers or cancel it first.`);
+    auditPanel.refresh?.();
+    return { status: 'error', message: 'Hunt is already active.' };
+  }
+  const reviewPending = !document.getElementById('plan-review-card').hidden;
+  const idle = connected && owner !== undefined && !turnBusy && !followUps.hasRows() && !compaction &&
+    !dialogWaiting && !reviewPending && !busy && !admitting && !aborting && !changingOptions &&
+    !identityBlocked && !selectionProblem;
+  if (!idle) {
+    composerStatus('Wait for the active security chat to settle before starting the Vibe Hunt. The pending hunt can be retried.');
+    auditPanel.refresh?.();
+    return { status: 'error', message: 'Chat is not idle.' };
+  }
+  if (activeMode !== 'vibe') {
+    await changeInteractiveMode('vibe');
+    if (activeMode !== 'vibe') {
+      composerStatus('Could not enter Vibe mode; the pending hunt was left retryable.');
+      auditPanel.refresh?.();
+      return { status: 'error', message: 'Vibe mode not confirmed.' };
+    }
+  }
+  await submitSnapshot(owner, { text: prompt, images: [], files: [] }, {});
+  auditPanel.refresh?.();
+  return { status: 'submitted', runId: payload?.runId || null };
+}
+
 goalObjectiveDialog.addEventListener('close', () => {
   const intent = goalModeIntent;
   goalModeIntent = undefined;
@@ -4614,8 +4945,10 @@ async function compactContext(current, clearCommand, command) {
     if (result.status === 'completed') {
       savedRetryEntry = undefined;
       sessionInfo.refresh();
-      if (!await refreshSettledHistory(current, epoch).catch(() => false))
-        divider.firstElementChild.textContent = 'Context compacted';
+      divider.firstElementChild.textContent = 'Context compacted';
+      // The CLI has completed. Refresh is presentation only: leave
+      // the editor and model picker available while a long journal is read.
+      void refreshSettledHistory(current, epoch).catch(() => {});
     } else {
       const uncertain = result.status === 'uncertain' || identityBlocked;
       divider.firstElementChild.textContent = uncertain ? 'Compaction not confirmed. Check this chat before retrying.' :
@@ -4627,7 +4960,7 @@ async function compactContext(current, clearCommand, command) {
       }
     }
   } finally {
-    if (compaction === divider) compaction = undefined;
+    if (compaction === divider) { compaction = undefined; controls(); }
   }
 }
 
@@ -4809,6 +5142,12 @@ function connectionClosed({ generation, message }) {
   interactive = false;
   document.getElementById('close-interactive-view').hidden = true;
   const unconfirmed = admitting;
+  const wasWorking = turnBusy || unconfirmed;
+  beginSettlementEpoch();
+  pendingPlanLabel = '';
+  queuedModeAction = null;
+  pendingOptimisticUser = null;
+  backgroundSubagentsBusy = false;
   if (compaction) compaction.firstElementChild.textContent = 'Connection closed before compaction was confirmed.';
   compaction = undefined;
   followUps.pause('', true);
@@ -4830,8 +5169,8 @@ function connectionClosed({ generation, message }) {
   activity.finish();
   identityBlocked = accepting = admitting = aborting = false;
   acceptContinuation.hidden = true;
-  if (turnBusy || unconfirmed) {
-    turnBusy = false;
+  turnBusy = false;
+  if (wasWorking) {
     turnStatus.className = 'error';
     turnStatus.textContent = unconfirmed ? 'OMP did not confirm admission. Your draft was kept; check the chat before sending again.' :
       'Connection closed before the reply settled. Check the CLI session.';
@@ -4844,7 +5183,18 @@ function connectionClosed({ generation, message }) {
   connectionStatus.className = message === 'Disconnected from OMP.' ? '' : 'error';
   connectionStatus.textContent = unconfirmed ?
     'OMP did not confirm admission. Your draft was kept; check the chat before sending again.' : message;
-  if (!filedDraft && !closingWriter) leaveUnfiledChat();
+  if (!closingWriter) {
+    if (!filedDraft && draftKey && hasDraft()) {
+      // No real journal yet: keep the same editable local draft. Do not
+      // auto-retry a prompt whose admission may have been interrupted.
+      unfiledPreview = true;
+    } else if (!filedDraft) leaveUnfiledChat();
+    else if (selected) {
+      // Re-enable a filed composer/model picker only after the host revalidates
+      // this preview against its original identity. Never reconnect or resend.
+      void loadSessions();
+    }
+  }
   controls();
 }
 window.ompDesktop.onConnectionClosed(update => {
@@ -4859,7 +5209,8 @@ async function closeWriter(forSwitch) {
   closingWriter = true;
   let result;
   try {
-    result = await window.ompDesktop.disconnect(current, forSwitch);
+    const disconnect = () => window.ompDesktop.disconnect(current, forSwitch);
+    result = forSwitch ? await sessionLoadStatus.track('Closing previous chat…', disconnect) : await disconnect();
     if (result.status === 'disconnected' && owner === current) {
       connectionClosed({ generation: current, message: 'Disconnected from OMP.' });
     }
@@ -4877,7 +5228,8 @@ async function openPreview(row, match) {
   const current = () => revision === catalogRevision && selected === row && !connected;
   let message;
   try {
-    const selection = await window.ompDesktop.selectSession({ handle: row.handle });
+    const selection = await sessionLoadStatus.track('Opening saved session…', () =>
+      window.ompDesktop.selectSession({ handle: row.handle }));
     if (!current()) return;
     message = selection.message;
     if (selection.status === 'selected' && selection.handle === row.handle) {
@@ -4888,7 +5240,7 @@ async function openPreview(row, match) {
       if (draftKey !== selection.draftKey) switchDraft(selection.draftKey, true);
       highlightedHandle = row.handle;
       setPanelScope({ handle: row.handle });
-      const preview = await window.ompDesktop.previewSession(row.handle);
+      const preview = await sessionLoadStatus.track('Loading messages…', () => window.ompDesktop.previewSession(row.handle));
       if (!current()) return;
       if (preview.status === 'ready') {
         turnPreview.hidden = false;
@@ -4943,15 +5295,15 @@ async function refreshWriterHistory(current) {
   return false;
 }
 
-async function startWriter(row) {
+async function startWriter(row, recovery) {
   connectionStatus.textContent = row ? 'Checking the saved file and writer lease…' : 'Starting the installed OMP in this project…';
   sessionNavigator.setRowError(row?.handle);
   openingEvents = [];
   try {
     const mode = chatMode.value;
-    const result = row ? await window.ompDesktop.resumeSession({ handle: row.handle, mode }) : await window.ompDesktop.connect({
-      profile: currentProfile(), mode, newChat: true,
-    });
+    const result = await sessionLoadStatus.track(row ? 'Resuming saved chat…' : 'Starting chat…', () => row
+      ? window.ompDesktop.resumeSession({ handle: row.handle, mode, ...(recovery && { recovery }) })
+      : window.ompDesktop.connect({ profile: currentProfile(), mode, newChat: true, ...(recovery && { recovery }) }));
     if (result.status !== 'ready') {
       connectionStatus.className = 'error';
       connectionStatus.textContent = result.message;
@@ -4971,6 +5323,21 @@ async function startWriter(row) {
       }
       sessionNavigator.setRowError(row?.handle, result.message);
       turnStatus.textContent = row ? 'Read-only. No writer was opened.' : 'No writer was opened. Choose New chat to retry, or select a saved session.';
+      if (result.modelRetry) {
+        const scope = JSON.stringify([project, currentProfile(), row?.handle, mode]);
+        const current = () => !connected && !busy &&
+          JSON.stringify([project, currentProfile(), selected?.handle, chatMode.value]) === scope;
+        window.offerModelRetry({ container: turnStatus, from: result.modelRetry.from, current,
+          list: () => window.ompDesktop.roleChoices({ profile: currentProfile(), scope: 'global', role: 'default', query: '' }),
+          retry: async model => {
+            if (!current()) return;
+            busy = true; controls();
+            try { await startWriter(row, { token: result.modelRetry.token, model }); }
+            catch { connectionStatus.textContent = 'Could not reopen the chat. No prompt was sent.'; }
+            finally { busy = false; controls(); }
+          },
+        });
+      }
       return;
     }
     highlightedHandle = undefined;
@@ -5042,7 +5409,8 @@ async function navigate(row, match, unsentKey, folder, localTarget = false) {
     controls();
     try {
       const target = row ? { handle: row.handle } : { newChat: true, ...(folder?.token && { folderToken: folder.token }) };
-      routed = await window.ompDesktop.routeChat({ ...target, retain });
+      routed = await sessionLoadStatus.track(row ? 'Opening selected chat…' : 'Opening new chat…', () =>
+        window.ompDesktop.routeChat({ ...target, retain }));
     } catch { routed = undefined; }
     finally { busy = false; controls(); }
     if (routed?.status === 'activated') return;

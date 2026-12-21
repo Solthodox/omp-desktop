@@ -4,9 +4,12 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
   const status = document.getElementById('files-status');
   const location = document.getElementById('files-location');
   const list = document.getElementById('files-list');
+  const treeToggle = document.getElementById('files-toggle-tree');
   const preview = document.getElementById('file-preview');
   const fileName = document.getElementById('file-name');
   const fileText = document.getElementById('file-text');
+  const fileMarkdown = document.getElementById('file-markdown');
+  const toggleRaw = document.getElementById('file-toggle-raw');
   const fileImage = document.getElementById('file-image');
   const fileNote = document.getElementById('file-note');
   const panel = document.getElementById('files-panel');
@@ -19,14 +22,47 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
   const nextMatch = document.getElementById('file-find-next');
   const returnToDiff = document.getElementById('file-back-to-changes');
   const PAGE_LINES = 1000;
-  let sourceLines = [], textPath, targetLine, firstLine = 0, matches = [], matchIndex = -1;
+  let sourceLines = [], sourceTokens, plainFallback = false, markdownReady = false, targetLine, firstLine = 0, matches = [], matchIndex = -1;
   const icons = { directory: 'folder', symlink: 'symlink', parent: 'parent', file: 'file', unsupported: 'file' };
   let scope, revision = 0, needsRefresh = true, directory = '';
+  let treeCollapsed = false;
+
+  function syncTreeDisclosure() {
+    const hasPreview = !preview.hidden;
+    treeToggle.hidden = !hasPreview;
+    if (hasPreview && treeCollapsed) panel.dataset.treeCollapsed = 'true';
+    else delete panel.dataset.treeCollapsed;
+    // Let CSS decide split vs drill-down. The actual list visibility reflects
+    // both the available rail width and the user's explicit disclosure.
+    const expanded = !hasPreview || getComputedStyle(list).display !== 'none';
+    if (treeToggle.getAttribute('aria-expanded') !== String(expanded)) {
+      treeToggle.setAttribute('aria-expanded', String(expanded));
+      treeToggle.title = expanded ? 'Collapse directory tree' : 'Expand directory tree';
+      treeToggle.setAttribute('aria-label', treeToggle.title);
+    }
+  }
+
+  function showTree(expanded) {
+    if (preview.hidden) return;
+    treeCollapsed = !expanded;
+    if (expanded) delete panel.dataset.reading;
+    else panel.dataset.reading = 'true';
+    // Disclosure changes layout only. Keep the existing list, file, scroll
+    // container, active match, and any in-flight request intact.
+    syncTreeDisclosure();
+  }
+  treeToggle.addEventListener('click', () => showTree(getComputedStyle(list).display === 'none'));
 
   function clearPreview() {
     preview.hidden = fileText.hidden = fileImage.hidden = fileNote.hidden = searchTools.hidden = returnToDiff.hidden = true;
     delete panel.dataset.reading;
+    syncTreeDisclosure();
     sourceLines = [];
+    sourceTokens = undefined;
+    plainFallback = false;
+    markdownReady = false;
+    fileMarkdown.hidden = toggleRaw.hidden = true;
+    fileMarkdown.replaceChildren();
     search.value = '';
     firstLine = 0;
     matches = [];
@@ -109,44 +145,78 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
     }
   }
 
-  function appendText(container, source, relative) {
-    const current = revision;
-    const markdown = /\.(?:md|markdown)$/i.test(relative);
-    const links = markdown ? /\[([^\]\n]+)\]\((file:\/\/\/[^)\s]+\.html?(?:#[^)\s]*)?)\)/gi : /$^/g;
-    let offset = 0;
-    for (const match of source.matchAll(links)) {
-      container.append(document.createTextNode(source.slice(offset, match.index)));
-      const link = document.createElement('a');
-      link.href = '#';
-      link.className = 'project-html-link';
-      link.textContent = match[1];
-      link.addEventListener('click', async event => {
-        event.preventDefault();
-        if (!scope || !openGeneratedHtml) return;
-        try {
-          const result = await openGeneratedHtml({ ...scope, target: match[2] });
-          if (current === revision && result?.status !== 'ready') {
-            status.className = 'error';
-            status.textContent = result?.message || 'This generated page is unavailable.';
-          }
-        } catch {
-          if (current !== revision) return;
-          status.className = 'error';
-          status.textContent = 'This generated page is unavailable.';
-        }
-      });
-      container.append(link);
-      offset = match.index + match[0].length;
+  function appendTokens(container, tokens) {
+    for (const token of tokens) {
+      if (!token.kind) container.append(document.createTextNode(token.text));
+      else {
+        const span = document.createElement('span');
+        span.className = 'syntax-' + token.kind;
+        span.textContent = token.text;
+        container.append(span);
+      }
     }
-    container.append(document.createTextNode(source.slice(offset)));
+  }
+
+  function highlightedTokens(source, language) {
+    try { return window.ompFileSyntax?.tokenize(source, language); }
+    catch { return null; }
+  }
+
+  function fenceHighlighter() {
+    let remaining = 8000;
+    return (element, code, language) => {
+      if (!remaining || !language) return;
+      const lines = highlightedTokens(code, language);
+      if (!lines) return;
+      const cost = lines.reduce((total, line) => total + line.length + 1, 0);
+      if (cost > remaining) { remaining = 0; return; }
+      remaining -= cost;
+      const fragment = document.createDocumentFragment();
+      for (const [i, tokens] of lines.entries()) {
+        if (i) fragment.append('\n');
+        appendTokens(fragment, tokens);
+      }
+      element.replaceChildren(fragment);
+    };
+  }
+
+  function showTextMode(useMarkdown) {
+    useMarkdown = useMarkdown && markdownReady;
+    fileMarkdown.hidden = !useMarkdown;
+    fileText.hidden = useMarkdown;
+    toggleRaw.textContent = useMarkdown ? 'Show raw Markdown' : 'Show Markdown preview';
+    // Find is always available. Searching source exposes the numbered Raw
+    // view, rather than suggesting markup hidden by Preview is not in the file.
+    if (useMarkdown) {
+      previousLines.hidden = nextLines.hidden = true;
+      previousMatch.disabled = nextMatch.disabled = true;
+      searchStatus.textContent = '';
+    } else if (!fileText.firstChild) paintLines();
+    else updateTextControls();
+    status.className = '';
+    status.textContent = useMarkdown ? 'Read-only Markdown preview.' : plainFallback ?
+      'Read-only text preview. Syntax highlighting is not available for this file.' : 'Read-only text preview.';
+  }
+
+  toggleRaw.addEventListener('click', () => showTextMode(fileMarkdown.hidden));
+
+  async function openLocalHtml(target, current) {
+    if (current !== revision || !scope || !openGeneratedHtml) return;
+    try {
+      const result = await openGeneratedHtml({ ...scope, target });
+      if (current === revision && result?.status !== 'ready') showError({
+        status: result?.status,
+        message: result?.message || 'This generated page is unavailable.',
+      });
+    } catch {
+      if (current !== revision) return;
+      status.className = 'error';
+      status.textContent = 'This generated page is unavailable.';
+    }
   }
 
   function paintLines() {
     const fragment = document.createDocumentFragment();
-    const language = window.filePresentation.classify(textPath).language;
-    const syntaxState = {};
-    for (let index = 0; index < firstLine; index++)
-      window.filePresentation.tokenizeLine(sourceLines[index], language, syntaxState);
     for (let index = firstLine; index < Math.min(sourceLines.length, firstLine + PAGE_LINES); index++) {
       const row = document.createElement('span');
       row.className = 'file-source-line';
@@ -157,21 +227,16 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
       number.dataset.number = String(index + 1);
       number.setAttribute('aria-hidden', 'true');
       const content = document.createElement('span');
-      if (language === 'markdown') appendText(content, sourceLines[index], textPath);
-      else for (const token of window.filePresentation.tokenizeLine(sourceLines[index], language, syntaxState)) {
-        if (!token.kind) content.append(document.createTextNode(token.text));
-        else {
-          const span = document.createElement('span');
-          span.className = `syntax-${token.kind}`;
-          span.textContent = token.text;
-          content.append(span);
-        }
-      }
+      appendTokens(content, sourceTokens?.[index] || [{ text: sourceLines[index] }]);
       content.append('\n');
       row.append(number, content);
       fragment.append(row);
     }
     fileText.replaceChildren(fragment);
+    updateTextControls();
+  }
+
+  function updateTextControls() {
     previousLines.hidden = nextLines.hidden = sourceLines.length <= PAGE_LINES;
     previousLines.disabled = firstLine === 0;
     nextLines.disabled = firstLine + PAGE_LINES >= sourceLines.length;
@@ -191,6 +256,8 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
   function searchFile() {
     const query = search.value.toLocaleLowerCase();
     matches = [];
+    if (query && !fileMarkdown.hidden) showTextMode(false);
+    if (fileText.hidden) return;
     if (query) sourceLines.forEach((line, index) => { if (line.toLocaleLowerCase().includes(query)) matches.push(index); });
     matchIndex = matches.length ? 0 : -1;
     if (matches.length) scrollToLine(matches[0]);
@@ -199,6 +266,7 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
 
   function stepMatch(delta) {
     if (!matches.length) return;
+    if (fileText.hidden) showTextMode(false);
     matchIndex = (matchIndex + delta + matches.length) % matches.length;
     scrollToLine(matches[matchIndex]);
   }
@@ -213,7 +281,7 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
   nextLines.addEventListener('click', () => scrollToLine(firstLine + PAGE_LINES));
   returnToDiff.addEventListener('click', () => onReturnToDiff());
   document.getElementById('files-back').addEventListener('click', () => {
-    delete panel.dataset.reading;
+    showTree(true);
     (list.querySelector('[aria-current]') || list.querySelector('button') || refresh).focus();
   });
 
@@ -232,6 +300,7 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
       if (result.status !== 'ready' && result.status !== 'unsupported') { showError(result); return; }
       preview.hidden = false;
       panel.dataset.reading = 'true';
+      syncTreeDisclosure();
       returnToDiff.hidden = !fromDiff;
       fileName.textContent = relative;
       if (panel.checkVisibility()) fileName.focus({ preventScroll: true });
@@ -240,15 +309,33 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
         fileNote.textContent = result.message;
         status.textContent = 'Preview unavailable for this file.';
       } else if (result.kind === 'text') {
-        fileText.hidden = false;
-        textPath = relative;
         sourceLines = result.text.split('\n');
         if (sourceLines.length > 1 && sourceLines.at(-1) === '') sourceLines.pop();
         targetLine = Number.isSafeInteger(line) && line > 0 && line <= sourceLines.length ? line - 1 : undefined;
+        sourceTokens = highlightedTokens(result.text, relative);
+        plainFallback = !sourceTokens && Boolean(window.ompFileSyntax?.languageFor(relative));
+        const markdown = /\.(?:md|markdown|mdown|mkd|mdx)$/i.test(relative);
+        if (markdown) {
+          const fragment = window.ompFileMarkdown?.render(result.text, {
+            sourcePath: relative,
+            highlightCode: fenceHighlighter(),
+            openProjectHtml: target => void openLocalHtml(target, current),
+            openProjectPath: (target, { directory } = {}) => {
+              if (current !== revision || !scope) return;
+              if (directory) void load(target);
+              else void openFile(target);
+            },
+          });
+          if (fragment) {
+            fileMarkdown.replaceChildren(fragment);
+            markdownReady = true;
+          }
+        }
+        toggleRaw.hidden = !markdownReady;
         searchTools.hidden = false;
+        showTextMode(targetLine === undefined);
+        fileText.scrollTop = fileText.scrollLeft = fileMarkdown.scrollTop = fileMarkdown.scrollLeft = 0;
         if (targetLine !== undefined) scrollToLine(targetLine);
-        else { paintLines(); fileText.scrollTop = 0; }
-        status.textContent = 'Read-only text preview.';
       } else {
         fileImage.alt = `Preview of ${relative}`;
         fileImage.src = `data:${result.mime};base64,${result.data}`;
@@ -278,12 +365,18 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
     }
   }
 
+  async function openFile(relative, options) {
+    const parent = relative.split('/').slice(0, -1).join('/');
+    if ((directory === parent && !location.hidden) || await load(parent)) return previewFile(relative, options);
+  }
+
   refresh.addEventListener('click', () => { if (!refresh.disabled) void load(directory); });
   return {
     setScope(next, available) {
       ++revision;
       scope = available ? next : undefined;
       needsRefresh = true;
+      treeCollapsed = false;
       refresh.disabled = !available;
       clearView();
       const chat = 'handle' in next;
@@ -292,14 +385,15 @@ window.createFilesView = function createFilesView({ projectFiles, openGeneratedH
       status.textContent = chat && !next.handle ? 'Files unavailable until the selected chat’s project is verified.' :
         available ? 'Refresh to browse files.' : 'Project unavailable.';
     },
-    show() { if (needsRefresh) void load(''); },
+    show() {
+      if (needsRefresh) void load('');
+      // The workspace rail calls show() on tab activation and resize.
+      else syncTreeDisclosure();
+    },
     openDirectory(relative) {
       if (scope) void load(relative);
     },
     preview: previewFile,
-    async openFile(relative, options) {
-      const parent = relative.split('/').slice(0, -1).join('/');
-      if ((directory === parent && !location.hidden) || await load(parent)) return previewFile(relative, options);
-    },
+    openFile,
   };
 };

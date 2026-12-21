@@ -63,7 +63,78 @@
     return line + offset;
   }
 
-  const api = { parsePatch, splitRows, workingLine };
+  // OMP's completed edit projection can carry numbered lines (-12|...),
+  // bare +/- lines, or a unified patch. Keep its *original* order, prefix,
+  // and newline text; this display format is not authoritative file offsets.
+  function reportedPatch(source) {
+    const clipped = source.slice(0, MAX_CHARS);
+    const rows = [], groups = [];
+    let group, position = 0, inUnifiedHunk = false;
+    while (position < clipped.length && rows.length < MAX_LINES) {
+      const end = clipped.indexOf('\n', position);
+      const raw = clipped.slice(position, end < 0 ? clipped.length : end), newline = end < 0 ? '' : '\n';
+      position = end < 0 ? clipped.length : end + 1;
+      let kind = 'context', prefix = '';
+      if (/^@@/.test(raw)) { kind = 'hunk'; inUnifiedHunk = true; }
+      else if (/^(?:diff --|index |Index:|\\ No newline|Binary files |GIT binary patch)/.test(raw) ||
+          !inUnifiedHunk && /^(?:---|\+\+\+)(?:[ \t]|$)/.test(raw)) {
+        kind = 'meta';
+        if (raw.startsWith('diff --')) inUnifiedHunk = false;
+      } else {
+        const marker = /^[+ -](?: *\d+\|)?/.exec(raw);
+        if (marker) {
+          prefix = marker[0];
+          kind = prefix[0] === '+' ? 'add' : prefix[0] === '-' ? 'remove' : 'context';
+        }
+      }
+      const row = { kind, prefix, text: raw.slice(prefix.length), newline };
+      rows.push(row);
+      if (kind === 'hunk' || kind === 'meta') { group = null; continue; }
+      if (!group) { group = []; groups.push(group); }
+      group.push(row);
+    }
+    return { rows, groups, truncated: position < source.length };
+  }
+
+  // Bound both text and DOM. Lex each side of each hunk independently so
+  // removed strings/comments never color the added side or another hunk.
+  function tokensFor(groups, hint, syntax, clipped) {
+    if (clipped || !syntax?.languageFor(hint)) return null;
+    const byLine = new Map();
+    let remaining = 6000;
+    try {
+      for (const lines of groups) {
+        for (const side of ['old', 'new']) {
+          const rows = lines.filter(r => r.kind === 'context' || r.kind === (side === 'old' ? 'remove' : 'add'));
+          if (!rows.length) continue;
+          const lexed = syntax.tokenize(rows.map(r => r.text).join('\n'), hint);
+          if (!lexed) return null;
+          for (const [i, row] of rows.entries()) {
+            remaining -= lexed[i].length;
+            if (remaining < 0) return null;
+            if (!byLine.has(row)) byLine.set(row, {});
+            byLine.get(row)[side] = lexed[i];
+          }
+        }
+      }
+    } catch { return null; }
+    return byLine;
+  }
+
+  function appendCode(parent, raw, tokens) {
+    // The local lexer returns fixed color roles, never markup from a highlighter.
+    if (!tokens) { parent.append(raw); return; }
+    const doc = parent.ownerDocument;
+    for (const token of tokens) {
+      if (!token.kind) { parent.append(token.text); continue; }
+      const node = doc.createElement('span');
+      node.className = 'syntax-' + token.kind;
+      node.textContent = token.text;
+      parent.append(node);
+    }
+  }
+
+  const api = { parsePatch, splitRows, workingLine, reportedPatch, tokensFor, appendCode };
   if (typeof module === 'object') module.exports = api;
   else root.ompDiffPreview = api;
 })(globalThis);

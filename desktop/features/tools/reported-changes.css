@@ -4,6 +4,12 @@
   cursor: pointer; border: 1px solid transparent; border-radius: .55rem; }
 #reported-changes-list summary:hover { background: var(--hover); border-color: var(--line); }
 #reported-changes-list .entry-name { min-width: 0; overflow-wrap: anywhere; }
-.reported-change-type { margin-inline-start: auto; color: var(--secondary); font-size: .73rem; }
-.reported-change-diff { overflow: auto; max-height: 28rem; padding: .65rem; border: 1px solid #243548;
+.reported-change-type { flex: none; white-space: nowrap; margin-inline-start: auto; color: var(--secondary); font-size: .73rem; }
+.reported-change-diff { overflow: auto; max-height: 28rem; padding: .3rem 0; tab-size: 4; border: 1px solid #243548;
   border-radius: .55rem; background: #0a1118; color: #d2deea; font: .77rem/1.55 var(--mono); white-space: pre; }
+
+.reported-change-diff .reported-diff-row {
+  display: inline-block; min-width: 100%; width: max-content; box-sizing: border-box;
+  min-height: 1.55em; padding-inline: .65rem; vertical-align: top;
+}
+.reported-change-diff .diff-hunk-heading { border-block: 1px solid var(--line); }

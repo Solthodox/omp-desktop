@@ -25,7 +25,8 @@ test('model gear shows real OMP role choices and pages the registered settings i
     fs.writeFileSync(config, `${fs.readFileSync(path.join(fixture.agent, 'config.yml'), 'utf8')}setupVersion: 3\nlive:\n  apiKey: ${sentinel}\n`);
     display = await privateDisplay(fixture.root, fixture.env);
     window = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
-      DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: fixture.project('settings-ui') });
+      DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd: fixture.project('settings-ui'),
+        binary: process.env.OMP_DESKTOP_TEST_BINARY });
     const read = source => window.evaluate(source);
     await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000);
     await read(`window.__originalCreateSettingsPage = window.createSettingsPage;
@@ -66,6 +67,13 @@ test('model gear shows real OMP role choices and pages the registered settings i
     await until(() => /modelRoles:[\s\S]*plan:.*vision/.test(fs.readFileSync(config, 'utf8')), 15000);
     await until(() => read('document.querySelector(".omp-settings-roles [role=status]").textContent.includes("Eligible choices and effective values come from OMP")'), 15000);
     await read('document.querySelector("#omp-settings-dialog").close(); openSettings("all")');
+    await until(() => read(`!!document.querySelector('.omp-settings-full [data-section="dictation"]')`), 10000);
+    await read(`document.querySelector('.omp-settings-full [data-section="dictation"]').click()`);
+    await until(() => read(`!!document.querySelector('[data-testid="dictation-card"] option[value="openrouter/fish-audio/transcribe-2-pro:free"]')`), 20000);
+    assert.equal(await read(`document.querySelector('[data-testid="dictation-card"]').hidden`), false);
+    assert.equal(await read(`[...document.querySelectorAll('[data-testid="dictation-card"] option')].some(o => o.disabled && o.textContent.includes('Codex'))`), true);
+    await until(() => read(`!!document.querySelector('.omp-settings-content fieldset[data-id="stt.enabled"]')`), 15000);
+    await read('openSettings("all")');
     const total = fixture.version === '19.4.7' ? manifest.length : fixture.version === '19.6.1' ? 698 :
       await read('(async () => (await window.ompDesktop.listSettings({profile:currentProfile(),scope:"global",section:"all"})).total)()');
     await until(() => read(`document.querySelector('.omp-settings-full .omp-settings-main-header + .omp-settings-status').textContent === '100 of ${total} settings'`), 15000);

@@ -1,3 +1,13 @@
+const geminiConnection = (() => {
+  const apiKey = process.env.OMP_DESKTOP_GEMINI_API_KEY;
+  delete process.env.OMP_DESKTOP_GEMINI_API_KEY;
+  if (!apiKey?.trim()) return null;
+  return onEvent => {
+    const { createGeminiLive } = require('./features/live-assistant/gemini-live.cjs');
+    return createGeminiLive({ apiKey: apiKey.trim(), WebSocketImpl: WebSocket, onEvent });
+  };
+})();
+
 const { inspectAutoresearch } = require('./features/autoresearch/host.cjs');
 const { createLlamaManager } = require('./features/llama/llama-manager.cjs');
 const os = require('node:os');
@@ -8,7 +18,8 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, WebContentsView, Menu, clipboard, ClipboardItem, dialog, nativeImage, protocol, shell } = require('electron');
+const { app, BrowserWindow, WebContentsView, Menu, clipboard, ClipboardItem, dialog, nativeImage, protocol, shell,
+  screen, ipcMain, globalShortcut, powerMonitor, desktopCapturer, MessageChannelMain } = require('electron');
 const { openGeneratedHtmlInBrowser, closeGeneratedHtmlBrowsers } =
   require('./features/files/open-generated-html-browser.cjs');
 const { createInteractiveOwner } = require('./features/chat/interactive/interactive-owner.cjs');
@@ -45,17 +56,25 @@ const { createBrowserBridge } = require('./features/browser/browser-bridge.cjs')
 const { getBrowserSkillStatus, setBrowserSkillEnabled } = require('./features/browser/browser-skill.cjs');
 const { createComputerUseHost } = require('./features/computer-use/host.cjs');
 const { readComputerUsePreferences, writeComputerUsePreferences } = require('./features/computer-use/preferences.cjs');
-const { readScope: readAuditScope, writeScope: writeAuditScope, readFindings: readAuditFindings, postLead: postAuditLead } = require('./features/audit/audit-schema.cjs');
+const { readScope: readAuditScope, readFindings: readAuditFindings, postLead: postAuditLead, normalizeRelPath: normalizeAuditRelPath } = require('./features/audit/audit-schema.cjs');
+const { saveReconSnapshot, getReconStatus, getReconSection } = require('./features/audit/audit-recon.cjs');
+const { startHunt, getHuntStatus, cancelHunt } = require('./features/audit/audit-hunt.cjs');
 const { citeCheckFinding } = require('./features/audit/solidity-verify.cjs');
-const { detectWeb3Tools, runSlither, runForgePoc } = require('./features/audit/web3-tools.cjs');
+const auditUi = require('./features/audit/audit-ui-state.cjs');
+const { detectWeb3Tools, runForgePoc } = require('./features/audit/web3-tools.cjs');
 const { exportBountyReport } = require('./features/audit/bounty-report.cjs');
 const { listOmpProfiles, getSecurityProfileStatus, setupSecurityProfile, removeSecurityPlugin, detectSolidityWorkspace } = require('./features/audit/audit-profile.cjs');
 const { createAuditWarroomServer } = require('./features/audit/audit-server.cjs');
 const { manageSessions } = require('./features/sessions/session-management.cjs');
 const { restoreSessionArchive } = require('./features/sessions/session-restore.cjs');
 const { setSessionPinned } = require('./features/sessions/session-pin.cjs');
+const { stopRpcProcess } = require('./features/chat/rpc-process-stop.cjs');
 const { createTrayHost } = require('./features/tray/tray-host.cjs');
 const { createMascotHost } = require('./features/mascot/mascot-host.cjs');
+const { createCallHost } = require('./features/live-assistant/call-host.cjs');
+const { createInkHost } = require('./features/live-assistant/ink-host.cjs');
+const { createCodexDictationBridge } = require('./features/settings/codex-dictation-bridge.cjs');
+const { readLiveAssistantPreferencesSync } = require('./features/live-assistant/preferences.cjs');
 const settingsManifest = require('./features/settings/settings-coverage.cjs').manifest
   .filter(row => row.surface !== 'terminal-only')
   .map(({ id, control, sensitive, surface }) => ({ id, control, sensitive, surface }));
@@ -64,7 +83,17 @@ const page = path.join(__dirname, 'features', 'workspace', 'renderer', 'index.ht
 const pageUrl = pathToFileURL(page).href;
 const appIconPath = path.join(__dirname, 'features', 'workspace', 'brand', '512x512.png');
 const chatWindows = require('./features/workspace/chat-windows.cjs').createChatWindows();
-const computerUseHost = createComputerUseHost();
+let computerUseHost;
+let inkHost;
+let callHost;
+let codexDictationBridge;
+const { createInlineHost, registerInlineHandlers } = require('./features/live-assistant/inline-host.cjs');
+let openingLiveCount = 0;
+const inlineHost = createInlineHost({liveBusy: () => {
+  const state = callHost?.summary();
+  return openingLiveCount > 0 || Boolean(state?.open || state?.voiceActive || state?.dictationActive);
+}});
+const callBindings = new Map();
 let foregroundWindow;
 let workspaceShells;
 let workspaceBrowsers;
@@ -72,6 +101,45 @@ let browserBridge;
 let browserTabStore;
 let browserPrefs = { ...BROWSER_PREF_DEFAULTS };
 let llamaManager;
+
+function explicitOzonePlatform() {
+  for (let index = 2; index < process.argv.length; index += 1) {
+    const arg = process.argv[index];
+    if (arg === '--ozone-platform') return typeof process.argv[index + 1] === 'string' ? process.argv[index + 1] : '';
+    if (arg.startsWith('--ozone-platform=')) return arg.slice('--ozone-platform='.length);
+  }
+  return null;
+}
+function hasExplicitOzonePlatform() {
+  return explicitOzonePlatform() !== null;
+}
+function launchUserDataPath() {
+  const index = process.argv.indexOf('--user-data-dir');
+  if (index >= 0 && typeof process.argv[index + 1] === 'string' && path.isAbsolute(process.argv[index + 1])) {
+    return process.argv[index + 1];
+  }
+  const inline = process.argv.find(arg => arg.startsWith('--user-data-dir='));
+  if (inline && path.isAbsolute(inline.slice('--user-data-dir='.length))) return inline.slice('--user-data-dir='.length);
+  try { return app.getPath('userData'); } catch { /* before ready fallback */ }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'omp-desktop');
+}
+function configureLaunchSwitches() {
+  if (process.platform !== 'linux') return;
+  const wayland = Boolean(process.env.WAYLAND_DISPLAY) || String(process.env.XDG_SESSION_TYPE || '').toLowerCase() === 'wayland';
+  if (wayland) {
+    const existing = String(app.commandLine.getSwitchValue?.('enable-features') || '').split(',').filter(Boolean);
+    if (!existing.includes('GlobalShortcutsPortal')) {
+      app.commandLine.appendSwitch('enable-features', [...existing, 'GlobalShortcutsPortal'].join(','));
+    }
+  }
+  try {
+    const prefs = readLiveAssistantPreferencesSync(launchUserDataPath());
+    if (prefs.useXwayland === true && process.env.DISPLAY && !hasExplicitOzonePlatform()) {
+      app.commandLine.appendSwitch('ozone-platform', 'x11');
+    }
+  } catch { /* missing or invalid preferences keep default launch */ }
+}
+configureLaunchSwitches();
 
 function getLlamaManager() {
   if (!llamaManager) llamaManager = createLlamaManager({ env: process.env, home: os.homedir() });
@@ -110,6 +178,18 @@ function broadcastMascotVisibility() {
   for (const v of allWorkspaceViews) {
     if (!v.webContents.isDestroyed()) {
       try { v.webContents.send('omp:mascot-state', payload); } catch { /* ignore */ }
+    }
+  }
+}
+
+function broadcastLiveAssistantState(state) {
+  trayHost?.update({
+    callActive: Boolean(state?.open),
+    callBusy: Boolean(state?.busy || state?.voiceActive || state?.dictationActive),
+  });
+  for (const v of allWorkspaceViews) {
+    if (!v.webContents.isDestroyed()) {
+      try { v.webContents.send('omp:live-assistant-state', state); } catch { /* ignore */ }
     }
   }
 }
@@ -165,6 +245,20 @@ function ensureBackgroundHosts() {
         mascotHost?.toggle();
         broadcastMascotVisibility();
       },
+      onOpenLiveAssistant: () => {
+        if (callHost?.summary?.().open) {
+          callHost.show?.();
+          return;
+        }
+        const target = (chatWindows.active && !chatWindows.active.webContents.isDestroyed())
+          ? chatWindows.active
+          : [...allWorkspaceViews].find(v => !v.webContents.isDestroyed());
+        if (target) {
+          try { target.webContents.send('omp:live-assistant-toggle'); } catch { /* ignore */ }
+        }
+      },
+      onStopLiveAssistant: () => { void callHost?.stop?.(); },
+      onEndLiveAssistant: () => { void callHost?.end?.(); },
       onExit: () => exitApp(),
     });
   }
@@ -184,14 +278,23 @@ function createWorkspace(initialTarget) {
   let previewChatImage;
   let connection;
   let activeComputerUseWriter = null;
+  const modelRetries = require('./features/models/model-retry.cjs').modelRetries();
   let generation = 0;
   let highlightedHandle;
   let project, proposedFolder, bootPending;
   let faviconCache = new Map();
   let faviconInFlight = new Map();
   const capacityCache = new Map();
+  const boundWorkspaceKeys = new Set();
+  let releasingProfile, lastProfile = initialTarget?.profile;
+  function profileKey() {
+    const p = connection?.effectiveProfile ?? catalog.currentScope()?.scope?.profile ?? lastProfile;
+    return p?.mode === 'named' ? p.name : p?.mode === 'default' ? 'default' :
+      (process.env.OMP_PROFILE ?? process.env.PI_PROFILE ?? 'default').trim() || 'default';
+  }
   let statsServer = null;
   let auditWarroomServer = null;
+  const staticRuns = auditUi.createStaticRunGroup();
 
   function broadcastAuditServerState() {
     const st = auditWarroomServer ? auditWarroomServer.getState() : { running: false };
@@ -214,10 +317,17 @@ function createWorkspace(initialTarget) {
   function stopStatsServer() {
     if (!statsServer) return;
     const child = statsServer.child;
-    if (child) activeStatsChildren.delete(child);
-    try { child?.kill('SIGTERM'); } catch {}
     statsServer = null;
     broadcastStatsState();
+    if (!child) return;
+    // Stats has no stdin/EOF protocol. Terminate its owned group and await
+    // the same bounded cleanup used by RPC. No process-name matching.
+    if (process.platform === 'win32' || !child.pid) { try { child.kill(); } catch {} }
+    else { try { process.kill(-child.pid,'SIGTERM'); } catch {} }
+    const closing = stopRpcProcess(child,{group:process.platform !== 'win32'})
+      .finally(() => activeStatsChildren.delete(child));
+    chatWindows.drain(closing);
+    return closing;
   }
   function findFreeLoopbackPort() {
     return new Promise((resolve, reject) => {
@@ -253,6 +363,7 @@ function createWorkspace(initialTarget) {
   const provisionalWorkspaces = new Set();
   const writerWorkspaces = createWriterWorkspaceIdentities(() => ({
     migrate(before, after) {
+      if (boundWorkspaceKeys.delete(before)) boundWorkspaceKeys.add(after);
       workspaceShells?.migrate(before, after);
       workspaceBrowsers?.migrate(before, after);
       void browserTabStore?.migrate(before, after);
@@ -333,6 +444,7 @@ function createWorkspace(initialTarget) {
     let resolved = switching || setupProcess ? undefined : await resolve();
     if (!current()) return { status: 'unavailable' };
     if (resolved) {
+      boundWorkspaceKeys.add(resolved.key);
       previousWorkspace = { key: resolved.key, handle: scope.handle, writer, owner };
       if (resolved.provisional) provisionalWorkspaces.add(resolved.key);
     } else if (previousWorkspace && !switching && !setupProcess &&
@@ -360,14 +472,16 @@ function createWorkspace(initialTarget) {
   }
 
   function nextGeneration() {
+    if (connection) inlineHost.invalidate(connection);
     revokeWorkspace();
     settingsAdapters.clear();
-    if (management?.window === mainWindow) management.abort();
+    if (management?.sender === contents) management.abort();
     proposedFolder = undefined;
     return ++generation;
   }
 
   function invalidateScope() {
+    modelRetries.clear();
     nextGeneration();
     highlightedHandle = undefined;
     catalog.clear();
@@ -427,6 +541,11 @@ function createWorkspace(initialTarget) {
     let browserSession;
     let activeCandidate;
     let computerUseWriter = null;
+    let modelRecovery;
+    if (options.recovery) {
+      try { modelRecovery = modelRetries.consume(selection, options.resume, options.recovery); }
+      catch (error) { return { status: 'error', message: error.message }; }
+    } else modelRetries.clear();
     if (selection.mode === 'tools' && browserBridge) {
       try {
         const meta = await resolveMetadataScope({
@@ -450,47 +569,102 @@ function createWorkspace(initialTarget) {
     const isComputerUseLive = sessionId => {
       if (owner !== generation || !activeCandidate || connection !== activeCandidate) return false;
       if (activeCandidate.stopping || activeCandidate.closed) return false;
-      if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return false;
       if (!contents || contents.isDestroyed() || contents.mainFrame.url !== pageUrl) return false;
       if (chatWindows.active !== view) return false;
       if (!activeCandidate.activeTurn || activeCandidate.activeTurn.aborting) return false;
       if (sessionId && activeCandidate.target?.id && activeCandidate.target.id !== sessionId) return false;
-      return true;
+      const mainVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized());
+      if (mainVisible) return true;
+      const minimized = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMinimized());
+      if (!minimized || !callHost?.visibleFor(activeCandidate)) return false;
+      const binding = callBindings.get(activeCandidate);
+      const turn = activeCandidate.activeTurn;
+      if (!binding || binding.writer !== activeCandidate || binding.generation !== owner || binding.view !== view ||
+          binding.sessionId !== activeCandidate.target?.id) return false;
+      return Boolean(turn && !turn.aborting && (turn.callId || turn.liveEpoch));
     };
     if (computerUseEligible) {
       computerUseWriter = computerUseHost.openWriter({
         isCurrent: isComputerUseLive,
-        confirm: async (dialog, { sessionId } = {}) => {
+        isLiveAuthorized: sessionId => {
+          const binding = activeCandidate ? callBindings.get(activeCandidate) : null;
+          return Boolean(binding && activeCandidate && callHost?.visibleFor(activeCandidate) &&
+            binding.writer === activeCandidate && binding.generation === owner && binding.view === view &&
+            binding.sessionId === sessionId && !activeCandidate.stopping && !activeCandidate.closed);
+        },
+        isCallTurnActive: sessionId => {
+          const binding = activeCandidate ? callBindings.get(activeCandidate) : null;
+          const turn = activeCandidate?.activeTurn;
+          return Boolean(binding && activeCandidate && callHost?.visibleFor(activeCandidate) &&
+            binding.writer === activeCandidate && binding.sessionId === sessionId &&
+            turn && !turn.aborting && !turn.quiescent && (turn.callId || turn.liveEpoch));
+        },
+        ensureLiveReady: async () => {
+          if (!activeCandidate || !callHost?.visibleFor(activeCandidate)) return false;
+          const summary = callHost.summary?.();
+          return Boolean(summary && summary.open && !summary.ending && !summary.uncertain);
+        },
+        publishActivity: event => {
+          if (activeCandidate) callHost?.computer(activeCandidate, event);
+        },
+        onTiming: stage => callHost?.markTiming(activeCandidate, stage),
+        confirm: async (request, { sessionId } = {}) => {
           if (!isComputerUseLive(sessionId)) return false;
-          const { response } = await workspaceMessageBox({
+          try { inkHost?.clear?.(); } catch { /* clear ink before native approval */ }
+          const options = {
             type: 'question',
-            title: typeof dialog?.title === 'string' ? dialog.title : 'Allow Linux computer use?',
-            message: typeof dialog?.message === 'string' ? dialog.message : '',
-            buttons: Array.isArray(dialog?.buttons) && dialog.buttons.length === 2 ? dialog.buttons : ['Cancel', 'Allow'],
+            title: typeof request?.title === 'string' ? request.title : 'Allow Linux computer use?',
+            message: typeof request?.message === 'string' ? request.message : '',
+            buttons: Array.isArray(request?.buttons) && request.buttons.length === 2 ? request.buttons : ['Cancel', 'Allow'],
             defaultId: 0, cancelId: 0, noLink: true,
-          });
+          };
+          const callParent = (mainWindow && (!mainWindow.isVisible() || mainWindow.isMinimized())) ?
+            callHost?.dialogParent?.() : null;
+          let response = 0;
+          if (callParent) {
+            try { response = (await dialog.showMessageBox(callParent, options))?.response ?? 0; } catch { response = 0; }
+          } else {
+            try { response = (await workspaceMessageBox(options))?.response ?? 0; } catch { response = 0; }
+          }
           if (!isComputerUseLive(sessionId)) return false;
           return response === 1;
         },
         publish: state => {
           if (!contents || contents.isDestroyed() || contents.mainFrame.url !== pageUrl) return;
           contents.send('omp:computer-use-state', state);
+          if (activeCandidate) {
+            callHost?.computer(activeCandidate, {
+              ...state,
+              enabled: computerUseHost?.enabled,
+              instrumented: computerUseWriter?.instrumented === true,
+            });
+          }
         },
       });
     }
     if (activeComputerUseWriter && activeComputerUseWriter !== computerUseWriter) {
       const previous = activeComputerUseWriter;
       activeComputerUseWriter = null;
+      if (activeCandidate) {
+        callBindings.delete(activeCandidate);
+        void callHost?.invalidate(activeCandidate);
+      }
       void previous.close();
     }
     const writerEnv = {
       ...(options.env || process.env),
       OMP_DESKTOP_COMPUTER_USE: 'managed',
       ...(browserSession && { OMP_DESKTOP_BROWSER_URL: browserSession.url, OMP_DESKTOP_BROWSER_TOKEN: browserSession.token }),
+      ...(codexDictationBridge?.supported && {
+        OMP_DESKTOP_CODEX_DICTATION_URL: codexDictationBridge.baseUrl,
+        OMP_DESKTOP_CODEX_DICTATION_TOKEN: codexDictationBridge.token,
+      }),
     };
     const candidate = activeCandidate = new RpcConnection(selectedExecutable, selection, {
-      ...options,
+      ...options, modelRecovery,
       env: writerEnv,
+      observerExtension: unpacked('live-assistant', 'screen-observer.mjs'),
+      codexDictationExtension: unpacked('settings', 'codex-dictation-extension.mjs'),
       ...(browserSession && {
         browserExtension: unpacked('browser', 'browser-extension.mjs'),
       }),
@@ -498,13 +672,21 @@ function createWorkspace(initialTarget) {
         computerUse: { extension: unpacked('computer-use/plugin', 'desktop.mjs'), writer: computerUseWriter },
       }),
       isOwner: () => current() && !candidate.stopping,
+      onVoice: frame => { inlineHost.frame(candidate, frame); callHost?.voice(candidate, frame); },
       settingsExtension: selection.mode === 'tools' && supportsNativeDesktopFeatures(selectedVersion) ?
         unpacked('settings', 'live-settings-bridge.mjs') : undefined,
       showForm: request => showOwnedForm(owner, current, request),
       showDialog: async options => {
         await chatWindows.waitForActive(view);
         if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
-        return workspaceMessageBox(options);
+        const mainVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized());
+        const callParent = mainVisible ? null : callHost?.dialogParent?.();
+        try { inkHost?.clear?.(); } catch { /* clear ink before native confirmation */ }
+        const box = callParent
+          ? await dialog.showMessageBox(callParent, { ...options, defaultId: 0, cancelId: 0, noLink: true })
+          : await workspaceMessageBox(options);
+        if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
+        return box;
       },
       showAsk: ({ questions, signal }) => new Promise((resolve, reject) => {
         if (!current() || candidate.stopping || signal.aborted) return reject(new Error('The requesting OMP session has closed.'));
@@ -527,7 +709,10 @@ function createWorkspace(initialTarget) {
     const current = () => connection === candidate && owner === generation &&
       mainWindow && !mainWindow.isDestroyed() && contents.mainFrame.url === pageUrl;
     candidate.onClose = message => {
+      inlineHost.invalidate(candidate);
       browserSession?.revoke();
+      callBindings.delete(candidate);
+      void callHost?.invalidate(candidate);
       if (computerUseWriter && activeComputerUseWriter === computerUseWriter) {
         activeComputerUseWriter = null;
         void computerUseWriter.close();
@@ -540,6 +725,12 @@ function createWorkspace(initialTarget) {
       if (connection === candidate) connection = undefined;
     };
     candidate.onTurn = update => {
+      callHost?.turn(candidate, update);
+      if (update.kind === 'identity-error') {
+        inlineHost.invalidate(candidate);
+        callBindings.delete(candidate);
+        void callHost?.invalidate(candidate);
+      }
       if (update.kind === 'identity-error' || update.kind === 'error' ||
           update.kind === 'settled' || (update.kind === 'result' && update.settled === true)) {
         void activeComputerUseWriter?.release();
@@ -573,12 +764,16 @@ function createWorkspace(initialTarget) {
         void computerUseWriter.close();
       }
       if (connection === candidate) connection = undefined;
-      return { status: 'error', message: error.message };
+      const retryable = owner === generation && (options.resume && candidate.unavailableSavedModel ||
+        options.newSession && candidate.missingModel || modelRecovery);
+      return { status: 'error', message: error.message, ...(retryable && {
+        modelRetry: modelRetries.issue(selection, options.resume, modelRecovery?.from ?? candidate.unavailableSavedModel ?? null),
+      }) };
     }
   }
 
   function trusted(event) {
-    if (!mainWindow || mainWindow.isDestroyed() ||
+    if (releasingProfile || !mainWindow || mainWindow.isDestroyed() ||
         event.sender !== contents ||
         event.senderFrame !== contents.mainFrame ||
         event.senderFrame.url !== pageUrl) {
@@ -596,7 +791,7 @@ function createWorkspace(initialTarget) {
     if (management) return { status: 'unavailable', changed: 0, message: 'Another saved chat operation is in progress.' };
     const controller = new AbortController();
     const { promise: finished, resolve } = Promise.withResolvers();
-    management = { window: mainWindow, abort: () => controller.abort(), finished };
+    management = { window: mainWindow, sender: contents, abort: () => controller.abort(), finished };
     try { return await perform(controller.signal); }
     finally { management = undefined; resolve(); }
   }
@@ -607,9 +802,14 @@ function createWorkspace(initialTarget) {
 
   async function stopOwner(writer = connection) {
     if (!writer) return;
+    inlineHost.invalidate(writer);
     revokeWorkspace();
     compatibilityShown = false;
     const surface = terminalSurface;
+    if (callHost) {
+      callBindings.delete(writer);
+      try { await callHost.invalidate(writer); } catch { /* call teardown is best-effort */ }
+    }
     const computerUseWriter = activeComputerUseWriter;
     if (computerUseWriter) {
       activeComputerUseWriter = null;
@@ -697,8 +897,11 @@ function createWorkspace(initialTarget) {
     const key = JSON.stringify([generation, profile, writer?.surface, live]);
     let adapter = settingsAdapters.get(key);
     if (adapter) return adapter;
+    const adapterGeneration = generation;
     adapter = createSettingsHostAdapter({
       resolveScope: requested => resolveSettingsScope(requested, profile),
+      // A read-only/unsupported live writer must not be bypassed with a second writer.
+      allowDetachedGlobalWrites: () => !writer && !connection && generation === adapterGeneration && !switching && !setupProcess,
       bridge: live ? {
         request: (_namespace, payload) => writer === connection ?
           writer.settingsRequest(payload.operation, payload) : { status: 'stale' },
@@ -761,7 +964,7 @@ function createWorkspace(initialTarget) {
       return verifiedInteractive(identity);
     };
     const selection = { cwd: scope.cwd, profile: scope.profile, mode };
-    let candidate, terminalPending = [];
+    let candidate, openingSurface, terminalPending = [];
     const current = () => candidate === connection && owner === generation &&
       mainWindow && !mainWindow.isDestroyed() && contents.mainFrame.url === pageUrl;
     const flushTerminal = () => {
@@ -770,13 +973,14 @@ function createWorkspace(initialTarget) {
       if (!terminalPending.length) candidate.resumeTerminal?.();
     };
     try {
-      terminalSurface = createTerminalSurface({
+      openingSurface = terminalSurface = createTerminalSurface({
         window: mainWindow,
         onInput: data => { if (current()) candidate.write(data); },
         onResize: (cols, rows) => { if (current()) candidate.resize(cols, rows); },
       });
       terminalSurface.onDrain(flushTerminal);
       await terminalSurface.ready;
+      if (owner !== generation) return stale();
       candidate = createInteractiveOwner({
         executable: selectedExecutable, selection, resume: newSession ? undefined : scope, newSession,
         version: selectedVersion, env: { ...process.env, OMP_DESKTOP_COMPUTER_USE: 'managed' },
@@ -874,8 +1078,8 @@ function createWorkspace(initialTarget) {
     } catch {
       if (connection === candidate) connection = undefined;
       await candidate?.close().catch(() => {});
-      terminalSurface?.dispose();
-      terminalSurface = undefined;
+      openingSurface?.dispose();
+      if (terminalSurface === openingSurface) terminalSurface = undefined;
       return { status: 'unavailable', message: 'Interactive OMP could not verify this chat. It remains read-only; refresh and retry.' };
     }
   }
@@ -925,12 +1129,19 @@ function createWorkspace(initialTarget) {
         const { width, height } = mainWindow.contentView.getBounds();
         chatWindows.resize({ x: 0, y: 0, width, height });
       });
-      mainWindow.on('minimize', () => { void computerUseHost.releaseAll(); });
-      mainWindow.on('hide', () => { void computerUseHost.releaseAll(); });
+      const releaseOtherComputerUse = () => {
+        void computerUseHost?.releaseAll(writer => !callHost?.visibleFor(writer));
+      };
+      mainWindow.on('minimize', releaseOtherComputerUse);
+      mainWindow.on('hide', releaseOtherComputerUse);
       mainWindow.on('close', event => {
         if (!explicitQuit && trayHost?.isActive()) {
           event.preventDefault();
-          void computerUseHost.releaseAll();
+          // Explicitly closing the main window to the tray ends the active call.
+          void (async () => {
+            try { await callHost?.invalidate(); } catch { /* ignore */ }
+            try { await computerUseHost?.releaseAll(); } catch { /* ignore */ }
+          })();
           mainWindow.hide();
           return;
         }
@@ -939,7 +1150,10 @@ function createWorkspace(initialTarget) {
         void browserBridge?.close();
         void chatWindows.closeAll();
       });
-      mainWindow.on('closed', () => { foregroundWindow = undefined; workspaceShells = undefined; workspaceBrowsers = undefined; browserBridge = undefined; });
+      mainWindow.on('closed', () => {
+        void callHost?.invalidate();
+        foregroundWindow = undefined; workspaceShells = undefined; workspaceBrowsers = undefined; browserBridge = undefined;
+      });
     }
     view = new WebContentsView({ webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -948,6 +1162,11 @@ function createWorkspace(initialTarget) {
     contents = view.webContents;
     allWorkspaceViews.add(view);
     contents.once('destroyed', () => {
+      if (connection) {
+        inlineHost.invalidate(connection);
+        callBindings.delete(connection);
+        void callHost?.invalidate(connection);
+      }
       allWorkspaceViews.delete(view);
       if (lastReplyView === view) lastReplyView = null;
       if (busyChatViews.delete(view)) {
@@ -962,7 +1181,31 @@ function createWorkspace(initialTarget) {
     contents.setWindowOpenHandler(() => ({ action: 'deny' }));
     contents.on('will-navigate', event => event.preventDefault());
     contents.session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
+    const releaseProfile = () => {
+      if (releasingProfile) return releasingProfile;
+      const cleanup = [];
+      const previousWriter = connection, setup = setupProcess, surface = terminalSurface;
+      connection = undefined; setupProcess = undefined; terminalSurface = undefined;
+      invalidateScope();
+      navigation = requestedJournal = undefined;
+      previousWorkspace = undefined; compatibilityShown = false;
+      for (const ask of pendingAsks.values()) ask.finish({ cancelled: true });
+      surface?.dispose();
+      for (const key of new Set([...boundWorkspaceKeys, ...provisionalWorkspaces])) {
+        cleanup.push(workspaceShells?.drop(key));
+        workspaceBrowsers?.drop(key);
+      }
+      boundWorkspaceKeys.clear(); provisionalWorkspaces.clear();
+      cleanup.push(staticRuns.abort(), stopStatsServer(), stopAuditWarroomServer(), stopOwner(previousWriter));
+      if (setup?.transport) cleanup.push(setup.transport.close());
+      else if (setup?.starting) cleanup.push(setup.starting.then(transport => transport.close(), () => {}));
+      if (management?.sender === contents) cleanup.push(management.finished);
+      const task = Promise.all(cleanup);
+      releasingProfile = task.finally(() => { releasingProfile = undefined; });
+      return releasingProfile;
+    };
     const discardDocument = () => {
+      chatWindows.drain(staticRuns.abort());
       revokeWorkspace();
       for (const key of provisionalWorkspaces) {
         workspaceShells?.drop(key);
@@ -1016,6 +1259,11 @@ function createWorkspace(initialTarget) {
       revokeWorkspace();
       compatibilityShown = false;
       terminalSurface?.hide();
+      if (connection) {
+        inlineHost.invalidate(connection);
+        callBindings.delete(connection);
+        void callHost?.invalidate(connection);
+      }
       void activeComputerUseWriter?.release();
     }, isActive => {
       if (isActive) workspaceShells?.relayout(contents);
@@ -1028,7 +1276,7 @@ function createWorkspace(initialTarget) {
         terminalSurface.hide();
         contents.send('omp:terminal-layout', { generation });
       }
-    });
+    }, { key: profileKey, release: releaseProfile });
     registerHandlers(contents.ipc);
     void contents.loadFile(page).catch(error => console.error('Could not load OMP workspace:', error));
     return view;
@@ -1040,6 +1288,29 @@ function createWorkspace(initialTarget) {
     const children = writer.listChildren?.();
     return Array.isArray(children) && children.some(child =>
       !['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped'].includes(child.status));
+  }
+
+  async function abortWriterTurn(writer, callId = undefined) {
+    if (!writer || connection !== writer) return { status: 'idle' };
+    const turn = writer.activeTurn;
+    if (callId) {
+      const owned = Boolean(turn && (turn.callId === callId || turn.liveEpoch));
+      if (turn && !owned) return { status: 'idle' };
+    }
+    const computerUseWriter = activeComputerUseWriter;
+    if (computerUseWriter) {
+      try { computerUseWriter.revokeSessionConsent?.('Computer Use was stopped for this turn.'); } catch { /* ignore */ }
+      const latest = computerUseWriter.lastState?.generation;
+      if (Number.isSafeInteger(latest)) {
+        try { await computerUseHost.stop(latest); } catch { /* ignore */ }
+      }
+      void computerUseWriter.release();
+    }
+    if (!turn) return { status: 'idle' };
+    try { return await writer.abortTurn(); }
+    catch (error) {
+      return { status: error.uncertain ? 'uncertain' : 'error', message: error.message };
+    }
   }
 
   function registerHandlers(ipcMain) {
@@ -1057,6 +1328,97 @@ function createWorkspace(initialTarget) {
           browserTabStore.set(previousWorkspace.key, { open: true, active: active === 'browser', url: prev?.url || '' }));
       }
       return ok;
+    });
+    registerInlineHandlers({ipc:ipcMain, trusted, host:inlineHost,
+      confirm: async () => (await workspaceMessageBox({
+        type:'question', title:'Start composer dictation', message:'Use the microphone for this draft?',
+        detail:'OMP resolves the speech provider from this profile (OMP local, OpenRouter, or an opted-in Codex bridge) and may use a fallback. Audio may leave this device. Desktop cannot verify which model handles this recording. Text goes into the draft only.',
+        buttons:['Cancel','Start dictation'], defaultId:0, cancelId:0, noLink:true,
+      })).response === 1,
+      bind(event,owner) {
+        const writer = connection, session = writer?.target?.id, frame = event.senderFrame;
+        const targetPath = writer?.target?.path;
+        const current = () => !!writer && !!session && generation === owner && connection === writer &&
+          chatWindows.active === view && !releasingProfile && !switching && !setupProcess &&
+          !compatibilityShown && !terminalSurface && !writer.closed && !writer.stopping && !writer.failure &&
+          !writer.proposed && writer.validated && writer.verifiedRevision === writer.revision &&
+          writer.target?.id === session && writer.target?.path === targetPath && mainWindow && !mainWindow.isDestroyed() &&
+          !contents.isDestroyed() && contents.mainFrame === frame && frame.url === pageUrl;
+        const ready = () => writer.mode !== 'startup' && writer.surface !== 'interactive' && writer.validated &&
+          writer.decoder?.version === 2 && writer.dailyWire && !writer.checking &&
+          writer.verifiedRevision === writer.revision && !writer.activeTurn && !writer.dialogWaiting &&
+          typeof writer.startDictation === 'function' && typeof writer.stopDictation === 'function' &&
+          typeof writer.dictationIdle === 'function';
+        return {owner, writer, session, view, current, ready,
+          reset: message => {
+            if (!contents.isDestroyed() && contents.mainFrame === frame && frame.url === pageUrl)
+              contents.send('omp:inline-dictation-event', {owner, id:message.id, kind:'error', code:'changed'});
+          },
+          send: message => { if (current()) contents.send('omp:inline-dictation-event', {owner, ...message}); }};
+      },
+    });
+    ipcMain.handle('omp:live-assistant-open', async (event, owner, ...extra) => {
+      trusted(event);
+      if (extra.length || !Number.isSafeInteger(owner)) return stale();
+      return withChatWriter(event, owner, async writer => {
+        if (owner !== generation || connection !== writer || chatWindows.active !== view) return stale();
+        if (switching || setupProcess || compatibilityShown || terminalSurface) {
+          return { status: 'unavailable', message: 'Close interactive OMP or setup before opening the Live assistant.' };
+        }
+        if (writer.mode === 'startup' || writer.surface === 'interactive' || !writer.validated ||
+            writer.decoder?.version !== 2 || !writer.dailyWire) {
+          return { status: 'unavailable', message: 'OMP Live requires a verified connected RPC v2 chat.' };
+        }
+        if (writer.checking || writer.verifiedRevision !== writer.revision) {
+          return { status: 'unavailable', message: 'Wait for the OMP writer identity to be verified.' };
+        }
+        if (writer.proposed) {
+          return { status: 'unavailable', message: 'Accept or decline the verified continuation before opening the Live assistant.' };
+        }
+        if (writer.activeTurn || writer.dialogWaiting) {
+          return { status: 'unavailable', message: 'Wait for the current reply or OMP dialog to settle before opening the Live assistant.' };
+        }
+        if (!writer.target?.id || !mainWindow || mainWindow.isDestroyed() || contents.isDestroyed() ||
+            contents.mainFrame.url !== pageUrl) return stale();
+        if (!callHost) return { status: 'unavailable', message: 'The Live assistant is unavailable on this Desktop.' };
+        const sessionId = writer.target.id;
+        const binding = {
+          view, contents, generation: owner, writer, sessionId,
+          current: () => connection === writer && owner === generation && chatWindows.active === view &&
+            !writer.stopping && !writer.closed && !writer.failure && !writer.proposed &&
+            !switching && !setupProcess && Boolean(mainWindow) && !mainWindow.isDestroyed() &&
+            !contents.isDestroyed() && contents.mainFrame.url === pageUrl && writer.target?.id === sessionId,
+          computerWriter: activeComputerUseWriter,
+          abort: async callId => {
+            const result = await abortWriterTurn(writer, callId);
+            if (owner === generation && contents && !contents.isDestroyed() && contents.mainFrame.url === pageUrl) {
+              try { contents.send('omp:live-assistant-abort', { generation: owner, result }); } catch { /* ignore */ }
+            }
+            return result;
+          },
+          showMain: () => showMainWindow(),
+          chooseModel: () => {
+            if (!binding.current() || writer.checking || writer.verifiedRevision !== writer.revision) return false;
+            showMainWindow();
+            if (!binding.current()) return false;
+            contents.send('omp:live-assistant-choose-model', { generation: owner });
+            return true;
+          },
+        };
+        if (inlineHost.busy()) return { status:'busy', message:'Finish or cancel composer dictation first.' };
+        callBindings.set(writer, binding);
+        ++openingLiveCount;
+        let result;
+        try { result = await callHost.open(binding); } finally { --openingLiveCount; }
+        if (result?.status !== 'ready') callBindings.delete(writer);
+        return result;
+      });
+    });
+    ipcMain.handle('omp:live-assistant-stop', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length) return stale();
+      if (!connection || !callHost?.owns(connection)) return { status: 'idle' };
+      return callHost.stop();
     });
     ipcMain.handle('omp:open-workspace-terminal', (event, lease, ...extra) => {
       trusted(event);
@@ -1182,26 +1544,25 @@ function createWorkspace(initialTarget) {
       if (typeof row?.cwd === 'string' && path.isAbsolute(row.cwd)) return row.cwd;
       return project;
     }
+    ipcMain.handle('omp:audit-generation', async (event, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd) return stale();
+      try { return {status:'ready', cwd, ...await auditUi.readRefreshMarker(cwd)}; }
+      catch { return {status:'error', message:'Audit state is unavailable.'}; }
+    });
     ipcMain.handle('omp:audit-inspect', async (event, ...extra) => {
       trusted(event);
       if (extra.length > 1) return stale();
       const cwd = activeAuditCwd();
       if (!cwd) return { status: 'unavailable', message: 'No project directory selected.' };
       try {
-        const [scopeRes, findingsRes, tools, workspace, security] = await Promise.all([
-          readAuditScope(cwd),
-          readAuditFindings(cwd),
-          detectWeb3Tools(process.env),
-          detectSolidityWorkspace(cwd),
+        const [view, tools, workspace, security] = await Promise.all([
+          auditUi.readState(cwd), detectWeb3Tools(process.env), detectSolidityWorkspace(cwd),
           getSecurityProfileStatus({ env: process.env }),
         ]);
         return {
-          status: 'ready',
-          cwd,
-          scope: scopeRes.scope,
-          scopeExists: scopeRes.exists,
-          findings: findingsRes.findings,
-          findingsUpdatedAt: findingsRes.updatedAt,
+          status: 'ready', cwd, ...view,
           tools,
           workspace,
           security,
@@ -1215,8 +1576,9 @@ function createWorkspace(initialTarget) {
       const cwd = activeAuditCwd();
       if (extra.length || !cwd || !request || typeof request !== 'object') return stale();
       try {
-        const scope = await writeAuditScope(cwd, request.scope || request);
-        return { status: 'ready', scope };
+        if ('cwd' in request && request.cwd !== cwd) return stale();
+        const saved = await auditUi.approveScope(cwd, request.scope || request, 'desktop-human', request.expectedScopeRevision);
+        return {status:'ready', ...saved};
       } catch (err) {
         return { status: 'error', message: err?.message || 'Could not save audit scope.' };
       }
@@ -1226,22 +1588,14 @@ function createWorkspace(initialTarget) {
       const cwd = activeAuditCwd();
       if (extra.length > 1 || !cwd) return stale();
       try {
-        const { scope } = await readAuditScope(cwd);
-        const result = await runSlither(cwd, scope, { env: process.env });
-        if (!result.ok) return { status: 'error', message: result.error || 'Slither failed.' };
-        let created = 0;
-        let updated = 0;
-        for (const lead of result.leads) {
-          const res = await postAuditLead(cwd, lead);
-          if (res.action === 'created') created++;
-          else updated++;
-        }
+        const result = await staticRuns.run(signal => auditUi.runLegacySlither(cwd, {}, {signal}));
         const { findings } = await readAuditFindings(cwd);
-        return { status: 'ready', totalDetectors: result.totalDetectors, inScopeLeads: result.leads.length, created, updated, findings };
+        return { ...result, status:result.ok ? 'ready':'error', message:result.error, findings };
       } catch (err) {
         return { status: 'error', message: err?.message || 'Slither execution failed.' };
       }
     });
+    auditUi.registerStaticIpc({ipcMain, trusted, activeAuditCwd, stale, staticRuns});
     ipcMain.handle('omp:audit-cite-check', async (event, request, ...extra) => {
       trusted(event);
       const cwd = activeAuditCwd();
@@ -1253,21 +1607,37 @@ function createWorkspace(initialTarget) {
         const line = request.line ?? existing?.line ?? 1;
         if (!file) return { status: 'error', message: 'No file path on this finding to cite-check.' };
         const result = await citeCheckFinding(cwd, { file, line, claimedGuard: request.claimedGuard || '' });
+        let locationMismatch = false;
+        let expectedLocation = null;
         if (existing) {
-          await postAuditLead(cwd, {
-            id: existing.id,
-            title: existing.title,
-            file: existing.file,
-            line: existing.line,
-            vulnClass: existing.vulnClass,
-            enclosing: result.enclosing,
-            citeCheck: result,
-            provenance: result.verified && existing.provenance === 'hypothesis' ? 'source-anchored' : existing.provenance,
-            incrementSmoke: false,
-          });
+          const reqFile = normalizeAuditRelPath(file, cwd);
+          const storedFile = normalizeAuditRelPath(existing.file || '', cwd);
+          const reqLine = Math.max(0, Math.floor(Number(line) || 0));
+          const storedLine = Math.max(0, Math.floor(Number(existing.line) || 0));
+          const fileMatches = Boolean(storedFile) && reqFile === storedFile;
+          const lineMatches = storedLine > 0 && reqLine === storedLine;
+          if (!fileMatches || !lineMatches) {
+            locationMismatch = true;
+            expectedLocation = `${storedFile}${storedLine ? `:${storedLine}` : ''}`;
+          } else {
+            await postAuditLead(cwd, {
+              id: existing.id, expectedRowVersion: request.expectedRowVersion ?? existing.rowVersion,
+              title: existing.title,
+              file: existing.file,
+              line: existing.line,
+              vulnClass: existing.vulnClass,
+              enclosing: result.enclosing,
+              citeCheck: result,
+              provenance: result.verified && existing.provenance === 'hypothesis' ? 'source-anchored' : existing.provenance,
+              incrementSmoke: false,
+            });
+          }
         }
+        const payload = locationMismatch
+          ? { ...result, locationMismatch: true, findingNotUpdated: true, expectedLocation }
+          : result;
         const refreshed = await readAuditFindings(cwd);
-        return { status: 'ready', result, findings: refreshed.findings };
+        return { status: 'ready', result: payload, findings: refreshed.findings };
       } catch (err) {
         return { status: 'error', message: err?.message || 'Cite-check failed.' };
       }
@@ -1295,6 +1665,7 @@ function createWorkspace(initialTarget) {
               line: existing.line,
               vulnClass: existing.vulnClass,
               provenance: result.passed ? 'poc-proven' : (result.ok ? 'poc-compiled' : existing.provenance),
+              internalEvidence: true,
               poc: {
                 testPath: request.testPath || existing.poc?.testPath || '',
                 testName: request.testName || existing.poc?.testName || '',
@@ -1327,6 +1698,91 @@ function createWorkspace(initialTarget) {
         return { status: 'error', message: err?.message || 'Report export failed.' };
       }
     });
+    ipcMain.handle('omp:audit-recon-status', async (event, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length > 1 || !cwd) return stale();
+      try {
+        const reconStatus = await getReconStatus(cwd);
+        return { status: 'ready', cwd, reconStatus };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Could not inspect Recon status.' };
+      }
+    });
+    ipcMain.handle('omp:audit-recon-get', async (event, request, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd) return stale();
+      try {
+        const payload = request && typeof request === 'object' ? request : {};
+        const result = await getReconSection(cwd, payload);
+        return { status: 'ready', result };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Could not read Recon snapshot.' };
+      }
+    });
+    ipcMain.handle('omp:audit-recon-save', async (event, request, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd || !request || typeof request !== 'object' || Array.isArray(request)) return stale();
+      try {
+        const result = await saveReconSnapshot(cwd, request);
+        if (result.ok === false) {
+          return {
+            status: 'error',
+            message: Array.isArray(result.errors) && result.errors.length
+              ? result.errors.join('; ')
+              : 'Invalid Recon snapshot.',
+            result,
+          };
+        }
+        return { status: 'ready', result };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Could not save Recon snapshot.' };
+      }
+    });
+    ipcMain.handle('omp:audit-hunt-status', async (event, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd) return stale();
+      try {
+        return { status: 'ready', result: await getHuntStatus(cwd) };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Could not inspect hunt status.' };
+      }
+    });
+    ipcMain.handle('omp:audit-hunt-start', async (event, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd) return stale();
+      try {
+        const started = await startHunt(cwd, { approvedBy: 'desktop-ui', surface: 'desktop' });
+        const status = await getHuntStatus(cwd);
+        return {
+          status: 'ready',
+          result: {
+            ...status,
+            prompt: started.prompt,
+            reused: started.reused,
+            huntStatus: status.state,
+            runId: status.runId || started.hunt?.runId || null,
+          },
+        };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Could not start Stage 2 hunt.' };
+      }
+    });
+    ipcMain.handle('omp:audit-hunt-cancel', async (event, ...extra) => {
+      trusted(event);
+      const cwd = activeAuditCwd();
+      if (extra.length || !cwd) return stale();
+      try {
+        const status = await cancelHunt(cwd, { approvedBy: 'desktop-ui', surface: 'desktop' });
+        return { status: 'ready', result: status };
+      } catch (err) {
+        return { status: 'error', message: err?.message || 'Could not cancel Stage 2 hunt.' };
+      }
+    });
     ipcMain.handle('omp:audit-server-start', async (event, profile, ...extra) => {
       trusted(event);
       if (extra.length) return stale();
@@ -1335,6 +1791,7 @@ function createWorkspace(initialTarget) {
       const profileName = typeof profile === 'string' && profile.trim()
         ? profile.trim()
         : (profile && typeof profile === 'object' && profile.mode === 'named' && profile.name ? profile.name : 'security');
+      const owner = generation;
       const current = auditWarroomServer?.getState();
       if (current?.running && current.cwd === cwd && current.profile === profileName) {
         broadcastAuditServerState();
@@ -1359,6 +1816,7 @@ function createWorkspace(initialTarget) {
           },
         });
         const started = await srv.start();
+        if (owner !== generation) { await srv.stop(); return stale(); }
         auditWarroomServer = srv;
         broadcastAuditServerState();
         return { status: 'ready', url: started.url, port: started.port, cwd: started.cwd };
@@ -1461,6 +1919,10 @@ function createWorkspace(initialTarget) {
       navigation = undefined;
       return { ...(id ? { id } : { newChat }), cwd, profile, canReturn: chatWindows.size > 1 };
     });
+    ipcMain.handle('omp:leave-profile', (event, ...extra) => {
+      trusted(event);
+      return extra.length ? stale() : chatWindows.leaveProfile(view);
+    });
     ipcMain.handle('omp:return-workspace', event => {
       trusted(event);
       return chatWindows.back(view);
@@ -1505,16 +1967,18 @@ function createWorkspace(initialTarget) {
       setupProcess = holder;
       workspaceShells.suspend(contents);
       try {
-        terminalSurface = createTerminalSurface({
+        holder.surface = terminalSurface = createTerminalSurface({
           window: mainWindow,
           onInput: data => { if (setupProcess === holder) holder.transport?.write(data); },
           onResize: (cols, rows) => { if (setupProcess === holder) holder.transport?.resize(cols, rows); },
         });
         await terminalSurface.ready;
-        holder.transport = await createPtyTransport({
+        if (setupProcess !== holder || owner !== generation) return stale();
+        holder.starting = createPtyTransport({
           executable: selectedExecutable, cwd: project, args,
           env: { ...process.env, OMP_DESKTOP_COMPUTER_USE: 'managed' }, rows: 28, cols: 90,
         });
+        holder.transport = await holder.starting;
         if (setupProcess !== holder || owner !== generation) throw new Error('Setup scope changed.');
         const streams = [holder.transport.stdout, holder.transport.stderr];
         const flush = () => {
@@ -1543,8 +2007,8 @@ function createWorkspace(initialTarget) {
       } catch {
         if (setupProcess === holder) setupProcess = undefined;
         await holder.transport?.close().catch(() => {});
-        terminalSurface?.dispose();
-        terminalSurface = undefined;
+        holder.surface?.dispose();
+        if (terminalSurface === holder.surface) terminalSurface = undefined;
         return { status: 'unavailable', message: 'OMP setup could not open in this window.' };
       }
     });
@@ -1586,6 +2050,13 @@ function createWorkspace(initialTarget) {
       }
     });
     ipcMain.handle('omp:settings-manifest', event => { trusted(event); return settingsManifest; });
+    ipcMain.handle('omp:codex-dictation-status', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length || !codexDictationBridge) {
+        return { available: false, status: 'unavailable', message: 'Codex Desktop dictation bridge is not running.', model: 'omp-codex-dictation/codex-dictation' };
+      }
+      return codexDictationBridge.status();
+    });
     ipcMain.handle('omp:list-settings', (event, request) => settingsAction(event, request, 'read'));
     ipcMain.handle('omp:apply-setting', (event, request) => settingsAction(event, request, 'apply', true));
     ipcMain.handle('omp:role-choices', (event, request) => settingsAction(event, request, 'roles'));
@@ -1669,6 +2140,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:open-stats', async (event, profile, ...extra) => {
       trusted(event);
       if (extra.length || !selectedExecutable) return { status: 'unavailable', message: 'OMP CLI is not detected.' };
+      const owner = generation;
       const key = JSON.stringify([selectedExecutable, profile || null]);
       if (statsServer && statsServer.key === key && statsServer.child && !statsServer.child.killed && statsServer.child.exitCode === null) {
         return { status: 'ready', url: statsServer.url };
@@ -1676,6 +2148,7 @@ function createWorkspace(initialTarget) {
       stopStatsServer();
       try {
         const port = await findFreeLoopbackPort();
+        if (owner !== generation) return stale();
         const url = `http://127.0.0.1:${port}/`;
         const args = ['stats', '--host', '127.0.0.1', '--port', String(port)];
         const env = { ...process.env };
@@ -1686,7 +2159,7 @@ function createWorkspace(initialTarget) {
         }
         const child = spawn(selectedExecutable, args, {
           cwd: project || process.cwd(),
-          env,
+          env, detached: process.platform !== 'win32',
           stdio: ['ignore', 'ignore', 'ignore'],
         });
         activeStatsChildren.add(child);
@@ -1699,6 +2172,7 @@ function createWorkspace(initialTarget) {
           }
         });
         const ready = await waitForHttpReady(url, 6000);
+        if (owner !== generation || statsServer?.child !== child) return stale();
         if (!ready) {
           stopStatsServer();
           return { status: 'unavailable', message: 'OMP stats dashboard did not respond in time.' };
@@ -1825,6 +2299,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:list-sessions', (event, selection) => {
       trusted(event);
       if (selection && (typeof selection !== 'object' || 'cwd' in selection)) return stale();
+      lastProfile = selection?.profile;
       return catalog.list({
         cwd: project, profile: selection?.profile, cursor: selection?.cursor,
         version: selectedVersion, env: process.env,
@@ -2201,27 +2676,27 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:connect', async (event, selection) => {
       trusted(event);
       if (!selection || selection.newChat !== true || !['text', 'tools'].includes(selection.mode) ||
-          Object.keys(selection).some(key => !['newChat', 'mode', 'profile'].includes(key))) return stale();
+          Object.keys(selection).some(key => !['newChat', 'mode', 'profile', 'recovery'].includes(key))) return stale();
       if (connection || setupProcess) return { status: 'error', message: 'Close the active OMP surface first.' };
       const owner = nextGeneration();
       panels.block();
       highlightedHandle = undefined;
       return startWriter(event, owner, {
         cwd: project, profile: selection?.profile, mode: selection?.mode,
-      }, { newSession: true, version: selectedVersion });
+      }, { newSession: true, version: selectedVersion, recovery: selection.recovery });
     });
     ipcMain.handle('omp:resume-session', async (event, request) => {
       trusted(event);
       if (connection || setupProcess) return { status: 'unavailable', message: 'Close the active OMP surface first.' };
       if (!request || !['text', 'tools'].includes(request.mode) || typeof request.handle !== 'string' ||
-          Object.keys(request).some(key => key !== 'handle' && key !== 'mode')) return stale();
+          Object.keys(request).some(key => !['handle', 'mode', 'recovery'].includes(key))) return stale();
       if (request.handle !== highlightedHandle) return stale();
       const owner = nextGeneration();
       const checked = await prepareResume(catalog, request.handle, selectedExecutable, { version: selectedVersion });
       if (owner !== generation) return stale();
       if (checked.status !== 'ready') return checked;
       const { resume } = checked;
-      return startWriter(event, owner, { cwd: resume.cwd, profile: resume.profile, mode: request.mode }, { resume });
+      return startWriter(event, owner, { cwd: resume.cwd, profile: resume.profile, mode: request.mode }, { resume, recovery: request.recovery });
     });
     ipcMain.handle('omp:switch-interactive', async (event, owner) => {
       trusted(event);
@@ -2408,7 +2883,10 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:get-chat-options', (event, owner, query) =>
       withChatWriter(event, owner, writer => writer.getChatOptions(query)));
     ipcMain.handle('omp:set-chat-option', (event, owner, choice) =>
-      withChatWriter(event, owner, writer => writer.setChatOption(choice)));
+      withChatWriter(event, owner, writer => {
+        const change = () => writer.setChatOption(choice);
+        return choice && Object.hasOwn(choice, 'id') && callHost ? callHost.changeModel(writer, change) : change();
+      }));
     ipcMain.handle('omp:invoke-composer-skill', (event, owner, name, args, images, ...extra) =>
       withChatWriter(event, owner, writer => extra.length ? stale() : writer.invokeComposerSkill(name, args, images)));
     ipcMain.handle('omp:set-composer-advisor', (event, owner, enabled, ...extra) =>
@@ -2780,23 +3258,48 @@ function createWorkspace(initialTarget) {
       trusted(event);
       if (owner !== generation) return stale();
       if (!connection) return { status: 'idle' };
-      activeComputerUseWriter?.revokeSessionConsent?.('Computer Use was stopped for this turn.');
-      void activeComputerUseWriter?.release();
-      try { return await connection.abortTurn(); }
-      catch (error) {
-        if (owner !== generation) return stale();
-        return { status: error.uncertain ? 'uncertain' : 'error', message: error.message };
-      }
+      return abortWriterTurn(connection);
     });
   }
   return createWindow();
 }
 
 app.whenReady().then(async () => {
+  const userData = app.getPath('userData');
+  inkHost = createInkHost({ BrowserWindow, screen, ipcMain });
+  computerUseHost = createComputerUseHost({ screen, inkHost });
+  codexDictationBridge = createCodexDictationBridge({ env: process.env });
+  try { await codexDictationBridge.start(); }
+  catch { /* Codex dictation stays unavailable; OMP local/OpenRouter remain usable. */ }
   try {
-    const prefs = await readComputerUsePreferences(app.getPath('userData'));
+    const prefs = await readComputerUsePreferences(userData);
     computerUseHost.restorePersistedEnabled(prefs.enabled);
   } catch { /* fall back to off when preferences cannot be read */ }
+  callHost = createCallHost({
+    BrowserWindow, ipcMain, screen, dialog, inkHost, globalShortcut, desktopCapturer, MessageChannelMain,
+    geminiConnection,
+    userDataDir: userData, mainPageUrl: pageUrl, env: process.env,
+    hasExplicitOzonePlatform: Boolean(explicitOzonePlatform() !== null && explicitOzonePlatform() !== 'x11'),
+    onCallState: state => broadcastLiveAssistantState(state),
+    onToggleRequested: () => {
+      const target = (chatWindows.active && !chatWindows.active.webContents.isDestroyed())
+        ? chatWindows.active
+        : [...allWorkspaceViews].find(v => !v.webContents.isDestroyed());
+      if (target) {
+        try { target.webContents.send('omp:live-assistant-toggle'); } catch { /* ignore */ }
+      }
+    },
+  });
+  powerMonitor?.on?.('lock-screen', () => {
+    inlineHost.invalidate();
+    void callHost?.invalidate();
+    void computerUseHost?.releaseAll();
+  });
+  powerMonitor?.on?.('suspend', () => {
+    inlineHost.invalidate();
+    void callHost?.invalidate();
+    void computerUseHost?.releaseAll();
+  });
   ensureBackgroundHosts();
   createWorkspace();
 });
@@ -2811,7 +3314,9 @@ app.on('before-quit', event => {
   if (drained) return;
   event.preventDefault();
   if (!quitting) {
-    void computerUseHost.releaseAll();
+    inlineHost.invalidate();
+    const liveShutdown = callHost ? callHost.shutdown().catch(() => {}) : Promise.resolve();
+    void computerUseHost?.releaseAll();
     if (foregroundWindow && !foregroundWindow.isDestroyed()) {
       try { foregroundWindow.destroy(); } catch { /* ignore */ }
     }
@@ -2819,7 +3324,11 @@ app.on('before-quit', event => {
     workspaceBrowsers?.shutdown();
     void browserBridge?.close();
     management?.abort();
-    const drainWork = Promise.allSettled([chatWindows.shutdown(), management?.finished, computerUseHost.shutdown()]);
+    const bridgeShutdown = codexDictationBridge?.shutdown?.().catch(() => {}) ?? Promise.resolve();
+    const drainWork = Promise.allSettled([
+      chatWindows.shutdown(), management?.finished, liveShutdown, bridgeShutdown,
+      liveShutdown.then(() => computerUseHost?.shutdown()), liveShutdown.then(() => inkHost?.shutdown()),
+    ]);
     const deadline = new Promise(resolve => {
       const t = setTimeout(resolve, 2500);
       t.unref?.();

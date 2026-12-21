@@ -126,10 +126,12 @@ test('saved preview keeps its real shell, output and jobs across rail and same-c
   assert.match(firstState[3], /^[1-9]\d* [1-9]\d*$/);
   await until(() => termEval(first.cdp, 'document.querySelector(".xterm-rows").innerText.includes("FIRST-BUFFER")'));
 
+  const railWidth = () => ui.evaluate(`${node('#workspace-rail')}.getBoundingClientRect().width`);
+  const beforeResize = await railWidth(), terminalWidth = await termEval(first.cdp, 'innerWidth');
   await ui.evaluate(`${node('#resize-workspace')}.focus()`);
   await key(ui.cdp, { key: 'End', code: 'End', windowsVirtualKeyCode: 35 });
-  await until(() => ui.evaluate(`${node('#workspace-rail')}.getBoundingClientRect().width > 350`));
-  await until(() => termEval(first.cdp, 'innerWidth > 350'));
+  await until(async () => (await railWidth()) > beforeResize);
+  await until(async () => (await termEval(first.cdp, 'innerWidth')) > terminalWidth);
   await line(first.cdp, `while [ "$(stty size)" = ${q(firstState[3])} ]; do sleep .05; done; stty size > ${q(resized)}`);
   assert.notEqual(await until(() => read(resized)), firstState[3]);
   await line(first.cdp, `sh -c 'echo "$$" > "$1"; exec sleep 30' shell-job ${q(job)}`);
