@@ -15,7 +15,7 @@ const { normalizeTodoPhases } = require('../todo-state.cjs');
 const { normalizeBtwRecord, formatBtwWithFiles } = require('../btw-state.cjs');
 const { sanitizeTurnError } = require('../error-text.cjs');
 const { skillInvocation } = require('../composer-commands.cjs');
-const { MAX_LINE, MAX_SKILL_LINE, sidebandReader } = require('./sideband-frames.cjs');
+const { MAX_LINE, MAX_IMAGE_LINE, sidebandReader, isImageRequest, validatePromptInput } = require('./sideband-frames.cjs');
 
 const MAX_PENDING = 128;
 const BRIDGE = path.join(__dirname, 'bridge.mjs');
@@ -188,14 +188,20 @@ function createInteractiveOwner({
       if (entry === question) await deliverQuestion(entry);
     }
   }
-  function projectUserMessage(text, { steered = false } = {}) {
-    onTurn({ kind: 'user', messageId: `interactive-user-${++nextUserMessage}`, text, ...(steered && { steered: true }) });
+  function projectUserMessage(text, { steered = false, images = [] } = {}) {
+    onTurn({
+      kind: 'user',
+      messageId: `interactive-user-${++nextUserMessage}`,
+      text,
+      ...(steered && { steered: true }),
+      ...(images.length > 0 && { images }),
+    });
   }
 
   function writeMessage(message) {
     if (!transport || closed || !isOwner()) return false;
     const line = JSON.stringify(message) + '\n';
-    const limit = message.method === 'invokeComposerSkill' ? MAX_SKILL_LINE : MAX_LINE;
+    const limit = isImageRequest(message) ? MAX_IMAGE_LINE : MAX_LINE;
     return Buffer.byteLength(line) <= limit && transport.writeSideband(line, limit);
   }
   function receiveMessage(message) {
@@ -515,46 +521,71 @@ function createInteractiveOwner({
       model: options?.current ? `${options.current.provider}/${options.current.id}` : undefined,
       effort: options?.effort, interactive: true, bridgeAvailable: selection?.mode !== 'text', identity };
   }
-  async function send(text) {
+  async function send(text, images = []) {
     await requireVerified();
-    if (composerBusy || typeof text !== 'string' || !text.trim() || text.length > 10000 || /^[\/!$^]/u.test(text.trimStart()))
+    if (composerBusy) return { status: 'refused', message: 'Enter a plain message or choose an available composer command.' };
+    let validated;
+    try { validated = validatePromptInput(text, images); }
+    catch (error) { return { status: 'refused', message: error.message }; }
+    if (validated.text.trim() && /^[\/!$^]/u.test(validated.text.trimStart()))
       return { status: 'refused', message: 'Enter a plain message or choose an available composer command.' };
-    const mentions = fileMentions(text);
+    const mentions = fileMentions(validated.text);
     if (mentions.length) {
       const expected = sessionId;
       await validateMentionFiles(cwd, mentions);
       await requireVerified();
       if (expected !== sessionId) return { status: 'refused', message: 'The selected chat changed.' };
+      if (composerBusy) return { status: 'refused', message: 'Enter a plain message or choose an available composer command.' };
     }
-    const result = await request('send', { text });
-    if (record(result) && result.status === 'admitted') projectUserMessage(text);
+    const timeout = validated.images.length > 0 ? 30000 : 12000;
+    let result;
+    try { result = await request('send', validated, timeout); }
+    catch { return { status: 'uncertain', message: 'OMP did not confirm the message.' }; }
+    if (record(result) && result.status === 'admitted') projectUserMessage(validated.text, { images: validated.images });
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the message.' };
   }
   async function steer(text, images = []) {
     await requireVerified();
-    if (Array.isArray(images) && images.length > 0) {
-      return { status: 'refused', message: 'Interactive steering currently supports text messages only.' };
-    }
-    if (composerBusy || typeof text !== 'string' || !text.trim() || text.length > 10000) {
-      return { status: 'refused', message: 'Enter a message to steer this turn.' };
-    }
-    const mentions = fileMentions(text);
+    if (composerBusy) return { status: 'refused', message: 'Enter a message to steer this turn.' };
+    let validated;
+    try { validated = validatePromptInput(text, images); }
+    catch (error) { return { status: 'refused', message: error.message }; }
+    const mentions = fileMentions(validated.text);
     if (mentions.length) {
       const expected = sessionId;
       await validateMentionFiles(cwd, mentions);
       await requireVerified();
       if (expected !== sessionId) return { status: 'refused', message: 'The selected chat changed.' };
+      if (composerBusy) return { status: 'refused', message: 'Enter a message to steer this turn.' };
     }
-    const result = await request('steer', { text });
-    if (record(result) && result.status === 'admitted') projectUserMessage(text, { steered: true });
+    const timeout = validated.images.length > 0 ? 30000 : 12000;
+    let result;
+    try { result = await request('steer', validated, timeout); }
+    catch { return { status: 'uncertain', message: 'OMP did not confirm the steer message.' }; }
+    if (record(result) && result.status === 'admitted') projectUserMessage(validated.text, { steered: true, images: validated.images });
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the steer message.' };
   }
-  async function enterPlan(text) {
+  async function enterPlan(text, images = []) {
     await requireVerified();
     if (pendingReview || reviewBusy) return { status: 'refused', message: 'Resolve the current plan review before starting another plan.' };
-    if (typeof text !== 'string' || !text.trim()) return { status: 'refused', message: 'Enter a request before starting a plan.' };
-    const result = await request('enterPlan', { text });
-    if (record(result) && result.status === 'admitted') projectUserMessage(text);
+    if (composerBusy) return { status: 'refused', message: 'Wait for this chat’s current command to finish.' };
+    let validated;
+    try { validated = validatePromptInput(text, images); }
+    catch (error) { return { status: 'refused', message: error.message }; }
+    const mentions = fileMentions(validated.text);
+    if (mentions.length) {
+      const expected = sessionId;
+      await validateMentionFiles(cwd, mentions);
+      await requireVerified();
+      if (expected !== sessionId) return { status: 'refused', message: 'The selected chat changed.' };
+      if (pendingReview || reviewBusy) return { status: 'refused', message: 'Resolve the current plan review before starting another plan.' };
+      if (composerBusy) return { status: 'refused', message: 'Wait for this chat’s current command to finish.' };
+    }
+    const timeout = validated.images.length > 0 ? 30000 : 12000;
+    let result;
+    try { result = await request('enterPlan', validated, timeout); }
+    catch { return { status: 'uncertain', message: 'OMP did not confirm Plan mode.' }; }
+    if (record(result) && result.status === 'admitted') projectUserMessage(validated.text, { images: validated.images });
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm Plan mode.' };
   }
   async function setMode(mode, action, objective, tokenBudget) {

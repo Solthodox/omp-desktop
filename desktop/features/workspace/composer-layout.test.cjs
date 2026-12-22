@@ -18,6 +18,8 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
   display = await privateDisplay(fixture.root, fixture.env);
   const cwd = path.dirname(fixture.project('composer'));
   fs.writeFileSync(path.join(cwd, 'notes.md'), '# Workspace notes\n\nA read-only file preview next to the conversation.\n');
+  const longToken = 'UNBROKEN_' + 'X'.repeat(220) + '_END';
+  fs.writeFileSync(path.join(cwd, 'marker.txt'), `Compact feed geometry check: ${longToken}\n`);
   ui = await fixtureWindow({ ...pinnedCliEnvironment(fixture.root, omp, fixture.env), OMP_PROFILE: 'qa',
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS }, { ...display, cwd });
   const read = ui.evaluate;
@@ -103,24 +105,106 @@ test('composer stays aligned with chat messages when Workspace toggles and picke
   await resize(1024, 680);
   assert.ok(await read('(() => { const name = document.querySelector("#chat-folder-name"); return name.clientWidth > 0 && name.scrollWidth <= name.clientWidth; })()'),
     'a short project name is not truncated beside the New chat title');
+  await input('fixture read'); await click('#send-prompt');
+  await until(() => read('!turnBusy && !!document.querySelector("#turns .processing-activity") && !!document.querySelector("#turns li[data-tool-name=read]")'), 15000);
   await input('What should I review in this workspace?'); await click('#send-prompt');
   await until(() => read('!turnBusy && document.querySelector("#turns").textContent.includes("Inspecting a change does not stage it.")'));
   await until(() => read('document.querySelector("[data-workspace-tool=side-chat]").checkVisibility()'));
   assert.ok((await rect('[data-workspace-tool=side-chat]')).bottom <= 680, 'all available tools fit in a laptop rail');
+  const assertToolFeedGeometry = async (width, state) => {
+    const geom = await read(`(() => {
+      const turns = document.querySelector('#turns');
+      const group = document.querySelector('#turns .processing-activity');
+      const row = group.querySelector('li[data-tool-name="read"]');
+      const presenter = row.querySelector('.tool-card-presenter');
+      const details = row.querySelector('.tool-card-details');
+      const summary = row.querySelector('.tool-card-summary');
+      const composer = document.querySelector('.composer-surface').getBoundingClientRect();
+      const assistant = Array.from(document.querySelectorAll('#turns > li[data-role="assistant"]')).at(-1).getBoundingClientRect();
+      group.open = false;
+      details.open = false;
+      const closedOverflow = turns.scrollWidth - turns.clientWidth;
+      group.open = true;
+      const groupRect = group.getBoundingClientRect();
+      const presenterRect = presenter.getBoundingClientRect();
+      const summaryRect = summary.getBoundingClientRect();
+      details.open = true;
+      const contentRect = row.querySelector('.tool-card-content').getBoundingClientRect();
+      const openOverflow = turns.scrollWidth - turns.clientWidth;
+      group.open = false;
+      details.open = false;
+      return {
+        closedOverflow, openOverflow,
+        composerLeft: composer.left, composerRight: composer.right,
+        assistantLeft: assistant.left, assistantRight: assistant.right,
+        groupLeft: groupRect.left, groupRight: groupRect.right,
+        presenterLeft: presenterRect.left, presenterRight: presenterRect.right,
+        summaryLeft: summaryRect.left, summaryRight: summaryRect.right,
+        contentLeft: contentRect.left, contentRight: contentRect.right,
+      };
+    })()`);
+    assert.ok(geom.closedOverflow <= 1, `no horizontal overflow when closed at ${width}px (${state}): ${JSON.stringify(geom)}`);
+    assert.ok(geom.openOverflow <= 1, `no horizontal overflow when open at ${width}px (${state}): ${JSON.stringify(geom)}`);
+    for (const prefix of ['group', 'presenter', 'summary']) {
+      assert.ok(Math.abs(geom[`${prefix}Left`] - geom.composerLeft) <= 1 && Math.abs(geom[`${prefix}Right`] - geom.composerRight) <= 1,
+        `${prefix} aligns with composer at ${width}px (${state}): ${JSON.stringify(geom)}`);
+      assert.ok(Math.abs(geom[`${prefix}Left`] - geom.assistantLeft) <= 1 && Math.abs(geom[`${prefix}Right`] - geom.assistantRight) <= 1,
+        `${prefix} aligns with assistant at ${width}px (${state}): ${JSON.stringify(geom)}`);
+    }
+    assert.ok(geom.contentLeft >= geom.composerLeft - 1 && geom.contentRight <= geom.composerRight + 1,
+      `expanded details stay within column at ${width}px (${state}): ${JSON.stringify(geom)}`);
+  };
   for (const [width,height] of [[1280,800],[1550,800],[961,650],[480,350]]) {
     await resize(width, height);
     if (width > 960) {
       if (await read('document.querySelector("#toggle-workspace").ariaExpanded !== "true"')) await click('#toggle-workspace');
       await assertAligned(width, 'open');
+      await assertToolFeedGeometry(width, 'open');
       await click('#toggle-workspace');
       await assertAligned(width, 'closed with activity');
+      await assertToolFeedGeometry(width, 'closed with activity');
       if (await read('!document.querySelector("#activity-popover").hidden')) {
         await click('#activity-popover .activity-dismiss');
         await frame();
         await assertAligned(width, 'closed without activity');
+        await assertToolFeedGeometry(width, 'closed without activity');
       }
       await click('#toggle-workspace');
       await assertAligned(width, 'reopened');
+    } else {
+      await assertToolFeedGeometry(width, 'narrow');
+    }
+    if (process.env.OMP_TOOL_FEED_SCREENSHOT_DIR && (width === 1280 || width === 480)) {
+      const dir = process.env.OMP_TOOL_FEED_SCREENSHOT_DIR;
+      fs.mkdirSync(dir, { recursive: true });
+      const tag = width === 1280 ? 'desktop' : 'narrow';
+      await read(`(() => {
+        const g = document.querySelector('#turns .processing-activity');
+        g.open = false; g.querySelector('.tool-card-details').open = false;
+        g.scrollIntoView({ block: 'start' });
+      })()`);
+      await frame();
+      fs.writeFileSync(path.join(dir, `${tag}-collapsed.png`),
+        Buffer.from((await ui.cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+      await read(`(() => {
+        const g = document.querySelector('#turns .processing-activity');
+        g.open = true; g.querySelector('.tool-card-details').open = false;
+        g.querySelector('.tool-card-summary').focus();
+      })()`);
+      await frame();
+      fs.writeFileSync(path.join(dir, `${tag}-list-open.png`),
+        Buffer.from((await ui.cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+      await read(`(() => {
+        const g = document.querySelector('#turns .processing-activity');
+        g.open = true; g.querySelector('.tool-card-details').open = true;
+      })()`);
+      await frame();
+      fs.writeFileSync(path.join(dir, `${tag}-detail-open.png`),
+        Buffer.from((await ui.cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+      await read(`(() => {
+        const g = document.querySelector('#turns .processing-activity');
+        g.open = false; g.querySelector('.tool-card-details').open = false;
+      })()`);
     }
     const initial = await rect('#prompt-text');
     await input('One line.\n'.repeat(18)); await frame();

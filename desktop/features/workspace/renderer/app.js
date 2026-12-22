@@ -177,6 +177,15 @@ const subagentsView = window.createSubagentsView({
     const disclosure = card.closest('.processing-activity');
     if (disclosure) disclosure.open = true;
     else if (card.closest('.activity-body[hidden]')) card.closest('.activity-body').hidden = false;
+    const toolDetails = card.querySelector?.(':scope > .tool-card-presenter > .tool-card-details') ||
+      card.querySelector?.('.tool-card-details');
+    if (toolDetails) {
+      toolDetails.open = true;
+      const focusTarget = toolDetails.querySelector(':scope > summary') || toolDetails.firstElementChild || card;
+      focusTarget.scrollIntoView({ block: 'center' });
+      focusTarget.focus({ preventScroll: true });
+      return;
+    }
     card.scrollIntoView({ block: 'center' });
     card.focus({ preventScroll: true });
   },
@@ -3284,10 +3293,13 @@ function finishActivity() {
   refreshActivityGit();
 }
 
-function setToolState(card, state) {
+function setToolState(card, state, { attach = false } = {}) {
   card.item.dataset.toolState = state;
   card.update = { ...card.update, state };
   toolView.putTool(card.update);
+  if (attach || (!activity.current?.finished && activity.current?.body === card.item.parentElement)) {
+    activity.tool(card.update, card.item);
+  }
 }
 
 function putTool(update) {
@@ -3302,9 +3314,8 @@ function putTool(update) {
     toolCards.set(update.toolCallId, card = { item });
   }
   card.update = update;
-  setToolState(card, update.state);
+  setToolState(card, update.state, { attach: true });
   reportedChanges.update(update);
-  activity.tool(update, card.item);
   if (update.images?.length && update.name === 'generate_image') {
     activity.generated(update.images, `tool:${update.toolCallId}`);
     {
@@ -3498,10 +3509,7 @@ function loadOlderHistoryChunk() {
     const chunk = olderHistoryQueue.slice(start);
     olderHistoryQueue = olderHistoryQueue.slice(0, start);
     const tailMark = turns.lastChild;
-    const savedActivity = activity.current;
-    activity.reset();
-    renderHistoryChunk(chunk, undefined, undefined, start);
-    activity.reset();
+    activity.withHistoryChunk(() => renderHistoryChunk(chunk, undefined, undefined, start));
     const fragment = document.createDocumentFragment();
     let node = tailMark ? tailMark.nextSibling : turns.firstChild;
     while (node) {
@@ -3511,7 +3519,6 @@ function loadOlderHistoryChunk() {
     }
     timelineScroller.prependNodes(fragment);
     turnRail?.refresh();
-    if (savedActivity) { /* existing activity group remains untouched in DOM */ }
     return true;
   } finally {
     loadingOlderChunk = false;
@@ -3839,8 +3846,58 @@ async function refreshSettledHistory(current, epoch) {
       identityBlocked || selectionProblem) return;
   const wasFollowing = timelineScroller.isFollowingTail();
   const previousScroll = turns.scrollTop;
+  const openOuterIds = new Set();
+  for (const group of turns.querySelectorAll('details.processing-activity[open]')) {
+    for (const li of group.querySelectorAll('li[data-tool-call-id]')) {
+      if (li.dataset.toolCallId) openOuterIds.add(li.dataset.toolCallId);
+    }
+  }
+  const openInnerIds = new Set();
+  const savedTimes = new Map();
+  for (const [id, card] of toolCards.entries()) {
+    if (card.item.querySelector('.tool-card-details')?.open) openInnerIds.add(id);
+    const timeEl = card.item.querySelector('.tool-card-time');
+    if (timeEl && !timeEl.hidden && timeEl.textContent) savedTimes.set(id, timeEl.textContent);
+  }
+  const active = document.activeElement;
+  let focusToolId = null;
+  let focusOuterToolId = null;
+  if (active && turns.contains(active)) {
+    const activeToolRow = active.closest('li[data-tool-call-id]');
+    if (activeToolRow && active.closest('.tool-card-details > summary')) {
+      focusToolId = activeToolRow.dataset.toolCallId || null;
+    } else if (active.matches('.processing-activity > summary')) {
+      const firstRow = active.parentElement?.querySelector('li[data-tool-call-id]');
+      focusOuterToolId = firstRow?.dataset.toolCallId || null;
+    }
+  }
   setSelected(result.row);
   installHistory(result.history, undefined, result.leafId);
+  for (const id of openOuterIds) {
+    const outer = toolCards.get(id)?.item?.closest?.('.processing-activity');
+    if (outer) outer.open = true;
+  }
+  for (const id of openInnerIds) {
+    const inner = toolCards.get(id)?.item?.querySelector?.('.tool-card-details');
+    if (inner) inner.open = true;
+  }
+  for (const [id, timeText] of savedTimes.entries()) {
+    const timeEl = toolCards.get(id)?.item?.querySelector?.('.tool-card-time');
+    if (timeEl) {
+      timeEl.textContent = timeText;
+      timeEl.hidden = false;
+      const summary = timeEl.closest('summary');
+      if (summary?.dataset?.baseLabel) {
+        summary.setAttribute('aria-label', `${summary.dataset.baseLabel}, ${timeText}`);
+      }
+    }
+  }
+  if (focusToolId) {
+    toolCards.get(focusToolId)?.item?.querySelector?.('.tool-card-details > summary')?.focus({ preventScroll: true });
+  } else if (focusOuterToolId) {
+    toolCards.get(focusOuterToolId)?.item?.closest?.('.processing-activity')
+      ?.querySelector?.(':scope > summary')?.focus({ preventScroll: true });
+  }
   if (wasFollowing) {
     timelineScroller.setFollowTail(true);
     followConversation();

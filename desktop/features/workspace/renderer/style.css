@@ -1076,7 +1076,6 @@ body:has(.settings-view:not([hidden])) .masthead { display: none; }
   color: var(--muted);
 }
 #turns li[data-tool-call-id] { color: var(--muted); font-size: 13px; }
-#turns li[data-tool-call-id] + li[data-tool-call-id] { margin-top: .45rem; }
 #turns summary { width: fit-content; cursor: pointer; font-weight: 530; }
 #turns summary:hover { color: var(--ink); }
 #turns li:is([data-tool-state="denied"], [data-tool-state="failed"], [data-tool-state="interrupted"]) summary { color: var(--negative); }

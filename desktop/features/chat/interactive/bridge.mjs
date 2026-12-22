@@ -9,7 +9,7 @@ import { installAskFormBridge } from './ask-form-bridge.mjs';
 import { handleLiveSettingsRequest } from '../../settings/live-settings-bridge.mjs';
 import { projectSkillCommands, SKILL_PREFIX, skillInvocation, advisorOutput, compactError } from '../composer-commands.cjs';
 import { composerMcpStatus } from '../composer-mcp.mjs';
-import { MAX_LINE, MAX_SKILL_LINE, sidebandReader } from './sideband-frames.cjs';
+import { MAX_LINE, MAX_IMAGE_LINE, sidebandReader, isImageRequest, validatePromptInput } from './sideband-frames.cjs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { asyncJobRows } = require('./async-jobs.cjs');
@@ -387,7 +387,7 @@ function send(message) {
   }
   const line = JSON.stringify(message) + '\n';
   const bytes = Buffer.byteLength(line);
-  if (bytes > MAX_LINE && (!skillUpdate(message) || bytes > MAX_SKILL_LINE)) return false;
+  if (bytes > MAX_LINE && (!skillUpdate(message) || bytes > MAX_IMAGE_LINE)) return false;
   try {
     const buffer = Buffer.from(line);
     for (let offset = 0; offset < buffer.length;) {
@@ -571,10 +571,13 @@ async function publishAsyncJobs(ctx = rootContext) {
     }
   } catch {}
 }
-function acceptPrompt(id, text) {
-  const pending = piRef.sendUserMessage(text);
+function promptContent({ text, images }) {
+  return images.length ? [...(text.trim() ? [{ type: 'text', text }] : []), ...images] : text;
+}
+function acceptPrompt(id, content) {
+  const pending = piRef.sendUserMessage(content);
   if (pending === false) {
-    send({ type: 'response', id, result: { status: 'refused' } });
+    send({ type: 'response', id, result: { status: 'refused', message: 'OMP did not accept this message.' } });
     return;
   }
   send({ type: 'response', id, result: { status: 'admitted' } });
@@ -693,34 +696,44 @@ async function handle(message) {
       try { rows = await readAsyncJobRows(); } catch {}
       result = rows ?? { status: 'unavailable', message: 'OMP does not expose a verified subagent snapshot for this chat.' };
     } else if (method === 'send') {
+      let validated;
+      try { validated = validatePromptInput(args.text, args.images); }
+      catch (error) { send({ type: 'response', id, result: { status: 'refused', message: error.message } }); return; }
       const ctx = await rootContextOf();
-      if (composerBusy || typeof args.text !== 'string' || !args.text.trim() || typeof piRef.sendUserMessage !== 'function' ||
+      if (composerBusy || typeof piRef.sendUserMessage !== 'function' ||
           !ctx.isIdle?.() || ctx.getPendingPlanReview?.()) throw new Error();
-      acceptPrompt(id, args.text);
+      acceptPrompt(id, promptContent(validated));
       return;
     } else if (method === 'steer') {
+      let validated;
+      try { validated = validatePromptInput(args.text, args.images); }
+      catch (error) { send({ type: 'response', id, result: { status: 'refused', message: error.message } }); return; }
       const ctx = await rootContextOf();
-      if (composerBusy || typeof args.text !== 'string' || !args.text.trim() || typeof piRef.sendUserMessage !== 'function' ||
+      if (composerBusy || typeof piRef.sendUserMessage !== 'function' ||
           ctx.getPendingPlanReview?.()) throw new Error();
-      const pending = piRef.sendUserMessage(args.text, { deliverAs: 'steer' });
+      const pending = piRef.sendUserMessage(promptContent(validated), { deliverAs: 'steer' });
       if (pending === false) {
-        send({ type: 'response', id, result: { status: 'refused' } });
+        send({ type: 'response', id, result: { status: 'refused', message: 'OMP did not accept this message.' } });
         return;
       }
       send({ type: 'response', id, result: { status: 'admitted' } });
       Promise.resolve(pending).catch(() => {});
       return;
     } else if (method === 'enterPlan') {
+      let validated;
+      try { validated = validatePromptInput(args.text, args.images); }
+      catch (error) { send({ type: 'response', id, result: { status: 'refused', message: error.message } }); return; }
       const ctx = await rootContextOf();
-      if (typeof args.text !== 'string' || !args.text.trim() || typeof ctx.sessionModes?.set !== 'function' ||
-          typeof ctx.sessionModes.getState !== 'function' || typeof piRef.sendUserMessage !== 'function') throw new Error();
+      if (composerBusy || typeof ctx.sessionModes?.set !== 'function' ||
+          typeof ctx.sessionModes.getState !== 'function' || typeof piRef.sendUserMessage !== 'function' ||
+          ctx.getPendingPlanReview?.()) throw new Error();
       const transition = await ctx.sessionModes.set({ mode: 'plan', action: 'enter' });
       if (!transition?.ok) result = { status: 'refused' };
       else {
         const state = await ctx.sessionModes.getState();
         if (state?.plan?.status !== 'active') result = { status: 'refused' };
         else {
-          acceptPrompt(id, args.text);
+          acceptPrompt(id, promptContent(validated));
           return;
         }
       }
@@ -908,8 +921,7 @@ async function handle(message) {
   }
 }
 
-host.on('data', sidebandReader(frame => frame.type === 'request' && frame.method === 'invokeComposerSkill',
-  frame => { void handle(frame); }));
+host.on('data', sidebandReader(isImageRequest, frame => { void handle(frame); }));
 
 let latestGoalTelemetry = null;
 

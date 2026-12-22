@@ -2815,9 +2815,9 @@ function createWorkspace(initialTarget) {
         workspaceBrowsers?.relayout(contents);
         return { status: 'hidden' };
       }));
-    ipcMain.handle('omp:start-plan', (event, owner, text) =>
-      withOwner(event, owner, writer => writer.surface === 'interactive' && typeof text === 'string' && text.length <= 10000 ?
-        writer.enterPlan(text) : stale()));
+    ipcMain.handle('omp:start-plan', (event, owner, text, images = []) =>
+      withOwner(event, owner, writer => writer.surface === 'interactive' ?
+        writer.enterPlan(text, images) : stale()));
     ipcMain.handle('omp:set-interactive-mode', (event, owner, mode, action, objective, tokenBudget) =>
       withOwner(event, owner, writer => writer.surface === 'interactive' &&
         ['plan', 'goal', 'vibe'].includes(mode) &&
@@ -2952,10 +2952,9 @@ function createWorkspace(initialTarget) {
         if (typeof writer.btwHistory !== 'function') return { status: 'ready', records: [] };
         return writer.btwHistory();
       }));
-    ipcMain.handle('omp:prompt', (event, owner, message, images) =>
+    ipcMain.handle('omp:prompt', (event, owner, message, images = []) =>
       connection?.surface === 'interactive' ? withOwner(event, owner, writer =>
-        Array.isArray(images) && images.length === 0 && typeof message === 'string' && message.length <= 10000 ?
-          writer.send(message) : { status: 'unavailable', message: 'Open interactive OMP to send this input.' }) :
+        writer.surface === 'interactive' ? writer.send(message, images) : stale()) :
         withChatWriter(event, owner, writer => writer.prompt(message, images)));
     ipcMain.handle('omp:steer', (event, owner, message, images) =>
       withChatWriter(event, owner, writer => writer.steer(message, images)));

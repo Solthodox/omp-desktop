@@ -122,6 +122,16 @@ async function launch(fixture, display, cwd, profile = 'qa') {
     DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS, PI_NO_TITLE: '1' }, { ...display, cwd });
 }
 
+async function attachPngFile(ui, app, png) {
+  const start = ui.events.length;
+  await app.point('#attach-png');
+  const chooser = await app.check(() => ui.events.slice(start).find(event => event.method === 'Page.fileChooserOpened'), 'no native PNG picker');
+  assert.equal(await app.read('addMenu.hidden'), true);
+  await ui.cdp.send('DOM.setFileInputFiles', { files: [png], backendNodeId: chooser.backendNodeId });
+  await app.check(() => app.read('imageComposer.count() === 1 && !imageComposer.busy()'), 'PNG was not attached');
+  assert.equal(ui.events.slice(start).filter(event => event.method === 'Page.fileChooserOpened').length, 1);
+}
+
 function observeProvider(server) {
   const requests = [];
   server.prependListener('request', req => {
@@ -175,15 +185,7 @@ test('Electron curates scoped commands and invokes the same OMP writer in ordina
   const app = await drive(ui);
   const { read, draft, opened, rows, state, check, idle, click, point, insert, type, key, enter, escape, openSaved, advisor } = app;
   await idle();
-  async function attachPng() {
-    const start = ui.events.length;
-    await point('#attach-png');
-    const chooser = await check(() => ui.events.slice(start).find(event => event.method === 'Page.fileChooserOpened'), 'no native PNG picker');
-    assert.equal(await read('addMenu.hidden'), true);
-    await ui.cdp.send('DOM.setFileInputFiles', { files: [png], backendNodeId: chooser.backendNodeId });
-    await check(() => read('imageComposer.count() === 1 && !imageComposer.busy()'), 'PNG was not attached');
-    assert.equal(ui.events.slice(start).filter(event => event.method === 'Page.fileChooserOpened').length, 1);
-  }
+  const attachPng = () => attachPngFile(ui, app, png);
   await ui.cdp.send('Page.setInterceptFileChooserDialog', { enabled: true });
   await point('#composer-plus');
   assert.deepEqual(await read('Array.from(addMenu.querySelectorAll("button"), button => button.textContent)'),
@@ -735,4 +737,93 @@ createInterface({ input: process.stdin }).on('line', line => {
   }
   assert.deepEqual(fs.readFileSync(config), configBytes);
   assert.deepEqual(fs.readFileSync(path.join(cwd, '.mcp.json')), mcpBytes);
+});
+
+test('Plan image sends attached PNGs from a saved preview, supports image-only follow-up, refuses invalid mentions, and persists on reopen', options, async t => {
+  const fixture = await createResumeFixture(omp);
+  let ui, display;
+  t.after(async () => { try { await ui?.close(); } finally { try { await display?.close(); } finally { await fixture.close(); } } });
+  const cwd = fixture.project('plan-image');
+  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\nimages:\n  noAutoResize: true\n');
+  const png = path.join(fixture.root, 'plan-large.png');
+  largePng(png);
+  const expectedDigest = digest(fs.readFileSync(png));
+  const saved = await fixture.seedChat(cwd, { text: 'seed plan image chat' });
+  const requests = [];
+  fixture.server.prependListener('request', req => {
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return;
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const { messages } = JSON.parse(Buffer.concat(chunks));
+      const lastUser = [...messages].reverse().find(m => m.role === 'user');
+      const parts = !lastUser ? [] : typeof lastUser.content === 'string'
+        ? [{ type: 'text', text: lastUser.content }] : lastUser.content || [];
+      requests.push({
+        text: parts.filter(p => p.type === 'text').map(p => p.text).join('\n'),
+        images: parts.filter(p => p.type === 'image_url').map(p => digest(Buffer.from(p.image_url.url.split(',')[1], 'base64'))),
+      });
+    });
+  });
+  display = await privateDisplay(fixture.root, fixture.env);
+  ui = await launch(fixture, display, cwd);
+  const app = await drive(ui);
+  const { read, draft, state, check, idle, click, point, type, openSaved } = app;
+  await idle();
+  await ui.cdp.send('Page.setInterceptFileChooserDialog', { enabled: true });
+
+  // Open seeded saved preview and select Plan via composer without touching the context chip.
+  await openSaved(saved);
+  await point('#composer-plus');
+  await point('#add-menu [data-mode=plan]');
+  await check(() => read(`connected && interactive && activeMode === 'plan' && !busy && !promptText.disabled`), 'Plan mode did not open');
+  assert.equal((await state()).id, saved.id);
+  assert.equal(await read('document.getElementById("close-interactive-view").hidden'), true, 'no interactive-terminal detour');
+
+  // Attach large PNG and send text + image.
+  const beforeFirst = requests.length;
+  await attachPngFile(ui, app, png);
+  await type('image check PLAN_PLAIN');
+  await click('#send-prompt');
+  await check(() => read('!admitting && composerSkill.text() === "" && imageComposer.count() === 0'), 'composer did not clear on admission');
+  await check(() => requests.length > beforeFirst && read('!turnBusy'), 'first Plan image turn did not settle', 20000);
+  const firstReq = requests.slice(beforeFirst).find(r => r.text.includes('PLAN_PLAIN'));
+  assert.ok(firstReq, `missing PLAN_PLAIN provider request: ${JSON.stringify(requests.slice(beforeFirst))}`);
+  assert.deepEqual(firstReq.images, [expectedDigest]);
+  assert.equal((await state()).id, saved.id);
+  assert.equal((await state()).activeMode, 'plan');
+  assert.equal(await read('document.getElementById("close-interactive-view").hidden'), true);
+  assert.equal(await read('document.querySelectorAll("#turns li[data-role=user] img").length'), 1,
+    'exactly one visible user thumbnail after optimistic replacement');
+
+  // Send an image-only follow-up.
+  const beforeSecond = requests.length;
+  await attachPngFile(ui, app, png);
+  await type('');
+  await click('#send-prompt');
+  await check(() => read('!admitting && imageComposer.count() === 0'), 'image-only follow-up did not clear composer');
+  await check(() => requests.slice(beforeSecond).some(r => r.images.includes(expectedDigest)) && read('!turnBusy'),
+    'image-only Plan follow-up did not settle', 20000);
+  const secondReq = requests.slice(beforeSecond).find(r => r.images.includes(expectedDigest));
+  assert.deepEqual(secondReq?.images, [expectedDigest]);
+  assert.equal(await read('document.querySelectorAll("#turns li[data-role=user] img").length'), 2,
+    'one additional user turn with media');
+
+  // Refused request: missing file mention + PNG keeps draft and chip and makes no provider call.
+  const beforeRefuse = requests.length;
+  await attachPngFile(ui, app, png);
+  await type('@missing-plan-file.txt inspect');
+  await click('#send-prompt');
+  await check(() => read('!admitting && !turnBusy && turnStatus.textContent.length > 0'), 'refusal was not surfaced');
+  assert.equal(requests.length, beforeRefuse, 'refused request must not call provider');
+  assert.equal(await read('imageComposer.count()'), 1, 'image chip retained on refusal');
+  assert.match(await draft(), /@missing-plan-file\.txt/);
+  await read('imageComposer.replace([]);');
+  await type('');
+
+  // Disconnect and reopen saved chat to verify persisted attachments.
+  await read('disconnectChat()');
+  await check(() => read('!connected'), 'did not disconnect');
+  await openSaved(saved);
+  await check(() => read('document.querySelectorAll("#turns li[data-role=user] img").length >= 2'), 'reopened chat did not restore persisted attachments');
 });

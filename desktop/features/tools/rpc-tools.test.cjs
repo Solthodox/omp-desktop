@@ -94,6 +94,13 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   const [denied] = await turn('fixture write', ['denied'], 'Deny');
   assert.match(denied.content, /denied by user: write/i); assert.equal(fs.existsSync(approved), false);
   assert.deepEqual(await reported(), [], 'denied writes do not become changes');
+  const deniedHeader = await evaluate(`(() => {
+    const g = Array.from(document.querySelectorAll('#turns .processing-activity')).at(-1);
+    return { open: g.open, issues: g.querySelector('.activity-issues')?.textContent, hidden: g.querySelector('.activity-issues')?.hidden };
+  })()`);
+  assert.equal(deniedHeader.open, false, 'denied write group starts collapsed');
+  assert.equal(deniedHeader.hidden, false, 'denied write exposes issue count without expansion');
+  assert.match(deniedHeader.issues, /1 issue/);
   const [written] = await turn('fixture write', ['completed'], 'Approve');
   assert.doesNotMatch(written.content, /denied|failed/i); assert.equal(fs.readFileSync(approved, 'utf8'), 'APPROVED\n');
   assert.equal((await reported()).filter(text => text.includes('approved.txt')).length, 1,
@@ -104,6 +111,18 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   const pair = await turn('fixture pair', ['completed', 'failed']);
   assert.notEqual(pair[0].id, pair[1].id); assert.ok(pair[0].content.includes(marker));
   assert.match(pair[1].content, /missing-marker\.txt/);
+  const pairSummary = await evaluate(`(() => {
+    const g = Array.from(document.querySelectorAll('#turns .processing-activity')).at(-1);
+    const collapsed = { open: g.open, count: g.querySelector('.activity-count')?.textContent, issues: g.querySelector('.activity-issues')?.textContent };
+    g.open = true;
+    const states = Array.from(g.querySelectorAll('.tool-card-summary .tool-card-state'), el => el.textContent);
+    g.open = false;
+    return { collapsed, states };
+  })()`);
+  assert.equal(pairSummary.collapsed.open, false);
+  assert.match(pairSummary.collapsed.count, /2 calls/);
+  assert.match(pairSummary.collapsed.issues, /1 issue/);
+  assert.deepEqual(pairSummary.states, ['Done', 'Failed']);
   await turn('fixture edit feed', ['denied'], 'Deny');
   assert.equal(fs.readFileSync(change, 'utf8'), 'before\n');
   const deniedEdit = await evaluate(`Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1)?.textContent || ''`);
@@ -173,6 +192,27 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
   assert.equal(await evaluate(`Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1).querySelector('details').open`), true,
     await evaluate(`JSON.stringify({active:document.activeElement?.outerHTML.slice(0,200),
       open:Array.from(document.querySelectorAll('#turns li[data-tool-name=\"edit\"]')).at(-1).querySelector('details').open})`));
+  // Find a unique output fragment from marker.txt through #chat-find-input -> both disclosure levels open, input stays focused.
+  await evaluate(`(() => {
+    const firstRead = document.querySelector('#turns li[data-tool-name="read"]');
+    firstRead.closest('.processing-activity').open = false;
+    firstRead.querySelector('.tool-card-details').open = false;
+    document.querySelector('#chat-find-trigger').click();
+    const input = document.querySelector('#chat-find-input');
+    input.value = 'file content, not an error';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  const findState = await evaluate(`(() => {
+    const firstRead = document.querySelector('#turns li[data-tool-name="read"]');
+    return {
+      outerOpen: firstRead.closest('.processing-activity').open,
+      innerOpen: firstRead.querySelector('.tool-card-details').open,
+      inputFocused: document.activeElement === document.querySelector('#chat-find-input'),
+    };
+  })()`);
+  assert.deepEqual(findState, { outerOpen: true, innerOpen: true, inputFocused: true },
+    'chat-find opens both activity and row disclosures without stealing find-input focus');
+  await evaluate(`document.querySelector('#chat-find-close')?.click()`);
   const previous = (await cards()).map(({ id, state, name }) => ({ id, state, name }));
   const replies = await assistantTexts();
   assert.ok(replies.every(text => text?.trim()), 'no empty assistant bubble for a tool-only response');
@@ -200,6 +240,13 @@ test('real OMP tools, native policy and per-write decisions, file effects and re
     const last = (await cards()).slice(initial);
     assert.equal(last.length, 1);
     assert.equal(last[0].state, 'interrupted', `${action}: ${last[0].name} returned ${last[0].result}`);
+    const interruptedHeader = await evaluate(`(() => {
+      const g = Array.from(document.querySelectorAll('#turns .processing-activity')).at(-1);
+      return { open: g.open, issues: g.querySelector('.activity-issues')?.textContent, hidden: g.querySelector('.activity-issues')?.hidden };
+    })()`);
+    assert.equal(interruptedHeader.open, false, `${action}: interrupted group remains collapsed`);
+    assert.equal(interruptedHeader.hidden, false, `${action}: interrupted group exposes issue count`);
+    assert.match(interruptedHeader.issues, /1 issue/);
     assert.equal(fs.existsSync(approved), false);
     assert.equal(leakedLog, false, 'private tool metadata in page console or Electron diagnostics');
   }
