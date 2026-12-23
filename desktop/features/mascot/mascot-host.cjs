@@ -49,7 +49,6 @@ function createMascotHost({
   let win = null;
   let layoutMode = 'compact';
   let anchor = null; // { right, bottom } in screen DIP coordinates so Pip stays pinned during expand/collapse
-  let dragOffset = null; // { dx, dy } from cursor to window top-left
   let saveTimer = null;
   let handlersRegistered = false;
 
@@ -210,48 +209,8 @@ function createMascotHost({
     });
 
     ipcMain.on('omp-mascot:layout-mode', (event, mode) => {
-      if (!isFromMascot(event) || dragOffset) return;
+      if (!isFromMascot(event)) return;
       applyLayoutMode(mode);
-    });
-
-    ipcMain.on('omp-mascot:drag-start', event => {
-      if (!isFromMascot(event)) return;
-      try {
-        const cursor = screen.getCursorScreenPoint();
-        const [winX, winY] = win.getPosition();
-        dragOffset = { dx: cursor.x - winX, dy: cursor.y - winY };
-        keepOnTop();
-      } catch {
-        dragOffset = null;
-      }
-    });
-
-    ipcMain.on('omp-mascot:drag-move', event => {
-      if (!isFromMascot(event) || !dragOffset) return;
-      try {
-        const cursor = screen.getCursorScreenPoint();
-        const { width, height } = sizeForMode(layoutMode);
-        const display = screen.getDisplayNearestPoint(cursor);
-        const pos = clampMascotPosition(
-          cursor.x - dragOffset.dx,
-          cursor.y - dragOffset.dy,
-          width,
-          height,
-          display.workArea,
-        );
-        win.setPosition(pos.x, pos.y, false);
-        anchor = { right: pos.x + width, bottom: pos.y + height };
-      } catch { /* ignore */ }
-    });
-
-    ipcMain.on('omp-mascot:drag-end', event => {
-      if (!isFromMascot(event)) return;
-      if (dragOffset) {
-        dragOffset = null;
-        syncAnchorFromWindow();
-        scheduleSaveAnchor();
-        keepOnTop();
-      }
     });
   }
 
@@ -282,7 +241,6 @@ function createMascotHost({
     }
     layoutMode = state.notificationVisible && state.latestNotification ? 'bubble' : 'compact';
     const bounds = computeInitialBounds(layoutMode);
-    dragOffset = null;
     win = new BrowserWindow({
       width: bounds.width,
       height: bounds.height,
@@ -335,7 +293,6 @@ function createMascotHost({
 
     win.on('closed', () => {
       win = null;
-      dragOffset = null;
       onVisibilityChanged?.(false);
     });
 
@@ -349,7 +306,6 @@ function createMascotHost({
       clearTimeout(saveTimer);
       saveTimer = null;
     }
-    dragOffset = null;
     if (win && !win.isDestroyed()) {
       const target = win;
       win = null;

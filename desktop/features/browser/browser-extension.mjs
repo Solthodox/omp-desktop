@@ -6,12 +6,15 @@ export default function registerDesktopBrowser(pi) {
   const url = process.env.OMP_DESKTOP_BROWSER_URL;
   const token = process.env.OMP_DESKTOP_BROWSER_TOKEN;
   if (!url || !token) return;
+  const planGuarded = process.env.OMP_DESKTOP_BROWSER_PLAN_GUARDED === '1';
 
   pi.registerTool({
     name: 'desktop_browser',
     label: 'Desktop Browser',
-    description:
-      'See and control the user’s visible embedded OMP Desktop browser tab next to this chat. ' +
+    ...(planGuarded && { loadMode: 'essential', approval: 'read' }),
+    description: (planGuarded
+      ? 'See and control the user’s visible embedded OMP Desktop browser tab next to this chat. While Plan mode is active, only snapshot and screenshot are permitted; after leaving Plan mode navigation and input are available again. '
+      : 'See and control the user’s visible embedded OMP Desktop browser tab next to this chat. ') +
       'ALWAYS use this tool first when the user asks if you can see the browser, asks about the currently open page, ' +
       'or asks to browse/search/inspect/click/type/scroll in the browser. ' +
       'Perform ALL browsing steps visibly through this tool rather than scraping with curl in bash. ' +

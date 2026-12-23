@@ -497,6 +497,7 @@ body:has(.settings-view:not([hidden])) .masthead { display: none; }
 .chat-facts { margin: .8rem 0; }
 .chat-facts div + div { margin-top: .65rem; }
 .chat-facts dd { color: var(--secondary); }
+.chat-connection-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 .chat-overview #connection-status.ready { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 .chat-overview p:not(:empty) { margin-top: .24rem; font-size: .8rem; line-height: 1.45; }
 .chat-overview p:not(.error, .ready) { color: var(--muted); }

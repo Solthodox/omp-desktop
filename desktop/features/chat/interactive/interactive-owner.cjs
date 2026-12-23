@@ -117,7 +117,7 @@ function safeReview(review) {
 }
 
 function createInteractiveOwner({
-  executable, selection, resume, newSession = false, version, env = process.env, extensionEntry,
+  executable, selection, resume, newSession = false, version, env = process.env, extensionEntry, browserExtension,
   transportFactory = createPtyTransport, isOwner = () => true, validateIdentity = async () => false,
   onEvent = () => {}, onTurn = () => {}, onTerminal = () => {}, onClose = () => {}, showForm,
 }) {
@@ -457,7 +457,10 @@ function createInteractiveOwner({
       identity = { newSession: true, cwd, profile: effectiveProfile, version, sessionDir: fresh.directory };
     }
     if (selection?.mode === 'text') args.push('--no-tools');
-    else args.push('--extension', extensionEntry || BRIDGE);
+    else {
+      args.push('--extension', extensionEntry || BRIDGE);
+      if (browserExtension) args.push('--extension', browserExtension);
+    }
     if (closed || !isOwner()) throw new Error('Interactive OMP opening was cancelled.');
     startingTransport = Promise.resolve(transportFactory({ executable, cwd, args, env, rows, cols }));
     transport = await startingTransport;
@@ -780,14 +783,23 @@ function createInteractiveOwner({
   }
   async function answerPlan(reviewId, choice, input = {}) {
     await requireVerified();
-    if (!pendingReview || reviewId !== pendingReview.reviewId || reviewBusy) return { status: 'refused', message: 'That plan review is no longer current.' };
-    if (!pendingReview.options.some(option => option.id === choice && option.enabled)) return { status: 'refused', message: 'That option is not currently available.' };
+    const reopened = input?.reopened === true;
+    if (reviewBusy) return { status: 'refused', message: 'That plan review is no longer current.' };
+    if (!reopened) {
+      if (!pendingReview || reviewId !== pendingReview.reviewId) return { status: 'refused', message: 'That plan review is no longer current.' };
+      if (!pendingReview.options.some(option => option.id === choice && option.enabled)) return { status: 'refused', message: 'That option is not currently available.' };
+    } else if (typeof reviewId !== 'string' || !reviewId || reviewId.length > 200 ||
+        !['execute', 'compact', 'keep', 'save', 'refine'].includes(choice)) {
+      return { status: 'refused', message: 'That plan review is no longer current.' };
+    }
     if (choice === 'refine' && (typeof input.feedback !== 'string' || !input.feedback.trim())) return { status: 'refused', message: 'Request changes needs non-empty feedback.' };
     reviewBusy = true;
     if (choice === 'execute') freshApproval = { sessionId, sessionFile, reviewId };
     try {
       const result = await request('answerPlan', {
         reviewId, choice,
+        ...(reopened ? { reopened: true } : {}),
+        ...(typeof input.planContent === 'string' ? { planContent: input.planContent } : {}),
         ...(typeof input.role === 'string' ? { role: input.role } : {}),
         ...(choice === 'refine' ? { feedback: input.feedback } : {}),
       });

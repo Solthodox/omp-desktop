@@ -51,7 +51,10 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   listSessions: selection => ipcRenderer.invoke('omp:list-sessions', selection),
   searchSessions: request => ipcRenderer.invoke('omp:search-sessions', request),
   manageSessions: request => ipcRenderer.invoke('omp:manage-sessions', request),
-  restoreSessionArchive: () => ipcRenderer.invoke('omp:restore-session-archive'),
+  listSessionArchives: () => ipcRenderer.invoke('omp:list-session-archives'),
+  restoreSessionArchive: options => options === undefined
+    ? ipcRenderer.invoke('omp:restore-session-archive')
+    : ipcRenderer.invoke('omp:restore-session-archive', options),
   setSessionPinned: request => ipcRenderer.invoke('omp:set-session-pinned', request),
   previewSession: handle => ipcRenderer.invoke('omp:preview-session', handle),
   verifiedChatHistory: owner => ipcRenderer.invoke('omp:verified-chat-history', owner),

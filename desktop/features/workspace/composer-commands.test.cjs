@@ -739,6 +739,72 @@ createInterface({ input: process.stdin }).on('line', line => {
   assert.deepEqual(fs.readFileSync(path.join(cwd, '.mcp.json')), mcpBytes);
 });
 
+test('Plan browser inspects only the visible embedded tab', options, async t => {
+  const fixture = await createResumeFixture(omp);
+  let ui, display;
+  const site = createServer((_request, response) => response.writeHead(200, { 'content-type': 'text/html' })
+    .end('<title>Plan browser fixture</title><h1>Plan browser fixture heading</h1>'));
+  t.after(async () => {
+    try { await ui?.close(); }
+    finally {
+      try { await display?.close(); }
+      finally {
+        await Promise.all([fixture.close(), new Promise(resolve => site.close(resolve))]);
+      }
+    }
+  });
+  site.listen(0, '127.0.0.1');
+  await once(site, 'listening');
+  const { setBrowserSkillEnabled } = require('../browser/browser-skill.cjs');
+  assert.equal((await setBrowserSkillEnabled(fixture.agent, true)).enabled, true);
+  fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\n');
+  const cwd = fixture.project('plan-browser');
+  const saved = await fixture.seedChat(cwd, { text: 'Plan browser anchor.' });
+  display = await privateDisplay(fixture.root, fixture.env);
+  ui = await launch(fixture, display, cwd);
+  const { read, check, idle, click, point, type, openSaved } = await drive(ui);
+  await idle();
+  await openSaved(saved);
+  const skillStatus = await read('ompDesktop.browserSkillStatus()');
+  assert.equal(skillStatus.enabled, true, JSON.stringify(skillStatus));
+  await point('#composer-plus');
+  await point('#add-menu [data-mode=plan]');
+  await check(() => read('interactive && activeMode === "plan" && !busy && !promptText.disabled'), 'Plan writer unavailable');
+
+  const reply = async marker => {
+    await check(() => read('!turnBusy && !admitting'), 'Browser inspection did not settle', 15000);
+    assert.match(await read(`document.querySelector('#turns').textContent`), new RegExp(marker));
+  };
+  await type('FIXTURE_PLAN_BROWSER_SNAPSHOT (no tab)');
+  await click('#send-prompt');
+  await reply('PLAN_BROWSER_TAB_REQUIRED');
+  assert.equal(await read('document.querySelector("#browser-panel").hidden'), true, 'inspection does not open a tab');
+
+  const url = `http://127.0.0.1:${site.address().port}/`;
+  await read(`workspacePanels.openBrowser(${q(url)})`);
+  await check(() => read(`!document.querySelector('#browser-panel').hidden &&
+    document.querySelector('#workspace-browser-url').value === ${q(url)}`), 'Browser tab did not open');
+  await type('FIXTURE_PLAN_BROWSER_SNAPSHOT (visible tab)');
+  await click('#send-prompt');
+  await reply('PLAN_BROWSER_PAGE_VISIBLE');
+
+  // Approve a plan and verify the visible Browser tab and write actions survive execution.
+  await type('FIXTURE_BROWSER_PLAN_FLOW');
+  await click('#send-prompt');
+  await check(() => read('!document.querySelector("#plan-review-card").hidden && ' +
+    'document.querySelector("#plan-review-content").textContent.includes("Browser Plan")'), 'Plan review did not open', 20000);
+  const originalSession = await read('document.querySelector("#connection-session").textContent');
+  await click('#plan-review-options [data-choice=execute]');
+  await check(() => read(`!turnBusy && document.querySelector('#turns').textContent.includes("PLAN_BROWSER_EXECUTION_READY")`),
+    'Approved plan did not regain browser access', 25000);
+  assert.notEqual(await read('document.querySelector("#connection-session").textContent'), originalSession,
+    'approval executed the plan in the new verified session');
+  assert.equal(await read('document.querySelector("#active-mode").hidden'), true, 'execution left Plan mode');
+  assert.equal(await read('document.querySelector("#browser-panel").hidden'), false,
+    'the active Browser tab survives the approved plan session');
+  assert.equal(await read('document.querySelector("#workspace-browser-url").value'), url);
+});
+
 test('Plan image sends attached PNGs from a saved preview, supports image-only follow-up, refuses invalid mentions, and persists on reopen', options, async t => {
   const fixture = await createResumeFixture(omp);
   let ui, display;

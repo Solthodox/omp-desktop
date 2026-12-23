@@ -152,7 +152,6 @@
 #activity-list .activity-row { padding: .45rem .5rem; font-size: .9rem; border: 0; background: transparent; }
 #activity-list .activity-row:hover { background: var(--hover); }
 #activity-list .activity-row > span:last-child:not(.agent-status) { grid-column: 2; color: var(--muted); font-size: .82rem; overflow-wrap: anywhere; }
-#activity-subagents-heading { margin: .55rem .35rem .2rem; color: var(--muted); font-size: .82rem; font-weight: 600; }
 
 @media (prefers-reduced-motion: reduce) {
   .subagent-row,

@@ -427,11 +427,11 @@ function hasReceipt(ctx, recordId) {
   return sessionEntries(ctx).some(entry => entry?.type === 'custom' &&
     entry.customType === PLAN_RECEIPT_TYPE && entry.data?.recordId === recordId);
 }
-async function persistPlanReceipt(ctx, recordId, content, reviewId, kind, liveContent = content) {
+async function persistPlanReceipt(ctx, recordId, content, reviewId, kind, liveContent = content, extra = undefined) {
   if (receiptWrites.has(recordId) || hasReceipt(ctx, recordId) || typeof piRef?.appendEntry !== 'function') return false;
   receiptWrites.add(recordId);
   try {
-    const receipt = { recordId, reviewId, kind, content };
+    const receipt = { recordId, reviewId, kind, content, ...(extra || {}) };
     piRef.appendEntry(PLAN_RECEIPT_TYPE, receipt);
     send({ type: 'plan_review_receipt', receipt: { ...receipt, content: liveContent },
       sessionId: ctx.sessionManager?.getSessionId?.() });
@@ -448,9 +448,10 @@ async function recordReview(ctx, review) {
   const content = `# Plan review: ${review.title}\n\n${review.content}`;
   const preview = content.length > PLAN_PREVIEW_LIMIT ?
     `${content.slice(0, PLAN_PREVIEW_LIMIT)}\n\n[Preview collapsed; expand the saved review to read the complete plan.]` : content;
-  const fullReceipt = { type: 'plan_review_receipt', receipt: { recordId, reviewId: review.reviewId, kind: 'preview', content }, sessionId };
+  const extra = { title: review.title, options: review.options };
+  const fullReceipt = { type: 'plan_review_receipt', receipt: { recordId, reviewId: review.reviewId, kind: 'preview', content, ...extra }, sessionId };
   const liveContent = Buffer.byteLength(JSON.stringify(fullReceipt) + '\n') <= MAX_LINE ? content : preview;
-  await persistPlanReceipt(ctx, recordId, content, review.reviewId, 'preview', liveContent);
+  await persistPlanReceipt(ctx, recordId, content, review.reviewId, 'preview', liveContent, extra);
 }
 async function recordDecision(ctx, event) {
   const reviewId = event?.reviewId, choice = event?.choice;
@@ -878,28 +879,102 @@ async function handle(message) {
       result = typeof ctx.openPlanReview === 'function' ? await ctx.openPlanReview() : { status: 'refused' };
     } else if (method === 'answerPlan') {
       const ctx = await rootContextOf();
-      const review = typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null;
-      if (!review || review.reviewId !== args.reviewId || !review.options.some(option => option.id === args.choice && option.enabled)) {
-        result = { status: 'refused', message: 'Plan review is no longer current.' };
-      } else if (args.choice === 'refine' && (typeof args.feedback !== 'string' || !args.feedback.trim())) {
-        result = { status: 'refused', message: 'Request changes needs non-empty feedback.' };
-      } else {
-        const prior = planReviews.get(review.reviewId);
-        if (prior && args.choice === 'refine') prior.feedback = safeString(args.feedback, 20000);
-        if (prior && ['execute', 'compact', 'keep'].includes(args.choice))
-          prior.role = typeof args.role === 'string' ? safeString(args.role, 80) : '';
-        const answer = args.choice === 'refine' ? { feedback: args.feedback } : args.role ? { role: args.role } : undefined;
-        const outcome = await ctx.resolvePlanReview(review.reviewId, args.choice, answer);
-        const current = typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null;
-        if (outcome === false) {
-          if (prior) { delete prior.feedback; delete prior.role; }
-          result = { status: 'refused' };
-        } else if (args.choice === 'save' && current?.reviewId !== review.reviewId) {
-          result = { status: 'uncertain', message: 'OMP accepted Save but the review changed before the outcome was confirmed.' };
+      let review = typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null;
+      if (!review && args.reopened === true && typeof ctx.openPlanReview === 'function') {
+        try { await ctx.openPlanReview(); } catch {}
+        review = typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null;
+      }
+      if (review && (review.reviewId === args.reviewId || args.reopened === true)) {
+        if (!review.options.some(option => option.id === args.choice && option.enabled)) {
+          result = { status: 'refused', message: 'Plan review is no longer current.' };
+        } else if (args.choice === 'refine' && (typeof args.feedback !== 'string' || !args.feedback.trim())) {
+          result = { status: 'refused', message: 'Request changes needs non-empty feedback.' };
         } else {
-          result = { status: 'resolved', reviewPending: current?.reviewId === review.reviewId };
-          await recordDecision(ctx, { reviewId: review.reviewId, choice: args.choice });
+          if (!planReviews.has(review.reviewId)) {
+            planReviews.set(review.reviewId, { review, sessionId: ctx.sessionManager?.getSessionId?.() });
+          }
+          const prior = planReviews.get(review.reviewId);
+          if (prior && args.choice === 'refine') prior.feedback = safeString(args.feedback, 20000);
+          if (prior && ['execute', 'compact', 'keep'].includes(args.choice))
+            prior.role = typeof args.role === 'string' ? safeString(args.role, 80) : '';
+          const answer = args.choice === 'refine' ? { feedback: args.feedback } : args.role ? { role: args.role } : undefined;
+          const outcome = await ctx.resolvePlanReview(review.reviewId, args.choice, answer);
+          const current = typeof ctx.getPendingPlanReview === 'function' ? safeReview(ctx.getPendingPlanReview()) : null;
+          if (outcome === false) {
+            if (prior) { delete prior.feedback; delete prior.role; }
+            result = { status: 'refused' };
+          } else if (args.choice === 'save' && current?.reviewId !== review.reviewId) {
+            result = { status: 'uncertain', message: 'OMP accepted Save but the review changed before the outcome was confirmed.' };
+          } else {
+            result = { status: 'resolved', reviewPending: current?.reviewId === review.reviewId };
+            await recordDecision(ctx, { reviewId: review.reviewId, choice: args.choice });
+          }
         }
+      } else if (!review && args.reopened === true && typeof args.reviewId === 'string' && args.reviewId &&
+          ['execute', 'compact', 'keep', 'save', 'refine'].includes(args.choice)) {
+        const previewId = `omp-desktop-plan-review:${args.reviewId}:preview`;
+        const alreadyResolved = ['execute', 'compact', 'keep', 'refine'].some(choice =>
+          hasReceipt(ctx, `omp-desktop-plan-review:${args.reviewId}:decision:${choice}`));
+        if (!hasReceipt(ctx, previewId) || alreadyResolved) {
+          result = { status: 'refused', message: 'Plan review is no longer current.' };
+        } else if (args.choice === 'save') {
+          result = { status: 'refused', message: 'OMP’s native Save action is unavailable after restart; approve or request changes to continue.' };
+        } else if (args.choice === 'refine') {
+          if (typeof args.feedback !== 'string' || !args.feedback.trim()) {
+            result = { status: 'refused', message: 'Request changes needs non-empty feedback.' };
+          } else if (typeof piRef?.sendUserMessage !== 'function') {
+            result = { status: 'refused', message: 'OMP cannot send messages in this session.' };
+          } else {
+            const feedback = safeString(args.feedback, 20000);
+            try {
+              const modeState = await ctx.sessionModes?.getState?.();
+              if (modeState?.plan?.status !== 'active') {
+                await ctx.sessionModes?.set?.({ mode: 'plan', action: 'enter' });
+              }
+            } catch {}
+            const decisionId = `omp-desktop-plan-review:${args.reviewId}:decision:refine`;
+            await persistPlanReceipt(ctx, decisionId, `Request changes\n\nRequested changes:\n\n${feedback}`, args.reviewId, 'decision');
+            const pending = piRef.sendUserMessage(
+              `Please revise the plan based on this feedback and present the updated plan for review:\n\n${feedback}`);
+            if (pending === false) {
+              result = { status: 'refused', message: 'OMP could not start the plan revision turn.' };
+            } else {
+              Promise.resolve(pending).catch(() => {});
+              result = { status: 'resolved', reviewPending: false };
+            }
+          }
+        } else if (typeof piRef?.sendUserMessage !== 'function') {
+          result = { status: 'refused', message: 'OMP cannot send messages in this session.' };
+        } else {
+          const role = typeof args.role === 'string' ? safeString(args.role, 80) : '';
+          try {
+            const modeState = await ctx.sessionModes?.getState?.();
+            if (modeState?.plan?.status === 'active') {
+              await ctx.sessionModes?.set?.({ mode: 'plan', action: 'exit' });
+            }
+          } catch {}
+          const labels = {
+            execute: 'Yes, implement it',
+            compact: 'Yes, implement and compact context',
+            keep: 'Yes, implement and keep context',
+          };
+          const decisionId = `omp-desktop-plan-review:${args.reviewId}:decision:${args.choice}`;
+          await persistPlanReceipt(ctx, decisionId,
+            labels[args.choice] + (role ? `\n\nExecution role: ${role}` : ''), args.reviewId, 'decision');
+          if (args.choice === 'compact' && typeof ctx.compact === 'function') {
+            try { await ctx.compact(); } catch {}
+          }
+          const pending = piRef.sendUserMessage(
+            `Plan approved. Implement the plan above.${role ? `\nExecution role: ${role}` : ''}`);
+          if (pending === false) {
+            result = { status: 'refused', message: 'OMP could not start plan execution.' };
+          } else {
+            Promise.resolve(pending).catch(() => {});
+            result = { status: 'resolved', reviewPending: false };
+          }
+        }
+      } else {
+        result = { status: 'refused', message: 'Plan review is no longer current.' };
       }
     } else result = { status: 'refused', message: 'OMP bridge operation unavailable.' };
     if (!send({ type: 'response', id, result: result ?? null })) {

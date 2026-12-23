@@ -5,7 +5,7 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
   const status = document.getElementById('workspace-terminal-status');
   const restart = document.getElementById('workspace-terminal-restart');
   const overlays = '[popover]:popover-open, #activity-popover:not([hidden]), [role="menu"], [role="listbox"]';
-  let lease, terminal, active = false, opening, frame, sent, focusFrom;
+  let lease, terminal, lastInstance, active = false, opening, frame, sent, focusFrom;
 
   function paint() {
     status.textContent = terminal?.message ?? (lease ? 'Select Terminal to open the shell.' : 'This chat’s terminal workspace is unavailable.');
@@ -97,6 +97,7 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
     if (event.type === 'layout') { sent = undefined; schedule(); }
     if (event.type === 'state' && (!terminal?.instance || event.terminalState.instance === terminal.instance)) {
       terminal = event.terminalState;
+      if (terminal?.instance) lastInstance = terminal.instance;
       paint();
       schedule();
     }
@@ -118,6 +119,7 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
             terminal.instance !== result.instance || terminal.state === 'starting')) {
           if (terminal?.instance !== result.instance) sent = undefined;
           terminal = result;
+          if (result?.instance) lastInstance = result.instance;
           paint();
           schedule();
         }
@@ -134,9 +136,10 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
   restart.addEventListener('click', () => activate(true));
   return {
     bind(nextLease, state) {
-      if (lease !== nextLease) { layout(null); focusFrom = undefined; opening = undefined; sent = undefined; }
+      if (lease !== nextLease) { layout(null); focusFrom = undefined; opening = undefined; sent = undefined; lastInstance = undefined; }
       lease = nextLease;
       terminal = state;
+      if (state?.instance) lastInstance = state.instance;
       paint();
     },
     show() {
@@ -156,11 +159,13 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
     activate,
     async close() {
       if (opening) await opening;
-      if (!lease || !terminal?.instance) return true;
+      const instance = terminal?.instance || lastInstance;
+      if (!lease || !instance) return true;
       const current = lease;
-      const result = await api.closeWorkspaceTerminal(current, terminal.instance).catch(() => ({}));
+      const result = await api.closeWorkspaceTerminal(current, instance).catch(() => ({}));
       if (lease !== current || result.status !== 'closed') return false;
       terminal = undefined;
+      lastInstance = undefined;
       sent = undefined;
       return true;
     },

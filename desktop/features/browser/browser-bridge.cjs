@@ -4,7 +4,8 @@ const http = require('node:http');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
 
 const MAX_BODY = 64 * 1024;
-const ALLOWED_ACTIONS = new Set(['navigate', 'snapshot', 'screenshot', 'click', 'press', 'type', 'scroll', 'back', 'forward', 'reload']);
+const READ_ONLY_ACTIONS = new Set(['snapshot', 'screenshot']);
+const ALLOWED_ACTIONS = new Set([...READ_ONLY_ACTIONS, 'navigate', 'click', 'press', 'type', 'scroll', 'back', 'forward', 'reload']);
 
 function tokenMatches(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -79,9 +80,25 @@ function createBrowserBridge({ dispatch }) {
             res.end(JSON.stringify({ error: 'Unsupported browser action' }));
             return;
           }
+          if (findSession(req.headers.authorization) !== entry) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Unauthorized' }));
+            return;
+          }
+          let readOnly;
+          try {
+            readOnly = typeof entry.readOnly === 'function' ? Boolean(entry.readOnly()) : entry.readOnly === true;
+          } catch {
+            readOnly = true;
+          }
+          if (readOnly && !READ_ONLY_ACTIONS.has(payload.action)) {
+            res.writeHead(403, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: 'Plan browser access is read-only. Use snapshot or screenshot.' }));
+            return;
+          }
           try {
             const workspaceKey = entry.getWorkspaceKey();
-            const result = await dispatch(workspaceKey, payload);
+            const result = await dispatch(workspaceKey, payload, readOnly);
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify(result ?? { status: 'ok' }));
           } catch (error) {
@@ -102,10 +119,10 @@ function createBrowserBridge({ dispatch }) {
   }
 
   return {
-    async issueSession(getWorkspaceKey) {
+    async issueSession(getWorkspaceKey, { readOnly = false } = {}) {
       const url = await ensureStarted();
       const token = randomBytes(32).toString('hex');
-      sessions.set(token, { getWorkspaceKey });
+      sessions.set(token, { getWorkspaceKey, readOnly });
       return {
         url,
         token,

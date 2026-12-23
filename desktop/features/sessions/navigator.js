@@ -282,6 +282,10 @@ window.createSessionNavigator = function ({
     if (onRemove) {
       actions.append(makeHoverButton('trash', `Remove ${clean} from sidebar`, 'row-action-danger', () => onRemove(clean)));
     }
+    line.addEventListener('contextmenu', event => {
+      if (rowsLocked) return;
+      onContextMenu?.(event, 'workspace', { cwd: clean, empty: true }, { canManage: false });
+    });
     line.append(toggle, actions);
     item.append(line, list);
     rows.prepend(item);

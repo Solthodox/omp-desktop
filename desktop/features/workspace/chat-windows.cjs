@@ -123,7 +123,9 @@ function createChatWindows(limit = 8) {
       if (previous) {
         entries.get(previous)?.onDeactivate?.();
         previous.setVisible(false);
+        host.contentView.removeChildView(previous);
       }
+      if (!host.contentView.children?.includes(view)) host.contentView.addChildView?.(view);
       view.setVisible(true);
     }
     host.show();

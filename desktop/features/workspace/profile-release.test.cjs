@@ -8,7 +8,14 @@ const {until,fixtureWindow}=require('../../test/helpers/electron-window.cjs');
 const {privateDisplay}=require('../../test/helpers/private-display.cjs');
 const {createResumeFixture}=require('../../test/helpers/resume-fixture.cjs');
 test('leaving a profile drains every matching view concurrently, cancels background waiters, and preserves other profiles',async()=>{
-  const mgr=createChatWindows();const window={isDestroyed:()=>false,show(){},focus(){},contentView:{getBounds:()=>({width:10,height:10}),removeChildView(){}}};
+  const mgr=createChatWindows();
+  const children=[];
+  const window={isDestroyed:()=>false,show(){},focus(){},contentView:{
+    children,
+    getBounds:()=>({width:10,height:10}),
+    addChildView(view){ if(!children.includes(view)) children.push(view); },
+    removeChildView(view){ const i=children.indexOf(view); if(i>=0) children.splice(i,1); },
+  }};
   const releases=[],barriers=[];
   function add(name,key){
     const contents=Object.assign(new EventEmitter(),{isDestroyed(){return !!this.dead;},send(){},close(){this.dead=true;this.emit('destroyed');},focus(){}});
@@ -25,6 +32,7 @@ test('leaving a profile drains every matching view concurrently, cancels backgro
   assert.deepEqual(await result,{status:'released'});assert.equal(b.webContents.isDestroyed(),true);
   assert.equal(a.webContents.isDestroyed(),false);assert.equal(c.webContents.isDestroyed(),false);
   assert.equal((await mgr.route(a,{id:'c'},true,()=>assert.fail())).status,'activated');assert.equal(mgr.active,c);
+  assert.deepEqual(children,[c]);
   await mgr.closeAll();
 });
 const linux=process.platform==='linux';

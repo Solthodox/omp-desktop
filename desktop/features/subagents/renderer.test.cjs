@@ -65,7 +65,7 @@ function detailTemplate() {
 
 function setup() {
   const names = ['subagents-status', 'subagents-list', 'activity-trigger', 'activity-popover',
-    'activity-environment', 'activity-add', 'activity-summary', 'activity-list', 'activity-subagents-heading'];
+    'activity-environment', 'activity-add', 'activity-summary', 'activity-list', 'activity-agents'];
   const elements = new Map(names.map(name => [name, new Element()]));
   const popover = elements.get('activity-popover');
   popover.timeline = new Element();
