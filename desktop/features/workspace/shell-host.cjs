@@ -72,7 +72,7 @@ async function shellLaunch(cwd) {
   return { executable, cwd, env };
 }
 
-function createWorkspaceShellHost({ window, drain }) {
+function createWorkspaceShellHost({ window, drain, createSurface = createTerminalSurface, createTransport = createPtyTransport }) {
   const entries = new Map(), bindings = new Map(), liveShells = new Set();
   let visible, shutdown = false;
   const status = shell => shell && ({ instance: shell.instance, state: shell.state, message: shell.message });
@@ -100,7 +100,14 @@ function createWorkspaceShellHost({ window, drain }) {
     if (visible?.shell === shell) hide();
     shell.disposed = true;
     shell.surface?.dispose();
-    shell.closing = Promise.allSettled([shell.starting, shell.transport?.close()]).then(() => { liveShells.delete(shell); });
+    shell.closing = (async () => {
+      const initialTransport = shell.transport;
+      await Promise.allSettled([shell.starting, initialTransport?.close()]);
+      if (shell.transport && shell.transport !== initialTransport) {
+        await shell.transport.close().catch(() => {});
+      }
+      liveShells.delete(shell);
+    })();
     drain(shell.closing);
     return shell.closing;
   }
@@ -168,7 +175,7 @@ function createWorkspaceShellHost({ window, drain }) {
   }
   const isShown = (entry, shell) => visible?.shell === shell && visible.binding.entry === entry &&
     entry.active === 'terminal' && !visible.binding.closeOnly &&
-    visible.binding.current() && visible.binding.canShow() && !shell.closing;
+    visible.binding.current() && visible.binding.canShow() && !shell.confirmingClose && !shell.disposed;
 
   async function start(binding, entry, shell) {
     const current = () => !shell.disposed && !shutdown && bindings.get(binding.document) === binding && binding.current();
@@ -178,7 +185,7 @@ function createWorkspaceShellHost({ window, drain }) {
       const options = await shellLaunch(binding.cwd);
       if (!current()) throw new Error(noWorkspace);
       const initialSize = Promise.withResolvers();
-      shell.surface = createTerminalSurface({ window, label: 'Workspace shell', scrollback: 5000,
+      shell.surface = createSurface({ window, label: 'Workspace shell', scrollback: 5000,
         onInput: data => { if (shell.state === 'running' && isShown(entry, shell)) shell.transport.write(data); },
         onResize: (cols, rows) => {
           if (!isShown(entry, shell)) return;
@@ -205,10 +212,17 @@ function createWorkspaceShellHost({ window, drain }) {
       if (entry.active === 'terminal' && binding.canShow())
         await Promise.race([initialSize.promise, delay(150, undefined, { ref: false })]);
       if (!current()) throw new Error(noWorkspace);
-      const transport = await createPtyTransport({ ...options, ...shell.size, mode: 'shell' });
+      const transport = await createTransport({ ...options, ...shell.size, mode: 'shell' });
+      if (shell.disposed) {
+        await transport.close().catch(() => {});
+        return;
+      }
       shell.transport = transport;
       const startup = await transport.started;
-      if (!startup.started) throw new Error(startup.error === 'PTY_PIDFD_UNAVAILABLE' ? unsafeKernel : 'Could not execute the workspace shell.');
+      if (!startup.started) {
+        await transport.close().catch(() => {});
+        throw new Error(startup.error === 'PTY_PIDFD_UNAVAILABLE' ? unsafeKernel : 'Could not execute the workspace shell.');
+      }
       if (!await verified()) { await transport.close(); throw new Error(noWorkspace); }
       const stdout = transport.stdout;
       let pending, offset = 0;
@@ -245,7 +259,10 @@ function createWorkspaceShellHost({ window, drain }) {
         update(entry);
       });
     } catch (error) {
-      if (shell.disposed) return;
+      if (shell.disposed) {
+        await shell.transport?.close?.().catch(() => {});
+        return;
+      }
       disposeShell(shell);
       shell.state = 'failed';
       shell.message = [noWorkspace, unsafeKernel, 'No executable local shell was found. Check SHELL or your account shell.',
@@ -271,7 +288,10 @@ function createWorkspaceShellHost({ window, drain }) {
     if (existing?.state === 'starting') return status(existing);
     if (liveShells.size >= 8)
       return { instance: existing?.instance, state: 'failed', message: 'Close another terminal before opening a new one' };
-    if (entry.shell) disposeShell(entry.shell);
+    if (entry.shell) {
+      await disposeShell(entry.shell);
+      if (bound(document, lease) !== binding || binding.entry !== entry) return unavailable();
+    }
     const shell = entry.shell = { instance: randomUUID(), state: 'starting', message: 'Starting shell…' };
     liveShells.add(shell);
     shell.starting = start(binding, entry, shell);
@@ -281,7 +301,7 @@ function createWorkspaceShellHost({ window, drain }) {
     const binding = bound(document, lease), shell = binding?.entry.shell;
     if (!shell || shell.instance !== instance) return unavailable();
     if (bounds === null) { hide(binding); return { status: 'hidden' }; }
-    if (binding.closeOnly || !binding.canShow() || binding.entry.active !== 'terminal' || shell.disposed || shell.closing ||
+    if (binding.closeOnly || !binding.canShow() || binding.entry.active !== 'terminal' || shell.disposed || shell.confirmingClose ||
         !bounds || typeof bounds !== 'object' || Object.keys(bounds).some(key => !['x', 'y', 'width', 'height', 'focus'].includes(key)) ||
         (bounds.focus !== undefined && typeof bounds.focus !== 'boolean')) return unavailable();
     if (visible?.binding !== binding || visible.shell !== shell) hide();
@@ -294,17 +314,17 @@ function createWorkspaceShellHost({ window, drain }) {
   }
   async function close(document, lease, instance, confirm) {
     const binding = bound(document, lease), shell = binding?.entry.shell;
-    if (!shell || shell.instance !== instance || shell.closing) return unavailable();
+    if (!shell || shell.instance !== instance || shell.confirmingClose || shell.disposed) return unavailable();
     hide(binding);
-    shell.closing = true;
+    shell.confirmingClose = true;
     try {
       if (isLive(shell) && !await confirm()) return { status: 'canceled' };
       if (bound(document, lease) !== binding || binding.entry.shell !== shell) return unavailable();
-      disposeShell(shell);
       binding.entry.shell = undefined;
+      await disposeShell(shell);
       return { status: 'closed' };
     } finally {
-      shell.closing = false;
+      shell.confirmingClose = false;
       if (binding.entry.shell === shell) notify(binding, { type: 'layout' });
     }
   }

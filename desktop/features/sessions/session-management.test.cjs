@@ -199,3 +199,36 @@ test('a workspace newly recorded inside a selected session’s artifact tree dur
   assert.equal(fs.readFileSync(sentinel, 'utf8'), 'not a disposable attachment');
   assert.ok(fs.existsSync(north.file));
 });
+
+test('listSessionArchives surfaces archived chats with title/cwd/id and restoreSessionArchive restores by archivePath without pick', real, async t => {
+  const { listSessionArchives, restoreSessionArchive } = require('./session-restore.cjs');
+  const f = corpus(t), [north] = f.sessions;
+  const { handle } = (await f.refresh()).sessions.find(r => r.id === north.id);
+  const archived = await f.manage(handle, 'session', 'archive');
+  assert.equal(archived.status, 'done', archived.message);
+
+  const listed = await listSessionArchives({ snapshot: f.catalog.currentScope(), isCurrent: () => true });
+  assert.equal(listed.status, 'ready', listed.message);
+  const match = listed.archives.find(entry => entry.id === north.id);
+  assert.ok(match, 'archived session should be listed');
+  assert.equal(match.cwd, north.cwd);
+  assert.ok(match.title && match.title.length > 0);
+  assert.ok(fs.existsSync(match.archivePath));
+
+  const restored = await restoreSessionArchive({
+    catalog: f.catalog,
+    snapshot: f.catalog.currentScope(),
+    executable: omp,
+    version: f.version,
+    env: f.env,
+    signal: new AbortController().signal,
+    isCurrent: () => true,
+    pick: () => assert.fail('direct archive restore must not open file or folder pickers'),
+    confirm: () => ({ response: 1 }),
+    writer: () => null,
+    archivePath: match.archivePath,
+    cwd: match.cwd,
+  });
+  assert.equal(restored.status, 'done', restored.message);
+  assert.equal(restored.id, north.id);
+});

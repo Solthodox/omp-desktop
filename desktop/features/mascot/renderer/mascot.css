@@ -179,6 +179,8 @@ html, body {
   gap: 7px;
   padding: 6px 8px 6px 11px;
   border-bottom: 1px solid var(--line);
+  -webkit-app-region: drag;
+  cursor: grab;
 }
 .mascot-bubble-dot {
   width: 7px;
@@ -202,6 +204,7 @@ html, body {
 }
 
 .mascot-bubble-btn {
+  -webkit-app-region: no-drag;
   height: 30px;
   padding: 0 11px;
   border: 1px solid var(--line-strong);
@@ -231,6 +234,7 @@ html, body {
 }
 
 .mascot-bubble-close {
+  -webkit-app-region: no-drag;
   width: 30px;
   height: 30px;
   padding: 0;

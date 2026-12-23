@@ -322,6 +322,26 @@ test('tool view links only safe-helper targets and result snippets while preserv
       node.parentElement = this.parentElement;
       this.parentElement = null;
     }
+    get childElementCount() { return this.children.length; }
+    get isConnected() {
+      let cur = this;
+      while (cur.parentElement) cur = cur.parentElement;
+      return cur === this.ownerDocument.root;
+    }
+    addEventListener(type, fn) { (this.listeners ||= {})[type] = [...(this.listeners?.[type] || []), fn]; }
+    dispatchEvent(type) { for (const fn of this.listeners?.[type] || []) fn({ target: this }); }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    after(...nodes) {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      for (const n of nodes) { n.remove?.(); n.parentElement = this.parentElement; }
+      this.parentElement.children.splice(idx + 1, 0, ...nodes);
+    }
     querySelector(selector) {
       if (selector === ':scope > .tool-card-presenter') return this.children.find(node => node.className.split(' ').includes('tool-card-presenter')) || null;
       if (selector === 'details') return this.descendants().find(node => node.tagName === 'DETAILS') || null;
@@ -329,12 +349,24 @@ test('tool view links only safe-helper targets and result snippets while preserv
         const details = this.descendants().find(node => node.className.split(' ').includes('tool-card-details'));
         return details?.children.find(node => node.tagName === 'SUMMARY') || null;
       }
+      if (selector.startsWith('.')) {
+        const cls = selector.slice(1);
+        return this.descendants().find(node => node.className?.split(' ').includes(cls)) || null;
+      }
       return null;
     }
     querySelectorAll(selector) {
       if (selector === '.tool-card-details > summary') {
         const summary = this.querySelector(selector);
         return summary ? [summary] : [];
+      }
+      if (selector === '.tool-card-content a') {
+        const content = this.querySelector('.tool-card-content');
+        return content ? content.descendants().filter(node => node.tagName === 'A') : [];
+      }
+      if (selector.startsWith('.')) {
+        const cls = selector.slice(1);
+        return this.descendants().filter(node => node.className?.split(' ').includes(cls));
       }
       return [];
     }
@@ -411,6 +443,235 @@ test('tool view links only safe-helper targets and result snippets while preserv
   const outcome = item.descendants().find(node => node.className === 'tool-child-outcome');
   assert.deepEqual(outcome.children.map(node => node.textContent), ['NumericLabels', 'done', '· 4.6s']);
   assert.equal(item.descendants().find(node => node.className === 'tool-child-running').textContent, '2 still running');
+});
+
+test('conversation activity and tool view compose one compact feed with issue counts, live timing, and history chunks', () => {
+  class FakeNode {
+    constructor(tagName, ownerDocument) {
+      this.tagName = tagName.toUpperCase();
+      this.ownerDocument = ownerDocument;
+      this.children = [];
+      this.className = '';
+      this.classList = {
+        add: name => { this.className = `${this.className} ${name}`.trim(); },
+        contains: name => this.className.split(' ').includes(name),
+      };
+      this.attributes = {};
+      this.dataset = {};
+      this.open = false;
+      this.hidden = false;
+      this.textContent = '';
+      this.title = '';
+      this.listeners = {};
+    }
+    get childElementCount() { return this.children.length; }
+    get isConnected() {
+      let cur = this;
+      while (cur.parentElement) cur = cur.parentElement;
+      return cur === this.ownerDocument.root;
+    }
+    append(...nodes) {
+      for (const node of nodes) {
+        if (node.parentElement) node.remove?.();
+        node.parentElement = this;
+        this.children.push(node);
+      }
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    after(...nodes) {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      for (const node of nodes) {
+        if (node.parentElement) node.remove?.();
+        node.parentElement = this.parentElement;
+      }
+      this.parentElement.children.splice(idx + 1, 0, ...nodes);
+    }
+    replaceWith(node) {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (node.parentElement) node.remove?.();
+      this.parentElement.children[idx] = node;
+      node.parentElement = this.parentElement;
+      this.parentElement = null;
+    }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    getAttribute(name) { return this.attributes[name]; }
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+    dispatchEvent(type) { for (const fn of this.listeners[type] || []) fn({ target: this }); }
+    focus() { this.ownerDocument.activeElement = this; }
+    closest(selector) { return selector === 'summary' && this.tagName === 'SUMMARY' ? this : null; }
+    contains(node) { return this === node || this.children.some(child => child.contains?.(node)); }
+    descendants() { return this.children.flatMap(node => [node, ...(node.descendants?.() || [])]); }
+    querySelector(selector) {
+      if (selector === ':scope > .tool-card-presenter') return this.children.find(n => n.className.split(' ').includes('tool-card-presenter')) || null;
+      if (selector === 'details') return this.descendants().find(n => n.tagName === 'DETAILS') || null;
+      if (selector === '.tool-card-details > summary') {
+        const d = this.descendants().find(n => n.className.split(' ').includes('tool-card-details'));
+        return d?.children.find(n => n.tagName === 'SUMMARY') || null;
+      }
+      if (selector.startsWith('.')) {
+        const cls = selector.slice(1);
+        return this.descendants().find(n => n.className?.split(' ').includes(cls)) || null;
+      }
+      return null;
+    }
+    querySelectorAll(selector) {
+      if (selector === '.tool-card-details > summary') {
+        const s = this.querySelector(selector);
+        return s ? [s] : [];
+      }
+      if (selector.startsWith('.')) {
+        const cls = selector.slice(1);
+        return this.descendants().filter(n => n.className?.split(' ').includes(cls));
+      }
+      return [];
+    }
+  }
+
+  let now = 1000;
+  let intervalFn = null;
+  let intervalCleared = 0;
+  const document = {
+    activeElement: null,
+    root: null,
+    createElement(tag) { return new FakeNode(tag, document); },
+    createTextNode(value) { return { textContent: value, contains: () => false }; },
+  };
+  const turns = new FakeNode('ol', document);
+  document.root = turns;
+  const window = { document };
+  const sandbox = {
+    window,
+    document,
+    performance: { now: () => now },
+    setInterval(fn) { intervalFn = fn; return 1; },
+    clearInterval() { intervalFn = null; intervalCleared++; },
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('./tool-view.js'), 'utf8'), sandbox);
+  vm.runInNewContext(fs.readFileSync(require.resolve('../chat/conversation-activity.js'), 'utf8'), sandbox);
+
+  const toolCards = new Map();
+  const view = window.createToolView({ turns, toolCards });
+  const activity = window.createConversationActivity({ turns, onImage: () => {} });
+  const put = update => {
+    let entry = toolCards.get(update.toolCallId);
+    if (!entry) {
+      const item = document.createElement('li');
+      item.dataset.toolCallId = update.toolCallId;
+      item.dataset.toolName = update.name;
+      toolCards.set(update.toolCallId, entry = { item });
+    }
+    entry.item.dataset.toolState = update.state;
+    entry.update = update;
+    view.putTool(update);
+    activity.tool(update, entry.item);
+    return entry.item;
+  };
+
+  // Live group: read-1 and edit-2 with progress, completion, denial, repeated terminal update
+  const user1 = document.createElement('li');
+  turns.append(user1);
+  activity.start(user1);
+  put({ toolCallId: 'read-1', name: 'read', state: 'running', primaryTarget: 'src/a.js', progress: 'Opening…' });
+  now = 1600;
+  put({ toolCallId: 'read-1', name: 'read', state: 'running', primaryTarget: 'src/a.js', progress: 'Reading…' });
+  now = 2100;
+  put({ toolCallId: 'edit-2', name: 'edit', state: 'running', primaryTarget: 'src/b.js', intent: 'Patch b' });
+
+  const group1 = activity.current;
+  assert.equal(group1.details.open, false, 'outer disclosure starts closed');
+  assert.equal(group1.root.querySelectorAll('.tool-trace').length, 0, 'no second timeline');
+  assert.equal(group1.count.textContent, ' · 2 calls');
+  assert.equal(group1.issues.hidden, true);
+  assert.equal(group1.title.textContent, 'edit · src/b.js');
+
+  // Toggle open while running refreshes live row times
+  now = 2800;
+  group1.details.open = true;
+  group1.details.dispatchEvent('toggle');
+  const readRow = toolCards.get('read-1').item;
+  const editRow = toolCards.get('edit-2').item;
+  assert.equal(readRow.querySelector('.tool-card-time').textContent, '1.8s');
+  assert.equal(editRow.querySelector('.tool-card-time').textContent, '<1s');
+  assert.equal(readRow.querySelector('.tool-card-time').hidden, false);
+
+  // Tick while open updates running row times
+  now = 3300;
+  intervalFn();
+  assert.equal(readRow.querySelector('.tool-card-time').textContent, '2.3s');
+
+  // First completes (progress hidden when resultText exists), second denied, repeated terminal update
+  now = 3500;
+  put({ toolCallId: 'read-1', name: 'read', state: 'completed', primaryTarget: 'src/a.js', progress: 'done', resultText: 'FILE_BODY' });
+  assert.equal(readRow.querySelector('.tool-card-progress'), null, 'no duplicated terminal progress');
+  assert.equal(readRow.querySelector('.tool-card-state').textContent, 'Done');
+  assert.equal(readRow.querySelector('.tool-card-time').textContent, '2.5s');
+
+  now = 4100;
+  put({ toolCallId: 'edit-2', name: 'edit', state: 'denied', primaryTarget: 'src/b.js', resultText: 'Tool call denied by user: edit' });
+  // Repeated terminal update must not double-count calls or issues
+  put({ toolCallId: 'edit-2', name: 'edit', state: 'denied', primaryTarget: 'src/b.js', resultText: 'Tool call denied by user: edit' });
+
+  assert.equal(group1.count.textContent, ' · 2 calls');
+  assert.equal(group1.issues.textContent, ' · 1 issue');
+  assert.equal(group1.issues.hidden, false);
+  assert.equal(group1.issues.title, 'Denied: 1');
+  const summaries = group1.body.querySelectorAll('.tool-card-summary');
+  assert.equal(summaries.length, 2);
+  assert.equal(summaries[0].querySelector('.tool-card-name').textContent, 'read');
+  assert.equal(summaries[1].querySelector('.tool-card-name').textContent, 'edit');
+  assert.equal(summaries[1].querySelector('.tool-card-state').textContent, 'Denied');
+
+  // Interruption in a new group + older chunk rendering while live group is active
+  activity.finish();
+  assert.equal(group1.details.open, true, 'user-opened group stays open on finish');
+
+  now = 5000;
+  const user2 = document.createElement('li');
+  turns.append(user2);
+  const liveGroup = activity.start(user2);
+  put({ toolCallId: 'live-1', name: 'bash', state: 'running', intent: 'Run check' });
+  assert.equal(liveGroup.title.textContent, 'bash · Run check');
+
+  // Render an older history chunk while liveGroup is active
+  activity.withHistoryChunk(() => {
+    const oldUser = document.createElement('li');
+    turns.append(oldUser);
+    activity.start(oldUser);
+    put({ toolCallId: 'old-1', name: 'read', state: 'completed', primaryTarget: 'old.txt', resultText: 'OLD' });
+    activity.finish(undefined, true);
+    const oldRow = toolCards.get('old-1').item;
+    assert.equal(oldRow.querySelector('.tool-card-time').hidden, true, 'unknown saved duration stays hidden');
+    assert.equal(activity.current.title.textContent, 'Processed', 'unknown saved group duration renders Processed');
+  });
+
+  // Live group restored and still receives updates without creating a second group
+  assert.equal(activity.current, liveGroup);
+  assert.ok(intervalFn, 'live clock restarted after history chunk');
+  now = 6200;
+  put({ toolCallId: 'live-1', name: 'bash', state: 'interrupted' });
+  assert.equal(liveGroup.issues.textContent, ' · 1 issue');
+  assert.equal(liveGroup.issues.title, 'Interrupted: 1');
+  assert.equal(toolCards.get('live-1').item.querySelector('.tool-card-empty').textContent, 'No additional output.');
+  activity.finish();
+
+  // Empty / no-tool turn
+  const user3 = document.createElement('li');
+  turns.append(user3);
+  const emptyGroup = activity.start(user3);
+  assert.equal(emptyGroup.count.hidden, true);
+  assert.equal(emptyGroup.issues.hidden, true);
+  assert.equal(emptyGroup.clock.hidden, false);
+  activity.finish(2000);
+  assert.equal(emptyGroup.title.textContent, 'Processed for 2s');
+  assert.equal(emptyGroup.clock.hidden, true);
+  assert.equal(emptyGroup.details, undefined, 'no-tool turn stays status-only');
 });
 
 test('display and tool previews retain code, credential-like values and credential paths', () => {

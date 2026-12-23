@@ -85,6 +85,15 @@ test('real child appears in collapsed workspace activity and opens its scoped de
     const names = selector => read(`Array.from(document.querySelectorAll(${JSON.stringify(selector)}), title => title.textContent).sort()`);
     const handles = ['FixtureAuditor', 'FixtureScout'];
     assert.deepEqual(await names('#activity-list button strong'), handles);
+    await read('document.querySelector("#activity-agents > summary").click()');
+    assert.equal(await read('document.querySelector("#activity-list .activity-row").checkVisibility()'), false);
+    await read('subagentsView.show(); publishActivitySummary({});');
+    await until(() => read('document.querySelectorAll("#activity-list .activity-row").length === 2'));
+    assert.equal(await read('document.querySelector("#activity-agents").open'), false,
+      'roster and summary refreshes preserve a collapsed Agents section');
+    await read('document.querySelector("#activity-agents > summary").click()');
+    assert.equal(await read('document.querySelector("#activity-agents").open'), true);
+    assert.equal(await read('document.querySelector("#activity-list .activity-row").checkVisibility()'), true);
     assert.equal(await read('new Set([...document.querySelectorAll("#activity-list .activity-row")].map(row => row.style.getPropertyValue("--agent-color"))).size'), 2);
     assert.equal(await read('document.querySelectorAll("#activity-summary .activity-reference").length >= 2'), true);
     assert.equal(await read(`(() => {

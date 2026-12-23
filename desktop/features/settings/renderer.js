@@ -1,7 +1,7 @@
 'use strict';
 
 window.createSettingsPage = function createSettingsPage({
-  api, container, onClose = () => {}, initialSection = 'all', initialScopeKey = '',
+  api, container, onClose = () => {}, onSelectSection = null, initialSection = 'all', initialScopeKey = '',
   settingsManifest = [], mode = 'full', workspacePanel = null, archivePanel = null,
 }) {
   if (!api || !container) throw new TypeError('Settings page requires an API and container.');
@@ -772,6 +772,7 @@ window.createSettingsPage = function createSettingsPage({
     status.hidden = !isList;
     retry.hidden = true;
     more.hidden = selectedSection !== 'all' || !cursor;
+    onSelectSection?.(selectedSection);
   }
 
   if (isModelsModal) {

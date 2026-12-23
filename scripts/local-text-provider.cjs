@@ -49,6 +49,11 @@ function generatedSiteReply(prompt) {
   return `[View generated site](${url.href})\n[personal-site/index.html](personal-site/index.html)\n[Outside page](file:///outside.html)\nFolder path personal-site/assets and \`personal-site\`\n[Assets](personal-site/assets/)`;
 }
 
+function generatedImageReply(prompt) {
+  const destination = /^fixture sandbox image (sandbox:\/\S+\.png)$/u.exec(prompt)?.[1];
+  return destination && `[View the image](${destination})\n\n[rejected](sandbox:/etc/private.png)`;
+}
+
 // OMP prepends its date/cwd reminder to the first user turn. It is either a separate
 // text part or (for a string message) the exact reminder plus two newlines. Only a
 // complete fixture command can match, never a substring of a reminder, image or prose.
@@ -57,7 +62,8 @@ function fixturePrompt(content) {
   const match = text => {
     const candidate = text.replace(dateReminder, '').trimEnd();
     return candidate === 'fixture autoresearch sequence' || computerPrompts.has(candidate) ||
-      toolPrompts.has(candidate) || workspaceReplies.has(candidate) || generatedSiteReply(candidate) !== undefined ?
+      toolPrompts.has(candidate) || workspaceReplies.has(candidate) || generatedSiteReply(candidate) !== undefined ||
+      generatedImageReply(candidate) !== undefined ?
       candidate : undefined;
   };
   if (typeof content === 'string') return match(content);
@@ -181,7 +187,105 @@ function createServer(models = ['test-local']) {
         response.end('data: [DONE]\n\n');
         return;
       }
-      const workspaceReply = workspaceReplies.get(prompt) ?? generatedSiteReply(prompt);
+      if (userContent.includes('FIXTURE_BROWSER_PLAN_FLOW')) {
+        const tail = messages.slice(lastUser + 1);
+        const browserTool = tools?.find(tool => tool.function?.name === 'desktop_browser')?.function;
+        if (userContent.includes('Plan approved.')) {
+          const toolResults = tail.filter(message => message.role === 'tool');
+          const browserActions = browserTool?.parameters?.properties?.action?.enum;
+          if (!Array.isArray(browserActions) || !browserActions.includes('reload') || !browserActions.includes('click')) {
+            chunk({ role: 'assistant', content: `PLAN_BROWSER_EXEC_TOOL_MISMATCH ${JSON.stringify(
+              browserTool?.parameters?.properties?.action?.enum || tools?.map(entry => entry.function?.name) || [])}` }, 'stop');
+          } else if (toolResults.length === 0) {
+            chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `plan_browser_reload_${calls}`, type: 'function',
+              function: { name: 'desktop_browser', arguments: '{"action":"reload"}' } }] });
+            chunk({}, 'tool_calls');
+          } else if (toolResults.length === 1) {
+            const content = JSON.stringify(toolResults[0].content);
+            if (content.includes('read-only') || content.includes('Open the Browser tab')) {
+              chunk({ role: 'assistant', content: `PLAN_BROWSER_EXECUTION_FAILED ${content.slice(0, 500)}` }, 'stop');
+            } else {
+              chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `plan_browser_snapshot_${calls}`, type: 'function',
+                function: { name: 'desktop_browser', arguments: '{"action":"snapshot"}' } }] });
+              chunk({}, 'tool_calls');
+            }
+          } else if (toolResults.length >= 2) {
+            const content = JSON.stringify(toolResults[1].content);
+            const ok = content.includes('Plan browser fixture heading');
+            chunk({ role: 'assistant', content: ok ? 'PLAN_BROWSER_EXECUTION_READY' :
+              `PLAN_BROWSER_EXECUTION_FAILED ${content.slice(0, 500)}` }, 'stop');
+          } else {
+            chunk({ role: 'assistant', content: `PLAN_BROWSER_EXECUTION_FAILED ${JSON.stringify(toolResults[0].content)}` }, 'stop');
+          }
+          response.end('data: [DONE]\n\n');
+          return;
+        }
+        const lastCallName = tail.findLast(message => message.role === 'assistant' && message.tool_calls?.length)
+          ?.tool_calls.at(-1)?.function?.name;
+        const writeTool = tools?.find(tool => tool.function?.name === 'write')?.function;
+        if (lastCallName === 'write') {
+          const bashTool = tools?.find(tool => tool.function?.name === 'bash')?.function;
+          const commandKey = Object.keys(bashTool?.parameters?.properties || {})
+            .find(name => /command|cmd/iu.test(name)) || 'command';
+          chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `plan_browser_propose_${calls}`, type: 'function',
+            function: { name: 'bash', arguments: JSON.stringify({ [commandKey]: 'propose "fixture browser"' }) } }] });
+          chunk({}, 'tool_calls');
+        } else if (!lastCallName && writeTool) {
+          const fields = Object.keys(writeTool.parameters?.properties || {});
+          const pathKey = fields.find(name => /path|file/iu.test(name)) || 'path';
+          const contentKey = fields.find(name => /content|text/iu.test(name)) || 'content';
+          chunk({ role: 'assistant', tool_calls: [{ index: 0, id: `plan_browser_write_${calls}`, type: 'function',
+            function: { name: 'write', arguments: JSON.stringify({
+              [pathKey]: 'local://fixture-browser-plan.md',
+              [contentKey]: '# Browser Plan\n\nFIXTURE_BROWSER_PLAN_FLOW\n\n## Steps\n\n1. Verify browser access after approval.\n',
+            }) } }] });
+          chunk({}, 'tool_calls');
+        } else {
+          chunk({ role: 'assistant', content: 'PLAN_BROWSER_PLAN_WRITE_MISSING' }, 'stop');
+        }
+        response.end('data: [DONE]\n\n');
+        return;
+      }
+      if (userContent.includes('FIXTURE_PLAN_BROWSER_SNAPSHOT')) {
+        const tool = tools?.find(entry => entry.function?.name === 'desktop_browser')?.function;
+        const toolResults = messages.slice(lastUser + 1).filter(message => message.role === 'tool');
+        const visibleTab = userContent.includes('(visible tab)');
+        const callBrowser = action => chunk({ role: 'assistant', tool_calls: [{ index: 0,
+          id: `call_browser_${calls}_${toolResults.length}`, type: 'function',
+          function: { name: 'desktop_browser', arguments: JSON.stringify({ action }) } }] });
+        if (!tool?.parameters?.properties?.action?.enum?.includes('snapshot')) {
+          chunk({ role: 'assistant', content: `PLAN_BROWSER_TOOL_MISSING_OR_WRITABLE ${JSON.stringify(
+            tool?.parameters ?? tools?.map(entry => entry.function?.name) ?? [])}` }, 'stop');
+        } else if (!visibleTab) {
+          if (toolResults.length === 0) {
+            callBrowser('snapshot');
+            chunk({}, 'tool_calls');
+          } else {
+            const content = JSON.stringify(toolResults[0].content);
+            const marker = content.includes('Open the Browser tab in this chat') ? 'PLAN_BROWSER_TAB_REQUIRED' : 'PLAN_BROWSER_FAILED';
+            chunk({ role: 'assistant', content: marker }, 'stop');
+          }
+        } else if (toolResults.length === 0) {
+          callBrowser('reload');
+          chunk({}, 'tool_calls');
+        } else if (toolResults.length === 1) {
+          const content = JSON.stringify(toolResults[0].content);
+          if (content.includes('read-only')) {
+            callBrowser('snapshot');
+            chunk({}, 'tool_calls');
+          } else {
+            chunk({ role: 'assistant', content: `PLAN_BROWSER_WRITABLE_IN_PLAN ${content.slice(0, 500)}` }, 'stop');
+          }
+        } else {
+          const content = JSON.stringify(toolResults[1].content);
+          const marker = content.includes('Plan browser fixture heading') ? 'PLAN_BROWSER_PAGE_VISIBLE'
+            : `PLAN_BROWSER_FAILED ${content.slice(0, 500)}`;
+          chunk({ role: 'assistant', content: marker }, 'stop');
+        }
+        response.end('data: [DONE]\n\n');
+        return;
+      }
+      const workspaceReply = workspaceReplies.get(prompt) ?? generatedSiteReply(prompt) ?? generatedImageReply(prompt);
       if (workspaceReply) {
         chunk({ role: 'assistant', content: workspaceReply }, 'stop');
         response.end('data: [DONE]\n\n');

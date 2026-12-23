@@ -51,7 +51,10 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   listSessions: selection => ipcRenderer.invoke('omp:list-sessions', selection),
   searchSessions: request => ipcRenderer.invoke('omp:search-sessions', request),
   manageSessions: request => ipcRenderer.invoke('omp:manage-sessions', request),
-  restoreSessionArchive: () => ipcRenderer.invoke('omp:restore-session-archive'),
+  listSessionArchives: () => ipcRenderer.invoke('omp:list-session-archives'),
+  restoreSessionArchive: options => options === undefined
+    ? ipcRenderer.invoke('omp:restore-session-archive')
+    : ipcRenderer.invoke('omp:restore-session-archive', options),
   setSessionPinned: request => ipcRenderer.invoke('omp:set-session-pinned', request),
   previewSession: handle => ipcRenderer.invoke('omp:preview-session', handle),
   verifiedChatHistory: owner => ipcRenderer.invoke('omp:verified-chat-history', owner),
@@ -91,7 +94,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   newPlanChat: owner => ipcRenderer.invoke('omp:new-plan-chat', owner),
   showInteractive: (owner, bounds) => ipcRenderer.invoke('omp:show-interactive', owner, bounds),
   hideInteractive: owner => ipcRenderer.invoke('omp:hide-interactive', owner),
-  startPlan: (owner, text) => ipcRenderer.invoke('omp:start-plan', owner, text),
+  startPlan: (owner, text, images = []) => ipcRenderer.invoke('omp:start-plan', owner, text, images),
   setInteractiveMode: (owner, mode, action, objective, tokenBudget) => ipcRenderer.invoke('omp:set-interactive-mode', owner, mode, action, objective, tokenBudget),
   listVibeWorkers: owner => ipcRenderer.invoke('omp:vibe-list-workers', owner),
   readVibeWorker: (owner, workerId) => ipcRenderer.invoke('omp:vibe-read-worker', owner, workerId),

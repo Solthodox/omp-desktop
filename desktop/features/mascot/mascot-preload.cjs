@@ -15,8 +15,5 @@ contextBridge.exposeInMainWorld('ompMascot', {
   dismissNotification: () => ipcRenderer.invoke('omp-mascot:dismiss'),
   showContextMenu: () => ipcRenderer.invoke('omp-mascot:context-menu'),
   setLayoutMode: mode => ipcRenderer.send('omp-mascot:layout-mode', typeof mode === 'string' ? mode : 'compact'),
-  dragStart: () => ipcRenderer.send('omp-mascot:drag-start'),
-  dragMove: () => ipcRenderer.send('omp-mascot:drag-move'),
-  dragEnd: () => ipcRenderer.send('omp-mascot:drag-end'),
   close: () => ipcRenderer.invoke('omp-mascot:close'),
 });

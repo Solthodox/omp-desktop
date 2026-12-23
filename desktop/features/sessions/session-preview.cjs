@@ -306,8 +306,27 @@ async function projectBranch(reader, branch, blobs, check, textOnly = false, pla
           projection.notice(entry.data.content, {
             planReceipt: { recordId: entry.data.recordId, kind: entry.data.kind },
           });
-          if (entry.data.kind === 'decision' && /:decision:(execute|compact|keep)$/u.test(entry.data.recordId))
-            plan.reviewed = true;
+          if (plan) {
+            if (entry.data.kind === 'preview') {
+              const reviewId = (typeof entry.data.reviewId === 'string' && entry.data.reviewId) ||
+                /^omp-desktop-plan-review:([^:]+):preview$/u.exec(entry.data.recordId)?.[1];
+              if (reviewId) {
+                const match = /^# Plan review:\s*([^\n]+)\n\n([\s\S]*)$/u.exec(entry.data.content);
+                const title = (typeof entry.data.title === 'string' && entry.data.title.trim()) ||
+                  (match?.[1]?.trim()) || 'Plan review';
+                const planBody = match ? match[2] : entry.data.content;
+                plan.pendingReview = {
+                  reviewId,
+                  title: title.slice(0, 200),
+                  content: planBody,
+                  options: sanitizeReopenedPlanOptions(entry.data.options),
+                };
+              }
+            } else if (entry.data.kind === 'decision') {
+              if (/:decision:(execute|compact|keep)$/u.test(entry.data.recordId)) plan.reviewed = true;
+              if (/:decision:(execute|compact|keep|refine)$/u.test(entry.data.recordId)) plan.pendingReview = null;
+            }
+          }
         }
         continue;
       case 'reset_boundary': if (!textOnly) projection.notice('OMP cleared the conversation before this point.'); continue;
@@ -349,10 +368,12 @@ async function projectBranch(reader, branch, blobs, check, textOnly = false, pla
         projection.notice('Plan approved', {
           planReceipt: { ...receipt, kind: 'approval', recordId: `native-plan:${id}:approval` },
         });
+        plan.pendingReview = null;
       }
     }
     if (!message || typeof message.role !== 'string') throw malformed();
     if (message.synthetic === true || privateRoles.has(message.role) || message.role === 'user' && message.attribution === 'agent') continue;
+    if (plan?.pendingReview && message.role === 'user') plan.pendingReview = null;
     const syntheticFailure = message.role === 'assistant' && message.stopReason === 'error' && message.model === '<synthetic>';
     if (textOnly && syntheticFailure) continue;
     if (message.role === 'custom' && message.customType === 'skill-prompt') {
@@ -433,9 +454,41 @@ async function readSessionPreview(scope, request, row, check, checkpoint) {
       return { history, leafId: branch.at(-1)?.id ?? null, ...(failedEntryId && { failedEntryId }),
         ...((savedContext.model || savedContext.tokens !== undefined) && { contextAnchor: savedContext }),
         ...(plan.origin && { planOrigin: plan.origin }),
+        ...(plan.pendingReview && { pendingPlanReview: plan.pendingReview }),
         ...(blobs.external && { hasBlobs: true }) };
     }, checkpoint);
   } finally { await blobs.close(); }
+}
+
+function defaultReopenedPlanOptions() {
+  return [
+    { id: 'execute', label: 'Yes, implement it', enabled: true },
+    { id: 'compact', label: 'Yes, implement and compact context', enabled: true },
+    { id: 'keep', label: 'Yes, implement and keep context', enabled: true },
+    { id: 'save', label: 'Save this plan', enabled: true },
+    { id: 'refine', label: 'Request changes', enabled: true },
+  ];
+}
+
+function sanitizeReopenedPlanOptions(raw) {
+  if (!Array.isArray(raw) || raw.length === 0) return defaultReopenedPlanOptions();
+  const valid = [];
+  for (const option of raw) {
+    if (!option || typeof option !== 'object' ||
+        !['execute', 'compact', 'keep', 'save', 'refine'].includes(option.id) ||
+        typeof option.label !== 'string' || !option.label.trim() ||
+        typeof option.enabled !== 'boolean') continue;
+    valid.push({
+      id: option.id,
+      label: option.label.slice(0, 200),
+      enabled: option.enabled,
+      ...(typeof option.reason === 'string' ? { reason: option.reason.slice(0, 500) } : {}),
+      ...(Array.isArray(option.roleTiers) ? {
+        roleTiers: option.roleTiers.filter(role => typeof role === 'string' && role.trim()).map(role => role.slice(0, 80)).slice(0, 16),
+      } : {}),
+    });
+  }
+  return valid.length ? valid : defaultReopenedPlanOptions();
 }
 
 async function searchSavedMessages(scope, row, query, check) {

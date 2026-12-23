@@ -39,12 +39,27 @@
       next.disabled = ranges.length < 2;
     }
 
+    function revealActivityAncestors(el) {
+      if (!el?.closest?.('.activity-row')) return;
+      const toOpen = [];
+      let cur = el;
+      while (cur && cur !== turns) {
+        if (cur.tagName === 'DETAILS' && !cur.open) {
+          const summary = cur.firstElementChild?.tagName === 'SUMMARY' ? cur.firstElementChild : null;
+          if (!summary || !summary.contains(el)) toOpen.push(cur);
+        }
+        cur = cur.parentElement;
+      }
+      for (let i = toOpen.length - 1; i >= 0; i--) toOpen[i].open = true;
+    }
+
     function scrollToCurrent() {
       const range = ranges[activeIndex];
       if (!range) return;
       const el = range.startContainer.nodeType === Node.ELEMENT_NODE
         ? range.startContainer
         : range.startContainer.parentElement;
+      revealActivityAncestors(el);
       const reduced = global.matchMedia('(prefers-reduced-motion: reduce)').matches;
       el?.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
     }

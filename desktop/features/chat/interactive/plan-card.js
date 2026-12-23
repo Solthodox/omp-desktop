@@ -65,7 +65,8 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer }) 
         options.append(reason);
       }
     }
-    setStatus(review.status === 'revising' ? 'The previous plan remains visible while OMP revises it.' : '');
+    setStatus(review.status === 'revising' ? 'The previous plan remains visible while OMP revises it.' :
+      review.reopened === true ? 'Plan ready for review. Choose an action to reconnect and continue.' : '');
   }
   function askFeedback() {
     const dialog = document.createElement('dialog');
@@ -100,7 +101,13 @@ window.createPlanReviewCard = function createPlanReviewCard({ root, onAnswer }) 
     const reviewId = current.reviewId;
     if (choice === 'refine') render({ ...original, status: 'revising', options: [] });
     try {
-      const result = await onAnswer?.({ reviewId, choice, ...(role ? { role } : {}), ...(feedback !== undefined ? { feedback } : {}) });
+      const result = await onAnswer?.({
+        reviewId,
+        choice,
+        ...(original.reopened ? { reopened: true } : {}),
+        ...(role ? { role } : {}),
+        ...(feedback !== undefined ? { feedback } : {}),
+      });
       if (current && current.reviewId !== reviewId) return;
       if (!['resolved', 'uncertain'].includes(result?.status)) {
         busy = false;

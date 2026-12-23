@@ -32,6 +32,19 @@
   }
   global.createChildOutcomes = childOutcomes;
 
+  const formatToolState = state => ({
+    requested: 'Queued',
+    running: 'Running',
+    completed: 'Done',
+    denied: 'Denied',
+    failed: 'Failed',
+    interrupted: 'Interrupted',
+  }[state] || state);
+
+  const isActiveState = state => state === 'requested' || state === 'running';
+
+  const shouldShowProgress = card => Boolean(card?.progress) && (isActiveState(card.state) || !card.resultText);
+
   function createToolView({ turns = global.document?.getElementById('turns'), toolCards = new Map(), onImage } = {}) {
     if (!turns?.ownerDocument) throw new TypeError('The #turns list is required.');
     const document = turns.ownerDocument;
@@ -51,6 +64,14 @@
       return node?.tagName === 'LI' ? node : turns.querySelector(`li[data-tool-call-id="${CSS.escape(id)}"]`);
     }
 
+    function syncSummaryLabel(summary, card, timeNode) {
+      const detail = card.primaryTarget || card.intent || '';
+      const baseLabel = `${card.name}${detail ? ` · ${detail}` : ''}, ${formatToolState(card.state)}`;
+      summary.dataset.baseLabel = baseLabel;
+      const timeText = timeNode && !timeNode.hidden ? timeNode.textContent : '';
+      summary.setAttribute('aria-label', timeText ? `${baseLabel}, ${timeText}` : baseLabel);
+    }
+
     function putTool(card) {
       if (!card || typeof card.toolCallId !== 'string') return;
       const li = listItem(card.toolCallId);
@@ -59,59 +80,90 @@
       const prevCard = old?.card;
       const stable = { ...card, images: card.images ?? prevCard?.images ?? [] };
       stable.children = card.children ?? prevCard?.children;
+      const showProgress = shouldShowProgress(stable);
       if (old?.root && old.root.parentElement === li && old.stateNode && prevCard &&
           prevCard.name === stable.name &&
           prevCard.primaryTarget === stable.primaryTarget &&
+          prevCard.intent === stable.intent &&
           prevCard.argumentsText === stable.argumentsText &&
           prevCard.resultText === stable.resultText &&
           (prevCard.unavailableAttachments || 0) === (stable.unavailableAttachments || 0) &&
           !prevCard.children?.length && !stable.children?.length &&
           !prevCard.editChanges?.files?.length && !stable.editChanges?.files?.length &&
           (prevCard.images === stable.images || (!prevCard.images?.length && !stable.images?.length)) &&
-          Boolean(prevCard.progress) === Boolean(stable.progress)) {
+          shouldShowProgress(prevCard) === showProgress) {
         old.card = stable;
         const nextStateClass = `tool-card-state tool-card-state-${stable.state}`;
+        const stateLabel = formatToolState(stable.state);
         if (old.stateNode.className !== nextStateClass) old.stateNode.className = nextStateClass;
-        if (old.stateNode.textContent !== stable.state) old.stateNode.textContent = stable.state;
+        if (old.stateNode.textContent !== stateLabel) old.stateNode.textContent = stateLabel;
+        if (old.summaryNode) syncSummaryLabel(old.summaryNode, stable, old.timeNode);
         if (old.progressNode && old.progressNode.textContent !== stable.progress) {
           old.progressNode.textContent = stable.progress;
+        }
+        if (old.emptyNode) {
+          const emptyText = isActiveState(stable.state) ? 'Waiting for output…' : 'No additional output.';
+          if (old.emptyNode.textContent !== emptyText) old.emptyNode.textContent = emptyText;
         }
         return;
       }
       let root = li.querySelector(':scope > .tool-card-presenter');
       const expanded = root?.querySelector('details')?.open ?? false;
+      const prevTimeNode = root?.querySelector?.('.tool-card-time') || null;
+      const prevTimeText = prevTimeNode?.textContent || '';
+      const prevTimeHidden = prevTimeNode ? Boolean(prevTimeNode.hidden) : true;
       const focused = root?.contains(document.activeElement) ? document.activeElement : null;
       const focusSelector = focused?.classList.contains('tool-card-image') ? '.tool-card-image' :
+        focused?.tagName === 'A' ? '.tool-card-content a' :
         focused?.closest('summary') ? '.tool-card-details > summary' : null;
       const focusIndex = focusSelector ? [...root.querySelectorAll(focusSelector)].indexOf(focused) : -1;
       const scrollTop = turns.scrollTop;
+
       const next = document.createElement('section');
       next.className = 'tool-card tool-card-presenter';
       next.setAttribute('aria-label', `${card.name} tool`);
-      const summary = document.createElement('div');
+
+      const details = document.createElement('details');
+      details.open = expanded;
+      details.className = 'tool-card-details';
+
+      const summary = document.createElement('summary');
       summary.className = 'tool-card-summary';
       text(summary, 'span', 'tool-card-name', card.name);
-      if (card.primaryTarget) {
+      const summaryTarget = card.primaryTarget || card.intent || '';
+      const targetNode = text(summary, 'span', 'tool-card-target', summaryTarget);
+      if (summaryTarget) targetNode.title = summaryTarget;
+      else targetNode.hidden = true;
+      const stateNode = text(summary, 'span', `tool-card-state tool-card-state-${card.state}`, formatToolState(card.state));
+      const timeNode = text(summary, 'span', 'tool-card-time', prevTimeText);
+      timeNode.hidden = prevTimeHidden || !prevTimeText;
+      syncSummaryLabel(summary, stable, timeNode);
+      details.append(summary);
+
+      const content = document.createElement('div');
+      content.className = 'tool-card-content';
+
+      if (card.intent && card.primaryTarget && card.intent !== card.primaryTarget) {
+        text(content, 'p', 'tool-card-intent', card.intent);
+      }
+      if (card.primaryTarget && card.primaryTarget.length < 160 && typeof global.createSafeChatLink === 'function') {
         // The feed caps targets at 160 characters. A target at that limit may
         // have been clipped, so it cannot be safely reconstructed as a link.
-        const completeTarget = card.primaryTarget.length < 160;
-        const link = completeTarget && typeof global.createSafeChatLink === 'function'
-          ? global.createSafeChatLink(card.primaryTarget, card.primaryTarget)
-          : null;
+        const link = global.createSafeChatLink(card.primaryTarget, card.primaryTarget);
         if (link?.tagName === 'A') {
-          link.classList.add('tool-card-target');
-          summary.append(link);
-        } else {
-          text(summary, 'code', 'tool-card-target', card.primaryTarget);
+          link.classList.add('tool-card-target-link');
+          const linkRow = document.createElement('div');
+          linkRow.className = 'tool-card-link-row';
+          linkRow.append(link);
+          content.append(linkRow);
         }
       }
-      const stateNode = text(summary, 'span', `tool-card-state tool-card-state-${card.state}`, card.state);
-      next.append(summary);
-      if (stable.children?.length)
-        next.append(childOutcomes(stable.children, card.state === 'running' || card.name === 'wait' ? 'still running' : 'started'));
-      const progressNode = card.progress ? text(next, 'p', 'tool-card-progress', card.progress) : null;
+      const progressNode = showProgress ? text(content, 'p', 'tool-card-progress', card.progress) : null;
+      if (stable.children?.length) {
+        content.append(childOutcomes(stable.children, card.state === 'running' || card.name === 'wait' ? 'still running' : 'started'));
+      }
       if (card.editChanges?.files?.length) {
-        text(next, 'strong', 'tool-card-diff-label',
+        text(content, 'strong', 'tool-card-diff-label',
           card.editChanges.kind === 'applied' ? 'Applied changes' : 'Proposed changes');
         const lines = [];
         for (const file of card.editChanges.files) {
@@ -131,8 +183,8 @@
           node.textContent = line;
           diff.append(node, document.createTextNode('\n'));
         }
-        next.append(diff);
-        if (card.editChanges.truncated) text(next, 'span', 'tool-card-truncated', 'Additional changes omitted.');
+        content.append(diff);
+        if (card.editChanges.truncated) text(content, 'span', 'tool-card-truncated', 'Additional changes omitted.');
       }
       for (const image of stable.images) {
         const button = document.createElement('button');
@@ -146,17 +198,17 @@
         img.src = `data:${image.mimeType};base64,${image.data}`;
         button.append(img);
         if (typeof onImage === 'function') button.addEventListener('click', () => onImage(image));
-        next.append(button);
+        content.append(button);
       }
       if (card.unavailableAttachments > 0) {
-        text(next, 'p', 'tool-card-note', 'Attachment unavailable.');
+        text(content, 'p', 'tool-card-note', 'Attachment unavailable.');
       }
-      const details = document.createElement('details');
-      details.open = expanded;
-      details.className = 'tool-card-details';
-      text(details, 'summary', '', 'Details');
-      if (card.argumentsText) text(details, 'pre', 'tool-card-arguments', card.argumentsText);
+      if (card.argumentsText) {
+        text(content, 'span', 'tool-card-section-label', 'Input');
+        text(content, 'pre', 'tool-card-arguments', card.argumentsText);
+      }
       if (card.resultText) {
+        text(content, 'span', 'tool-card-section-label', 'Output');
         const result = document.createElement('pre');
         result.className = 'tool-card-result';
         if (!card.resultText.endsWith('[Preview truncated]') &&
@@ -165,14 +217,19 @@
         } else {
           result.textContent = card.resultText;
         }
-        details.append(result);
+        content.append(result);
       }
+      const emptyNode = !content.childElementCount
+        ? text(content, 'p', 'tool-card-empty', isActiveState(card.state) ? 'Waiting for output…' : 'No additional output.')
+        : null;
+
+      details.append(content);
       next.append(details);
       if (root) root.replaceWith(next);
       else li.append(next);
-      states.set(card.toolCallId, { card: stable, root: next, stateNode, progressNode });
+      states.set(card.toolCallId, { card: stable, root: next, summaryNode: summary, stateNode, timeNode, progressNode, emptyNode });
       turns.scrollTop = scrollTop;
-      if (focusSelector) next.querySelectorAll(focusSelector)[focusIndex]?.focus();
+      if (focusSelector && focusIndex >= 0) next.querySelectorAll(focusSelector)[focusIndex]?.focus({ preventScroll: true });
     }
 
     function clear() {

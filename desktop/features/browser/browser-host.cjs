@@ -238,8 +238,24 @@ function createWorkspaceBrowserHost({ window, getPrefs = () => ({ persistSession
     return { status: 'closed' };
   }
 
-  async function runAgentAction(workspaceKey, payload) {
+  async function inspectBrowser(surface, action, prefs) {
+    if (action === 'screenshot' && prefs.screenshots === 'off')
+      throw new Error('Browser screenshots are disabled in Settings -> Browser.');
+    const snapshot = await surface.snapshot();
+    if (action !== 'screenshot' && prefs.screenshots !== 'always') return snapshot;
+    const screenshot = await surface.captureScreenshot();
+    return { ...snapshot, ...(screenshot && { screenshot }) };
+  }
+
+  async function runAgentAction(workspaceKey, payload, readOnly) {
     if (shutdown || !workspaceKey) throw new Error('No active workspace for browser control.');
+    const action = payload?.action;
+    if (readOnly) {
+      const tab = visible;
+      if (tab?.binding.entry.key !== workspaceKey || !tab.binding.current() || !tab.binding.canShow())
+        throw new Error('Open the Browser tab in this chat before inspecting it.');
+      return inspectBrowser(tab.browser.surface, action, getPrefs());
+    }
     let entry = entries.get(workspaceKey);
     if (!entry) {
       entry = { key: workspaceKey };
@@ -254,7 +270,6 @@ function createWorkspaceBrowserHost({ window, getPrefs = () => ({ persistSession
     update(entry);
     try {
       const prefs = getPrefs();
-      const action = payload?.action;
       let result;
       if (action === 'navigate') {
         const safe = normalizeBrowserUrl(payload.url);
@@ -266,13 +281,8 @@ function createWorkspaceBrowserHost({ window, getPrefs = () => ({ persistSession
         await browser.surface.navigate(safe);
         await new Promise(resolve => setTimeout(resolve, 250));
         result = await browser.surface.snapshot();
-      } else if (action === 'snapshot') {
-        result = await browser.surface.snapshot();
-      } else if (action === 'screenshot') {
-        if (prefs.screenshots === 'off') throw new Error('Browser screenshots are disabled in Settings -> Browser.');
-        const snap = await browser.surface.snapshot();
-        const screenshot = await browser.surface.captureScreenshot();
-        return { ...(snap || {}), ...(screenshot && { screenshot }) };
+      } else if (action === 'snapshot' || action === 'screenshot') {
+        return await inspectBrowser(browser.surface, action, prefs);
       } else if (action === 'click') {
         result = await browser.surface.agentClick({ index: payload.index, selector: payload.selector, x: payload.x, y: payload.y });
       } else if (action === 'press') {

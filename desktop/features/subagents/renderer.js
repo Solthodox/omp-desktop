@@ -10,7 +10,7 @@ window.createSubagentsView = function createSubagentsView({
   const float = document.getElementById('activity-popover');
   const floatSummary = document.getElementById('activity-summary');
   const environment = document.getElementById('activity-environment');
-  const agentsHeading = document.getElementById('activity-subagents-heading');
+  const agents = document.getElementById('activity-agents');
   const floatList = document.getElementById('activity-list');
   const dismiss = float?.querySelector('.activity-dismiss');
   let scope, available = false, rosterReady = false, revision = 0, rows = [], historyRows = [],
@@ -94,7 +94,7 @@ window.createSubagentsView = function createSubagentsView({
   }
   function paintSummary() {
     const scroll = float.scrollTop;
-    const expanded = [...float.querySelectorAll('details[open]')].map(group => group.dataset.section);
+    const expanded = [...float.querySelectorAll('details[data-section][open]')].map(group => group.dataset.section);
     const focus = document.activeElement;
     const focusIndex = [...float.querySelectorAll('.activity-reference')].indexOf(focus);
     environment.replaceChildren();
@@ -128,8 +128,9 @@ window.createSubagentsView = function createSubagentsView({
       for (const item of items) group.append(reference(icon, item.label, item.onOpen || (() => onSourceOpen(item.target))));
       floatSummary.append(group);
     }
-    for (const group of float.querySelectorAll('details')) group.open = expanded.includes(group.dataset.section);
-    if (focusIndex >= 0) float.querySelectorAll('.activity-reference')[focusIndex]?.focus({ preventScroll: true });
+    for (const group of float.querySelectorAll('details[data-section]')) group.open = expanded.includes(group.dataset.section);
+    if (focusIndex >= 0 && !focus.isConnected)
+      float.querySelectorAll('.activity-reference')[focusIndex]?.focus({ preventScroll: true });
     float.scrollTop = scroll;
   }
   function detailRow(key) { return rows.find(row => rowKey(row) === key); }
@@ -414,7 +415,7 @@ window.createSubagentsView = function createSubagentsView({
     });
     const activeVibe = vibeWorkers.filter(w => w.state === 'running' || w.state === 'starting').length;
     const active = regularRows.filter(row => !terminal.has(row.status)).length + activeVibe;
-    agentsHeading.hidden = !regularRows.length && !vibeWorkers.length;
+    agents.hidden = !regularRows.length && !vibeWorkers.length;
     floatTrigger.textContent = active ? 'Activity · ' + active : 'Activity';
     if (!regularRows.length && !vibeWorkers.length) announce(available ? 'No background tasks for this chat.' :
       unavailableReason || 'Background tasks are unavailable.');
@@ -515,6 +516,7 @@ window.createSubagentsView = function createSubagentsView({
       listRequestSerial++;
       unavailableReason = typeof reason === 'string' ? reason : '';
       if (!sameParent) {
+        agents.open = true;
         narrowOpen = false;
         syncFloat();
         environment.replaceChildren();

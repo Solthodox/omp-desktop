@@ -236,7 +236,7 @@
       if (statusValue.diagnostic) {
         status.textContent = statusValue.diagnostic;
       } else if (statusValue.enabled && connected && !raw.instrumented) {
-        status.textContent = 'Computer Use is enabled. Start a new connection to arm it in this chat.';
+        status.textContent = 'Computer Use is enabled. Open Chat details → Reconnect chat to load it.';
       } else if (statusValue.enabled) {
         status.textContent = statusValue.state === 'observing' ? 'Observing the Linux desktop.'
           : statusValue.state === 'controlling' ? 'Controlling the Linux desktop.'

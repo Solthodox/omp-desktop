@@ -168,3 +168,122 @@ test('PTY broker rejects invalid launch configuration and terminal sizes', { ski
   await assert.rejects(createPtyTransport({ executable: 'omp', cwd: '/tmp' }), /absolute path/);
   await assert.rejects(createPtyTransport({ executable: '/usr/bin/true', cwd: '/tmp', rows: 0 }), /terminal size/);
 });
+
+test('sidebandReader accepts >256 KiB split image requests for prompt methods and skill, rejects oversized unrelated frames, and recovers', () => {
+  const zlib = require('node:zlib');
+  const { MAX_LINE, sidebandReader, isImageRequest } = require('./sideband-frames.cjs');
+
+  function makePng(width, height, fillByte = 0x5a) {
+    const chunk = (type, data) => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32BE(data.length, 0);
+      const t = Buffer.from(type, 'ascii');
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(zlib.crc32(Buffer.concat([t, data])) >>> 0, 0);
+      return Buffer.concat([len, t, data, crc]);
+    };
+    const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(width, 0);
+    ihdr.writeUInt32BE(height, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 2; // RGB
+    const row = Buffer.alloc(1 + width * 3, fillByte);
+    row[0] = 0;
+    const raw = Buffer.alloc(height * row.length);
+    for (let y = 0; y < height; y++) row.copy(raw, y * row.length);
+    const idat = zlib.deflateSync(raw, { level: 0 });
+    return Buffer.concat([sig, chunk('IHDR', ihdr), chunk('IDAT', idat), chunk('IEND', Buffer.alloc(0))]);
+  }
+
+  // >256 KiB valid PNG (uncompressed deflate level 0 so base64 exceeds 256 KiB)
+  const bigPngBase64 = makePng(320, 300).toString('base64');
+  assert.ok(Buffer.byteLength(bigPngBase64) > MAX_LINE, 'fixture PNG base64 should exceed 256 KiB');
+  const img = { type: 'image', mimeType: 'image/png', data: bigPngBase64 };
+
+  const received = [];
+  const feed = sidebandReader(isImageRequest, frame => received.push(frame));
+
+  for (const method of ['send', 'enterPlan', 'steer', 'invokeComposerSkill']) {
+    const args = method === 'invokeComposerSkill'
+      ? { name: 'demo', args: '', images: [img] }
+      : { text: `hello ${method}`, images: [img] };
+    const line = Buffer.from(JSON.stringify({ type: 'request', id: received.length + 1, method, args }) + '\n');
+    assert.ok(line.length > MAX_LINE);
+    // Split directly inside the base64 image data
+    const splitAt = Math.floor(line.length / 2);
+    feed(line.subarray(0, splitAt));
+    feed(line.subarray(splitAt));
+  }
+  assert.deepEqual(received.map(f => f.method), ['send', 'enterPlan', 'steer', 'invokeComposerSkill']);
+
+  // Oversized non-image/unrelated frames are rejected without breaking subsequent valid frames
+  const oversizedText = Buffer.from(JSON.stringify({
+    type: 'request', id: 99, method: 'send', args: { text: 'x'.repeat(MAX_LINE + 100), images: [] },
+  }) + '\n');
+  const oversizedUnrelated = Buffer.from(JSON.stringify({
+    type: 'request', id: 100, method: 'getMode', args: { pad: 'y'.repeat(MAX_LINE + 100) },
+  }) + '\n');
+  const invalidJson = Buffer.from('{not-json\n');
+  const recovery = Buffer.from(JSON.stringify({ type: 'request', id: 101, method: 'getMode', args: {} }) + '\n');
+  feed(Buffer.concat([oversizedText, oversizedUnrelated, invalidJson, recovery]));
+  assert.equal(received.at(-1).id, 101);
+  assert.equal(received.length, 5);
+});
+
+test('validatePromptInput enforces text, image, count, size, and whole-batch integrity rules', () => {
+  const zlib = require('node:zlib');
+  const { validatePromptInput } = require('./sideband-frames.cjs');
+
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const t = Buffer.from(type, 'ascii');
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(Buffer.concat([t, data])) >>> 0, 0);
+    return Buffer.concat([len, t, data, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(1, 0);
+  ihdr.writeUInt32BE(1, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const smallPng = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', zlib.deflateSync(Buffer.from([0, 255, 0, 0]))),
+    chunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64');
+  const validImg = { type: 'image', mimeType: 'image/png', data: smallPng };
+
+  // Text-only, image-only, mixed
+  assert.deepEqual(validatePromptInput('hello', []), { text: 'hello', images: [] });
+  assert.deepEqual(validatePromptInput('   ', [validImg]), { text: '   ', images: [validImg] });
+  assert.deepEqual(validatePromptInput('describe', [validImg]), { text: 'describe', images: [validImg] });
+
+  // 10,000 vs 10,001 chars
+  assert.equal(validatePromptInput('a'.repeat(10000), []).text.length, 10000);
+  assert.throws(() => validatePromptInput('a'.repeat(10001), []), /10,000 characters/);
+
+  // Empty
+  assert.throws(() => validatePromptInput('', []), /Enter a message or attach an image/);
+  assert.throws(() => validatePromptInput('   ', []), /Enter a message or attach an image/);
+
+  // Invalid MIME / base64
+  assert.throws(() => validatePromptInput('hi', [{ type: 'image', mimeType: 'image/jpeg', data: smallPng }]), /valid PNG/);
+  assert.throws(() => validatePromptInput('hi', [{ type: 'image', mimeType: 'image/png', data: 'not-valid-base64!!!' }]), /valid PNG/);
+
+  // 16 vs 17 small PNGs
+  assert.equal(validatePromptInput('', Array(16).fill(validImg)).images.length, 16);
+  assert.throws(() => validatePromptInput('', Array(17).fill(validImg)), /at most 16 PNG/);
+
+  // >8 MiB image
+  const hugeData = Buffer.alloc(8 * 1024 * 1024 + 32, 0).toString('base64');
+  assert.throws(() => validatePromptInput('', [{ type: 'image', mimeType: 'image/png', data: hugeData }]), /valid PNG/);
+
+  // Refusal of bad second image (never silently drops it)
+  assert.throws(
+    () => validatePromptInput('batch', [validImg, { type: 'image', mimeType: 'image/png', data: 'AAAA' }]),
+    /valid PNG/
+  );
+});

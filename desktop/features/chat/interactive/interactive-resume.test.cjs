@@ -163,3 +163,90 @@ test('Plan paginates the live inventory and retries an unconfirmed Ask without d
     assert.equal(options.current.id, 'test-reasoning');
     assert.equal(options.effort, 'high');
   });
+
+test('Plan image sends through enterPlan, send, and steer with single local projection and rejects malformed images',
+  { skip: !omp || process.platform !== 'linux', timeout: 60000 }, async t => {
+    const { createHash } = require('node:crypto');
+    const { blobSizedPng } = require('../../../test/helpers/png-fixture.cjs');
+    const { until } = require('../../../test/helpers/electron-window.cjs');
+    const digest = data => createHash('sha256').update(data).digest('hex');
+
+    const fixture = await createResumeFixture(omp);
+    const cwd = fixture.project('plan-image-owner');
+    fs.appendFileSync(path.join(fixture.agent, 'config.yml'), 'setupVersion: 3\nimages:\n  noAutoResize: true\n');
+    const pngBuf = blobSizedPng();
+    const expectedDigest = digest(pngBuf);
+    const validImg = { type: 'image', mimeType: 'image/png', data: pngBuf.toString('base64') };
+
+    const providerRequests = [];
+    fixture.server.prependListener('request', req => {
+      if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return;
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        const { messages } = JSON.parse(Buffer.concat(chunks));
+        const lastUser = [...messages].reverse().find(m => m.role === 'user');
+        const parts = !lastUser ? [] : typeof lastUser.content === 'string'
+          ? [{ type: 'text', text: lastUser.content }] : lastUser.content || [];
+        providerRequests.push({
+          text: parts.filter(p => p.type === 'text').map(p => p.text).join('\n'),
+          images: parts.filter(p => p.type === 'image_url').map(p => digest(Buffer.from(p.image_url.url.split(',')[1], 'base64'))),
+        });
+      });
+    });
+
+    const updates = [];
+    const owner = createInteractiveOwner({
+      executable: omp,
+      selection: { cwd, profile: fixture.profile, mode: 'tools' },
+      newSession: true,
+      version: fixture.version,
+      env: { ...fixture.env, OMP_SKIP_SETUP: '1', OMP_OFFLINE: '1' },
+      validateIdentity: async scope => scope.cwd === cwd && scope.path.startsWith(fixture.root + path.sep),
+      onTurn: update => updates.push(update),
+    });
+    t.after(async () => { try { await owner.close(); } finally { await fixture.close(); } });
+    const started = await owner.start();
+    assert.equal(started.status, 'ready');
+
+    // 1. enterPlan(text, images) on idle writer
+    const r1 = await owner.enterPlan('PLAN_ENTER_IMG', [validImg]);
+    assert.equal(r1.status, 'admitted', JSON.stringify(r1));
+    await until(() => updates.some(u => u.kind === 'result' && u.settled), 15000);
+    const userTurns1 = updates.filter(u => u.kind === 'user');
+    assert.equal(userTurns1.length, 1);
+    assert.equal(userTurns1[0].images?.length, 1);
+    assert.equal(userTurns1[0].steered, undefined);
+    assert.ok(providerRequests.some(r => r.text.includes('PLAN_ENTER_IMG') && r.images.includes(expectedDigest)));
+
+    // 2. send in Plan (image-only) + steer with image while reply is held
+    const settledBefore = updates.filter(u => u.kind === 'result' && u.settled).length;
+    const reqsBeforeSend = providerRequests.length;
+    const held = fixture.server.holdNextReply();
+    try {
+      const r2 = await owner.send('', [validImg]);
+      assert.equal(r2.status, 'admitted', JSON.stringify(r2));
+      await held.entered;
+      const r3 = await owner.steer('PLAN_STEER_IMG', [validImg]);
+      assert.equal(r3.status, 'admitted', JSON.stringify(r3));
+    } finally {
+      held.release();
+    }
+    await until(() => updates.filter(u => u.kind === 'result' && u.settled).length > settledBefore, 20000);
+    const userTurnsAfter = updates.filter(u => u.kind === 'user');
+    assert.equal(userTurnsAfter.length, 3, 'single local projection per admission');
+    assert.equal(userTurnsAfter[1].images?.length, 1);
+    assert.equal(userTurnsAfter[2].steered, true);
+    assert.equal(userTurnsAfter[2].images?.length, 1);
+    const afterReqs = providerRequests.slice(reqsBeforeSend);
+    assert.ok(afterReqs.some(r => r.images.includes(expectedDigest)), 'send delivered image to provider');
+    assert.ok(afterReqs.some(r => r.text.includes('PLAN_STEER_IMG') && r.images.includes(expectedDigest)), 'steer delivered image to provider');
+
+    // 3. Malformed image yields refusal and no new turn or provider request
+    const turnsBeforeBad = updates.filter(u => u.kind === 'user').length;
+    const reqsBeforeBad = providerRequests.length;
+    const bad = await owner.send('bad image', [{ type: 'image', mimeType: 'image/png', data: 'not-valid' }]);
+    assert.equal(bad.status, 'refused');
+    assert.equal(updates.filter(u => u.kind === 'user').length, turnsBeforeBad);
+    assert.equal(providerRequests.length, reqsBeforeBad);
+  });

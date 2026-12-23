@@ -177,6 +177,15 @@ const subagentsView = window.createSubagentsView({
     const disclosure = card.closest('.processing-activity');
     if (disclosure) disclosure.open = true;
     else if (card.closest('.activity-body[hidden]')) card.closest('.activity-body').hidden = false;
+    const toolDetails = card.querySelector?.(':scope > .tool-card-presenter > .tool-card-details') ||
+      card.querySelector?.('.tool-card-details');
+    if (toolDetails) {
+      toolDetails.open = true;
+      const focusTarget = toolDetails.querySelector(':scope > summary') || toolDetails.firstElementChild || card;
+      focusTarget.scrollIntoView({ block: 'center' });
+      focusTarget.focus({ preventScroll: true });
+      return;
+    }
     card.scrollIntoView({ block: 'center' });
     card.focus({ preventScroll: true });
   },
@@ -651,7 +660,11 @@ async function openNewChatInFolder(folderPath) {
 const sessionNavigator = window.createSessionNavigator({
   icon: explorerIcon, text: explorerText,
   onRefresh: () => loadSessions(), onMore: () => loadSessions(nextCursor),
-  onNavigate: row => row ? navigate(row) : navigate(),
+  onNavigate: row => {
+    if (row) return navigate(row);
+    if (selected?.cwd && selected.cwd !== project) return void openNewChatInFolder(selected.cwd);
+    return navigate();
+  },
   onNewChatInFolder: cwd => void openNewChatInFolder(cwd),
   onManage: manageSessions,
   onRestore: () => libraryMutation(window.ompDesktop.restoreSessionArchive),
@@ -663,6 +676,7 @@ const sessionNavigator = window.createSessionNavigator({
       kind: scope,
       pinned: Boolean(row?.pinned),
       canPin: Boolean(meta.canPin),
+      canManage: meta.canManage !== false,
     });
     const action = res?.action;
     if (!action) return;
@@ -695,8 +709,9 @@ returnToOtherChat.addEventListener('click', async () => {
     connectionStatus.textContent = 'Could not return to the other chat.';
   } finally { returnToOtherChat.disabled = false; }
 });
+const planReviewPending = () => !document.getElementById('plan-review-card').hidden;
 const canNavigate = () => {
-  const retainedWork = connected && (turnBusy || dialogWaiting || backgroundSubagentsBusy) &&
+  const retainedWork = connected && (turnBusy || dialogWaiting || backgroundSubagentsBusy || planReviewPending()) &&
     !busy && !accepting && !admitting && !aborting && !changingOptions && !researchBusy() &&
     !followUps.editing() && !identityBlocked;
   return (!cannotSwitch() || retainedWork) && cliReady && !catalogBusy && project;
@@ -738,9 +753,9 @@ function parsePromptFromToolText(text) {
   return '';
 }
 
-function extractImageGenerationPrompt(relative, anchorEl) {
+function extractImageGenerationPrompt(relative, anchorEl, cardMap = toolCards) {
   const shortName = typeof relative === 'string' && relative ? (relative.split('/').pop() || relative) : '';
-  const cards = [...toolCards.values()].reverse();
+  const cards = [...cardMap.values()].reverse();
   if (shortName) {
     for (const card of cards) {
       const u = card.update || {};
@@ -787,23 +802,22 @@ function collectGeneratedGallery(clickedEl) {
   return { gallery, index };
 }
 
-const activity = window.createConversationActivity({
-  turns, onImage: (image, index, meta = {}) => {
-    const prompt = meta.element?.dataset?.generationPrompt ||
-      (meta.generated ? extractImageGenerationPrompt('', meta.element) : '');
-    if (prompt && meta.element) meta.element.dataset.generationPrompt = prompt;
-    const item = {
-      uri: `data:${image.mimeType};base64,${image.data}`,
-      name: meta.generated ? `Generated image ${index + 1}` : `Seen image ${index + 1}`,
-      width: image.width, height: image.height, prompt,
-    };
-    if (meta.generated && meta.element) {
-      const { gallery, index: gIdx } = collectGeneratedGallery(meta.element);
-      if (gallery.length > 1) { imageComposer.showImage(item, { gallery, index: gIdx }); return; }
-    }
-    imageComposer.showImage(item);
-  },
-});
+function openActivityImage(image, index, meta = {}) {
+  const prompt = meta.element?.dataset?.generationPrompt ||
+    (meta.generated ? extractImageGenerationPrompt('', meta.element) : '');
+  if (prompt && meta.element) meta.element.dataset.generationPrompt = prompt;
+  const item = {
+    uri: `data:${image.mimeType};base64,${image.data}`,
+    name: meta.generated ? `Generated image ${index + 1}` : `Seen image ${index + 1}`,
+    width: image.width, height: image.height, prompt,
+  };
+  if (meta.generated && meta.element) {
+    const { gallery, index: gIdx } = collectGeneratedGallery(meta.element);
+    if (gallery.length > 1) { imageComposer.showImage(item, { gallery, index: gIdx }); return; }
+  }
+  imageComposer.showImage(item);
+}
+const activity = window.createConversationActivity({ turns, onImage: openActivityImage });
 const chatFind = window.createChatFind({
   turns,
   bar: document.getElementById('chat-find-bar'),
@@ -827,7 +841,30 @@ const chatDrafts = window.createChatDrafts({
 const planCard = window.createPlanReviewCard({
   root: document.getElementById('plan-review-card'),
   onAnswer: async answer => {
-    const result = await window.ompDesktop.answerPlan({ owner, ...answer });
+    let liveReviewId = answer.reviewId;
+    if (!connected || !interactive) {
+      busy = true;
+      controls();
+      try {
+        if (!connected && await openControlWriter() === undefined) {
+          return { status: 'refused', message: 'Could not reconnect to OMP to apply your plan choice.' };
+        }
+        let restoredReview = null;
+        if (!interactive && !await ensureInteractive('plan', {
+          preservePlanCard: true,
+          onPendingReview: review => { restoredReview = review; },
+        })) {
+          return { status: 'refused', message: 'Could not reconnect to OMP to apply your plan choice.' };
+        }
+        if (restoredReview?.reviewId) liveReviewId = restoredReview.reviewId;
+      } catch {
+        return { status: 'refused', message: 'Could not reconnect to OMP to apply your plan choice.' };
+      } finally {
+        busy = false;
+        controls();
+      }
+    }
+    const result = await window.ompDesktop.answerPlan({ owner, ...answer, reviewId: liveReviewId });
     if (result?.status === 'resolved' && answer.choice !== 'save')
       publishActivitySummary({ plan: { title: activitySummary.plan?.title,
         status: answer.choice === 'refine' ? 'Revising' : 'Resolved' } });
@@ -1070,6 +1107,7 @@ async function openSettings(section, trigger) {
     settingsManifest: await settingsManifest,
     workspacePanel: workspaceCliSettings,
     archivePanel: archivedChatsSettings,
+    onSelectSection: active => { if (active === 'archived') void refreshArchivedChats(); },
     onClose: closeFullSettings,
   });
   else void fullSettingsPage.openSection(section, settingsScopeKey);
@@ -1855,6 +1893,10 @@ function controls() {
   goalCard.setBusy(busy || turnBusy || Boolean(compaction));
   document.getElementById('open-interactive-omp').disabled = !connected || busy ||
     (!interactive && cannotSwitch()) || chatMode.value !== 'tools';
+  const reconnect = document.getElementById('reconnect-chat');
+  reconnect.disabled = !canReconnectChat();
+  reconnect.title = !filedDraft ? 'Available after this chat is saved' :
+    reconnect.disabled ? 'Available when the chat is idle' : 'Restart this chat’s OMP connection without sending anything';
   const preview = unfiledPreview || Boolean(highlightedHandle && highlightedHandle === selected?.handle);
   inspect.disabled = busy || connected || !cliReady || !project;
   sessionNavigator.setControls(!canNavigate(), cliReady && project, Boolean(nextCursor));
@@ -2040,13 +2082,66 @@ async function manageSessions(action, scope, row) {
   }
 }
 
+const archivedChatsList = document.getElementById('archived-chats-list');
+const archivedChatsStatus = document.getElementById('archived-chats-status');
+const refreshArchivedChatsBtn = document.getElementById('refresh-archived-chats');
+let archivedChatsRequest = 0;
+
+async function refreshArchivedChats() {
+  if (!archivedChatsList || !archivedChatsStatus || typeof window.ompDesktop.listSessionArchives !== 'function') return;
+  const req = ++archivedChatsRequest;
+  archivedChatsStatus.textContent = 'Loading archived chats…';
+  try {
+    const result = await window.ompDesktop.listSessionArchives();
+    if (req !== archivedChatsRequest) return;
+    archivedChatsList.replaceChildren();
+    if (result?.status !== 'ready') {
+      archivedChatsStatus.textContent = result?.message || 'Archived chats are unavailable.';
+      return;
+    }
+    const archives = Array.isArray(result.archives) ? result.archives : [];
+    if (!archives.length) {
+      archivedChatsStatus.textContent = 'No archived chats found for this profile.';
+      return;
+    }
+    archivedChatsStatus.textContent = `${archives.length} archived ${archives.length === 1 ? 'chat' : 'chats'}.`;
+    for (const entry of archives) {
+      const item = document.createElement('li');
+      item.className = 'archived-chat-row';
+      const meta = document.createElement('div');
+      meta.className = 'archived-chat-meta';
+      const title = document.createElement('div');
+      title.className = 'archived-chat-title';
+      title.textContent = entry.title || entry.id;
+      const detail = document.createElement('div');
+      detail.className = 'archived-chat-detail';
+      const dateStr = entry.archivedAt ? new Date(entry.archivedAt).toLocaleString() : '';
+      detail.textContent = [entry.cwd, dateStr].filter(Boolean).join(' · ');
+      meta.append(title, detail);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Restore';
+      btn.addEventListener('click', () => void libraryMutation(() =>
+        window.ompDesktop.restoreSessionArchive({ archivePath: entry.archivePath, cwd: entry.cwd })));
+      item.append(meta, btn);
+      archivedChatsList.append(item);
+    }
+  } catch {
+    if (req === archivedChatsRequest) archivedChatsStatus.textContent = 'Could not load archived chats.';
+  }
+}
+refreshArchivedChatsBtn?.addEventListener('click', () => void refreshArchivedChats());
+
 async function libraryMutation(invoke, actionHandle) {
   busy = true;
   controls();
   try {
     const result = await invoke();
     if (result.status === 'canceled') return;
-    if (result.status === 'done' || result.status === 'partial') await loadSessions();
+    if (result.status === 'done' || result.status === 'partial') {
+      await loadSessions();
+      if (!settingsView.hidden) void refreshArchivedChats();
+    }
     sessionNavigator.showActionResult(result.message, result.status !== 'done');
   } catch {
     sessionNavigator.showActionResult('Could not complete the saved chat operation. Refresh sessions before retrying.', true);
@@ -2257,6 +2352,7 @@ function clearConversation() {
   writerMode = undefined;
   uiLimitation.textContent = '';
   connectionDetails.hidden = true;
+  document.getElementById('connection-session').textContent = '';
   for (const value of connectionDetails.querySelectorAll('dd')) value.textContent = '';
   beginSettlementEpoch();
   turnBusy = accepting = admitting = aborting = backgroundSubagentsBusy = false;
@@ -2396,8 +2492,8 @@ async function runCli(action) {
     controls();
   }
   if (target?.newChat) {
-    await openProjectScope(false);
     await navigate(undefined, undefined, undefined, undefined, true);
+    void loadSessions();
     return;
   }
   await openProjectScope(autoConnect);
@@ -2688,7 +2784,7 @@ function renderUserMessageBody(container, text) {
   }
 }
 
-function addTurnMessage(label, text = '') {
+function addTurnMessage(label, text = '', target = turns) {
   const item = document.createElement('li');
   item.tabIndex = 0;
   item.dataset.role = label === 'You' ? 'user' : label === 'OMP' ? 'assistant' : 'notice';
@@ -2700,11 +2796,11 @@ function addTurnMessage(label, text = '') {
   if (label === 'You' && text) renderUserMessageBody(content, text);
   else content.textContent = text;
   item.append(title, content);
-  turns.append(item);
+  target.append(item);
   return content;
 }
 
-function appendTurnErrorCard(message, { at } = {}) {
+function appendTurnErrorCard(message, { at, target = turns } = {}) {
   const text = typeof message === 'string' ? message.trim() : '';
   if (!text) return null;
   const last = turns.lastElementChild;
@@ -2725,11 +2821,11 @@ function appendTurnErrorCard(message, { at } = {}) {
   body.className = 'turn-error-body';
   body.textContent = text;
   item.append(head, body);
-  turns.append(item);
+  target.append(item);
   return item;
 }
 
-function appendContextDivider(text, entry) {
+function appendContextDivider(text, entry, target = turns) {
   const item = document.createElement('li');
   item.className = 'context-divider';
   item.dataset.role = 'compaction';
@@ -2743,7 +2839,7 @@ function appendContextDivider(text, entry) {
     item.append(explorerText('context-divider-line', text));
     if (!entry) item.setAttribute('role', 'status');
   }
-  turns.append(item);
+  target.append(item);
   return item;
 }
 
@@ -3015,20 +3111,24 @@ function projectImagesForReply(content) {
   let openers;
   const currentHandle = () => connected ? writerPanelHandle : highlightedHandle || selected?.handle;
   const chatId = selected?.id, key = draftKey;
-  function offer(relative) {
+  function offer(relative, temporary) {
+    const name = temporary ? relative.split('/').at(-1) : relative;
+    const description = temporary ? 'Generated image' : 'Current project image';
     const region = document.createElement('figure');
     region.className = 'project-image-offer';
     const view = document.createElement('button');
     view.type = 'button';
     view.className = 'project-image-view';
-    view.setAttribute('aria-label', `Open current project image ${relative} at full size`);
+    view.setAttribute('aria-label', `Open ${name} at full size`);
     view.hidden = true;
     const caption = document.createElement('figcaption');
-    caption.textContent = `Current project image · ${relative}`;
+    caption.textContent = `${description} · ${name}`;
     const status = document.createElement('span');
     status.className = 'project-image-status';
     status.setAttribute('role', 'status');
-    status.textContent = 'Loading project image…';
+    status.textContent = 'Loading image…';
+    const unavailable = temporary ? 'This generated image is no longer available.' :
+      'Project image unavailable. Refresh the chat and try again.';
     const retry = document.createElement('button');
     retry.type = 'button';
     retry.className = 'project-image-retry';
@@ -3054,11 +3154,11 @@ function projectImagesForReply(content) {
       release();
       const handle = currentHandle(), generation = imagePreviewGeneration, request = serial;
       if (!handle || !sameChat()) {
-        status.textContent = 'Project image unavailable. Refresh the chat and try again.';
+        status.textContent = unavailable;
         return;
       }
       retry.hidden = true;
-      status.textContent = 'Loading project image…';
+      status.textContent = 'Loading image…';
       const valid = () => request === serial && generation === imagePreviewGeneration &&
         region.isConnected && sameChat() && handle === currentHandle();
       let response;
@@ -3067,13 +3167,13 @@ function projectImagesForReply(content) {
       if (!valid()) return;
       if (response?.status !== 'ready' || !['image/png', 'image/jpeg', 'image/webp'].includes(response.mimeType) ||
           typeof response.data !== 'string') {
-        status.textContent = 'Project image unavailable. Refresh the chat and try again.';
+        status.textContent = unavailable;
         retry.hidden = false;
         return;
       }
       const decoded = new Image();
       decoded.src = `data:${response.mimeType};base64,${response.data}`;
-      decoded.alt = `Current project image: ${relative}`;
+      decoded.alt = `${description}: ${name}`;
       try { await decoded.decode(); } catch {
         if (valid()) {
           status.textContent = 'Could not decode the project image.';
@@ -3083,8 +3183,10 @@ function projectImagesForReply(content) {
       }
       if (!valid()) return;
       decoded.classList.toggle('pixel-preview', decoded.naturalWidth <= 32 && decoded.naturalHeight <= 32);
-      decoded.dataset.projectRelative = relative;
-      if (handle) decoded.dataset.projectHandle = handle;
+      if (!temporary) {
+        decoded.dataset.projectRelative = relative;
+        decoded.dataset.projectHandle = handle;
+      }
       const genPrompt = extractImageGenerationPrompt(relative, region);
       if (genPrompt) decoded.dataset.generationPrompt = genPrompt;
       picture = decoded;
@@ -3106,7 +3208,7 @@ function projectImagesForReply(content) {
       if (picture) {
         const prompt = picture.dataset.generationPrompt || extractImageGenerationPrompt(relative, region);
         if (prompt) picture.dataset.generationPrompt = prompt;
-        const item = { uri: picture.src, name: `Current project image: ${relative}`,
+        const item = { uri: picture.src, name: `${description}: ${name}`,
           width: picture.naturalWidth, height: picture.naturalHeight, prompt };
         const { gallery, index } = collectGeneratedGallery(picture);
         if (gallery.length > 1) imageComposer.showImage(item, { gallery, index });
@@ -3116,7 +3218,7 @@ function projectImagesForReply(content) {
     }
     view.addEventListener('click', open);
     openers.set(relative, open);
-    view.addEventListener('contextmenu', event => {
+    if (!temporary) view.addEventListener('contextmenu', event => {
       if (!picture) return;
       event.preventDefault();
       const selectedPicture = picture, handle = currentHandle(), generation = imagePreviewGeneration, request = serial;
@@ -3166,23 +3268,28 @@ function projectImagesForReply(content) {
         /%2f|%5c/iu.test(destination)) return null;
     let path;
     try { path = decodeURIComponent(destination.replace(/^\.\//u, '')); } catch { return null; }
-    if (/[\\?#\p{C}]/u.test(path) || /^[a-z][a-z\d+.-]*:/iu.test(path) ||
-        path.split('/').some(part => !part || part.startsWith('.'))) return null;
+    if (/[\\?#\p{C}]/u.test(path)) return null;
+    const temporary = /^sandbox:\/(?:[^/]+\/)*omp-image-[a-f0-9]{1,16}\.(?:png|jpg|webp)$/u.test(path);
+    if (!temporary && (/^[a-z][a-z\d+.-]*:/iu.test(path) ||
+        path.split('/').some(part => !part || part.startsWith('.')))) return null;
+    if (temporary && path.slice('sandbox:/'.length).split('/').some(part => part === '.' || part === '..')) return null;
     openers ??= new Map();
     if (!openers.has(path)) {
       if (openers.size >= 4) return null;
-      offer(path);
+      offer(path, temporary);
     }
-    if (standalone) return document.createDocumentFragment();
+    if (standalone && !temporary) return document.createDocumentFragment();
     const open = openers.get(path);
     const link = document.createElement('a');
     link.href = '#';
     link.className = 'project-image-link';
-    link.dataset.projectRelative = path;
-    const h = currentHandle();
-    if (h) link.dataset.projectHandle = h;
+    if (!temporary) {
+      link.dataset.projectRelative = path;
+      const h = currentHandle();
+      if (h) link.dataset.projectHandle = h;
+    }
     link.textContent = label || path;
-    link.title = path;
+    link.title = temporary ? path.split('/').at(-1) : path;
     link.addEventListener('click', event => { event.preventDefault(); void open(); });
     return link;
   };
@@ -3305,7 +3412,7 @@ function attachMessageFooter(li, text, at) {
   li.append(footer);
 }
 
-function finishAssistantMessage(content, text, at) {
+function finishAssistantMessage(content, text, at, { live = true } = {}) {
   streamingTextNodes.delete(content);
   cancelBrowserReply();
   for (const release of imageReleasesByContent.get(content) || []) {
@@ -3317,16 +3424,18 @@ function finishAssistantMessage(content, text, at) {
   content.parentElement.querySelector('.chat-copy-reply')?.remove();
   for (const offer of content.parentElement.querySelectorAll('.project-image-offer')) offer.remove();
   window.renderMessageText(content, text, projectImagesForReply(content), projectDirectoriesForReply(content));
-  const citations = Array.from(content.querySelectorAll('a.chat-link[data-external-url]'))
-    .map(link => ({ label: link.textContent.trim() || link.dataset.siteHost, target: link }));
-  const excerpt = text.trim().split('\n', 1)[0];
-  if (citations.length || excerpt) publishActivitySummary({
-    ...(citations.length && { sources: recentActivity('sources', citations) }),
-    ...(excerpt && { results: recentActivity('results', [{ label: excerpt.slice(0, 140), target: content.parentElement }]) }),
-  });
+  if (live) {
+    const citations = Array.from(content.querySelectorAll('a.chat-link[data-external-url]'))
+      .map(link => ({ label: link.textContent.trim() || link.dataset.siteHost, target: link }));
+    const excerpt = text.trim().split('\n', 1)[0];
+    if (citations.length || excerpt) publishActivitySummary({
+      ...(citations.length && { sources: recentActivity('sources', citations) }),
+      ...(excerpt && { results: recentActivity('results', [{ label: excerpt.slice(0, 140), target: content.parentElement }]) }),
+    });
+  }
   attachMessageFooter(content.parentElement, text, at ?? Number(content.parentElement.dataset.at || Date.now()));
-  if (connected && typeof text === 'string' && text.trim()) lastLiveReplyText = text.trim();
-  if (browserFullscreen) syncBrowserReplyPopup({ text, working: false, forceShow: true });
+  if (live && connected && typeof text === 'string' && text.trim()) lastLiveReplyText = text.trim();
+  if (live && browserFullscreen) syncBrowserReplyPopup({ text, working: false, forceShow: true });
 }
 
 function renderAttachments(container, entry, name) {
@@ -3351,33 +3460,44 @@ function finishActivity() {
   refreshActivityGit();
 }
 
-function setToolState(card, state) {
+function setToolState(card, state, { attach = false } = {}) {
   card.item.dataset.toolState = state;
   card.update = { ...card.update, state };
   toolView.putTool(card.update);
+  if (attach || (!activity.current?.finished && activity.current?.body === card.item.parentElement)) {
+    activity.tool(card.update, card.item);
+  }
 }
 
-function putTool(update) {
+function putTool(update, render = null) {
   if (!update?.toolCallId) return;
-  let card = toolCards.get(update.toolCallId);
+  const cards = render?.toolCards || toolCards;
+  let card = cards.get(update.toolCallId);
   if (!card) {
     const item = document.createElement('li');
     item.tabIndex = -1;
     item.dataset.reply = '';
     item.dataset.toolCallId = update.toolCallId;
     item.dataset.toolName = update.name;
-    toolCards.set(update.toolCallId, card = { item });
+    cards.set(update.toolCallId, card = { item });
   }
   card.update = update;
-  setToolState(card, update.state);
-  reportedChanges.update(update);
-  activity.tool(update, card.item);
+  const hostActivity = render?.activity || activity;
+  if (render) {
+    card.item.dataset.toolState = update.state;
+    render.toolView.putTool(update);
+    hostActivity.tool(update, card.item);
+  } else {
+    setToolState(card, update.state, { attach: true });
+  }
+  if (!render?.historical) reportedChanges.update(update);
   if (update.images?.length && update.name === 'generate_image') {
-    activity.generated(update.images, `tool:${update.toolCallId}`);
+    hostActivity.generated(update.images, `tool:${update.toolCallId}`);
     {
       const genPrompt = update.primaryTarget?.trim() || parsePromptFromToolText(update.resultText || '');
+      const container = render?.target || turns;
       if (genPrompt) {
-        for (const img of turns.querySelectorAll('img[data-generated-image="true"]:not([data-generation-prompt])')) {
+        for (const img of container.querySelectorAll('img[data-generated-image="true"]:not([data-generation-prompt])')) {
           img.dataset.generationPrompt = genPrompt;
         }
       }
@@ -3399,11 +3519,11 @@ function putTool(update) {
             onOpen: () => imageComposer.showImage(item),
           };
         });
-      if (imageResults.length) publishActivitySummary({ results: recentActivity('results', imageResults) });
+      if (imageResults.length && !render?.historical) publishActivitySummary({ results: recentActivity('results', imageResults) });
     }
   }
   if (!['completed', 'denied', 'failed'].includes(update.state)) return;
-  if (connected && ['edit', 'write', 'bash', 'apply_patch'].includes(update.name)) refreshActivityGit();
+  if (!render?.historical && connected && ['edit', 'write', 'bash', 'apply_patch'].includes(update.name)) refreshActivityGit();
   const withReference = (key, label) => recentActivity(key, [{ label, target: card.item }]);
   const refs = {};
   if (update.name === 'read' && update.state === 'completed' && update.primaryTarget)
@@ -3411,16 +3531,16 @@ function putTool(update) {
   const preview = update.resultText?.trim().split('\n', 1)[0] ||
     (update.images?.length ? `${update.images.length} image${update.images.length === 1 ? '' : 's'}` : '');
   if (preview) refs.results = withReference('results', `${update.name} · ${preview.slice(0, 140)}`);
-  if (refs.sources || refs.results) publishActivitySummary(refs);
+  if ((refs.sources || refs.results) && !render?.historical) publishActivitySummary(refs);
 }
 
-function renderChildOutcomes(children) {
+function renderChildOutcomes(children, targetActivity = activity) {
   if (!children?.length) return;
   const row = document.createElement('li');
   row.className = 'subagent-feed-event';
   row.dataset.role = 'subagents';
   row.append(window.createChildOutcomes(children));
-  activity.event(row);
+  targetActivity.event(row);
 }
 
 const HISTORY_CHUNK_SIZE = 50;
@@ -3435,46 +3555,48 @@ function findChunkStart(entries, targetIndex) {
   return idx;
 }
 
-function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset = 0) {
-  let target, groupStart, groupEnd;
+function createHistoryEntryRenderer({
+  target = turns, targetActivity = activity, renderTool = entry => putTool(entry),
+  matched, mergeSavedChild, historical = false,
+} = {}) {
+  let matchTarget, groupStart, groupEnd;
   function finishGroup() {
-    if (!activity.current) return;
-    if (!activity.current.body.childElementCount && !activity.current.lastAssistant) activity.discard();
-    else activity.finish(Number.isFinite(groupStart) && Number.isFinite(groupEnd) && groupEnd >= groupStart ?
+    if (!targetActivity.current) return;
+    if (!targetActivity.current.body.childElementCount && !targetActivity.current.lastAssistant) targetActivity.discard();
+    else targetActivity.finish(Number.isFinite(groupStart) && Number.isFinite(groupEnd) && groupEnd >= groupStart ?
       groupEnd - groupStart : undefined, true);
   }
-  for (let index = 0; index < chunkEntries.length; index++) {
-    const entry = chunkEntries[index];
+  function add(entry) {
     if (entry.historyBoundary) {
       finishGroup();
-      activity.reset();
+      targetActivity.reset();
       groupStart = groupEnd = undefined;
     }
     if (entry.role === 'compaction') {
       finishGroup();
-      activity.reset();
+      targetActivity.reset();
       groupStart = groupEnd = undefined;
-      appendContextDivider(compactedLabel(entry), entry);
-      continue;
+      appendContextDivider(compactedLabel(entry), entry, target);
+      return;
     }
     if (entry.role === 'user' || entry.role === 'live') finishGroup();
     if (entry.role === 'subagents') {
-      renderChildOutcomes(entry.children);
+      renderChildOutcomes(entry.children, targetActivity);
       if (mergeSavedChild && !entry.archived) for (const child of entry.children || []) mergeSavedChild(child);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
-      continue;
+      return;
     }
     if (entry.role === 'tool') {
       if (mergeSavedChild && !entry.archived) for (const child of entry.children || []) mergeSavedChild(child);
-      putTool(entry);
+      renderTool(entry);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
-      continue;
+      return;
     }
     if (entry.role === 'error') {
       finishGroup();
-      const card = appendTurnErrorCard(entry.text, { at: entry.at });
-      if (entry === matched && card) target = card;
-      continue;
+      const card = appendTurnErrorCard(entry.text, { at: entry.at, target });
+      if (entry === matched && card) matchTarget = card;
+      return;
     }
     if (entry.role === 'irc') {
       const item = document.createElement('li');
@@ -3491,11 +3613,11 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
       body.className = 'message-body irc-message-body';
       window.renderMessageText(body, entry.text, projectImagesForReply(body), projectDirectoriesForReply(body));
       item.append(head, body);
-      turns.append(item);
-      activity.event(item);
+      target.append(item);
+      targetActivity.event(item);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
-      if (entry === matched) target = item;
-      continue;
+      if (entry === matched) matchTarget = item;
+      return;
     }
     const advisor = entry.role === 'advisor';
     const label = entry.planReceipt?.kind === 'preview' ? 'Plan review' :
@@ -3503,7 +3625,7 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
         entry.role === 'user' ? 'You' : entry.role === 'live' ? 'Live request' :
           entry.role === 'notice' ? 'Session notice' : advisor ? 'Advisor' : 'OMP';
     const assistant = entry.role === 'assistant';
-    const content = addTurnMessage(label, assistant || entry.planReceipt || advisor ? '' : entry.text);
+    const content = addTurnMessage(label, assistant || entry.planReceipt || advisor ? '' : entry.text, target);
     if (entry.role === 'live') {
       content.parentElement.dataset.role = 'live';
       content.parentElement.classList.add('live-delegation-turn');
@@ -3514,7 +3636,7 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
     }
     if (advisor) renderAdvisorNotes(content, entry.notes);
     if (Number.isFinite(entry.at)) content.parentElement.dataset.at = String(entry.at);
-    if (assistant) finishAssistantMessage(content, entry.text, entry.at);
+    if (assistant) finishAssistantMessage(content, entry.text, entry.at, { live: !historical });
     else if (entry.role === 'notice' && !entry.planReceipt && entry.text) {
       window.renderMessageText(content, entry.text, projectImagesForReply(content), projectDirectoriesForReply(content));
     }
@@ -3522,16 +3644,16 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
     if (entry.role === 'user') {
       attachMessageFooter(content.parentElement, entry.text, entry.at);
       groupStart = groupEnd = entry.at;
-      activity.start(content.parentElement, { startedAt: entry.at });
+      targetActivity.start(content.parentElement, { startedAt: entry.at });
     } else if (entry.role === 'live') {
       attachMessageFooter(content.parentElement, entry.text, entry.at);
       groupStart = groupEnd = entry.at;
-      activity.start(content.parentElement, { startedAt: entry.at });
+      targetActivity.start(content.parentElement, { startedAt: entry.at });
     } else if (advisor) {
-      activity.event(content.parentElement);
+      targetActivity.event(content.parentElement);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
     } else if (assistant) {
-      activity.assistant(content.parentElement);
+      targetActivity.assistant(content.parentElement);
       if (Number.isFinite(entry.at)) groupEnd = entry.at;
     }
     if (entry.role === 'user' && entry.entryId) {
@@ -3551,41 +3673,91 @@ function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset =
       else edit.addEventListener('click', () => openEditResend(entry));
       content.parentElement.append(edit);
     }
-    if (entry === matched) target = content.parentElement;
+    if (entry === matched) matchTarget = content.parentElement;
   }
-  finishGroup();
-  return target;
+  return { add, finish() { finishGroup(); return matchTarget; } };
+}
+
+function renderHistoryChunk(chunkEntries, matched, mergeSavedChild, baseOffset = 0, options = {}) {
+  const renderer = createHistoryEntryRenderer({ ...options, matched, mergeSavedChild });
+  for (const entry of chunkEntries) renderer.add(entry);
+  return renderer.finish();
+}
+
+let historyChunkEpoch = 0;
+
+function yieldToMain() {
+  if (typeof window.scheduler?.yield === 'function') return window.scheduler.yield();
+  return new Promise(resolve => setTimeout(resolve, 0));
 }
 
 function loadOlderHistoryChunk() {
   if (loadingOlderChunk || !olderHistoryQueue.length) return false;
   loadingOlderChunk = true;
-  try {
-    const start = findChunkStart(olderHistoryQueue, olderHistoryQueue.length - HISTORY_CHUNK_SIZE);
-    const chunk = olderHistoryQueue.slice(start);
-    olderHistoryQueue = olderHistoryQueue.slice(0, start);
-    const tailMark = turns.lastChild;
-    const savedActivity = activity.current;
-    activity.reset();
-    renderHistoryChunk(chunk, undefined, undefined, start);
-    activity.reset();
-    const fragment = document.createDocumentFragment();
-    let node = tailMark ? tailMark.nextSibling : turns.firstChild;
-    while (node) {
-      const next = node.nextSibling;
-      fragment.append(node);
-      node = next;
+  const epoch = historyChunkEpoch;
+  const start = findChunkStart(olderHistoryQueue, olderHistoryQueue.length - HISTORY_CHUNK_SIZE);
+  const chunk = olderHistoryQueue.slice(start);
+  olderHistoryQueue = olderHistoryQueue.slice(0, start);
+  const staging = document.createElement('ol');
+  staging.hidden = true;
+  staging.setAttribute('aria-hidden', 'true');
+  document.body.append(staging);
+  const stagedCards = new Map();
+  const stagedActivity = window.createConversationActivity({ turns: staging, onImage: openActivityImage });
+  const stagedView = window.createToolView({
+    turns: staging,
+    toolCards: stagedCards,
+    onImage: image => imageComposer.showImage({
+      uri: `data:${image.mimeType};base64,${image.data}`,
+      name: 'Tool result image',
+      width: image.width,
+      height: image.height,
+    }),
+  });
+  const renderer = createHistoryEntryRenderer({
+    target: staging,
+    targetActivity: stagedActivity,
+    historical: true,
+    renderTool: entry => putTool(entry, {
+      target: staging, toolCards: stagedCards, toolView: stagedView,
+      activity: stagedActivity, historical: true,
+    }),
+  });
+  const work = async () => {
+    try {
+      await yieldToMain();
+      for (let index = 0; index < chunk.length;) {
+        if (epoch !== historyChunkEpoch) return;
+        const sliceStart = performance.now();
+        do renderer.add(chunk[index++]);
+        while (index < chunk.length && performance.now() - sliceStart < 8);
+        if (index < chunk.length) await yieldToMain();
+      }
+      if (epoch !== historyChunkEpoch) return;
+      renderer.finish();
+      if (epoch !== historyChunkEpoch) return;
+      for (const [id, card] of stagedCards) toolCards.set(id, card);
+      const fragment = document.createDocumentFragment();
+      while (staging.firstChild) fragment.append(staging.firstChild);
+      timelineScroller.prependNodes(fragment);
+      turnRail?.refresh();
+      timelineScroller.ensureScrollable();
+    } finally {
+      stagedActivity.reset();
+      staging.remove();
+      if (epoch === historyChunkEpoch) {
+        loadingOlderChunk = false;
+        timelineScroller.syncSentinel();
+      }
     }
-    timelineScroller.prependNodes(fragment);
-    turnRail?.refresh();
-    if (savedActivity) { /* existing activity group remains untouched in DOM */ }
-    return true;
-  } finally {
-    loadingOlderChunk = false;
-  }
+  };
+  void work().catch(() => {});
+  return true;
 }
 
 function installHistory(history, match, leafId) {
+  historyChunkEpoch++;
+  loadingOlderChunk = false;
   cancelBrowserReply();
   reportedChanges.setHistory(history);
   const matched = match?.entryId && history.findLast(entry =>
@@ -3906,8 +4078,58 @@ async function refreshSettledHistory(current, epoch) {
       identityBlocked || selectionProblem) return;
   const wasFollowing = timelineScroller.isFollowingTail();
   const previousScroll = turns.scrollTop;
+  const openOuterIds = new Set();
+  for (const group of turns.querySelectorAll('details.processing-activity[open]')) {
+    for (const li of group.querySelectorAll('li[data-tool-call-id]')) {
+      if (li.dataset.toolCallId) openOuterIds.add(li.dataset.toolCallId);
+    }
+  }
+  const openInnerIds = new Set();
+  const savedTimes = new Map();
+  for (const [id, card] of toolCards.entries()) {
+    if (card.item.querySelector('.tool-card-details')?.open) openInnerIds.add(id);
+    const timeEl = card.item.querySelector('.tool-card-time');
+    if (timeEl && !timeEl.hidden && timeEl.textContent) savedTimes.set(id, timeEl.textContent);
+  }
+  const active = document.activeElement;
+  let focusToolId = null;
+  let focusOuterToolId = null;
+  if (active && turns.contains(active)) {
+    const activeToolRow = active.closest('li[data-tool-call-id]');
+    if (activeToolRow && active.closest('.tool-card-details > summary')) {
+      focusToolId = activeToolRow.dataset.toolCallId || null;
+    } else if (active.matches('.processing-activity > summary')) {
+      const firstRow = active.parentElement?.querySelector('li[data-tool-call-id]');
+      focusOuterToolId = firstRow?.dataset.toolCallId || null;
+    }
+  }
   setSelected(result.row);
   installHistory(result.history, undefined, result.leafId);
+  for (const id of openOuterIds) {
+    const outer = toolCards.get(id)?.item?.closest?.('.processing-activity');
+    if (outer) outer.open = true;
+  }
+  for (const id of openInnerIds) {
+    const inner = toolCards.get(id)?.item?.querySelector?.('.tool-card-details');
+    if (inner) inner.open = true;
+  }
+  for (const [id, timeText] of savedTimes.entries()) {
+    const timeEl = toolCards.get(id)?.item?.querySelector?.('.tool-card-time');
+    if (timeEl) {
+      timeEl.textContent = timeText;
+      timeEl.hidden = false;
+      const summary = timeEl.closest('summary');
+      if (summary?.dataset?.baseLabel) {
+        summary.setAttribute('aria-label', `${summary.dataset.baseLabel}, ${timeText}`);
+      }
+    }
+  }
+  if (focusToolId) {
+    toolCards.get(focusToolId)?.item?.querySelector?.('.tool-card-details > summary')?.focus({ preventScroll: true });
+  } else if (focusOuterToolId) {
+    toolCards.get(focusOuterToolId)?.item?.closest?.('.processing-activity')
+      ?.querySelector?.(':scope > summary')?.focus({ preventScroll: true });
+  }
   if (wasFollowing) {
     timelineScroller.setFollowTail(true);
     followConversation();
@@ -4500,7 +4722,7 @@ stopPrompt.addEventListener('click', async () => {
     controls();
   }
 });
-async function ensureInteractive(mode) {
+async function ensureInteractive(mode, { preservePlanCard = false, onPendingReview } = {}) {
   if (interactive) return true;
   let result = await window.ompDesktop.switchInteractive(owner);
   if (result.reason === 'unfiled') {
@@ -4522,7 +4744,10 @@ async function ensureInteractive(mode) {
   writerProject = result.cwd;
   if (result.newIdentity) installHistory([]);
   showIdentity(result);
-  if (result.pendingReview) planCard.render(result.pendingReview);
+  if (result.pendingReview) {
+    onPendingReview?.(result.pendingReview);
+    if (!preservePlanCard) planCard.render(result.pendingReview);
+  }
   void syncResearchState();
   return true;
 }
@@ -5310,6 +5535,7 @@ function connectionClosed({ generation, message }) {
   }
   connected = false;
   highlightedHandle = writerPanelHandle = undefined;
+  document.getElementById('connection-session').textContent = '';
   setPanelScope({ handle: undefined });
   showSummary();
   connectionDetails.hidden = true;
@@ -5387,6 +5613,7 @@ async function openPreview(row, match) {
           sessionInfo.setPreview({ context: preview.context, cost: preview.savedCost });
         }
         const anchor = installHistory(preview.history, match, preview.leafId);
+        if (preview.pendingPlanReview) planCard.render({ ...preview.pendingPlanReview, reopened: true });
         savedRetryEntry = preview.failedEntryId;
         identityStatus.textContent = '';
         connectionStatus.className = '';
@@ -5528,7 +5755,7 @@ newChatDialog.addEventListener('close', async () => {
 });
 
 async function navigate(row, match, unsentKey, folder, localTarget = false) {
-  if (!canNavigate()) return;
+  if (localTarget ? (!cliReady || !project || busy) : !canNavigate()) return;
   if (codexDot?.isActive()) await codexDot.deactivate();
   if (row && !match && !sessionNavigator.has(row.handle)) return;
   const sameChat = row && selected?.handle === row.handle;
@@ -5537,7 +5764,7 @@ async function navigate(row, match, unsentKey, folder, localTarget = false) {
     promptText.focus();
     return;
   }
-  const retain = connected && (turnBusy || dialogWaiting || backgroundSubagentsBusy);
+  const retain = connected && (turnBusy || dialogWaiting || backgroundSubagentsBusy || planReviewPending());
   if (!localTarget && !unsentKey && (row || !folder || folder.token)) {
     let routed;
     busy = true;
@@ -5642,6 +5869,37 @@ function leaveUnfiledChat(projectScope) {
   turnPreview.hidden = true;
   setPanelScope(projectScope ? {} : { handle: undefined });
 }
+
+function canReconnectChat() {
+  return cliReady && filedDraft && Boolean(selected?.id) && !selectionProblem &&
+    !cannotSwitch() && !catalogBusy && !settlingHistory && !backgroundSubagentsBusy && !planReviewPending();
+}
+
+document.getElementById('reconnect-chat').addEventListener('click', async () => {
+  if (!canReconnectChat()) return;
+  const { id, cwd } = selected;
+  // An interactive writer in ordinary Tools mode needs no PTY on reconnect.
+  // The RPC writer reloads the enabled desktop extensions, including Computer Use.
+  const restoreMode = interactive && activeMode !== 'tools' ? activeMode : undefined;
+  document.getElementById('chat-info').hidePopover();
+  busy = true;
+  controls();
+  try {
+    if (!await closeWriter(true)) return;
+    await loadSessions();
+    if (selected?.id !== id || selected.cwd !== cwd || !highlightedHandle || selectionProblem) return;
+    const current = await openControlWriter();
+    if (current === undefined) return;
+    if (restoreMode && !await ensureInteractive(restoreMode)) return;
+    connectionStatus.textContent = 'Reconnected to OMP. No prompt was sent.';
+  } catch {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = 'Could not reconnect to this saved chat. Your draft was kept; no prompt was sent.';
+  } finally {
+    busy = false;
+    controls();
+  }
+});
 
 async function disconnectChat() {
   if (busy || compaction || accepting || admitting || changingOptions || researchBusy() || !connected) return;

@@ -126,7 +126,7 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
     throw new Error(`enable did not reach ready: ${await evaluate(`JSON.stringify({ checked: document.getElementById('settings-computer-use-toggle').checked, status: document.getElementById('settings-computer-use-status').textContent })`)}`);
   });
   // The app already holds a writer for the most recent saved chat; enabling does not reconnect it.
-  assert.match(await readText('#settings-computer-use-status'), /Start a new connection to arm it in this chat/);
+  assert.match(await readText('#settings-computer-use-status'), /Reconnect chat/);
   await evaluate('closeFullSettings()');
 
   // Connect the seeded chat after enabling, so its new writer is instrumented.
@@ -215,9 +215,15 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
   await until(() => evaluate(`!${node('.omp-settings-computer-use-card')}?.hidden && !${node('#settings-computer-use-toggle')}.checked && !${node('#settings-computer-use-toggle')}.disabled`), 15000);
   await click('#settings-computer-use-toggle');
   await computer.button(ui.pid, 'Enable Linux computer use?', 'Enable Computer Use');
-  await until(async () => (await readText('#settings-computer-use-status')).includes('Start a new connection to arm it in this chat'), 20000);
+  await until(async () => (await readText('#settings-computer-use-status')).includes('Reconnect chat'), 20000);
   assert.equal(await evaluate(`${node('#settings-computer-use-toggle')}.checked`), true);
   assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true });
+
+  await evaluate('closeFullSettings()');
+  await click('#chat-info-trigger');
+  await click('#reconnect-chat');
+  await until(() => evaluate(`!busy && connected && document.getElementById('connection-session').textContent === ${q(work.id)}`));
+  await turn('fixture computer observe', [{ title: 'Allow Linux Computer Use for this Desktop session?', accept: true }], 'COMPUTER-OBSERVE:OMP Fixture Alpha:markers-present');
 
   // 8. Relaunch Desktop with the same profile: enable stays on, but the combined permission is asked once again for the new launch.
   await evaluate('closeFullSettings()');

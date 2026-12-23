@@ -228,3 +228,74 @@ test('passive projection agrees with a real held CLI writer while preserving the
     assert.deepEqual(await f.lease(cwd, chat.id), leases);
     assert.equal(f.server.completionCalls, calls);
   });
+
+test('readSessionPreview projects unresolved pendingPlanReview for reopened Plan Mode chats and clears it on decision or user turn', async t => {
+  const f = corpus(t), catalog = new SessionCatalog(), { file, chat } = f;
+  const original = fs.readFileSync(file);
+  const custom = (id, parentId, data) => ({
+    type: 'custom', id, parentId, timestamp: '2026-04-12T10:00:00.000Z',
+    customType: 'omp-desktop.plan-review', data,
+  });
+  const baseLeaf = (await catalog.preview(await select(catalog, f.options, chat.id))).leafId;
+
+  // (a) Unresolved :preview with explicit options & title
+  append(file, custom('pr1', baseLeaf, {
+    recordId: 'omp-desktop-plan-review:rev-1:preview',
+    reviewId: 'rev-1',
+    kind: 'preview',
+    title: 'Migration Plan',
+    content: '# Plan review: Migration Plan\n\nStep 1: migrate schema.',
+    options: [
+      { id: 'execute', label: 'Yes, implement it', enabled: true, roleTiers: ['default'] },
+      { id: 'refine', label: 'Request changes', enabled: true },
+    ],
+  }));
+  let preview = await catalog.preview(await select(catalog, f.options, chat.id));
+  assert.equal(preview.status, 'ready');
+  assert.deepEqual(preview.pendingPlanReview, {
+    reviewId: 'rev-1',
+    title: 'Migration Plan',
+    content: 'Step 1: migrate schema.',
+    options: [
+      { id: 'execute', label: 'Yes, implement it', enabled: true, roleTiers: ['default'] },
+      { id: 'refine', label: 'Request changes', enabled: true },
+    ],
+  });
+
+  // (b) :decision:save keeps pendingPlanReview intact
+  append(file, custom('pr2', 'pr1', {
+    recordId: 'omp-desktop-plan-review:rev-1:decision:save',
+    reviewId: 'rev-1',
+    kind: 'decision',
+    content: 'Save this plan',
+  }));
+  preview = await catalog.preview(await select(catalog, f.options, chat.id));
+  assert.equal(preview.pendingPlanReview?.reviewId, 'rev-1');
+
+  // (c) :decision:execute clears pendingPlanReview
+  append(file, custom('pr3', 'pr2', {
+    recordId: 'omp-desktop-plan-review:rev-1:decision:execute',
+    reviewId: 'rev-1',
+    kind: 'decision',
+    content: 'Yes, implement it',
+  }));
+  preview = await catalog.preview(await select(catalog, f.options, chat.id));
+  assert.equal(preview.pendingPlanReview, undefined);
+
+  // (d) Legacy :preview without persisted options falls back to default 5 options, cleared by subsequent user turn
+  fs.writeFileSync(file, original);
+  append(file, custom('pr4', baseLeaf, {
+    recordId: 'omp-desktop-plan-review:rev-legacy:preview',
+    kind: 'preview',
+    content: '# Plan review: Legacy Plan\n\nLegacy body',
+  }));
+  preview = await catalog.preview(await select(catalog, f.options, chat.id));
+  assert.equal(preview.pendingPlanReview?.reviewId, 'rev-legacy');
+  assert.equal(preview.pendingPlanReview?.title, 'Legacy Plan');
+  assert.equal(preview.pendingPlanReview?.content, 'Legacy body');
+  assert.equal(preview.pendingPlanReview?.options.length, 5);
+
+  append(file, message('u-after', 'pr4', 'user', 'Actually never mind, do something else.'));
+  preview = await catalog.preview(await select(catalog, f.options, chat.id));
+  assert.equal(preview.pendingPlanReview, undefined);
+});

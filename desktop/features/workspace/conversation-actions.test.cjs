@@ -52,6 +52,80 @@ async function setup(t, seed, { noAutoResize = true } = {}) {
   return { fixture, chats, northPng, southPng, evaluate, click, choose, ready, display, win };
 }
 
+test('Reconnect chat preserves the verified transcript and draft and reloads Computer Use', options, async t => {
+  const ui = await setup(t, async (fixture, north) => {
+    const { writeComputerUsePreferences } = require('../computer-use/preferences.cjs');
+    const { setBrowserSkillEnabled } = require('../browser/browser-skill.cjs');
+    await writeComputerUsePreferences(path.join(fixture.env.HOME, 'electron'), { enabled: true });
+    assert.equal((await setBrowserSkillEnabled(fixture.agent, true)).enabled, true);
+    return [await fixture.seedChat(north, { text: 'Reconnect fixture anchor' })];
+  });
+  const [chat] = ui.chats;
+  await ui.choose(chat);
+  await ui.click('#chat-info-trigger');
+  await ui.click('#reconnect-chat');
+  await until(() => ui.evaluate('connected && !busy'));
+  await until(() => ui.evaluate('ompDesktop.computerUseStatus().then(status => status.instrumented)'));
+  assert.equal(await ui.evaluate('ensureInteractive("tools")'), true);
+  const status = await ui.evaluate('ompDesktop.computerUseStatus()');
+  assert.equal(status.instrumented, false);
+  assert.match(status.diagnostic, /Reconnect chat/);
+  const draft = 'Keep this unsent draft';
+  await ui.evaluate(`${node('#prompt-text')}.value = ${q(draft)};
+    ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }));`);
+  const before = await ui.evaluate(`[owner, ${node('#turns')}.querySelectorAll(':scope > li[data-role=user]').length]`);
+  let advertised = [];
+  let admissions = 0;
+  ui.fixture.server.on('request', req => {
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') return;
+    admissions++;
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      advertised = JSON.parse(Buffer.concat(chunks)).tools?.map(tool => tool.function.name) ?? [];
+    });
+  });
+  await ui.click('#chat-info-trigger');
+  await ui.click('#reconnect-chat');
+  await until(() => ui.evaluate('connected && !busy && !interactive'));
+  await until(() => ui.evaluate('ompDesktop.computerUseStatus().then(status => status.instrumented)'));
+  assert.notEqual(await ui.evaluate('owner'), before[0]);
+  assert.equal(await ui.evaluate(`${node('#connection-session')}.textContent`), chat.id);
+  assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), draft);
+  assert.equal(await ui.evaluate(`${node('#turns')}.querySelectorAll(':scope > li[data-role=user]').length`), before[1]);
+  assert.match(await ui.evaluate(`${node('#turns')}.textContent`), /Reconnect fixture anchor/);
+  assert.equal(admissions, 0, 'reconnect never submits a prompt');
+
+  const held = ui.fixture.server.holdNextReply();
+  try {
+    await ui.click('#send-prompt');
+    await held.entered;
+    await ui.click('#chat-info-trigger');
+    assert.equal(await ui.evaluate(`${node('#reconnect-chat')}.disabled`), true, 'do not interrupt an active turn');
+  } finally { held.release(); }
+  await until(() => ui.evaluate('!turnBusy && !admitting && !settlingHistory'));
+  assert.equal(admissions, 1);
+  assert.ok(advertised.includes('computer_use_linux'), advertised.join(', '));
+});
+
+test('a standalone sandbox image link opens the verified OMP temp image from saved chat', options, async t => {
+  const ui = await setup(t, async (fixture, north, _south, png) => {
+    const file = path.join(fixture.env.TMPDIR, 'omp-image-e29ca829b20402fc.png');
+    fs.writeFileSync(file, png);
+    const destination = `sandbox:${encodeURI(file)}`;
+    const reply = `[View the image](${destination})\n\n[rejected](sandbox:/etc/private.png)`;
+    return [await fixture.seedChat(north, { text: `fixture sandbox image ${destination}`, expectedReply: reply })];
+  });
+  await ui.choose(ui.chats[0]);
+  const link = '#turns [data-role=assistant] a.project-image-link';
+  await until(() => ui.evaluate(`!!${node(link)}`));
+  assert.equal(await ui.evaluate(`${node(link)}.textContent`), 'View the image');
+  assert.equal(await ui.evaluate(`document.querySelectorAll(${q(link)}).length`), 1);
+  await ui.click(link);
+  await until(() => ui.evaluate(`${node('#image-dialog')}.open`));
+  assert.equal(await ui.evaluate(`${node('#image-full')}.src`), `data:image/png;base64,${ui.northPng.toString('base64')}`);
+});
+
 test('visible final project-image references load verified thumbnails without a preview button', options, async t => {
   const sourceReply = 'A current project image: [Portrait](./output/portrait.png)\n\nOrdinary output/portrait.png prose; [rejected](../outside.png)\n\n~~~md\n[code](output/not-a-preview.png)\n~~~';
   const ui = await setup(t, async (f, north, south) => [

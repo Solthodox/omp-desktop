@@ -1,4 +1,6 @@
 const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
+const { blobSizedPng } = require('../../test/helpers/png-fixture.cjs');
 const { test } = require('node:test');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -43,6 +45,34 @@ test('image preview returns only validated bytes for the selected chat project',
     assert.equal((await preview({ handle: 'another-chat', relative: 'nested/tile.png' })).status, 'error');
     assert.equal((await preview({ relative: 'nested/tile.png' })).status, 'error');
   });
+});
+
+test('sandbox image preview is confined to regular OMP images in the host temp directory', async t => {
+  const tmp = os.tmpdir();
+  const names = Array.from({ length: 4 }, () => `omp-image-${randomBytes(8).toString('hex')}.png`);
+  const [image, symlink, hardlink, corrupt] = names.map(name => path.join(tmp, name));
+  t.after(() => { for (const file of [image, symlink, hardlink, corrupt]) fs.rmSync(file, { force: true }); });
+  const png = blobSizedPng();
+  const outside = fs.mkdtempSync(path.join(tmp, 'omp-image-test-'));
+  t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+  const outsideImage = path.join(outside, names[0]);
+  fs.writeFileSync(outsideImage, png);
+  fs.writeFileSync(image, png, { flag: 'wx' });
+  fs.symlinkSync(image, symlink);
+  fs.linkSync(image, hardlink);
+  fs.writeFileSync(corrupt, 'not an image', { flag: 'wx' });
+  const preview = previewFor(tmp);
+  const open = (file, handle = 'selected-chat') => preview({ handle, relative: `sandbox:${file}` });
+  assert.equal((await open(image)).status, 'error', 'hardlinked originals are refused too');
+  assert.equal((await open(hardlink)).status, 'error');
+  fs.unlinkSync(hardlink);
+  for (const target of [symlink, corrupt, `${tmp}/../${path.basename(tmp)}/${names[0]}`, outsideImage]) {
+    assert.equal((await open(target)).status, 'error', target);
+  }
+  assert.deepEqual(await open(image), { status: 'ready', mimeType: 'image/png', data: png.toString('base64') });
+  assert.equal((await open(image, 'stale-chat')).status, 'error');
+  fs.unlinkSync(image);
+  assert.equal((await open(image)).status, 'error', 'expired temp image');
 });
 
 test('image preview refuses symlinks, spoofed extensions, corrupt images and oversized images', async () => {

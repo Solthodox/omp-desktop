@@ -58,7 +58,8 @@ test('live RPC keeps one compact tool summary and preserves settled history', {
     assert.equal(await read(`${activity}.open`), false, 'the tool history starts collapsed');
     await read(`${activity}.querySelector(":scope > summary").click()`);
     assert.equal(await read(`${activity}.querySelector(".tool-card-presenter").checkVisibility()`), true);
-    await read(`${activity}.querySelector(":scope > summary").click()`);
+    await read(`${activity}.querySelector(".tool-card-details > summary").click()`);
+    assert.equal(await read(`${activity}.querySelector(".tool-card-details").open`), true);
     await until(() => read(`${latestActivity}.textContent.includes("PRIVATE_TOOL_RESULT")`), 15000);
     assert.equal(await read(`${latestActivity}.textContent.includes("PRIVATE_TOOL_RESULT")`), true,
       'credential-bearing tool output is shown in the live timeline');
@@ -70,11 +71,32 @@ test('live RPC keeps one compact tool summary and preserves settled history', {
     await until(async () => await phase() === 'Responding', 6000).catch(async () => { throw new Error(`${surface}: expected Responding, got ${await phase()}`); });
     assert.equal(await read(`document.querySelector('#turns').textContent.includes('Visible response ${surface}.')`), true);
     running.finish();
-    await until(() => read('!turnBusy && !cannotSwitch()'), 15000);
-    assert.equal(await read('document.querySelector("#turns .processing-activity").open'), false,
-      'settled processing history is collapsed by default');
+    await until(() => read('!turnBusy && !cannotSwitch() && !settlingHistory'), 15000);
+    // Allow verified same-session refreshSettledHistory to complete and verify open state survives.
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal(await read('document.querySelector("#turns .processing-activity").open'), true,
+      'user-opened activity group stays open through state changes and same-session refresh');
+    assert.equal(await read('document.querySelector("#turns .processing-activity .tool-card-details").open'), true,
+      'user-opened tool row stays open through state changes and same-session refresh');
     assert.equal(await read('document.querySelectorAll("#turns .processing-activity .activity-body li[data-tool-call-id]").length'), 1,
       'settled processing history retains the completed tool card');
-    assert.match(await read('document.querySelector("#turns .processing-activity > summary").textContent'), /^Processed for /u);
+    assert.match(await read('document.querySelector("#turns .processing-activity > summary").textContent'), /^Processed/u);
+    assert.equal(await read(`document.querySelector('#turns > li[data-role="assistant"]:last-child .message-body')?.textContent.includes('Visible response ${surface}.')`), true,
+      'final assistant answer stays outside activity');
+
+    // Second untouched turn verifies default collapse on a separate group.
+    marker = `PHASE-UNTOUCHED-${surface}`; running = undefined; stage = 0;
+    await read(`document.querySelector('#prompt-text').value=${JSON.stringify(marker)}; document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('#send-prompt').click()`);
+    await until(() => running?.stage === 1, 10000);
+    running.send({ tool_calls: [{ index: 0, id: `untouched-tool-${surface}`, type: 'function',
+      function: { name: 'bash', arguments: JSON.stringify({ command: 'echo UNTOUCHED_OK' }) } }] });
+    running.finish('tool_calls');
+    await until(() => running?.stage === 2, 15000);
+    running.send({ content: 'Untouched response.' });
+    running.finish();
+    await until(() => read('!turnBusy && !cannotSwitch() && !settlingHistory'), 15000);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const groups = await read(`Array.from(document.querySelectorAll('#turns .processing-activity'), g => g.open)`);
+    assert.deepEqual(groups, [true, false], 'untouched second group remains collapsed while first stays open');
   }
 });

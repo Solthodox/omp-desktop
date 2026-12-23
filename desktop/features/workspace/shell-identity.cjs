@@ -16,14 +16,15 @@ async function verifiedDirectory(cwd) {
 function createWriterWorkspaceIdentities(registry) {
   const acknowledgments = new WeakMap();
   return {
-    acknowledge(writer, executable, { sessionId, continuation }) {
+    acknowledge(writer, executable, { sessionId, continuation, adoptWorkspace = false }) {
       const target = writer.target;
       if (continuation || !target?.id || sessionId !== target.id || !target.path || !writer.effectiveProfile) return;
       const row = { ...target, executable, profile: writer.effectiveProfile };
       const previous = acknowledgments.get(writer);
       if (!target.identity && !writer.newSession) return;
       const key = target.identity ? savedWorkspaceKey(row) : previous?.key ?? `provisional:${randomUUID()}`;
-      if (previous && journalMatch(previous.row) === journalMatch(row) && target.identity) registry()?.migrate(previous.key, key);
+      if (previous && target.identity && (adoptWorkspace || journalMatch(previous.row) === journalMatch(row)))
+        registry()?.migrate(previous.key, key);
       acknowledgments.set(writer, { row, key });
     },
     get(writer) { return acknowledgments.get(writer); },

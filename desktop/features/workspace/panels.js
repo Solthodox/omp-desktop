@@ -106,7 +106,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
       group.append(close);
     }
     tab.addEventListener('click', () => select(item, true, true));
-    tab.addEventListener('keydown', event => {
+    group.addEventListener('keydown', event => {
       const position = items.indexOf(item);
       let next;
       if (event.key === 'Home') next = items[0];
@@ -115,6 +115,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
       else if (event.key === 'ArrowRight') next = items[(position + 1) % items.length];
       else if (event.key === 'Delete') {
         event.preventDefault();
+        if (item.descriptor.kind === 'new') return;
         void closeItem(item, true);
         return;
       } else return;

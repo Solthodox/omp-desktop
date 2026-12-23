@@ -61,3 +61,49 @@ test('browser bridge binds loopback only, enforces bearer tokens, and dispatches
   });
   assert.equal(afterRevoke.status, 401);
 });
+
+test('Plan browser tokens allow observation only, including after workspace changes', async t => {
+  const calls = [];
+  const bridge = createBrowserBridge({ dispatch(key, { action }, readOnly) { calls.push([key, action, readOnly]); } });
+  t.after(() => bridge.close());
+  let workspace = 'first';
+  const session = await bridge.issueSession(() => workspace, { readOnly: true });
+  const send = action => fetch(`${session.url}/action`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${session.token}` },
+    body: JSON.stringify({ action, readOnly: false }),
+  });
+  assert.equal((await send('snapshot')).status, 200);
+  workspace = 'second';
+  assert.equal((await send('screenshot')).status, 200);
+  for (const action of ['navigate', 'click', 'press', 'type', 'scroll', 'back', 'forward', 'reload'])
+    assert.equal((await send(action)).status, 403, action);
+  assert.deepEqual(calls, [['first', 'snapshot', true], ['second', 'screenshot', true]]);
+  session.revoke();
+  assert.equal((await send('snapshot')).status, 401);
+});
+
+test('plan-guarded browser tokens become writable when the writer leaves Plan mode', async t => {
+  const calls = [];
+  const bridge = createBrowserBridge({ dispatch(key, { action }, readOnly) { calls.push([key, action, readOnly]); } });
+  t.after(() => bridge.close());
+  let workspace = 'plan-workspace';
+  let plan = true;
+  const session = await bridge.issueSession(() => workspace, { readOnly: () => plan });
+  const send = action => fetch(`${session.url}/action`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${session.token}` },
+    body: JSON.stringify({ action }),
+  });
+  assert.equal((await send('snapshot')).status, 200);
+  assert.equal((await send('navigate')).status, 403);
+  plan = false;
+  workspace = 'execution-workspace';
+  assert.equal((await send('reload')).status, 200);
+  assert.deepEqual(calls, [
+    ['plan-workspace', 'snapshot', true],
+    ['execution-workspace', 'reload', false],
+  ]);
+  session.revoke();
+  assert.equal((await send('snapshot')).status, 401);
+});
