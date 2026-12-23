@@ -29,8 +29,10 @@
   window.createCodexDotController = function createCodexDotController({
     api,
     navButton,
+    navLabel,
     navBadge,
     view,
+    headerTitle,
     stage,
     stageMessage,
     backBtn,
@@ -42,6 +44,8 @@
     pcToggleBtn,
     pcStatusLabel,
     pcDrawer,
+    pcDrawerTitle,
+    pcDrawerBadge,
     pcAuthState,
     pcCliState,
     pcDaemonState,
@@ -74,8 +78,25 @@
     let paused = false;
     let pcDrawerOpen = false;
     let pcBusy = false;
+    let refreshInFlight = null;
+    let refreshInFlightDot = false;
     let latestRemote = null;
+    let dotDisplayName = '';
     let layoutRaf = 0;
+
+    function applyDotName(nextName) {
+      const clean = typeof nextName === 'string' ? nextName.trim().slice(0, 64) : '';
+      dotDisplayName = clean;
+      const label = dotDisplayName || 'Dot';
+      if (navLabel) navLabel.textContent = label;
+      if (headerTitle) headerTitle.textContent = label;
+      if (pcDrawerTitle) pcDrawerTitle.textContent = `Connect this PC to ${label}`;
+      if (homeBtn) {
+        homeBtn.title = `Go to ${label} home`;
+        homeBtn.setAttribute('aria-label', `Go to ${label} home`);
+      }
+      if (view) view.setAttribute('aria-label', label);
+    }
 
     function setNavVisible(nextEnabled) {
       enabled = Boolean(nextEnabled);
@@ -87,13 +108,17 @@
 
     function updateSurfaceUi(surface) {
       if (!surface) return;
-      if (backBtn) backBtn.disabled = !surface.canGoBack;
+      if (backBtn) {
+        const canGoBack = Boolean(surface.canGoBack);
+        backBtn.disabled = !canGoBack;
+        backBtn.hidden = !canGoBack;
+      }
       if (stageMessage) {
         if (surface.error) {
           stageMessage.textContent = surface.error;
           stageMessage.hidden = false;
         } else if (surface.loading) {
-          stageMessage.textContent = 'Loading Codex Dot…';
+          stageMessage.textContent = `Loading ${dotDisplayName || 'Dot'}…`;
           stageMessage.hidden = false;
         } else {
           stageMessage.textContent = '';
@@ -108,45 +133,49 @@
       const cli = snapshot?.cli || {};
       const executor = snapshot?.executor || {};
 
+      const discoveredName = executor.dotName || snapshot?.dotName || '';
+      if (discoveredName) applyDotName(discoveredName);
+
       const isConnected = executor.state === 'connected';
       const isAttached = isConnected && executor.dotAttached === true;
       const isPending = executor.state === 'connecting' || executor.state === 'reconnecting' ||
         (isConnected && executor.dotAttached === false);
 
-      if (pcStatusLabel) {
-        if (isAttached) {
-          pcStatusLabel.textContent = 'PC connected';
-        } else if (isConnected && executor.dotAttached === false) {
-          pcStatusLabel.textContent = 'PC online · Attach';
-        } else if (isConnected) {
-          pcStatusLabel.textContent = 'PC online';
-        } else if (executor.state === 'connecting') {
-          pcStatusLabel.textContent = 'Connecting PC…';
-        } else if (executor.state === 'reconnecting') {
-          pcStatusLabel.textContent = 'Reconnecting PC…';
-        } else if (!cli.available) {
-          pcStatusLabel.textContent = 'PC · CLI missing';
-        } else if (!cli.execServerSupported) {
-          pcStatusLabel.textContent = 'PC · Update CLI';
-        } else if (!auth.available) {
-          pcStatusLabel.textContent = 'PC · Sign in';
-        } else {
-          pcStatusLabel.textContent = 'Connect PC';
-        }
-      }
+      let pillText = 'Connect PC';
+      if (isAttached) pillText = 'PC connected';
+      else if (isConnected && executor.dotAttached === false) pillText = 'Attach PC';
+      else if (isConnected) pillText = 'PC online';
+      else if (executor.state === 'connecting') pillText = 'Connecting…';
+      else if (executor.state === 'reconnecting') pillText = 'Reconnecting…';
+      else if (!cli.available) pillText = 'CLI missing';
+      else if (!cli.execServerSupported) pillText = 'Update CLI';
+      else if (!auth.available) pillText = 'Sign in CLI';
+
+      if (pcStatusLabel) pcStatusLabel.textContent = pillText;
       if (pcToggleBtn) {
         pcToggleBtn.classList.toggle('is-connected', isAttached || (isConnected && executor.dotAttached !== false));
         pcToggleBtn.classList.toggle('is-pending', isPending);
       }
+      if (pcDrawerBadge) {
+        pcDrawerBadge.textContent = isAttached
+          ? 'Connected'
+          : isConnected
+            ? 'Online'
+            : executor.state === 'connecting'
+              ? 'Connecting'
+              : executor.state === 'reconnecting'
+                ? 'Reconnecting'
+                : executor.state === 'unavailable'
+                  ? 'Unavailable'
+                  : 'Disconnected';
+        pcDrawerBadge.classList.toggle('is-connected', isAttached || (isConnected && executor.dotAttached !== false));
+        pcDrawerBadge.classList.toggle('is-pending', isPending);
+      }
       if (navBadge) {
-        navBadge.textContent = isConnected
-          ? 'PC on'
-          : executor.state === 'connecting'
-            ? 'Connecting'
-            : executor.state === 'reconnecting'
-              ? 'Reconnecting'
-              : 'Codex';
-        navBadge.classList.toggle('is-connected', isConnected);
+        const showStatusDot = isConnected || isPending;
+        navBadge.hidden = !showStatusDot;
+        navBadge.classList.toggle('is-connected', isConnected && !isPending);
+        navBadge.classList.toggle('is-pending', isPending);
       }
 
       if (pcAuthState) {
@@ -180,7 +209,7 @@
       const canDetach = Boolean(!pcBusy && auth.available && (executor.dotAttached === true || executor.running));
 
       if (pcStartBtn) {
-        pcStartBtn.textContent = needsAttachOnly ? 'Attach to Dot' : 'Connect this PC';
+        pcStartBtn.textContent = needsAttachOnly ? `Attach to ${dotDisplayName || 'Dot'}` : 'Connect this PC';
         pcStartBtn.dataset.action = needsAttachOnly ? 'attach' : 'start';
         pcStartBtn.disabled = !canConnectOrAttach;
       }
@@ -188,6 +217,7 @@
         pcStopBtn.disabled = !canDisconnect;
       }
       if (pcDetachBtn) {
+        pcDetachBtn.textContent = `Detach from ${dotDisplayName || 'Dot'}`;
         pcDetachBtn.disabled = !canDetach;
       }
       if (pcRefreshBtn) pcRefreshBtn.disabled = pcBusy;
@@ -196,6 +226,7 @@
     function applyState(state) {
       if (!state || typeof state !== 'object') return;
       setNavVisible(state.enabled === true);
+      if (typeof state.dotName === 'string') applyDotName(state.dotName);
       if (state.surface) updateSurfaceUi(state.surface);
       if (state.remote && !pcBusy) renderRemoteSnapshot(state.remote);
     }
@@ -241,16 +272,29 @@
 
     async function refreshRemote({ includeDot = false, statusOverride = '' } = {}) {
       if (typeof api.codexDotRemoteStatus !== 'function') return;
-      pcBusy = true;
-      renderRemoteSnapshot(latestRemote, statusOverride || 'Checking local Codex sign-in and Dot computer status…');
-      try {
-        const result = await api.codexDotRemoteStatus(includeDot);
-        pcBusy = false;
-        renderRemoteSnapshot(result, statusOverride);
-      } catch {
-        pcBusy = false;
-        renderRemoteSnapshot(null, 'Could not inspect the local PC Dot connector.');
+      if (refreshInFlight && (!includeDot || refreshInFlightDot)) {
+        return refreshInFlight;
       }
+      pcBusy = true;
+      refreshInFlightDot = Boolean(includeDot);
+      renderRemoteSnapshot(latestRemote, statusOverride || 'Checking local Codex sign-in and Dot computer status…');
+      const run = (async () => {
+        try {
+          const result = await api.codexDotRemoteStatus(includeDot);
+          if (refreshInFlight === run) pcBusy = false;
+          renderRemoteSnapshot(result, statusOverride);
+        } catch {
+          if (refreshInFlight === run) pcBusy = false;
+          renderRemoteSnapshot(null, 'Could not inspect the local PC Dot connector.');
+        } finally {
+          if (refreshInFlight === run) {
+            refreshInFlight = null;
+            refreshInFlightDot = false;
+          }
+        }
+      })();
+      refreshInFlight = run;
+      return run;
     }
 
     function setPcDrawerOpen(next) {
@@ -270,11 +314,12 @@
     async function runRemoteAction(action) {
       if (pcBusy || typeof api.codexDotRemoteAction !== 'function') return;
       pcBusy = true;
+      const targetName = dotDisplayName || 'Dot';
       renderRemoteSnapshot(latestRemote,
-        action === 'start' ? 'Registering this PC and connecting `codex exec-server` to Dot…'
-          : action === 'attach' ? 'Attaching this PC to Dot…'
-            : action === 'detach' ? 'Disconnecting and detaching this PC from Dot…'
-              : 'Disconnecting this PC from Dot…');
+        action === 'start' ? `Registering this PC and connecting to ${targetName}…`
+          : action === 'attach' ? `Attaching this PC to ${targetName}…`
+            : action === 'detach' ? `Disconnecting and detaching this PC from ${targetName}…`
+              : `Disconnecting this PC from ${targetName}…`);
       try {
         const res = await api.codexDotRemoteAction(action);
         pcBusy = false;
@@ -309,11 +354,12 @@
           await deactivate({ notify: true });
           return;
         }
+        if (typeof res?.dotName === 'string') applyDotName(res.dotName);
         if (res?.surface) updateSurfaceUi(res.surface);
         if (res?.remote) renderRemoteSnapshot(res.remote);
       } catch { /* ignore */ }
       syncBounds(true);
-      void refreshRemote({ includeDot: false });
+      void refreshRemote({ includeDot: true });
     }
 
     async function deactivate({ notify = false } = {}) {
@@ -484,8 +530,9 @@
           enableRow.toggle.disabled = false;
           persistRow.toggle.checked = st.persistSession !== false;
           persistRow.toggle.disabled = false;
+          const dotLabel = st.dotName || 'Dot';
           enableStatus.textContent = st.enabled
-            ? 'Codex Dot is shown in the left sidebar. Click Dot there to open your single persistent assistant, Live voice call, cloud computer, or Connect PC controls.'
+            ? `${dotLabel} is shown in the left sidebar. Click ${dotLabel} there to open your single persistent assistant, Live voice call, cloud computer, or Connect PC controls.`
             : 'Disabled. OMP Desktop remains completely independent of Codex until you opt in.';
           onStateChange(st);
         }
@@ -504,7 +551,7 @@
         if (res?.status === 'ready') {
           enableRow.toggle.checked = Boolean(res.enabled);
           enableStatus.textContent = res.enabled
-            ? 'Codex Dot is now available in the left sidebar.'
+            ? `${res.dotName || 'Dot'} is now available in the left sidebar.`
             : 'Codex Dot removed from the left sidebar.';
           onStateChange(res);
         } else {
@@ -550,6 +597,7 @@
         sessionStatus.textContent = res?.status === 'canceled'
           ? 'Clear canceled.'
           : (res?.message || 'Codex Dot session cleared.');
+        if (res?.status === 'cleared') onStateChange(res);
       } catch {
         sessionStatus.textContent = 'Could not clear Codex Dot session.';
       } finally {

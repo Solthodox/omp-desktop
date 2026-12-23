@@ -165,15 +165,18 @@ test('Codex Dot stays hidden by default, appears in the left sidebar on opt-in, 
     assert.equal(dotServer.dotHits(), 0);
     assert.equal(dotServer.apiHits(), 0);
 
-    // 3. Click Dot in left sidebar -> loads isolated loopback Dot page and shows single Dot view.
+    // 3. Click Dot in left sidebar -> loads isolated loopback Dot page, hides workspace toggle, and displays real Dot name.
     await read('document.getElementById("codex-dot-nav").click()');
     await until(() => read('document.body.classList.contains("codex-dot-active") && !document.getElementById("codex-dot-view").hidden'), 10000);
     await until(() => dotServer.dotHits() > 0, 15000);
+    await until(() => read('document.getElementById("codex-dot-title").textContent === "DotFixture" && document.getElementById("codex-dot-nav-label").textContent === "DotFixture"'), 15000);
+    assert.equal(await read('getComputedStyle(document.getElementById("toggle-workspace")).display'), 'none');
 
     // 4. Open "This PC" drawer -> displays read-only auth, exec-server readiness, and Dot attached computer without leaking token.
     await read('document.getElementById("codex-dot-pc-toggle").click()');
-    await until(() => read('!document.getElementById("codex-dot-pc-drawer").hidden && document.getElementById("codex-dot-pc-daemon").textContent.includes("Old-Laptop")'), 15000);
+    await until(() => read('!document.getElementById("codex-dot-pc-drawer").hidden && !document.getElementById("codex-dot-pc-start").disabled && document.getElementById("codex-dot-pc-daemon").textContent.includes("Old-Laptop")'), 15000);
     const drawerText = await read('document.getElementById("codex-dot-pc-drawer").textContent');
+    assert.match(drawerText, /Connect this PC to DotFixture/);
     assert.match(drawerText, /Signed in \(plus\)/);
     assert.match(drawerText, /0\.179\.0-ui-fixture · exec-server ready/);
     assert.match(drawerText, /Disconnected · DotFixture attached to Old-Laptop \(offline\)/);

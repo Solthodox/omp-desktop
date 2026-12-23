@@ -53,9 +53,9 @@ Use a disposable Linux amd64 OS account or VM (or explicitly review and install 
   - `OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_CLI="$(command -v omp)" node --test desktop/features/codex-dot/codex-dot-ui.test.cjs desktop/features/browser/browser-popup.test.cjs` → **2 passed, 0 failed, exit 0**.
   - `OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_CLI="$(command -v omp)" node --test desktop/features/workspace/settings-ui.test.cjs` → **1 passed, 0 failed, exit 0**.
 - Linux Debian package build & inspection:
-  - `npm run package:linux` → **exit 0**, artifact `dist/omp-desktop-1.0.0-amd64.deb`, SHA-256 `ee32bd79cd0985a19d740f0bce2d8c215fd4e0ccdd2fba0173bad54317ef102a`.
+  - `npm run package:linux` → **exit 0**, artifact `dist/omp-desktop-1.0.0-amd64.deb`, SHA-256 `ed84696b606727791b746d76bb5b062e64ebccd98175b8dff9dc28514e46bd31`.
   - `npm run test:package-linux` → **exit 0** (root-owned Chromium sandbox helper, AppArmor policy, sandboxed app-menu entry, all `codex-dot` runtime assets packaged, zero `*.test.cjs` files packaged).
-  - Packaged-binary UI run: `OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_CLI="$(command -v omp)" OMP_DESKTOP_TEST_BINARY="$PWD/dist/linux-unpacked/omp-desktop" node --test desktop/features/codex-dot/codex-dot-ui.test.cjs` → **1 passed, 0 failed, exit 0**.
+  - Packaged-binary UI run: `OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_CLI="$(command -v omp)" OMP_DESKTOP_TEST_BINARY="$PWD/dist/linux-unpacked/omp-desktop" node --test desktop/features/codex-dot/codex-dot-ui.test.cjs` → **1 passed, 0 failed, exit 0** (verifying real Dot name display in sidebar/header/drawer and `#toggle-workspace` hidden without overlap).
 - Offline roadmap / parity checks:
   - `python3 -B scripts/check_parity.py` → **exit 0** (`393 distinct features; 20 Working; 373 Not working; 59 docs pages`).
   - `python3 -B scripts/test_check_parity.py` → **8 tests OK, exit 0**.

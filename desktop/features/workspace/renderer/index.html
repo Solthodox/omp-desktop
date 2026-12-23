@@ -260,8 +260,8 @@
         </section>
         <button id="codex-dot-nav" class="codex-dot-nav" type="button" hidden>
           <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
-          <span class="codex-dot-nav-label">Dot</span>
-          <span id="codex-dot-nav-badge" class="codex-dot-nav-badge">Codex</span>
+          <span id="codex-dot-nav-label" class="codex-dot-nav-label">Dot</span>
+          <span id="codex-dot-nav-badge" class="codex-dot-nav-status" hidden aria-hidden="true"></span>
         </button>
         <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
         <button id="return-to-other-chat" type="button" hidden aria-hidden="true" style="display:none"></button>
@@ -363,45 +363,52 @@
       <header class="codex-dot-header">
         <div class="codex-dot-heading">
           <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
-          <h2>Dot</h2>
-          <span class="codex-dot-tag">Codex · experimental</span>
+          <h2 id="codex-dot-title">Dot</h2>
         </div>
         <div class="codex-dot-toolbar">
-          <button id="codex-dot-pc-toggle" class="codex-dot-pc-btn" type="button" aria-expanded="false" aria-controls="codex-dot-pc-drawer">
+          <button id="codex-dot-pc-toggle" class="codex-dot-pc-btn" type="button" aria-expanded="false" aria-controls="codex-dot-pc-drawer" title="Manage local PC connection">
             <span class="codex-dot-pc-dot" aria-hidden="true"></span>
             <span id="codex-dot-pc-label">Connect PC</span>
           </button>
-          <button id="codex-dot-back" type="button" title="Back" disabled>Back</button>
-          <button id="codex-dot-reload" type="button" title="Reload Dot">Reload</button>
-          <button id="codex-dot-home" type="button" title="Go to Dot home">Home</button>
-          <button id="codex-dot-external" type="button" title="Open in external browser">Browser</button>
-          <button id="codex-dot-settings" type="button" title="Codex Dot settings">Settings</button>
-          <button id="codex-dot-return" type="button" title="Return to OMP chat">OMP chat</button>
+          <span class="codex-dot-divider" aria-hidden="true"></span>
+          <div class="codex-dot-icon-group" role="group" aria-label="Dot view controls">
+            <button id="codex-dot-back" class="icon-button" type="button" title="Back" aria-label="Back" hidden disabled><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+            <button id="codex-dot-reload" class="icon-button" type="button" title="Reload" aria-label="Reload"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+            <button id="codex-dot-home" class="icon-button" type="button" title="Go to Dot home" aria-label="Go to Dot home"><svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg></button>
+            <button id="codex-dot-external" class="icon-button" type="button" title="Open in browser" aria-label="Open in browser"><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></button>
+            <button id="codex-dot-settings" class="icon-button" type="button" title="Codex Dot settings" aria-label="Codex Dot settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
+            <button id="codex-dot-return" class="icon-button" type="button" title="Return to OMP chat" aria-label="Return to OMP chat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+          </div>
         </div>
       </header>
       <section id="codex-dot-pc-drawer" class="codex-dot-pc-drawer" aria-label="Local PC Dot connection" hidden>
         <div class="codex-dot-pc-drawer-inner">
-          <div class="codex-dot-pc-drawer-head">
-            <h3>Connect this Linux PC to Dot</h3>
-            <button id="codex-dot-pc-close" type="button">Close</button>
-          </div>
-          <p class="scope-note">Registers this PC with Codex Cloud Environments and runs your unmodified installed <code>codex exec-server</code> while connected so Dot can reach this computer (from desktop or phone) without opening Codex Desktop. OMP Desktop reads <code>~/.codex/auth.json</code> read-only and stops the executor when you disconnect or close OMP Desktop.</p>
-          <dl class="codex-dot-pc-dl">
-            <div class="codex-dot-pc-dl-row"><dt>Codex sign-in</dt><dd id="codex-dot-pc-auth">Checking…</dd></div>
-            <div class="codex-dot-pc-dl-row"><dt>Installed CLI</dt><dd id="codex-dot-pc-cli">Checking…</dd></div>
-            <div class="codex-dot-pc-dl-row"><dt>This PC</dt><dd id="codex-dot-pc-daemon">Checking…</dd></div>
-          </dl>
-          <p id="codex-dot-pc-message" class="scope-note" role="status"></p>
-          <div class="codex-dot-pc-actions">
-            <button id="codex-dot-pc-start" type="button" disabled>Connect this PC</button>
-            <button id="codex-dot-pc-stop" type="button" disabled>Disconnect</button>
-            <button id="codex-dot-pc-detach" type="button" disabled>Detach from Dot</button>
-            <button id="codex-dot-pc-refresh" type="button">Refresh status</button>
+          <div class="codex-dot-pc-card">
+            <div class="codex-dot-pc-drawer-head">
+              <div class="codex-dot-pc-drawer-title-row">
+                <h3 id="codex-dot-pc-drawer-title">Connect this PC to Dot</h3>
+                <span id="codex-dot-pc-drawer-badge" class="codex-dot-pc-state-badge">Disconnected</span>
+              </div>
+              <button id="codex-dot-pc-close" class="icon-button" type="button" title="Close panel" aria-label="Close panel"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+            </div>
+            <p class="codex-dot-pc-intro">Runs your unmodified installed <code>codex exec-server</code> while connected so your Dot can reach this Linux PC from desktop or phone without opening Codex Desktop. Reads <code>~/.codex/auth.json</code> read-only and stops when you disconnect or close OMP Desktop.</p>
+            <dl class="codex-dot-pc-dl">
+              <div class="codex-dot-pc-dl-row"><dt>Codex sign-in</dt><dd id="codex-dot-pc-auth">Checking…</dd></div>
+              <div class="codex-dot-pc-dl-row"><dt>Installed CLI</dt><dd id="codex-dot-pc-cli">Checking…</dd></div>
+              <div class="codex-dot-pc-dl-row"><dt>This PC</dt><dd id="codex-dot-pc-daemon">Checking…</dd></div>
+            </dl>
+            <p id="codex-dot-pc-message" class="codex-dot-pc-status" role="status"></p>
+            <div class="codex-dot-pc-actions">
+              <button id="codex-dot-pc-start" class="primary" type="button" disabled>Connect this PC</button>
+              <button id="codex-dot-pc-stop" type="button" disabled>Disconnect</button>
+              <button id="codex-dot-pc-detach" class="quiet codex-dot-danger-btn" type="button" disabled>Detach from Dot</button>
+              <button id="codex-dot-pc-refresh" class="quiet" type="button">Refresh</button>
+            </div>
           </div>
         </div>
       </section>
       <div id="codex-dot-stage" class="codex-dot-stage">
-        <p id="codex-dot-stage-message" class="codex-dot-stage-message" role="status">Loading Codex Dot…</p>
+        <p id="codex-dot-stage-message" class="codex-dot-stage-message" role="status">Loading…</p>
       </div>
     </section>
     <section class="conversation" aria-labelledby="chat-title">

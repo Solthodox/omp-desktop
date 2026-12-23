@@ -8,7 +8,17 @@ const FILE_NAME = 'codex-dot-preferences.json';
 const DEFAULTS = Object.freeze({
   enabled: false,
   persistSession: true,
+  dotName: '',
 });
+
+function sanitizeDotName(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64);
+}
 
 function prefsPath(userDataDir) {
   if (typeof userDataDir !== 'string' || !path.isAbsolute(userDataDir)) {
@@ -22,6 +32,7 @@ function normalizeCodexDotPrefs(raw) {
   return {
     enabled: input.enabled === true,
     persistSession: input.persistSession !== false,
+    dotName: sanitizeDotName(input.dotName),
   };
 }
 
@@ -51,6 +62,7 @@ async function updateCodexDotPrefs(userDataDir, patch) {
 module.exports = {
   DEFAULTS,
   FILE_NAME,
+  sanitizeDotName,
   prefsPath,
   normalizeCodexDotPrefs,
   getCodexDotPrefs,

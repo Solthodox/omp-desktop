@@ -1,8 +1,32 @@
 'use strict';
 
-const { getCodexDotPrefs, updateCodexDotPrefs, DEFAULTS } = require('./preferences.cjs');
+const { getCodexDotPrefs, updateCodexDotPrefs, sanitizeDotName, DEFAULTS } = require('./preferences.cjs');
 const { isSafeExternalUrl, resolveDotHomeUrl } = require('./dot-url.cjs');
 const { createCodexRemoteHost } = require('./remote-host.cjs');
+
+const GENERIC_DOT_TITLES = new Set([
+  'dot',
+  'dots',
+  'codex dot',
+  'chatgpt',
+  'openai',
+  'sign in',
+  'log in',
+  'login',
+  'just a moment...',
+  'just a moment',
+  'loading...',
+  'loading',
+  'synthetic dot fixture',
+]);
+
+function extractDotNameFromTitle(rawTitle) {
+  const cleaned = sanitizeDotName(rawTitle)
+    .replace(/\s*[—–\-|·]\s*(?:ChatGPT|OpenAI|Codex(?:\s+Dot)?)\s*$/i, '')
+    .trim();
+  if (!cleaned || GENERIC_DOT_TITLES.has(cleaned.toLowerCase())) return '';
+  return cleaned;
+}
 
 // Renderer DOM rects use CSS pixels, while Electron WebContentsView bounds are DIP.
 // Convert bounds using the renderer's current zoom factor and clamp to window content.
@@ -72,6 +96,7 @@ function createCodexDotHost({
     return {
       enabled: prefs.enabled,
       persistSession: prefs.persistSession,
+      dotName: prefs.dotName || '',
       active: prefs.enabled && active,
       visible: prefs.enabled && visible,
       surface: { ...surfaceState },
@@ -84,12 +109,27 @@ function createCodexDotHost({
     onState(snapshot());
   }
 
+  function rememberDotName(candidate, { authoritative = false } = {}) {
+    const clean = sanitizeDotName(candidate);
+    if (!clean) return;
+    if (!authoritative && prefs.dotName) return;
+    if (prefs.dotName === clean) return;
+    prefs = { ...prefs, dotName: clean };
+    void updateCodexDotPrefs(userDataDir, { dotName: clean })
+      .then(saved => { prefs = saved; })
+      .catch(() => {});
+    broadcast();
+  }
+
   const executorHost = remoteHost || createCodexRemoteHost({
     userDataDir,
     env,
     ...(fetchImpl ? { fetchImpl } : {}),
     onChange: nextRemote => {
       latestRemoteSnapshot = nextRemote;
+      if (nextRemote?.executor?.dotName) {
+        rememberDotName(nextRemote.executor.dotName, { authoritative: true });
+      }
       broadcast();
     },
   });
@@ -140,6 +180,8 @@ function createCodexDotHost({
       },
       onState: next => {
         surfaceState = { ...surfaceState, ...next };
+        const inferred = extractDotNameFromTitle(surfaceState.title);
+        if (inferred) rememberDotName(inferred, { authoritative: false });
         broadcast();
       },
       onCrash: () => {
@@ -294,6 +336,9 @@ function createCodexDotHost({
     } catch {
       return { status: 'unavailable', message: 'Could not clear Codex Dot session data.', ...snapshot() };
     }
+    if (prefs.dotName) {
+      prefs = await updateCodexDotPrefs(userDataDir, { dotName: '' }).catch(() => ({ ...prefs, dotName: '' }));
+    }
     if (prefs.enabled && wasActive && wasVisible && prevBounds) {
       const next = ensureSurface();
       if (next?.show(prevBounds)) {
@@ -310,7 +355,10 @@ function createCodexDotHost({
     try {
       const info = await executorHost.inspect({ includeDot: Boolean(includeDot) });
       latestRemoteSnapshot = info;
-      return { status: 'ready', ...info };
+      if (info?.executor?.dotName) {
+        rememberDotName(info.executor.dotName, { authoritative: true });
+      }
+      return { status: 'ready', ...info, dotName: prefs.dotName || info?.executor?.dotName || '' };
     } catch {
       return {
         status: 'unavailable',
@@ -366,7 +414,10 @@ function createCodexDotHost({
       }));
       if (!approved) return { status: 'canceled', snapshot: current };
       const res = await executorHost.start();
-      if (res?.snapshot) latestRemoteSnapshot = res.snapshot;
+      if (res?.snapshot) {
+        latestRemoteSnapshot = res.snapshot;
+        if (res.snapshot.executor?.dotName) rememberDotName(res.snapshot.executor.dotName, { authoritative: true });
+      }
       return res;
     }
     if (action === 'attach') {
@@ -390,7 +441,10 @@ function createCodexDotHost({
       }));
       if (!approved) return { status: 'canceled', snapshot: current };
       const res = await executorHost.attach();
-      if (res?.snapshot) latestRemoteSnapshot = res.snapshot;
+      if (res?.snapshot) {
+        latestRemoteSnapshot = res.snapshot;
+        if (res.snapshot.executor?.dotName) rememberDotName(res.snapshot.executor.dotName, { authoritative: true });
+      }
       return res;
     }
     if (action === 'stop') {
@@ -456,5 +510,6 @@ function createCodexDotHost({
 
 module.exports = {
   toSurfaceBounds,
+  extractDotNameFromTitle,
   createCodexDotHost,
 };

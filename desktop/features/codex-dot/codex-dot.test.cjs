@@ -28,7 +28,7 @@ const {
   parseRendezvousLine,
   createCodexRemoteHost,
 } = require('./remote-host.cjs');
-const { createCodexDotHost, toSurfaceBounds } = require('./dot-host.cjs');
+const { createCodexDotHost, toSurfaceBounds, extractDotNameFromTitle } = require('./dot-host.cjs');
 const { registerSessionPermissions } = require('../browser/session-permissions.cjs');
 
 function syntheticJwt({ expOffsetSec = 3600, accountId = 'acct-test-123', planType = 'plus' } = {}) {
@@ -262,17 +262,25 @@ test('preferences default to disabled and persist atomically', async t => {
   assert.deepEqual(await getCodexDotPrefs(dir), DEFAULTS);
   assert.equal(DEFAULTS.enabled, false);
   assert.equal(DEFAULTS.persistSession, true);
+  assert.equal(DEFAULTS.dotName, '');
 
   const enabled = await updateCodexDotPrefs(dir, { enabled: true });
-  assert.deepEqual(enabled, { enabled: true, persistSession: true });
-  assert.deepEqual(await getCodexDotPrefs(dir), { enabled: true, persistSession: true });
+  assert.deepEqual(enabled, { enabled: true, persistSession: true, dotName: '' });
+  assert.deepEqual(await getCodexDotPrefs(dir), { enabled: true, persistSession: true, dotName: '' });
+
+  const named = await updateCodexDotPrefs(dir, { dotName: '  Xabiero\u0007\n  ' });
+  assert.deepEqual(named, { enabled: true, persistSession: true, dotName: 'Xabiero' });
 
   const ephemeral = await updateCodexDotPrefs(dir, { persistSession: false });
-  assert.deepEqual(ephemeral, { enabled: true, persistSession: false });
-  assert.deepEqual(await getCodexDotPrefs(dir), { enabled: true, persistSession: false });
+  assert.deepEqual(ephemeral, { enabled: true, persistSession: false, dotName: 'Xabiero' });
+  assert.deepEqual(await getCodexDotPrefs(dir), { enabled: true, persistSession: false, dotName: 'Xabiero' });
 
   await fsp.writeFile(path.join(dir, 'codex-dot-preferences.json'), '{not-valid-json');
   assert.deepEqual(await getCodexDotPrefs(dir), DEFAULTS);
+
+  assert.equal(extractDotNameFromTitle('Xabiero - ChatGPT'), 'Xabiero');
+  assert.equal(extractDotNameFromTitle('ChatGPT'), '');
+  assert.equal(extractDotNameFromTitle('Dot'), '');
 });
 
 test('dot-url enforces production URL, loopback-only test override, strict schemes, and clean UA', () => {
@@ -630,14 +638,17 @@ test('dot-host enforces opt-in gating, zoom-scaled bounds, native confirmation d
   assert.equal((await host.remoteAction('start')).status, 'started');
   assert.equal(running, true);
   assert.equal(attached, true);
+  assert.equal((await host.status()).dotName, 'Xabiero');
 
-  // Clear session: decline preserves surface; approve clears storage
+  // Clear session: decline preserves surface and dotName; approve clears storage and resets dotName
   approveNext = false;
   assert.equal((await host.clearSession()).status, 'canceled');
   assert.equal(clearedCount, 0);
+  assert.equal((await host.status()).dotName, 'Xabiero');
   approveNext = true;
   assert.equal((await host.clearSession()).status, 'cleared');
   assert.equal(clearedCount, 1);
+  assert.equal((await host.status()).dotName, '');
 
   // Disable disposes the surface AND stops running local executor
   await host.setEnabled(false);
