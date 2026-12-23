@@ -5,11 +5,32 @@ const path = require('node:path');
 
 const FILE_NAME = 'codex-dot-preferences.json';
 
+const DEFAULT_COMPUTER_ACCESS = Object.freeze({
+  always: false,
+  target: 'current',
+  binding: '',
+});
+
 const DEFAULTS = Object.freeze({
   enabled: false,
   persistSession: true,
   dotName: '',
+  computerAccess: DEFAULT_COMPUTER_ACCESS,
 });
+
+function normalizeComputerAccess(raw) {
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const target = input.target === 'private' ? 'private' : 'current';
+  const binding = typeof input.binding === 'string' && /^[0-9a-f]{64}$/u.test(input.binding)
+    ? input.binding
+    : '';
+  const always = input.always === true && Boolean(binding);
+  return {
+    always,
+    target,
+    binding: always ? binding : '',
+  };
+}
 
 function sanitizeDotName(value) {
   if (typeof value !== 'string') return '';
@@ -33,6 +54,7 @@ function normalizeCodexDotPrefs(raw) {
     enabled: input.enabled === true,
     persistSession: input.persistSession !== false,
     dotName: sanitizeDotName(input.dotName),
+    computerAccess: normalizeComputerAccess(input.computerAccess),
   };
 }
 
@@ -41,20 +63,25 @@ async function getCodexDotPrefs(userDataDir) {
     const raw = await fs.readFile(prefsPath(userDataDir), 'utf8');
     return normalizeCodexDotPrefs(JSON.parse(raw));
   } catch {
-    return { ...DEFAULTS };
+    return { ...DEFAULTS, computerAccess: { ...DEFAULT_COMPUTER_ACCESS } };
   }
 }
 
 async function updateCodexDotPrefs(userDataDir, patch) {
   const current = await getCodexDotPrefs(userDataDir);
+  const safePatch = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+  const mergedComputerAccess = safePatch.computerAccess && typeof safePatch.computerAccess === 'object' && !Array.isArray(safePatch.computerAccess)
+    ? { ...current.computerAccess, ...safePatch.computerAccess }
+    : current.computerAccess;
   const next = normalizeCodexDotPrefs({
     ...current,
-    ...(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {}),
+    ...safePatch,
+    computerAccess: mergedComputerAccess,
   });
   const file = prefsPath(userDataDir);
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(temp, JSON.stringify(next, null, 2) + '\n', 'utf8');
+  await fs.writeFile(temp, JSON.stringify(next, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
   await fs.rename(temp, file);
   return next;
 }

@@ -55,6 +55,16 @@
     pcStopBtn,
     pcDetachBtn,
     pcCloseBtn,
+    computerTargetSelect,
+    computerModeSelect,
+    computerStatus,
+    computerApplyBtn,
+    computerRevokeBtn,
+    computerPreviewBtn,
+    computerPreviewDialog,
+    computerPreviewImage,
+    computerPreviewStatus,
+    computerPreviewCloseBtn,
     onActivate = () => {},
     onDeactivate = () => {},
     onOpenSettings = () => {},
@@ -78,11 +88,71 @@
     let paused = false;
     let pcDrawerOpen = false;
     let pcBusy = false;
+    let computerBusy = false;
+    let computerEditing = false;
+    let latestComputer = null;
     let refreshInFlight = null;
     let refreshInFlightDot = false;
     let latestRemote = null;
     let dotDisplayName = '';
     let layoutRaf = 0;
+
+    function formatComputerStatus(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object') return 'Off.';
+      if (snapshot.supported === false) return 'Unavailable (Linux only).';
+      if (snapshot.enabled === false) return 'Off — enable Computer Use in Settings first.';
+      const targetLabel = snapshot.target === 'private' ? 'private desktop' : 'current desktop';
+      const privateNote = snapshot.target === 'private'
+        ? [
+          snapshot.browser ? `Browser: ${snapshot.browser}` : 'No browser detected (terminal/openbox ready)',
+          snapshot.sharedFolder ? `Shared folder: ${snapshot.sharedFolder}` : '',
+        ].filter(Boolean).join(' · ')
+        : '';
+      const suffix = privateNote ? ` (${privateNote})` : '';
+      if (snapshot.state === 'active') return `Active on ${targetLabel}${suffix}.`;
+      if (snapshot.state === 'waiting') return `Waiting for Dot (${targetLabel})${suffix}.`;
+      if (snapshot.state === 'paused-locked') return `Paused — screen locked (${targetLabel}).`;
+      if (snapshot.state === 'paused-suspended') return `Paused — computer suspended (${targetLabel}).`;
+      if (snapshot.state === 'previewing') return 'Capturing private desktop preview…';
+      if (snapshot.state === 'unavailable') return snapshot.message || 'Unavailable.';
+      return snapshot.message || 'Off.';
+    }
+
+    function renderComputerSnapshot(snapshot, statusOverride = '') {
+      if (snapshot && typeof snapshot === 'object') latestComputer = snapshot;
+      const cur = latestComputer;
+      const supported = cur?.supported !== false;
+      const globalEnabled = cur?.enabled === true;
+      const connected = cur?.connected === true;
+      const isOff = !cur || (cur.state === 'off' && cur.mode === 'off');
+      if (!computerEditing && cur) {
+        if (computerTargetSelect) computerTargetSelect.value = cur.target === 'private' ? 'private' : 'current';
+        if (computerModeSelect) computerModeSelect.value = cur.mode === 'always' ? 'always' : 'session';
+      }
+      if (computerTargetSelect) computerTargetSelect.disabled = computerBusy || !supported;
+      if (computerModeSelect) computerModeSelect.disabled = computerBusy || !supported;
+      if (computerApplyBtn) {
+        computerApplyBtn.disabled = computerBusy || !supported || !globalEnabled || !connected;
+        computerApplyBtn.textContent = (cur?.active || cur?.mode === 'always') ? 'Update access…' : 'Grant access…';
+      }
+      if (computerRevokeBtn) {
+        computerRevokeBtn.disabled = computerBusy || isOff;
+      }
+      if (computerPreviewBtn) {
+        computerPreviewBtn.disabled = computerBusy || !supported || !globalEnabled;
+      }
+      if (computerStatus) {
+        computerStatus.textContent = statusOverride || formatComputerStatus(cur);
+      }
+    }
+
+    function closePreviewDialog() {
+      if (computerPreviewImage) computerPreviewImage.removeAttribute('src');
+      if (computerPreviewStatus) computerPreviewStatus.textContent = '';
+      if (computerPreviewDialog?.open) {
+        try { computerPreviewDialog.close(); } catch { /* ignore */ }
+      }
+    }
 
     function applyDotName(nextName) {
       const clean = typeof nextName === 'string' ? nextName.trim().slice(0, 64) : '';
@@ -221,6 +291,7 @@
         pcDetachBtn.disabled = !canDetach;
       }
       if (pcRefreshBtn) pcRefreshBtn.disabled = pcBusy;
+      if (snapshot?.computer && !computerBusy) renderComputerSnapshot(snapshot.computer);
     }
 
     function applyState(state) {
@@ -229,6 +300,7 @@
       if (typeof state.dotName === 'string') applyDotName(state.dotName);
       if (state.surface) updateSurfaceUi(state.surface);
       if (state.remote && !pcBusy) renderRemoteSnapshot(state.remote);
+      if (state.computer && !computerBusy) renderComputerSnapshot(state.computer);
     }
 
     function shouldShowSurface() {
@@ -307,6 +379,7 @@
         void api.codexDotHide?.();
         void refreshRemote({ includeDot: true });
       } else {
+        closePreviewDialog();
         syncBounds(false);
       }
     }
@@ -325,6 +398,7 @@
         pcBusy = false;
         renderRemoteSnapshot(res?.snapshot || latestRemote,
           res?.status === 'canceled' ? 'Action canceled.' : (res?.message || ''));
+        if (res?.computer) renderComputerSnapshot(res.computer);
       } catch {
         pcBusy = false;
         renderRemoteSnapshot(latestRemote, 'Could not complete the local PC connection request.');
@@ -397,6 +471,91 @@
     returnBtn?.addEventListener('click', () => { void deactivate({ notify: true }); });
     pcToggleBtn?.addEventListener('click', () => setPcDrawerOpen(!pcDrawerOpen));
     pcCloseBtn?.addEventListener('click', () => setPcDrawerOpen(false));
+
+    if (computerTargetSelect) {
+      computerTargetSelect.addEventListener('focus', () => { computerEditing = true; });
+      computerTargetSelect.addEventListener('blur', () => { computerEditing = false; });
+    }
+    if (computerModeSelect) {
+      computerModeSelect.addEventListener('focus', () => { computerEditing = true; });
+      computerModeSelect.addEventListener('blur', () => { computerEditing = false; });
+    }
+    if (computerApplyBtn) {
+      computerApplyBtn.addEventListener('click', async () => {
+        if (computerBusy || typeof api.codexDotComputerAction !== 'function') return;
+        const target = computerTargetSelect?.value === 'private' ? 'private' : 'current';
+        const mode = computerModeSelect?.value === 'always' ? 'always' : 'session';
+        computerBusy = true;
+        computerEditing = false;
+        renderComputerSnapshot(latestComputer, 'Requesting permission…');
+        try {
+          const res = await api.codexDotComputerAction('grant', { mode, target });
+          computerBusy = false;
+          if (res?.status === 'canceled') {
+            renderComputerSnapshot(res.computer || latestComputer, 'Canceled.');
+          } else if (res?.status === 'ready') {
+            renderComputerSnapshot(res.computer || latestComputer);
+          } else {
+            renderComputerSnapshot(res?.computer || latestComputer, res?.message || 'Could not grant Dot desktop access.');
+          }
+        } catch {
+          computerBusy = false;
+          renderComputerSnapshot(latestComputer, 'Could not grant Dot desktop access.');
+        }
+      });
+    }
+    if (computerRevokeBtn) {
+      computerRevokeBtn.addEventListener('click', async () => {
+        if (computerBusy || typeof api.codexDotComputerAction !== 'function') return;
+        computerBusy = true;
+        renderComputerSnapshot(latestComputer, 'Revoking…');
+        try {
+          const res = await api.codexDotComputerAction('revoke', null);
+          computerBusy = false;
+          renderComputerSnapshot(res?.computer || latestComputer);
+        } catch {
+          computerBusy = false;
+          renderComputerSnapshot(latestComputer, 'Could not revoke Dot desktop access.');
+        }
+      });
+    }
+    if (computerPreviewBtn) {
+      computerPreviewBtn.addEventListener('click', async () => {
+        if (computerBusy || typeof api.codexDotComputerPreview !== 'function') return;
+        computerBusy = true;
+        renderComputerSnapshot(latestComputer, 'Preparing private desktop…');
+        try {
+          const res = await api.codexDotComputerPreview();
+          computerBusy = false;
+          if (res?.status === 'ready' && res?.image?.data) {
+            if (computerPreviewImage) {
+              computerPreviewImage.src = `data:${res.image.mimeType || 'image/png'};base64,${res.image.data}`;
+            }
+            if (computerPreviewStatus) {
+              computerPreviewStatus.textContent = res.sharedFolder ? `Shared folder: ${res.sharedFolder}` : '';
+            }
+            if (computerPreviewDialog && !computerPreviewDialog.open) {
+              computerPreviewDialog.showModal?.();
+            }
+            renderComputerSnapshot(latestComputer);
+          } else {
+            renderComputerSnapshot(latestComputer, res?.message || 'Could not preview private desktop.');
+          }
+        } catch {
+          computerBusy = false;
+          renderComputerSnapshot(latestComputer, 'Could not preview private desktop.');
+        }
+      });
+    }
+    if (computerPreviewCloseBtn) {
+      computerPreviewCloseBtn.addEventListener('click', () => closePreviewDialog());
+    }
+    if (computerPreviewDialog) {
+      computerPreviewDialog.addEventListener('close', () => {
+        if (computerPreviewImage) computerPreviewImage.removeAttribute('src');
+        if (computerPreviewStatus) computerPreviewStatus.textContent = '';
+      });
+    }
     pcRefreshBtn?.addEventListener('click', () => { void refreshRemote({ includeDot: true }); });
     pcStartBtn?.addEventListener('click', () => {
       const action = pcStartBtn.dataset.action === 'attach' ? 'attach' : 'start';

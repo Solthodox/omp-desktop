@@ -205,6 +205,8 @@ test('child environment is an allowlist with fixed system PATH', async () => {
   for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OMP_COMPUTER_USE_LINUX_BIN', 'COMPUTER_USE_LINUX_ENABLE_SHELL', 'CODEX_COMPUTER_USE_ENABLE_REPL']) {
     assert.equal(Object.hasOwn(child, key), false, `${key} must not reach the helper`);
   }
+  const persisted = buildChildEnvironment({ HOME: '/tmp/home', COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP: '1' });
+  assert.equal(persisted.COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP, '1');
 });
 
 test('runtime directory and lock file must be uid-owned and private', async () => {

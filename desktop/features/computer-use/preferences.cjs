@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 
 const FILE_NAME = 'computer-use-preferences.json';
-const DEFAULTS = Object.freeze({ enabled: false });
+const DEFAULTS = Object.freeze({ enabled: false, permission: 'session' });
 
 function prefsPath(userDataDir) {
   if (typeof userDataDir !== 'string' || !path.isAbsolute(userDataDir)) {
@@ -15,7 +15,9 @@ function prefsPath(userDataDir) {
 
 function normalizeComputerUsePreferences(raw) {
   const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-  return { enabled: input.enabled === true };
+  const enabled = input.enabled === true;
+  const permission = enabled && input.permission === 'always' ? 'always' : 'session';
+  return { enabled, permission };
 }
 
 async function readComputerUsePreferences(userDataDir) {

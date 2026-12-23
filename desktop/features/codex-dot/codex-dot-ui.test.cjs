@@ -10,6 +10,7 @@ const { createResumeFixture } = require('../../test/helpers/resume-fixture.cjs')
 const { privateDisplay } = require('../../test/helpers/private-display.cjs');
 const { fixtureWindow, until } = require('../../test/helpers/electron-window.cjs');
 const { pinnedCliEnvironment } = require('../../test/helpers/pinned-cli.cjs');
+const { readComputerUsePreferences, writeComputerUsePreferences } = require('../computer-use/preferences.cjs');
 
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 
@@ -183,6 +184,12 @@ test('Codex Dot stays hidden by default, appears in the left sidebar on opt-in, 
     assert.doesNotMatch(drawerText, /acct-dot-ui-fixture/);
     assert.doesNotMatch(drawerText, /env-old-desktop/);
     assert.equal(await read('document.getElementById("codex-dot-pc-start").disabled'), false);
+    assert.match(drawerText, /Let Dot control this PC/);
+    assert.equal(await read('document.getElementById("codex-dot-computer-target").value'), 'current');
+    assert.equal(await read('document.getElementById("codex-dot-computer-mode").value'), 'session');
+    assert.match(await read('document.getElementById("codex-dot-computer-status").textContent'), /Off/);
+    assert.equal(await read('document.getElementById("codex-dot-computer-apply").disabled'), true);
+    assert.equal(await read('document.getElementById("codex-dot-computer-revoke").disabled'), true);
     await read('document.getElementById("codex-dot-pc-close").click()');
     assert.equal(await read('document.getElementById("codex-dot-pc-drawer").hidden'), true);
 
@@ -198,4 +205,59 @@ test('Codex Dot stays hidden by default, appears in the left sidebar on opt-in, 
     await until(() => read('document.getElementById("settings-codex-dot-enable").checked === false'), 10000);
     await read('closeFullSettings()');
     assert.equal(await read('document.getElementById("codex-dot-nav").hidden'), true);
+  });
+
+test('Settings -> Computer Use Permission select triggers confirmation dialog, persists always allow, and reverts to session',
+  { skip: !omp || process.env.OMP_DESKTOP_UI_TEST !== '1' || process.platform !== 'linux', timeout: 90000 }, async t => {
+    const fixture = await createResumeFixture(omp);
+    let display, window;
+    t.after(async () => {
+      try { await window?.close(); }
+      finally {
+        try { await display?.close(); }
+        finally { await fixture.close(); }
+      }
+    });
+
+    const agent = path.join(fixture.env.HOME, '.omp', 'agent');
+    fs.mkdirSync(agent, { recursive: true });
+    fs.copyFileSync(path.join(fixture.agent, 'models.yml'), path.join(agent, 'models.yml'));
+    const baseConfig = fs.readFileSync(path.join(fixture.agent, 'config.yml'), 'utf8');
+    fs.writeFileSync(path.join(agent, 'config.yml'), `${baseConfig}setupVersion: 3\n`);
+
+    const userDataDir = path.join(fixture.env.HOME, 'electron');
+    await writeComputerUsePreferences(userDataDir, { enabled: true, permission: 'session' });
+
+    display = await privateDisplay(fixture.root, fixture.env);
+    window = await fixtureWindow({
+      ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
+      DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS,
+    }, {
+      ...display,
+      cwd: fixture.project('cu-perm-ui'),
+      binary: process.env.OMP_DESKTOP_TEST_BINARY,
+    });
+    const read = source => window.evaluate(source);
+
+    await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000);
+    await read('openSettings("computer-use")');
+    await until(() => read('!document.querySelector(".omp-settings-computer-use-card")?.hidden && document.getElementById("settings-computer-use-permission") && !document.getElementById("settings-computer-use-permission").disabled'), 15000);
+    assert.equal(await read('document.getElementById("settings-computer-use-permission").value'), 'session');
+
+    // Cancel confirmation -> restores session selection
+    await read('(() => { const s = document.getElementById("settings-computer-use-permission"); s.value = "always"; s.dispatchEvent(new Event("change", { bubbles: true })); })()');
+    await display.button(window.pid, 'Always allow Computer Use\\?', 'Cancel');
+    await until(() => read('document.getElementById("settings-computer-use-permission").value === "session" && !document.getElementById("settings-computer-use-permission").disabled'), 15000);
+    assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true, permission: 'session' });
+
+    // Accept confirmation -> switches to always and persists
+    await read('(() => { const s = document.getElementById("settings-computer-use-permission"); s.value = "always"; s.dispatchEvent(new Event("change", { bubbles: true })); })()');
+    await display.button(window.pid, 'Always allow Computer Use\\?', 'Always allow');
+    await until(() => read('document.getElementById("settings-computer-use-permission").value === "always" && !document.getElementById("settings-computer-use-permission").disabled'), 15000);
+    assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true, permission: 'always' });
+
+    // Switch back to session -> clears saved always permission without dialog
+    await read('(() => { const s = document.getElementById("settings-computer-use-permission"); s.value = "session"; s.dispatchEvent(new Event("change", { bubbles: true })); })()');
+    await until(() => read('document.getElementById("settings-computer-use-permission").value === "session" && !document.getElementById("settings-computer-use-permission").disabled'), 15000);
+    assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true, permission: 'session' });
   });

@@ -140,7 +140,7 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
   assert.equal(await evaluate(`${node('#chat-mode')}.value`), 'tools');
 
   const userDataDir = path.join(launchEnv.HOME, 'electron');
-  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true });
+  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true, permission: 'session' });
 
   // 1. Deny the combined Desktop-session permission: nothing captured or changed.
   await turn('fixture computer observe', [{ title: 'Allow Linux Computer Use for this Desktop session?', accept: false }], 'Fixture Alpha window not observed.');
@@ -198,6 +198,25 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
     { event: 'changed', widget: 'Alpha entry', value: 'OMP-CU-42' },
   ]);
 
+  // 5b. Switch Permission to Always allow, verify dialog/persistence/skip-prompt, then switch back to session.
+  await evaluate('openSettings("computer-use")');
+  await until(() => evaluate(`!${node('.omp-settings-computer-use-card')}?.hidden && ${node('#settings-computer-use-permission')} && !${node('#settings-computer-use-permission')}.disabled`), 15000);
+  assert.equal(await evaluate(`${node('#settings-computer-use-permission')}.value`), 'session');
+  await evaluate(`(() => { const s = ${node('#settings-computer-use-permission')}; s.value = 'always'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await computer.button(ui.pid, 'Always allow Computer Use?', 'Always allow');
+  await until(() => evaluate(`${node('#settings-computer-use-permission')}.value === 'always' && ${node('#settings-computer-use-status')}.textContent.includes('Always allowed')`), 15000);
+  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true, permission: 'always' });
+  await evaluate('closeFullSettings()');
+  await turn('fixture computer observe', [], 'COMPUTER-OBSERVE:OMP Fixture Alpha:markers-present');
+
+  await evaluate('openSettings("computer-use")');
+  await until(() => evaluate(`!${node('.omp-settings-computer-use-card')}?.hidden && ${node('#settings-computer-use-permission')}.value === 'always' && !${node('#settings-computer-use-permission')}.disabled`), 15000);
+  await evaluate(`(() => { const s = ${node('#settings-computer-use-permission')}; s.value = 'session'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await until(() => evaluate(`${node('#settings-computer-use-permission')}.value === 'session' && !${node('#settings-computer-use-permission')}.disabled`), 15000);
+  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true, permission: 'session' });
+  await evaluate('closeFullSettings()');
+  await turn('fixture computer observe', [{ title: 'Allow Linux Computer Use for this Desktop session?', accept: true }], 'COMPUTER-OBSERVE:OMP Fixture Alpha:markers-present');
+
   // 6. Disable revokes the existing writer immediately; a call then refuses without any consent dialog.
   await evaluate('openSettings("computer-use")');
   await until(() => evaluate(`!${node('.omp-settings-computer-use-card')}?.hidden && ${node('#settings-computer-use-toggle')}.checked && !${node('#settings-computer-use-toggle')}.disabled`), 15000);
@@ -208,7 +227,7 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
   assert.match((await assistantTexts()).at(-1), /disabled|Start a new connection/i);
   assert.equal(computer.changes().some(item => item.event === 'changed' && item.widget === 'Beta entry'), false);
 
-  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: false });
+  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: false, permission: 'session' });
 
   // 7. Re-enable for new writers: existing uninstrumented chat is told to start a new connection.
   await evaluate('openSettings("computer-use")');
@@ -217,7 +236,7 @@ test('real Electron Desktop: Settings check/enable confirmation, native consent 
   await computer.button(ui.pid, 'Enable Linux computer use?', 'Enable Computer Use');
   await until(async () => (await readText('#settings-computer-use-status')).includes('Reconnect chat'), 20000);
   assert.equal(await evaluate(`${node('#settings-computer-use-toggle')}.checked`), true);
-  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true });
+  assert.deepEqual(await readComputerUsePreferences(userDataDir), { enabled: true, permission: 'session' });
 
   await evaluate('closeFullSettings()');
   await click('#chat-info-trigger');

@@ -71,6 +71,7 @@ const ENV_ALLOWLIST = Object.freeze([
   'XDG_SESSION_DESKTOP',
   'XDG_CURRENT_DESKTOP',
   'DESKTOP_SESSION',
+  'COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP',
 ]);
 
 export class BackendError extends Error {

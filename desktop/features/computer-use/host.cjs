@@ -294,9 +294,11 @@ function createComputerUseHost(options = {}) {
   let lastHostDiagnostic = null;
   let enableIntent = 0;
   let sessionConsentGranted = false;
+  let persistentPermission = 'session';
+  let persistentConsentGranted = false;
   const writers = new Set();
   const desktopSessionConsent = {
-    isGranted: () => sessionConsentGranted === true,
+    isGranted: () => persistentConsentGranted === true || sessionConsentGranted === true,
     grant: () => {
       if (!supported || !enabled || shutdown) return false;
       sessionConsentGranted = true;
@@ -350,15 +352,25 @@ function createComputerUseHost(options = {}) {
   }
 
   function baseStatus() {
+    const permission = enabled ? persistentPermission : 'session';
+    const permissionGranted = enabled && (persistentConsentGranted || sessionConsentGranted);
     if (!supported) {
       return {
         enabled: false, supported: false, state: 'unavailable', generation,
+        permission: 'session', permissionGranted: false,
         diagnostic: 'Linux Computer Use is available only on Linux.',
       };
     }
-    if (shutdown) return { enabled: false, supported: true, state: 'unavailable', generation, diagnostic: 'OMP Desktop is shutting down.' };
+    if (shutdown) {
+      return {
+        enabled: false, supported: true, state: 'unavailable', generation,
+        permission: 'session', permissionGranted: false,
+        diagnostic: 'OMP Desktop is shutting down.',
+      };
+    }
     return {
       enabled, supported: true, state: enabled ? 'ready' : 'off', generation,
+      permission, permissionGranted,
       ...(lastHostDiagnostic ? { diagnostic: safeText(lastHostDiagnostic, 240) } : {}),
     };
   }
@@ -546,6 +558,8 @@ function createComputerUseHost(options = {}) {
       const last = writer.lastState;
       return {
         enabled: true, supported: true,
+        permission: base.permission,
+        permissionGranted: base.permissionGranted,
         state: last && ALLOWED_STATES.has(last.state) ? last.state : 'ready',
         generation: last?.generation ?? generation,
         ...(last?.actionLabel ? { actionLabel: last.actionLabel } : {}),
@@ -563,10 +577,13 @@ function createComputerUseHost(options = {}) {
       return modules().then(mods => {
         if (writer.closed) throw new Error('The computer-use writer is closed.');
         if (writer.controller) return writer.controller;
+        const helperEnv = Object.hasOwn(env || {}, 'COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP')
+          ? env
+          : { ...env, COMPUTER_USE_LINUX_PERSIST_REMOTE_DESKTOP: '1' };
         const createBackendForTurn = arg => options.createBackendImpl ? options.createBackendImpl(arg) : mods.createBackend(arg);
         const probeForTurn = arg => options.probeBackendImpl ? options.probeBackendImpl(arg) : mods.probeBackend(arg);
         const controller = mods.createTurnController({
-          env,
+          env: helperEnv,
           createBackend: createBackendForTurn,
           probeBackend: probeForTurn,
           combinedConsent: true,
@@ -934,7 +951,10 @@ function createComputerUseHost(options = {}) {
       if (!controller) return { status: 'stale', ...writerStatus() };
       clearActivity(writer);
       clearInkForWriter(writer);
-      try { await controller.stop('Computer Use was stopped for this turn.'); }
+      const diagnostic = persistentConsentGranted
+        ? 'Computer Use was stopped for this turn. Saved permission remains enabled.'
+        : 'Computer Use was stopped for this turn.';
+      try { await controller.stop(diagnostic); }
       catch { return { status: 'error', message: 'Computer Use could not be stopped.' }; }
       return { status: 'stopped', ...writerStatus() };
     }
@@ -1043,6 +1063,8 @@ function createComputerUseHost(options = {}) {
     if (!next) {
       enabled = false;
       sessionConsentGranted = false;
+      persistentConsentGranted = false;
+      persistentPermission = 'session';
       nextGeneration();
       const active = [...writers];
       for (const writer of active) await writer.disable();
@@ -1068,11 +1090,41 @@ function createComputerUseHost(options = {}) {
       };
     }
     enabled = true;
+    persistentConsentGranted = persistentPermission === 'always';
     lastDiagnostics = checked;
     helperVersion = checked.server?.version || helperVersion;
     lastHostDiagnostic = null;
     nextGeneration();
     return { status: 'ready', ...(await status()) };
+  }
+
+  async function setPermission(permission) {
+    if (permission !== 'session' && permission !== 'always') {
+      return { status: 'unavailable', message: 'Invalid Computer Use permission.' };
+    }
+    if (!supported) {
+      return { status: 'unavailable', enabled: false, message: 'Linux Computer Use is available only on Linux.' };
+    }
+    if (shutdown) {
+      return { status: 'unavailable', enabled: false, message: 'OMP Desktop is shutting down.' };
+    }
+    if (permission === 'always') {
+      if (!enabled) {
+        return { status: 'unavailable', enabled: false, message: 'Enable Computer Use before saving Always allow permission.' };
+      }
+      persistentPermission = 'always';
+      persistentConsentGranted = true;
+      nextGeneration();
+      return { status: 'ready', ...(await status()) };
+    }
+    persistentPermission = 'session';
+    persistentConsentGranted = false;
+    sessionConsentGranted = false;
+    nextGeneration();
+    for (const writer of [...writers]) {
+      try { writer.revokeSessionConsent('Computer Use saved permission was turned off.'); } catch { /* ignore */ }
+    }
+    return { status: enabled ? 'ready' : 'off', ...(await status()) };
   }
 
   async function stop(expectedGeneration) {
@@ -1084,9 +1136,12 @@ function createComputerUseHost(options = {}) {
     }
     const result = matched ? await matched.stop(expectedGeneration) : { status: 'stale', ...(await status()) };
     sessionConsentGranted = false;
+    const otherDiagnostic = persistentConsentGranted
+      ? 'Computer Use was stopped for this turn. Saved permission remains enabled.'
+      : 'Computer Use was stopped for this session.';
     for (const writer of writers) {
       if (writer === matched) continue;
-      try { writer.revokeSessionConsent('Computer Use was stopped for this session.'); } catch { /* ignore */ }
+      try { writer.revokeSessionConsent(otherDiagnostic); } catch { /* ignore */ }
     }
     return result;
   }
@@ -1109,6 +1164,8 @@ function createComputerUseHost(options = {}) {
     enableIntent += 1;
     enabled = false;
     sessionConsentGranted = false;
+    persistentConsentGranted = false;
+    persistentPermission = 'session';
     nextGeneration();
     clearInk();
     observationSnapshots.clear();
@@ -1120,10 +1177,16 @@ function createComputerUseHost(options = {}) {
     writers.clear();
   }
 
-  function restorePersistedEnabled(value) {
+  function restorePersistedEnabled(value, permission = 'session') {
     if (!supported || shutdown) return false;
-    if (value !== true) return false;
     sessionConsentGranted = false;
+    if (value !== true) {
+      persistentPermission = 'session';
+      persistentConsentGranted = false;
+      return false;
+    }
+    persistentPermission = permission === 'always' ? 'always' : 'session';
+    persistentConsentGranted = persistentPermission === 'always';
     if (!enabled) {
       enabled = true;
       lastHostDiagnostic = null;
@@ -1139,6 +1202,7 @@ function createComputerUseHost(options = {}) {
     status,
     check,
     setEnabled,
+    setPermission,
     restorePersistedEnabled,
     stop,
     releaseAll,
@@ -1149,6 +1213,7 @@ function createComputerUseHost(options = {}) {
 module.exports = {
   createComputerUseHost,
   projectAnnotationScene,
+  resolvePluginDir,
   MAX_REQUEST_BYTES,
   MAX_REPLY_BYTES,
   HANDSHAKE_TIMEOUT_MS,

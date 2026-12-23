@@ -3,6 +3,7 @@
 const { getCodexDotPrefs, updateCodexDotPrefs, sanitizeDotName, DEFAULTS } = require('./preferences.cjs');
 const { isSafeExternalUrl, resolveDotHomeUrl } = require('./dot-url.cjs');
 const { createCodexRemoteHost } = require('./remote-host.cjs');
+const { createCodexDotComputerHost } = require('./dot-computer-host.cjs');
 
 const GENERIC_DOT_TITLES = new Set([
   'dot',
@@ -62,12 +63,16 @@ function createCodexDotHost({
   window,
   userDataDir,
   env = process.env,
+  executablePath = process.execPath,
   fetchImpl,
   confirm = async () => false,
   openExternal = async () => {},
   surfaceFactory = defaultSurfaceFactory,
   clearSessionData = defaultClearSessionData,
   remoteHost,
+  computerHost,
+  computerHostFactory,
+  computerEnabled = () => true,
   onState = () => {},
 }) {
   if (!userDataDir) throw new TypeError('userDataDir is required');
@@ -92,6 +97,29 @@ function createCodexDotHost({
     crashed: false,
   };
 
+  const dotComputerHost = computerHost || (computerHostFactory
+    ? computerHostFactory({ userDataDir, env, executablePath, confirm, isGlobalEnabled: () => computerEnabled?.() === true, onState: () => broadcast() })
+    : createCodexDotComputerHost({
+      userDataDir,
+      env,
+      executablePath,
+      confirm,
+      isGlobalEnabled: () => computerEnabled?.() === true,
+      onState: () => broadcast(),
+    }));
+
+  let computerSyncQueue = Promise.resolve();
+  function syncComputerRemote(remoteSnapshot) {
+    computerSyncQueue = computerSyncQueue.then(async () => {
+      if (disposed || !remoteSnapshot) return;
+      const binding = typeof executorHost.getBindingKey === 'function'
+        ? await executorHost.getBindingKey().catch(() => '')
+        : '';
+      await dotComputerHost.setRemoteState(remoteSnapshot, binding);
+    }).catch(() => {});
+    return computerSyncQueue;
+  }
+
   function snapshot() {
     return {
       enabled: prefs.enabled,
@@ -101,6 +129,7 @@ function createCodexDotHost({
       visible: prefs.enabled && visible,
       surface: { ...surfaceState },
       ...(latestRemoteSnapshot ? { remote: latestRemoteSnapshot } : {}),
+      computer: dotComputerHost.status(),
     };
   }
 
@@ -125,11 +154,13 @@ function createCodexDotHost({
     userDataDir,
     env,
     ...(fetchImpl ? { fetchImpl } : {}),
+    prepareCodexConnection: () => dotComputerHost.codexConnection(),
     onChange: nextRemote => {
       latestRemoteSnapshot = nextRemote;
       if (nextRemote?.executor?.dotName) {
         rememberDotName(nextRemote.executor.dotName, { authoritative: true });
       }
+      void syncComputerRemote(nextRemote);
       broadcast();
     },
   });
@@ -203,6 +234,7 @@ function createCodexDotHost({
     if (!enabled) {
       active = false;
       disposeSurface();
+      await dotComputerHost.disable?.().catch(() => {});
       if (typeof executorHost.stop === 'function' && executorHost.isRunning?.()) {
         await executorHost.stop().catch(() => {});
       }
@@ -358,7 +390,8 @@ function createCodexDotHost({
       if (info?.executor?.dotName) {
         rememberDotName(info.executor.dotName, { authoritative: true });
       }
-      return { status: 'ready', ...info, dotName: prefs.dotName || info?.executor?.dotName || '' };
+      await syncComputerRemote(info);
+      return { status: 'ready', ...info, dotName: prefs.dotName || info?.executor?.dotName || '', computer: dotComputerHost.status() };
     } catch {
       return {
         status: 'unavailable',
@@ -417,8 +450,11 @@ function createCodexDotHost({
       if (res?.snapshot) {
         latestRemoteSnapshot = res.snapshot;
         if (res.snapshot.executor?.dotName) rememberDotName(res.snapshot.executor.dotName, { authoritative: true });
+        await syncComputerRemote(res.snapshot);
       }
-      return res;
+      const comp = dotComputerHost.status();
+      if (res?.snapshot) res.snapshot = { ...res.snapshot, computer: comp };
+      return { ...res, computer: comp };
     }
     if (action === 'attach') {
       const current = await executorHost.inspect({ includeDot: true });
@@ -444,8 +480,11 @@ function createCodexDotHost({
       if (res?.snapshot) {
         latestRemoteSnapshot = res.snapshot;
         if (res.snapshot.executor?.dotName) rememberDotName(res.snapshot.executor.dotName, { authoritative: true });
+        await syncComputerRemote(res.snapshot);
       }
-      return res;
+      const comp = dotComputerHost.status();
+      if (res?.snapshot) res.snapshot = { ...res.snapshot, computer: comp };
+      return { ...res, computer: comp };
     }
     if (action === 'stop') {
       const current = await executorHost.inspect({ includeDot: false });
@@ -462,8 +501,13 @@ function createCodexDotHost({
       }));
       if (!approved) return { status: 'canceled', snapshot: current };
       const res = await executorHost.stop();
-      if (res?.snapshot) latestRemoteSnapshot = res.snapshot;
-      return res;
+      if (res?.snapshot) {
+        latestRemoteSnapshot = res.snapshot;
+        await syncComputerRemote(res.snapshot);
+      }
+      const comp = dotComputerHost.status();
+      if (res?.snapshot) res.snapshot = { ...res.snapshot, computer: comp };
+      return { ...res, computer: comp };
     }
     // detach
     const current = await executorHost.inspect({ includeDot: true });
@@ -477,8 +521,42 @@ function createCodexDotHost({
     }));
     if (!approved) return { status: 'canceled', snapshot: current };
     const res = await executorHost.detach();
-    if (res?.snapshot) latestRemoteSnapshot = res.snapshot;
-    return res;
+    if (res?.snapshot) {
+      latestRemoteSnapshot = res.snapshot;
+      await syncComputerRemote(res.snapshot);
+    }
+    const comp = dotComputerHost.status();
+    if (res?.snapshot) res.snapshot = { ...res.snapshot, computer: comp };
+    return { ...res, computer: comp };
+  }
+
+  async function computerAction(action, payload = null) {
+    await ensurePrefs();
+    if (action === 'revoke') return dotComputerHost.revoke();
+    if (action === 'grant') return dotComputerHost.grant(payload);
+    return { status: 'invalid' };
+  }
+
+  async function computerPreview() {
+    await ensurePrefs();
+    return dotComputerHost.preview();
+  }
+
+  async function computerPowerEvent(event) {
+    return dotComputerHost.computerPowerEvent(event);
+  }
+
+  async function revokeComputerAccess() {
+    return dotComputerHost.revoke('Computer Use was disabled.');
+  }
+
+  async function shutdown() {
+    if (disposed) return;
+    disposed = true;
+    active = false;
+    disposeSurface();
+    await dotComputerHost.shutdown?.().catch(() => {});
+    executorHost.dispose?.();
   }
 
   function dispose() {
@@ -486,6 +564,7 @@ function createCodexDotHost({
     disposed = true;
     active = false;
     disposeSurface();
+    dotComputerHost.dispose?.();
     executorHost.dispose?.();
   }
 
@@ -502,6 +581,11 @@ function createCodexDotHost({
     clearSession,
     remoteStatus,
     remoteAction,
+    computerAction,
+    computerPreview,
+    computerPowerEvent,
+    revokeComputerAccess,
+    shutdown,
     dispose,
     isActive: () => Boolean(prefs.enabled && active),
     isEnabled: () => Boolean(prefs.enabled),

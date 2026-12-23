@@ -24,6 +24,8 @@
       enabled: raw.enabled === true,
       supported: raw.supported !== false,
       instrumented: raw.instrumented === true,
+      permission: raw.permission === 'always' ? 'always' : 'session',
+      permissionGranted: raw.permissionGranted === true,
       ...(typeof raw.actionLabel === 'string' && { actionLabel: clean(raw.actionLabel, 80) }),
       ...(typeof raw.diagnostic === 'string' && { diagnostic: clean(raw.diagnostic, 240) }),
       ...(raw.helper && typeof raw.helper === 'object' && {
@@ -178,13 +180,34 @@
     switchLabel.append(toggle, track);
     toggleRow.append(toggleCopy, switchLabel);
 
+    const permissionRow = document.createElement('div');
+    permissionRow.className = 'omp-settings-card-row';
+    const permissionCopy = document.createElement('div');
+    permissionCopy.className = 'omp-settings-card-copy';
+    const permissionLabel = text('label', 'Permission');
+    permissionLabel.htmlFor = 'settings-computer-use-permission';
+    permissionLabel.style.fontWeight = '600';
+    permissionCopy.append(permissionLabel,
+      text('p', 'Applies to OMP chats only. Always allow is remembered while Computer Use stays enabled and does not grant Dot access.'));
+    const permissionSelect = document.createElement('select');
+    permissionSelect.id = 'settings-computer-use-permission';
+    permissionSelect.disabled = true;
+    const sessionOption = document.createElement('option');
+    sessionOption.value = 'session';
+    sessionOption.textContent = 'Ask once each Desktop launch';
+    const alwaysOption = document.createElement('option');
+    alwaysOption.value = 'always';
+    alwaysOption.textContent = 'Always allow while Computer Use is enabled';
+    permissionSelect.append(sessionOption, alwaysOption);
+    permissionRow.append(permissionCopy, permissionSelect);
+
     const status = text('p', 'Open this page to inspect Computer Use availability.', 'omp-settings-inline-status');
     status.id = 'settings-computer-use-status';
     status.setAttribute('role', 'status');
 
     const card = document.createElement('div');
     card.className = 'omp-settings-card';
-    card.append(checkRow, toggleRow, status);
+    card.append(checkRow, toggleRow, permissionRow, status);
     const helperCard = document.createElement('div');
     helperCard.className = 'omp-settings-card';
     helperCard.append(helperLine);
@@ -204,6 +227,7 @@
     let loaded = false;
     let busy = false;
     let connected = false;
+    let lastPermission = 'session';
 
     function renderReadiness(readiness) {
       for (const [key, row] of readinessRows) {
@@ -230,6 +254,9 @@
       if (!statusValue) { status.textContent = 'Computer Use status is unavailable.'; return; }
       toggle.checked = statusValue.enabled;
       toggle.disabled = busy || !statusValue.supported;
+      lastPermission = statusValue.permission === 'always' ? 'always' : 'session';
+      permissionSelect.value = lastPermission;
+      permissionSelect.disabled = busy || !statusValue.enabled || !statusValue.supported;
       connected = raw?.connected === true;
       renderHelper(statusValue);
       if (statusValue.readiness) renderReadiness(statusValue.readiness);
@@ -238,16 +265,25 @@
       } else if (statusValue.enabled && connected && !raw.instrumented) {
         status.textContent = 'Computer Use is enabled. Open Chat details → Reconnect chat to load it.';
       } else if (statusValue.enabled) {
-        status.textContent = statusValue.state === 'observing' ? 'Observing the Linux desktop.'
-          : statusValue.state === 'controlling' ? 'Controlling the Linux desktop.'
-            : statusValue.state === 'stopped' ? 'Computer Use was stopped. First use asks for permission again.'
-              : 'Enabled. First use each Desktop launch asks once for combined screen and control permission.';
+        if (statusValue.state === 'observing') {
+          status.textContent = 'Observing the Linux desktop.';
+        } else if (statusValue.state === 'controlling') {
+          status.textContent = 'Controlling the Linux desktop.';
+        } else if (statusValue.state === 'stopped') {
+          status.textContent = statusValue.permission === 'always' && statusValue.permissionGranted
+            ? 'Computer Use stopped for this turn. Saved permission remains enabled.'
+            : 'Computer Use was stopped. First use asks for permission again.';
+        } else if (statusValue.permission === 'always' && statusValue.permissionGranted) {
+          status.textContent = 'Always allowed: OMP chats can use Computer Use without asking each turn until you choose Ask once or disable Computer Use.';
+        } else {
+          status.textContent = 'Enabled. First use each Desktop launch asks once for combined screen and control permission.';
+        }
       } else if (statusValue.limitations?.length) {
         status.textContent = statusValue.limitations.join(' ');
       } else {
         status.textContent = statusValue.supported === false
           ? 'Linux Computer Use is available only on Linux.'
-          : 'Off. Enabling loads the plugin for new tool-enabled chats only.';
+          : 'Off.';
       }
     }
 
@@ -275,6 +311,7 @@
         busy = false;
         checkButton.disabled = false;
         toggle.disabled = !loaded;
+        permissionSelect.disabled = !loaded || !toggle.checked;
       }
     });
 
@@ -283,6 +320,7 @@
       if (busy || typeof api.setComputerUseEnabled !== 'function') return;
       busy = true;
       toggle.disabled = true;
+      permissionSelect.disabled = true;
       status.textContent = desired ? 'Checking the helper before enabling…' : 'Disabling Computer Use…';
       try {
         const result = await api.setComputerUseEnabled(desired);
@@ -303,6 +341,36 @@
       } finally {
         busy = false;
         toggle.disabled = !loaded;
+        permissionSelect.disabled = !loaded || !toggle.checked;
+      }
+    });
+
+    permissionSelect.addEventListener('change', async () => {
+      const desired = permissionSelect.value === 'always' ? 'always' : 'session';
+      if (busy || typeof api.setComputerUsePermission !== 'function') {
+        permissionSelect.value = lastPermission;
+        return;
+      }
+      const previous = lastPermission;
+      busy = true;
+      toggle.disabled = true;
+      permissionSelect.disabled = true;
+      status.textContent = desired === 'always' ? 'Confirming Always allow permission…' : 'Updating Computer Use permission…';
+      try {
+        const result = await api.setComputerUsePermission(desired);
+        if (result?.status === 'canceled') {
+          permissionSelect.value = previous;
+          status.textContent = 'Permission change was canceled.';
+        } else if (result && typeof result === 'object') {
+          applyStatus(result);
+        }
+      } catch {
+        permissionSelect.value = previous;
+        status.textContent = 'Could not update Computer Use permission.';
+      } finally {
+        busy = false;
+        toggle.disabled = !loaded;
+        permissionSelect.disabled = !loaded || !toggle.checked;
       }
     });
 

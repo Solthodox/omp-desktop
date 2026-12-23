@@ -42,6 +42,7 @@ module.exports = {
     'desktop/features/audit/web3-tools.cjs',
     'desktop/features/audit/bounty-report.cjs',
     'desktop/features/computer-use/plugin/**/*',
+    'desktop/features/computer-use/private-desktop-supervisor.cjs',
   ],
   linux: {
     target: ['deb'],
@@ -54,7 +55,8 @@ module.exports = {
   // electron-builder 26.18.0's Debian defaults, retained when adding python3.
   deb: { maintainer: 'OMP Desktop contributors <Solthodox@users.noreply.github.com>',
     depends: ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6', 'xdg-utils',
-      'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'python3'] },
+      'libatspi2.0-0', 'libuuid1', 'libsecret-1-0', 'python3',
+      'xvfb', 'openbox', 'xterm', 'dbus', 'at-spi2-core'] },
   async afterPack(context) {
     if (context.electronPlatformName !== 'linux') return;
     // A Debian install places this file in a root-owned directory. The package

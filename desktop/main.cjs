@@ -1178,6 +1178,8 @@ function createWorkspace(initialTarget) {
         window: mainWindow,
         userDataDir: app.getPath('userData'),
         env: process.env,
+        executablePath: process.execPath,
+        computerEnabled: () => computerUseHost?.enabled === true,
         fetchImpl: (url, init) => electronNet.fetch(url, init),
         confirm: async ({ type = 'question', title, message, detail, confirmLabel = 'Continue' }) => {
           const { response } = await workspaceMessageBox({
@@ -2241,6 +2243,28 @@ function createWorkspace(initialTarget) {
       trusted(event);
       if (extra.length || typeof action !== 'string' || !codexDotHost) return stale();
       return codexDotHost.remoteAction(action);
+    });
+    ipcMain.handle('omp:codex-dot-computer-action', async (event, action, payload = null, ...extra) => {
+      trusted(event);
+      if (extra.length || !codexDotHost) return stale();
+      if (action === 'revoke') {
+        if (payload !== null) return stale();
+        return codexDotHost.computerAction('revoke', null);
+      }
+      if (action === 'grant') {
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return stale();
+        const keys = Object.keys(payload);
+        if (keys.length !== 2 || !keys.includes('mode') || !keys.includes('target')) return stale();
+        if ((payload.mode !== 'session' && payload.mode !== 'always') ||
+            (payload.target !== 'current' && payload.target !== 'private')) return stale();
+        return codexDotHost.computerAction('grant', { mode: payload.mode, target: payload.target });
+      }
+      return stale();
+    });
+    ipcMain.handle('omp:codex-dot-computer-preview', async (event, ...extra) => {
+      trusted(event);
+      if (extra.length || !codexDotHost) return stale();
+      return codexDotHost.computerPreview();
     });
     ipcMain.handle('omp:list-settings', (event, request) => settingsAction(event, request, 'read'));
     ipcMain.handle('omp:apply-setting', (event, request) => settingsAction(event, request, 'apply', true));
@@ -3416,7 +3440,7 @@ function createWorkspace(initialTarget) {
           type: 'question',
           title: 'Enable Linux computer use?',
           message: 'Enable Computer Use for new tool-enabled chats?',
-          detail: 'This preference is remembered across Desktop launches and loads the plugin into newly started tool-enabled chats using the external installed helper. Enabling does not observe the screen or control input; the first Computer Use request in each Desktop launch asks once for combined screen and control permission until Stop, Disable or quit. OMP tool approvals and OS prompts still apply.',
+          detail: 'This preference is remembered across Desktop launches and loads the plugin into newly started tool-enabled chats using the external installed helper. Enabling does not observe the screen or control input; per-turn prompts remain the default (first use each Desktop launch asks once until Stop, Disable or quit), and Always allow can be selected separately in Settings → Computer Use. Dot desktop access is a separate permission. OMP tool approvals and OS prompts still apply.',
           buttons: ['Cancel', 'Enable Computer Use'], defaultId: 0, cancelId: 0, noLink: true,
         });
         trusted(event);
@@ -3451,21 +3475,57 @@ function createWorkspace(initialTarget) {
         return payload;
       }
       const result = await computerUseHost.setEnabled(false);
-      try { await writeComputerUsePreferences(app.getPath('userData'), { enabled: false }); } catch { /* preference persistence is best-effort */ }
+      try { await codexDotHost?.revokeComputerAccess?.(); } catch { /* ignore */ }
+      try { await writeComputerUsePreferences(app.getPath('userData'), { enabled: false, permission: 'session' }); } catch { /* preference persistence is best-effort */ }
       trusted(event);
       const status = await computerUseHost.status(null);
       const payload = {
         ...status, ...result,
         status: 'off', state: 'off', enabled: false, supported: true,
+        permission: 'session', permissionGranted: false,
         connected: Boolean(connection), instrumented: false,
       };
       if (!contents.isDestroyed() && contents.mainFrame.url === pageUrl) {
         contents.send('omp:computer-use-state', {
           state: 'off', enabled: false, supported: true, generation: status.generation,
+          permission: 'session', permissionGranted: false,
           connected: Boolean(connection), instrumented: false, diagnostic: 'Computer Use is disabled.',
         });
       }
       return payload;
+    });
+    ipcMain.handle('omp:computer-use-permission', async (event, permission, ...extra) => {
+      trusted(event);
+      if (extra.length || (permission !== 'session' && permission !== 'always')) return stale();
+      if (process.platform !== 'linux') {
+        return { status: 'unavailable', state: 'unavailable', enabled: false, supported: false, permission: 'session', permissionGranted: false, diagnostic: 'Linux Computer Use is available only on Linux.' };
+      }
+      if (permission === 'always') {
+        if (!computerUseHost.enabled) {
+          return { status: 'unavailable', state: 'off', enabled: false, supported: true, permission: 'session', permissionGranted: false, diagnostic: 'Enable Computer Use before saving Always allow permission.' };
+        }
+        const { response } = await workspaceMessageBox({
+          type: 'question',
+          title: 'Always allow Computer Use?',
+          message: 'Allow OMP chats on this Linux desktop to use Computer Use without asking each turn?',
+          detail: 'This remembered permission applies to OMP chats using Computer Use while it stays enabled. Screen and accessibility contents may reach the model. Stop ends the current turn but keeps the saved permission. Choosing Ask once or disabling Computer Use revokes it. Locking or suspending stops current activity but does not clear the saved permission.',
+          buttons: ['Cancel', 'Always allow'], defaultId: 0, cancelId: 0, noLink: true,
+        });
+        trusted(event);
+        if (response !== 1) return { status: 'canceled' };
+        const result = await computerUseHost.setPermission('always');
+        if (result.status === 'ready') {
+          try { await writeComputerUsePreferences(app.getPath('userData'), { permission: 'always' }); } catch { /* preference persistence is best-effort */ }
+        }
+        trusted(event);
+        const status = await computerUseHost.status(activeComputerUseWriter);
+        return { ...result, ...status, status: result.status, connected: Boolean(connection), instrumented: Boolean(activeComputerUseWriter && status.instrumented) };
+      }
+      const result = await computerUseHost.setPermission('session');
+      try { await writeComputerUsePreferences(app.getPath('userData'), { permission: 'session' }); } catch { /* preference persistence is best-effort */ }
+      trusted(event);
+      const status = await computerUseHost.status(activeComputerUseWriter);
+      return { ...result, ...status, status: result.status, connected: Boolean(connection), instrumented: Boolean(activeComputerUseWriter && status.instrumented) };
     });
     ipcMain.handle('omp:computer-use-stop', async (event, expected, ...extra) => {
       trusted(event);
@@ -3497,7 +3557,7 @@ app.whenReady().then(async () => {
   catch { /* Codex dictation stays unavailable; OMP local/OpenRouter remain usable. */ }
   try {
     const prefs = await readComputerUsePreferences(userData);
-    computerUseHost.restorePersistedEnabled(prefs.enabled);
+    computerUseHost.restorePersistedEnabled(prefs.enabled, prefs.permission);
   } catch { /* fall back to off when preferences cannot be read */ }
   callHost = createCallHost({
     BrowserWindow, ipcMain, screen, dialog, inkHost, globalShortcut, desktopCapturer, MessageChannelMain,
@@ -3518,11 +3578,19 @@ app.whenReady().then(async () => {
     inlineHost.invalidate();
     void callHost?.invalidate();
     void computerUseHost?.releaseAll();
+    void codexDotHost?.computerPowerEvent?.('lock');
+  });
+  powerMonitor?.on?.('unlock-screen', () => {
+    void codexDotHost?.computerPowerEvent?.('unlock');
   });
   powerMonitor?.on?.('suspend', () => {
     inlineHost.invalidate();
     void callHost?.invalidate();
     void computerUseHost?.releaseAll();
+    void codexDotHost?.computerPowerEvent?.('suspend');
+  });
+  powerMonitor?.on?.('resume', () => {
+    void codexDotHost?.computerPowerEvent?.('resume');
   });
   ensureBackgroundHosts();
   createWorkspace();
@@ -3546,12 +3614,12 @@ app.on('before-quit', event => {
     }
     workspaceShells?.shutdown();
     workspaceBrowsers?.shutdown();
-    codexDotHost?.dispose();
+    const dotShutdown = codexDotHost?.shutdown?.().catch(() => {}) ?? Promise.resolve();
     void browserBridge?.close();
     management?.abort();
     const bridgeShutdown = codexDictationBridge?.shutdown?.().catch(() => {}) ?? Promise.resolve();
     const drainWork = Promise.allSettled([
-      chatWindows.shutdown(), management?.finished, liveShutdown, bridgeShutdown,
+      chatWindows.shutdown(), management?.finished, liveShutdown, bridgeShutdown, dotShutdown,
       liveShutdown.then(() => computerUseHost?.shutdown()), liveShutdown.then(() => inkHost?.shutdown()),
     ]);
     const deadline = new Promise(resolve => {

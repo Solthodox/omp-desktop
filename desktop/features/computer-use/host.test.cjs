@@ -322,3 +322,58 @@ test('actual controller refuses an observation when confirmation is declined', a
   assert.equal(confirms, 1);
   assert.equal(calls, 0);
 });
+
+test('persistent always permission skips prompts, survives stop and releaseAll, and clears on session or disable', async t => {
+  let probes = 0;
+  let confirms = 0;
+  let calls = 0;
+  const host = createComputerUseHost({
+    platform: 'linux', env: { OMP_COMPUTER_USE_LINUX_BIN: '/unit-never-execute/helper' },
+    probeBackend: async () => { probes += 1; return ok(); },
+    probeBackendImpl: async () => { probes += 1; return ok(); },
+    createBackendImpl: () => ({
+      capabilities: { tools: ['list_windows'], fields: { list_windows: [] } },
+      call: async () => { calls += 1; return { ok: true, value: { windows: [] } }; },
+      close: async () => {},
+    }),
+  });
+  t.after(() => host.shutdown());
+  assert.equal(host.restorePersistedEnabled(true, 'always'), true);
+  assert.equal(probes, 0);
+  const st0 = await host.status();
+  assert.equal(st0.permission, 'always');
+  assert.equal(st0.permissionGranted, true);
+
+  const c = connection(host, { confirm: async () => { confirms += 1; return false; } });
+  c.send(ready);
+  c.send(begin);
+  const r1 = c.result('call-1');
+  c.send({ ...action('call-1'), action: 'list_windows', params: { action: 'list_windows' } });
+  assert.equal((await r1).result.isError, undefined);
+  assert.equal(confirms, 0);
+  assert.equal(calls, 1);
+
+  await host.releaseAll();
+  const st1 = await host.status();
+  assert.equal(st1.permission, 'always');
+  assert.equal(st1.permissionGranted, true);
+
+  await host.setPermission('session');
+  const st2 = await host.status();
+  assert.equal(st2.permission, 'session');
+  assert.equal(st2.permissionGranted, false);
+
+  c.send({ ...begin, epoch: 2 });
+  const r2 = c.result('call-2');
+  c.send({ ...action('call-2'), epoch: 2, action: 'list_windows', params: { action: 'list_windows' } });
+  assert.equal((await r2).result.isError, true);
+  assert.equal(confirms, 1);
+
+  await host.setPermission('always');
+  assert.equal((await host.status()).permissionGranted, true);
+  await host.setEnabled(false);
+  const st3 = await host.status();
+  assert.equal(st3.enabled, false);
+  assert.equal(st3.permission, 'session');
+  assert.equal(st3.permissionGranted, false);
+});

@@ -29,9 +29,10 @@ function inspect(file) {
   const dependencies = execFileSync('dpkg-deb', ['--field', pkg, 'Depends'], { encoding: 'utf8' }).trim();
   assert.match(dependencies, /(?:^|,\s*)python3(?:\s*\(|,|$)/, 'the package must depend on python3 for its fixed PTY broker');
   for (const name of ['libgtk-3-0', 'libnotify4', 'libnss3', 'libxss1', 'libxtst6',
-    'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0']) {
+    'xdg-utils', 'libatspi2.0-0', 'libuuid1', 'libsecret-1-0',
+    'xvfb', 'openbox', 'xterm', 'dbus', 'at-spi2-core']) {
     assert.ok(dependencies.split(/,\s*/).some(dependency => dependency.split(/[ (]/, 1)[0] === name),
-      `the package must preserve electron-builder's ${name} dependency`);
+      `the package must declare the ${name} dependency`);
   }
   const listing = execFileSync('dpkg-deb', ['--contents', pkg], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
   checkListing(listing);
@@ -102,6 +103,8 @@ function inspect(file) {
     }
     assert.deepEqual(fs.readdirSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'live-assistant')),
       ['screen-observer.mjs'], 'only the installed OMP screen extension is unpacked');
+    assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'computer-use', 'private-desktop-supervisor.cjs')).isFile(),
+      'the private desktop supervisor must ship outside ASAR');
     const computerUsePlugin = path.join(`${asar}.unpacked`, 'desktop', 'features', 'computer-use', 'plugin');
     const computerUseManifest = JSON.parse(fs.readFileSync(path.join(computerUsePlugin, 'package.json'), 'utf8'));
     assert.equal(computerUseManifest.name, 'computer-use-linux');

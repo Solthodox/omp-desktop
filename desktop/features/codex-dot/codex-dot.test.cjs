@@ -264,16 +264,17 @@ test('preferences default to disabled and persist atomically', async t => {
   assert.equal(DEFAULTS.persistSession, true);
   assert.equal(DEFAULTS.dotName, '');
 
+  const defaultComputer = { always: false, target: 'current', binding: '' };
   const enabled = await updateCodexDotPrefs(dir, { enabled: true });
-  assert.deepEqual(enabled, { enabled: true, persistSession: true, dotName: '' });
-  assert.deepEqual(await getCodexDotPrefs(dir), { enabled: true, persistSession: true, dotName: '' });
+  assert.deepEqual(enabled, { enabled: true, persistSession: true, dotName: '', computerAccess: defaultComputer });
+  assert.deepEqual(await getCodexDotPrefs(dir), { enabled: true, persistSession: true, dotName: '', computerAccess: defaultComputer });
 
   const named = await updateCodexDotPrefs(dir, { dotName: '  Xabiero\u0007\n  ' });
-  assert.deepEqual(named, { enabled: true, persistSession: true, dotName: 'Xabiero' });
+  assert.deepEqual(named, { enabled: true, persistSession: true, dotName: 'Xabiero', computerAccess: defaultComputer });
 
   const ephemeral = await updateCodexDotPrefs(dir, { persistSession: false });
-  assert.deepEqual(ephemeral, { enabled: true, persistSession: false, dotName: 'Xabiero' });
-  assert.deepEqual(await getCodexDotPrefs(dir), { enabled: true, persistSession: false, dotName: 'Xabiero' });
+  assert.deepEqual(ephemeral, { enabled: true, persistSession: false, dotName: 'Xabiero', computerAccess: defaultComputer });
+  assert.deepEqual(await getCodexDotPrefs(dir), { enabled: true, persistSession: false, dotName: 'Xabiero', computerAccess: defaultComputer });
 
   await fsp.writeFile(path.join(dir, 'codex-dot-preferences.json'), '{not-valid-json');
   assert.deepEqual(await getCodexDotPrefs(dir), DEFAULTS);

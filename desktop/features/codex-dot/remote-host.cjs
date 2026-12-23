@@ -250,10 +250,12 @@ function createCodexRemoteHost({
   fetchImpl = defaultFetch,
   rendezvousTimeoutMs = RENDEZVOUS_TIMEOUT_MS,
   restartBaseDelayMs = 2000,
+  prepareCodexConnection = null,
   onChange = () => {},
 } = {}) {
   let installationIdPromise = null;
   let installationIdValue = null;
+  let accountIdentityHash = '';
   let wantConnected = false;
   let child = null;
   let attempt = 0;
@@ -403,6 +405,9 @@ function createCodexRemoteHost({
 
   async function probeAuthAndCli() {
     const auth = await readCodexAuth({ env });
+    accountIdentityHash = auth.available && typeof auth.accountId === 'string' && auth.accountId.trim()
+      ? crypto.createHash('sha256').update(`account:${auth.accountId.trim()}`).digest('hex')
+      : '';
     // Never forward tokens, account IDs, or raw file paths to the renderer.
     lastAuthSummary = {
       available: auth.available === true,
@@ -679,9 +684,28 @@ function createCodexRemoteHost({
       LOG_FORMAT: 'json',
       RUST_LOG: rustLog,
     };
+    let extraArgs = [];
+    if (typeof prepareCodexConnection === 'function') {
+      try {
+        const prepared = await prepareCodexConnection();
+        if (prepared && typeof prepared === 'object' && !Array.isArray(prepared)) {
+          if (Array.isArray(prepared.args)) {
+            extraArgs = prepared.args.filter(item => typeof item === 'string');
+          }
+          if (prepared.env && typeof prepared.env === 'object' && !Array.isArray(prepared.env)) {
+            for (const [key, value] of Object.entries(prepared.env)) {
+              if (typeof key === 'string' && typeof value === 'string') childEnv[key] = value;
+            }
+          }
+        }
+      } catch {
+        // Optional connection overrides must not block executor startup.
+      }
+    }
 
     const proc = spawner(cli.path, [
       '-c', 'forced_login_method="chatgpt"',
+      ...extraArgs,
       'exec-server',
       '--concurrent-requests', '32',
       '--remote', registryBase,
@@ -1036,6 +1060,15 @@ function createCodexRemoteHost({
     }
   }
 
+  async function getBindingKey() {
+    if (!lastAuthSummary.available || !accountIdentityHash || !dotInfo.dotId) return '';
+    const installId = installationIdValue || await getInstallationId().catch(() => '');
+    if (!installId) return '';
+    return crypto.createHash('sha256')
+      .update(['omp-desktop-dot-computer-v1', accountIdentityHash, installId, dotInfo.dotId].join('\0'))
+      .digest('hex');
+  }
+
   return {
     inspect,
     start,
@@ -1043,6 +1076,7 @@ function createCodexRemoteHost({
     stop,
     detach,
     dispose,
+    getBindingKey,
     getSnapshot: () => computeExecutorSnapshot(),
     isRunning: () => Boolean(child),
   };

@@ -409,6 +409,80 @@ body.codex-dot-active:has(#toggle-sessions[aria-expanded="false"]) .codex-dot-he
   display: none;
 }
 
+.codex-dot-computer-section {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+}
+
+.codex-dot-computer-section h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.codex-dot-computer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 0;
+}
+
+.codex-dot-computer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 180px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted, #a0a0a8);
+}
+
+.codex-dot-computer-field select {
+  max-width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.14));
+  background: var(--surface, #242428);
+  color: var(--fg, #f0f0f4);
+  font-size: 12px;
+}
+
+.codex-dot-preview-dialog {
+  max-width: min(92vw, 960px);
+  width: 100%;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.16));
+  background: var(--surface, #242428);
+  color: var(--fg, #f0f0f4);
+}
+
+.codex-dot-preview-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.codex-dot-preview-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.codex-dot-preview-dialog-head h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.codex-dot-preview-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+}
+
 @media (max-width: 960px) {
   body.codex-dot-active:has(#toggle-sessions[aria-expanded="true"]) .codex-dot-view {
     display: none;

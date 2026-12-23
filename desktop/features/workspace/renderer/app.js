@@ -921,6 +921,7 @@ function makeSettingsApi() {
       computerUseStatus: () => window.ompDesktop.computerUseStatus(),
       checkComputerUse: () => window.ompDesktop.checkComputerUse(),
       setComputerUseEnabled: enabled => window.ompDesktop.setComputerUseEnabled(enabled),
+      setComputerUsePermission: permission => window.ompDesktop.setComputerUsePermission(permission),
       stopComputerUse: generation => window.ompDesktop.stopComputerUse(generation),
     } : {}),
     getBrowserPrefs: () => window.ompDesktop.getBrowserPrefs(),
@@ -1148,6 +1149,16 @@ const codexDot = typeof window.createCodexDotController === 'function'
     pcStopBtn: document.getElementById('codex-dot-pc-stop'),
     pcDetachBtn: document.getElementById('codex-dot-pc-detach'),
     pcCloseBtn: document.getElementById('codex-dot-pc-close'),
+    computerTargetSelect: document.getElementById('codex-dot-computer-target'),
+    computerModeSelect: document.getElementById('codex-dot-computer-mode'),
+    computerStatus: document.getElementById('codex-dot-computer-status'),
+    computerApplyBtn: document.getElementById('codex-dot-computer-apply'),
+    computerRevokeBtn: document.getElementById('codex-dot-computer-revoke'),
+    computerPreviewBtn: document.getElementById('codex-dot-computer-preview'),
+    computerPreviewDialog: document.getElementById('codex-dot-computer-preview-dialog'),
+    computerPreviewImage: document.getElementById('codex-dot-computer-preview-image'),
+    computerPreviewStatus: document.getElementById('codex-dot-computer-preview-status'),
+    computerPreviewCloseBtn: document.getElementById('codex-dot-computer-preview-close'),
     onActivate: () => {
       if (browserFullscreen) setBrowserFullscreen(false);
       document.getElementById('profile-popover')?.hidePopover?.();
