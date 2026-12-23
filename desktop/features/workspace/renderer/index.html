@@ -379,34 +379,24 @@
           <button id="codex-dot-return" type="button" title="Return to OMP chat">OMP chat</button>
         </div>
       </header>
-      <section id="codex-dot-pc-drawer" class="codex-dot-pc-drawer" aria-label="Local PC remote control" hidden>
+      <section id="codex-dot-pc-drawer" class="codex-dot-pc-drawer" aria-label="Local PC Dot connection" hidden>
         <div class="codex-dot-pc-drawer-inner">
           <div class="codex-dot-pc-drawer-head">
             <h3>Connect this Linux PC to Dot</h3>
             <button id="codex-dot-pc-close" type="button">Close</button>
           </div>
-          <p class="scope-note">Uses your installed <code>codex</code> CLI and read-only Codex sign-in so you can command Dot from your phone to use this PC while away. OMP Desktop never copies credentials or starts a competing daemon if Codex Desktop or systemd already runs one.</p>
+          <p class="scope-note">Registers this PC with Codex Cloud Environments and runs your unmodified installed <code>codex exec-server</code> while connected so Dot can reach this computer (from desktop or phone) without opening Codex Desktop. OMP Desktop reads <code>~/.codex/auth.json</code> read-only and stops the executor when you disconnect or close OMP Desktop.</p>
           <dl class="codex-dot-pc-dl">
             <div class="codex-dot-pc-dl-row"><dt>Codex sign-in</dt><dd id="codex-dot-pc-auth">Checking…</dd></div>
             <div class="codex-dot-pc-dl-row"><dt>Installed CLI</dt><dd id="codex-dot-pc-cli">Checking…</dd></div>
-            <div class="codex-dot-pc-dl-row"><dt>Remote host</dt><dd id="codex-dot-pc-daemon">Checking…</dd></div>
+            <div class="codex-dot-pc-dl-row"><dt>This PC</dt><dd id="codex-dot-pc-daemon">Checking…</dd></div>
           </dl>
           <p id="codex-dot-pc-message" class="scope-note" role="status"></p>
           <div class="codex-dot-pc-actions">
-            <button id="codex-dot-pc-start" type="button" disabled>Start remote host</button>
-            <button id="codex-dot-pc-pair" type="button" disabled>Pair phone / Get code</button>
-            <button id="codex-dot-pc-stop" type="button" disabled>Stop remote host</button>
+            <button id="codex-dot-pc-start" type="button" disabled>Connect this PC</button>
+            <button id="codex-dot-pc-stop" type="button" disabled>Disconnect</button>
+            <button id="codex-dot-pc-detach" type="button" disabled>Detach from Dot</button>
             <button id="codex-dot-pc-refresh" type="button">Refresh status</button>
-          </div>
-          <div id="codex-dot-pairing-box" class="codex-dot-pairing-box" hidden>
-            <div>
-              <div class="scope-note">Short-lived pairing code</div>
-              <div id="codex-dot-pairing-code" class="codex-dot-pairing-code"></div>
-            </div>
-            <div class="codex-dot-pairing-actions">
-              <button id="codex-dot-pairing-copy" type="button">Copy code</button>
-              <button id="codex-dot-pairing-clear" type="button">Clear</button>
-            </div>
           </div>
         </div>
       </section>

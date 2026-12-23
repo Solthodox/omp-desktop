@@ -38,11 +38,12 @@ function createCodexDotHost({
   window,
   userDataDir,
   env = process.env,
+  fetchImpl,
   confirm = async () => false,
   openExternal = async () => {},
   surfaceFactory = defaultSurfaceFactory,
   clearSessionData = defaultClearSessionData,
-  remoteHost = createCodexRemoteHost({ env }),
+  remoteHost,
   onState = () => {},
 }) {
   if (!userDataDir) throw new TypeError('userDataDir is required');
@@ -54,6 +55,7 @@ function createCodexDotHost({
   let lastBounds = null;
   let suspendedBounds = null;
   let disposed = false;
+  let latestRemoteSnapshot = null;
 
   const homeUrl = resolveDotHomeUrl(env);
   let surfaceState = {
@@ -73,6 +75,7 @@ function createCodexDotHost({
       active: prefs.enabled && active,
       visible: prefs.enabled && visible,
       surface: { ...surfaceState },
+      ...(latestRemoteSnapshot ? { remote: latestRemoteSnapshot } : {}),
     };
   }
 
@@ -80,6 +83,16 @@ function createCodexDotHost({
     if (disposed) return;
     onState(snapshot());
   }
+
+  const executorHost = remoteHost || createCodexRemoteHost({
+    userDataDir,
+    env,
+    ...(fetchImpl ? { fetchImpl } : {}),
+    onChange: nextRemote => {
+      latestRemoteSnapshot = nextRemote;
+      broadcast();
+    },
+  });
 
   async function ensurePrefs() {
     if (prefsLoaded) return prefs;
@@ -148,6 +161,9 @@ function createCodexDotHost({
     if (!enabled) {
       active = false;
       disposeSurface();
+      if (typeof executorHost.stop === 'function' && executorHost.isRunning?.()) {
+        await executorHost.stop().catch(() => {});
+      }
     }
     broadcast();
     return { status: 'ready', ...snapshot() };
@@ -289,17 +305,30 @@ function createCodexDotHost({
     return { status: 'cleared', message: 'Codex Dot session cleared.', ...snapshot() };
   }
 
-  async function remoteStatus() {
+  async function remoteStatus({ includeDot = false } = {}) {
     await ensurePrefs();
     try {
-      const info = await remoteHost.inspect();
+      const info = await executorHost.inspect({ includeDot: Boolean(includeDot) });
+      latestRemoteSnapshot = info;
       return { status: 'ready', ...info };
     } catch {
       return {
         status: 'unavailable',
         auth: { available: false, status: 'error', planType: null, message: 'Could not read Codex sign-in status.' },
-        cli: { available: false, source: null, version: '' },
-        daemon: { state: 'unavailable', running: false, owner: 'none', socketLabel: '', appServerVersion: '', message: 'Could not inspect the local Codex remote-control host.' },
+        cli: { available: false, source: null, version: '', execServerSupported: false },
+        executor: {
+          state: 'unavailable',
+          running: false,
+          ready: false,
+          retrying: false,
+          displayName: '',
+          dotName: '',
+          dotAttached: null,
+          otherAttachedName: '',
+          otherAttachedStatus: '',
+          adminBlocked: false,
+          message: 'Could not inspect the local PC Dot connector.',
+        },
       };
     }
   }
@@ -309,59 +338,93 @@ function createCodexDotHost({
     if (!prefs.enabled) {
       return { status: 'disabled', message: 'Enable Codex Dot in Settings → Integrations → Codex Dot first.' };
     }
-    if (!['start', 'stop', 'pair'].includes(action)) return { status: 'invalid' };
+    if (!['start', 'stop', 'attach', 'detach'].includes(action)) return { status: 'invalid' };
     if (action === 'start') {
-      const current = await remoteHost.inspect();
-      if (!current.cli.available) {
-        return { status: 'unavailable', message: current.daemon.message, snapshot: current };
+      const current = await executorHost.inspect({ includeDot: true });
+      latestRemoteSnapshot = current;
+      if (!current.cli.available || !current.cli.execServerSupported) {
+        return { status: 'unavailable', message: current.executor.message, snapshot: current };
       }
       if (!current.auth.available) {
         return { status: 'auth-required', message: current.auth.message, snapshot: current };
       }
-      if (current.daemon.running && current.daemon.remoteControlEnabled) {
-        return { status: 'already-running', owner: current.daemon.owner, message: current.daemon.message, snapshot: current };
+      if (current.executor.adminBlocked) {
+        return { status: 'error', message: current.executor.message, snapshot: current };
       }
-      const enablingExisting = current.daemon.running && !current.daemon.remoteControlEnabled;
+      if (current.executor.running && current.executor.ready && current.executor.dotAttached === true) {
+        return { status: 'already-running', message: current.executor.message, snapshot: current };
+      }
+      const otherNote = current.executor.otherAttachedName
+        ? ` Currently attached to ${current.executor.dotName || 'Dot'}: ${current.executor.otherAttachedName}${current.executor.otherAttachedStatus ? ` (${current.executor.otherAttachedStatus})` : ''}. Connecting will switch Dot to this PC if your account allows one active computer.`
+        : '';
       const approved = Boolean(await confirm({
         type: 'question',
-        title: enablingExisting ? 'Enable remote control on running Codex daemon?' : 'Start local PC remote host for Dot?',
-        message: enablingExisting
-          ? 'Enable remote control on your running `codex` app-server daemon?'
-          : 'Start your installed `codex remote-control` daemon on this computer?',
-        detail: 'While enabled, Dot and authorized devices signed into your ChatGPT / Codex account can send commands to this computer through Codex’s background daemon even when Codex Desktop is closed. OMP Desktop uses your existing `codex` CLI and sign-in without copying credentials.',
-        confirmLabel: enablingExisting ? 'Enable remote control' : 'Start remote host',
+        title: 'Connect this PC to Dot?',
+        message: 'Allow Dot to run commands and access files on this Linux PC while OMP Desktop is open?',
+        detail: `OMP Desktop will register this PC with Codex Cloud Environments, start your unmodified installed \`codex exec-server\`, and attach it to your Dot without opening Codex Desktop. OMP Desktop reads ~/.codex/auth.json read-only and stops the executor when you disconnect or close OMP Desktop.${otherNote}`,
+        confirmLabel: 'Connect this PC',
       }));
       if (!approved) return { status: 'canceled', snapshot: current };
-      return remoteHost.start();
+      const res = await executorHost.start();
+      if (res?.snapshot) latestRemoteSnapshot = res.snapshot;
+      return res;
+    }
+    if (action === 'attach') {
+      const current = await executorHost.inspect({ includeDot: true });
+      latestRemoteSnapshot = current;
+      if (!current.cli.available || !current.cli.execServerSupported) {
+        return { status: 'unavailable', message: current.executor.message, snapshot: current };
+      }
+      if (!current.auth.available) {
+        return { status: 'auth-required', message: current.auth.message, snapshot: current };
+      }
+      const otherNote = current.executor.otherAttachedName
+        ? ` Currently attached: ${current.executor.otherAttachedName}${current.executor.otherAttachedStatus ? ` (${current.executor.otherAttachedStatus})` : ''}.`
+        : '';
+      const approved = Boolean(await confirm({
+        type: 'question',
+        title: 'Attach this PC to Dot?',
+        message: `Attach this online PC to ${current.executor.dotName || 'Dot'}?`,
+        detail: `Dot will route local computer tasks to this PC while OMP Desktop stays connected.${otherNote}`,
+        confirmLabel: 'Attach to Dot',
+      }));
+      if (!approved) return { status: 'canceled', snapshot: current };
+      const res = await executorHost.attach();
+      if (res?.snapshot) latestRemoteSnapshot = res.snapshot;
+      return res;
     }
     if (action === 'stop') {
-      const current = await remoteHost.inspect();
-      if (!current.daemon.running) {
-        return { status: 'stopped', message: 'Local PC remote host is already stopped.', snapshot: current };
+      const current = await executorHost.inspect({ includeDot: false });
+      latestRemoteSnapshot = current;
+      if (!current.executor.running) {
+        return { status: 'stopped', message: 'This PC is already disconnected.', snapshot: current };
       }
-      if (current.daemon.owner === 'systemd') {
-        return {
-          status: 'refused-systemd',
-          message: 'This remote host is managed by `codex-remote-control.service`. Stop it with `systemctl --user stop codex-remote-control.service`.',
-          snapshot: current,
-        };
-      }
-      const external = current.daemon.owner !== 'omp-desktop';
       const approved = Boolean(await confirm({
         type: 'warning',
-        title: 'Stop local PC remote host?',
-        message: external
-          ? 'Stop the running Codex remote-control daemon (started outside OMP Desktop)?'
-          : 'Stop the local Codex remote-control daemon?',
-        detail: external
-          ? 'This daemon was started by Codex Desktop or the CLI. Stopping it disconnects active remote sessions on this PC.'
-          : 'Dot and mobile devices will no longer be able to reach this computer until you start the host again.',
-        confirmLabel: 'Stop remote host',
+        title: 'Disconnect this PC from Dot?',
+        message: 'Stop the local `codex exec-server` process?',
+        detail: 'This PC will immediately appear offline to Dot and mobile devices until you reconnect. Your computer stays registered with Dot so reconnecting later is instant.',
+        confirmLabel: 'Disconnect',
       }));
       if (!approved) return { status: 'canceled', snapshot: current };
-      return remoteHost.stop();
+      const res = await executorHost.stop();
+      if (res?.snapshot) latestRemoteSnapshot = res.snapshot;
+      return res;
     }
-    return remoteHost.pair();
+    // detach
+    const current = await executorHost.inspect({ includeDot: true });
+    latestRemoteSnapshot = current;
+    const approved = Boolean(await confirm({
+      type: 'warning',
+      title: 'Detach this PC from Dot?',
+      message: `Disconnect and detach this PC from ${current.executor.dotName || 'Dot'}?`,
+      detail: 'OMP Desktop will stop the local `codex exec-server` and detach this computer from your Dot.',
+      confirmLabel: 'Detach from Dot',
+    }));
+    if (!approved) return { status: 'canceled', snapshot: current };
+    const res = await executorHost.detach();
+    if (res?.snapshot) latestRemoteSnapshot = res.snapshot;
+    return res;
   }
 
   function dispose() {
@@ -369,6 +432,7 @@ function createCodexDotHost({
     disposed = true;
     active = false;
     disposeSurface();
+    executorHost.dispose?.();
   }
 
   return {

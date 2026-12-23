@@ -23,11 +23,50 @@ function syntheticToken() {
 }
 
 function startLoopbackDotServer() {
-  let hits = 0;
+  let dotHits = 0;
+  let apiHits = 0;
   const server = http.createServer((req, res) => {
-    hits += 1;
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    res.end('<!doctype html><html><head><title>Synthetic Dot Fixture</title></head><body><h1>Dot Ready</h1></body></html>');
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/dots') {
+      dotHits += 1;
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><title>Synthetic Dot Fixture</title></head><body><h1>Dot Ready</h1></body></html>');
+      return;
+    }
+    if (url.pathname === '/backend-api/tbo') {
+      apiHits += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        items: [{
+          id: 'tbo-ui-1',
+          is_primary: true,
+          status: 'active',
+          display_name: 'DotFixture',
+          active_root_thread_id: 'thread-ui-1',
+        }],
+      }));
+      return;
+    }
+    if (url.pathname === '/backend-api/tbo/tbo-ui-1/computers') {
+      apiHits += 1;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        thread_id: 'thread-ui-1',
+        local_computer_access_disabled_by_admin: false,
+        computers: [{
+          kind: 'user',
+          environment_id: 'env-old-desktop',
+          display_name: 'Old-Laptop',
+          computer_type: 'app_connection',
+          installation_id: '00000000-0000-4000-8000-000000000002',
+          is_attached: true,
+          status: 'offline',
+        }],
+      }));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ detail: 'not found' }));
   });
   return new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -35,7 +74,10 @@ function startLoopbackDotServer() {
       const addr = server.address();
       resolve({
         url: `http://127.0.0.1:${addr.port}/dots`,
-        hits: () => hits,
+        apiBase: `http://127.0.0.1:${addr.port}/backend-api`,
+        registryBase: `http://127.0.0.1:${addr.port}/registry/api`,
+        dotHits: () => dotHits,
+        apiHits: () => apiHits,
         close: () => new Promise(done => server.close(() => done())),
       });
     });
@@ -49,8 +91,8 @@ function makeFakeCodex(rootDir) {
   fs.writeFileSync(bin, `#!/usr/bin/env node
 const args = process.argv.slice(2);
 if (args[0] === '--version') { console.log('codex-cli 0.179.0-ui-fixture'); process.exit(0); }
-if (args[0] === 'app-server' && args[1] === 'daemon' && args[2] === 'version') {
-  console.log(JSON.stringify({ status: 'stopped', cliVersion: '0.179.0-ui-fixture' }));
+if (args.includes('exec-server') && args.includes('--help')) {
+  console.log('Usage: codex exec-server --concurrent-requests <N> --remote <URL> --environment-id <ID>');
   process.exit(0);
 }
 process.exit(0);
@@ -58,7 +100,7 @@ process.exit(0);
   return bin;
 }
 
-test('Codex Dot stays hidden by default, appears in the left sidebar on opt-in, loads its isolated view, and returns cleanly to OMP chat',
+test('Codex Dot stays hidden by default, appears in the left sidebar on opt-in, loads its isolated view, and inspects local executor status cleanly',
   { skip: !omp || process.env.OMP_DESKTOP_UI_TEST !== '1' || process.platform !== 'linux', timeout: 90000 }, async t => {
     const fixture = await createResumeFixture(omp);
     const dotServer = await startLoopbackDotServer();
@@ -91,8 +133,10 @@ test('Codex Dot stays hidden by default, appears in the left sidebar on opt-in, 
       ...pinnedCliEnvironment(fixture.root, omp, fixture.env),
       DBUS_SESSION_BUS_ADDRESS: display.DBUS_SESSION_BUS_ADDRESS,
       OMP_DESKTOP_CODEX_DOT_URL: dotServer.url,
+      OMP_DESKTOP_CODEX_DOT_API_BASE_URL: dotServer.apiBase,
+      OMP_DESKTOP_CODEX_DOT_REGISTRY_URL: dotServer.registryBase,
       OMP_DESKTOP_CODEX_CLI: fakeCodex,
-      OMP_DESKTOP_CODEX_SKIP_SYSTEMD: '1',
+      OMP_DESKTOP_CODEX_SKIP_HOSTNAMECTL: '1',
     }, {
       ...display,
       cwd: fixture.project('codex-dot-ui'),
@@ -102,34 +146,40 @@ test('Codex Dot stays hidden by default, appears in the left sidebar on opt-in, 
 
     await until(() => read('document.querySelector("#connection-details").hidden === false'), 30000);
 
-    // 1. Default off: sidebar entry is hidden and no network request hits the Dot server.
+    // 1. Default off: sidebar entry is hidden and no network request hits the Dot or API server.
     assert.equal(await read('document.getElementById("codex-dot-nav").hidden'), true);
-    assert.equal(dotServer.hits(), 0);
+    assert.equal(dotServer.dotHits(), 0);
+    assert.equal(dotServer.apiHits(), 0);
 
     // 2. Enable via Settings -> Integrations -> Codex Dot.
     await read('openSettings("codex-dot")');
     await until(() => read('!!document.getElementById("settings-codex-dot-enable")'), 10000);
     await until(() => read('document.querySelector("[data-testid=codex-dot-settings-card]").textContent.includes("Signed in (plus)")'), 15000);
+    assert.equal(dotServer.apiHits(), 0);
     await read('document.getElementById("settings-codex-dot-enable").click()');
     await until(() => read('document.getElementById("settings-codex-dot-enable").checked === true'), 10000);
     await read('closeFullSettings()');
 
     // Still zero requests until the user actually clicks Dot in the sidebar.
     assert.equal(await read('document.getElementById("codex-dot-nav").hidden'), false);
-    assert.equal(dotServer.hits(), 0);
+    assert.equal(dotServer.dotHits(), 0);
+    assert.equal(dotServer.apiHits(), 0);
 
     // 3. Click Dot in left sidebar -> loads isolated loopback Dot page and shows single Dot view.
     await read('document.getElementById("codex-dot-nav").click()');
     await until(() => read('document.body.classList.contains("codex-dot-active") && !document.getElementById("codex-dot-view").hidden'), 10000);
-    await until(() => dotServer.hits() > 0, 15000);
+    await until(() => dotServer.dotHits() > 0, 15000);
 
-    // 4. Open "This PC" drawer -> displays read-only auth & fake CLI status without leaking token.
+    // 4. Open "This PC" drawer -> displays read-only auth, exec-server readiness, and Dot attached computer without leaking token.
     await read('document.getElementById("codex-dot-pc-toggle").click()');
-    await until(() => read('!document.getElementById("codex-dot-pc-drawer").hidden && document.getElementById("codex-dot-pc-cli").textContent.includes("0.179.0-ui-fixture")'), 15000);
+    await until(() => read('!document.getElementById("codex-dot-pc-drawer").hidden && document.getElementById("codex-dot-pc-daemon").textContent.includes("Old-Laptop")'), 15000);
     const drawerText = await read('document.getElementById("codex-dot-pc-drawer").textContent');
     assert.match(drawerText, /Signed in \(plus\)/);
-    assert.match(drawerText, /Stopped/);
+    assert.match(drawerText, /0\.179\.0-ui-fixture · exec-server ready/);
+    assert.match(drawerText, /Disconnected · DotFixture attached to Old-Laptop \(offline\)/);
     assert.doesNotMatch(drawerText, /acct-dot-ui-fixture/);
+    assert.doesNotMatch(drawerText, /env-old-desktop/);
+    assert.equal(await read('document.getElementById("codex-dot-pc-start").disabled'), false);
     await read('document.getElementById("codex-dot-pc-close").click()');
     assert.equal(await read('document.getElementById("codex-dot-pc-drawer").hidden'), true);
 

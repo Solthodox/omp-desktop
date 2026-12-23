@@ -914,7 +914,7 @@ function makeSettingsApi() {
       codexDotSetEnabled: enabled => window.ompDesktop.codexDotSetEnabled(enabled),
       codexDotSetPersist: persist => window.ompDesktop.codexDotSetPersist(persist),
       codexDotClearSession: () => window.ompDesktop.codexDotClearSession(),
-      codexDotRemoteStatus: () => window.ompDesktop.codexDotRemoteStatus(),
+      codexDotRemoteStatus: includeDot => window.ompDesktop.codexDotRemoteStatus(includeDot),
       onCodexDotSettingsChange: state => codexDot?.applyState(state),
     } : {}),
     ...(/linux/i.test(navigator.platform || '') && typeof window.ompDesktop.computerUseStatus === 'function' ? {
@@ -1141,13 +1141,9 @@ const codexDot = typeof window.createCodexDotController === 'function'
     pcMessage: document.getElementById('codex-dot-pc-message'),
     pcRefreshBtn: document.getElementById('codex-dot-pc-refresh'),
     pcStartBtn: document.getElementById('codex-dot-pc-start'),
-    pcPairBtn: document.getElementById('codex-dot-pc-pair'),
     pcStopBtn: document.getElementById('codex-dot-pc-stop'),
+    pcDetachBtn: document.getElementById('codex-dot-pc-detach'),
     pcCloseBtn: document.getElementById('codex-dot-pc-close'),
-    pcPairingBox: document.getElementById('codex-dot-pairing-box'),
-    pcPairingCode: document.getElementById('codex-dot-pairing-code'),
-    pcPairingCopyBtn: document.getElementById('codex-dot-pairing-copy'),
-    pcPairingClearBtn: document.getElementById('codex-dot-pairing-clear'),
     onActivate: () => {
       if (browserFullscreen) setBrowserFullscreen(false);
       document.getElementById('profile-popover')?.hidePopover?.();

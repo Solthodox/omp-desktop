@@ -8,6 +8,24 @@
     return node;
   };
 
+  function formatExecutorStateText(executor = {}) {
+    const nameNote = executor.displayName ? ` · ${executor.displayName}` : '';
+    const dotLabel = executor.dotName || 'Dot';
+    if (executor.state === 'connected') {
+      if (executor.dotAttached === true) return `Connected to ${dotLabel}${nameNote}`;
+      if (executor.dotAttached === false) return `Online (not attached to ${dotLabel})${nameNote}`;
+      return `Online in Codex Cloud${nameNote}`;
+    }
+    if (executor.state === 'connecting') return `Connecting${nameNote}…`;
+    if (executor.state === 'reconnecting') return `Reconnecting${nameNote}…`;
+    if (executor.state === 'unavailable') return 'Unavailable';
+    if (executor.otherAttachedName) {
+      const status = executor.otherAttachedStatus ? ` (${executor.otherAttachedStatus})` : '';
+      return `Disconnected · ${dotLabel} attached to ${executor.otherAttachedName}${status}`;
+    }
+    return 'Disconnected';
+  }
+
   window.createCodexDotController = function createCodexDotController({
     api,
     navButton,
@@ -30,13 +48,9 @@
     pcMessage,
     pcRefreshBtn,
     pcStartBtn,
-    pcPairBtn,
     pcStopBtn,
+    pcDetachBtn,
     pcCloseBtn,
-    pcPairingBox,
-    pcPairingCode,
-    pcPairingCopyBtn,
-    pcPairingClearBtn,
     onActivate = () => {},
     onDeactivate = () => {},
     onOpenSettings = () => {},
@@ -88,10 +102,102 @@
       }
     }
 
+    function renderRemoteSnapshot(snapshot, statusOverride = '') {
+      latestRemote = snapshot || null;
+      const auth = snapshot?.auth || {};
+      const cli = snapshot?.cli || {};
+      const executor = snapshot?.executor || {};
+
+      const isConnected = executor.state === 'connected';
+      const isAttached = isConnected && executor.dotAttached === true;
+      const isPending = executor.state === 'connecting' || executor.state === 'reconnecting' ||
+        (isConnected && executor.dotAttached === false);
+
+      if (pcStatusLabel) {
+        if (isAttached) {
+          pcStatusLabel.textContent = 'PC connected';
+        } else if (isConnected && executor.dotAttached === false) {
+          pcStatusLabel.textContent = 'PC online · Attach';
+        } else if (isConnected) {
+          pcStatusLabel.textContent = 'PC online';
+        } else if (executor.state === 'connecting') {
+          pcStatusLabel.textContent = 'Connecting PC…';
+        } else if (executor.state === 'reconnecting') {
+          pcStatusLabel.textContent = 'Reconnecting PC…';
+        } else if (!cli.available) {
+          pcStatusLabel.textContent = 'PC · CLI missing';
+        } else if (!cli.execServerSupported) {
+          pcStatusLabel.textContent = 'PC · Update CLI';
+        } else if (!auth.available) {
+          pcStatusLabel.textContent = 'PC · Sign in';
+        } else {
+          pcStatusLabel.textContent = 'Connect PC';
+        }
+      }
+      if (pcToggleBtn) {
+        pcToggleBtn.classList.toggle('is-connected', isAttached || (isConnected && executor.dotAttached !== false));
+        pcToggleBtn.classList.toggle('is-pending', isPending);
+      }
+      if (navBadge) {
+        navBadge.textContent = isConnected
+          ? 'PC on'
+          : executor.state === 'connecting'
+            ? 'Connecting'
+            : executor.state === 'reconnecting'
+              ? 'Reconnecting'
+              : 'Codex';
+        navBadge.classList.toggle('is-connected', isConnected);
+      }
+
+      if (pcAuthState) {
+        pcAuthState.textContent = auth.available
+          ? `Signed in${auth.planType ? ` (${auth.planType})` : ''} · read-only`
+          : (auth.status === 'expired' ? 'Sign-in expired' : auth.status === 'missing' ? 'Not signed in' : 'Unavailable');
+      }
+      if (pcCliState) {
+        if (!cli.available) {
+          pcCliState.textContent = 'Not found';
+        } else {
+          const sourceNote = cli.source === 'codex-desktop' ? ' (Codex Desktop)' : '';
+          const supportNote = cli.execServerSupported ? ' · exec-server ready' : ' · exec-server unsupported';
+          pcCliState.textContent = `${cli.version || 'codex'}${sourceNote}${supportNote}`;
+        }
+      }
+      if (pcDaemonState) {
+        pcDaemonState.textContent = formatExecutorStateText(executor);
+      }
+      if (pcMessage) {
+        pcMessage.textContent = statusOverride || executor.message || auth.message || '';
+      }
+
+      const cliReady = Boolean(cli.available && cli.execServerSupported);
+      const needsAttachOnly = Boolean(isConnected && executor.dotAttached === false);
+      const canConnectOrAttach = Boolean(
+        !pcBusy && cliReady && auth.available && !executor.adminBlocked &&
+        (!executor.running || needsAttachOnly)
+      );
+      const canDisconnect = Boolean(!pcBusy && executor.running);
+      const canDetach = Boolean(!pcBusy && auth.available && (executor.dotAttached === true || executor.running));
+
+      if (pcStartBtn) {
+        pcStartBtn.textContent = needsAttachOnly ? 'Attach to Dot' : 'Connect this PC';
+        pcStartBtn.dataset.action = needsAttachOnly ? 'attach' : 'start';
+        pcStartBtn.disabled = !canConnectOrAttach;
+      }
+      if (pcStopBtn) {
+        pcStopBtn.disabled = !canDisconnect;
+      }
+      if (pcDetachBtn) {
+        pcDetachBtn.disabled = !canDetach;
+      }
+      if (pcRefreshBtn) pcRefreshBtn.disabled = pcBusy;
+    }
+
     function applyState(state) {
       if (!state || typeof state !== 'object') return;
       setNavVisible(state.enabled === true);
       if (state.surface) updateSurfaceUi(state.surface);
+      if (state.remote && !pcBusy) renderRemoteSnapshot(state.remote);
     }
 
     function shouldShowSurface() {
@@ -133,102 +239,17 @@
       layoutRaf = requestAnimationFrame(() => flushBounds(false));
     }
 
-    function renderRemoteSnapshot(snapshot, statusOverride = '') {
-      latestRemote = snapshot || null;
-      const auth = snapshot?.auth || {};
-      const cli = snapshot?.cli || {};
-      const daemon = snapshot?.daemon || {};
-
-      const remoteReady = Boolean(daemon.running && daemon.remoteControlEnabled);
-      const daemonNoRemote = Boolean(daemon.running && !daemon.remoteControlEnabled);
-
-      if (pcStatusLabel) {
-        if (remoteReady) {
-          pcStatusLabel.textContent = daemon.owner === 'omp-desktop'
-            ? 'PC connected'
-            : daemon.owner === 'systemd'
-              ? 'PC connected (systemd)'
-              : 'PC connected (external)';
-        } else if (daemonNoRemote) {
-          pcStatusLabel.textContent = 'PC · RC off';
-        } else if (!cli.available) {
-          pcStatusLabel.textContent = 'PC · CLI missing';
-        } else if (!auth.available) {
-          pcStatusLabel.textContent = 'PC · Sign in';
-        } else {
-          pcStatusLabel.textContent = 'Connect PC';
-        }
-      }
-      if (pcToggleBtn) {
-        pcToggleBtn.classList.toggle('is-connected', remoteReady);
-      }
-      if (navBadge) {
-        navBadge.textContent = remoteReady ? 'PC on' : daemonNoRemote ? 'RC off' : 'Codex';
-        navBadge.classList.toggle('is-connected', remoteReady);
-      }
-
-      if (pcAuthState) {
-        pcAuthState.textContent = auth.available
-          ? `Signed in${auth.planType ? ` (${auth.planType})` : ''} · read-only`
-          : (auth.status === 'expired' ? 'Sign-in expired' : auth.status === 'missing' ? 'Not signed in' : 'Unavailable');
-      }
-      if (pcCliState) {
-        pcCliState.textContent = cli.available
-          ? `${cli.version || 'codex'}${cli.source === 'codex-desktop' ? ' (Codex Desktop)' : ''}`
-          : 'Not found';
-      }
-      if (pcDaemonState) {
-        const ownerNote = daemon.owner === 'systemd'
-          ? ' · systemd service'
-          : daemon.owner === 'omp-desktop'
-            ? ' · OMP Desktop'
-            : daemon.owner === 'external'
-              ? ' · Codex Desktop / CLI'
-              : '';
-        if (remoteReady) {
-          pcDaemonState.textContent = `Remote control active${ownerNote}${daemon.socketLabel ? ` (${daemon.socketLabel})` : ''}`;
-        } else if (daemonNoRemote) {
-          const verNote = daemon.appServerVersion ? ` · ${daemon.appServerVersion}` : '';
-          pcDaemonState.textContent = `Daemon running (remote control OFF)${verNote}`;
-        } else {
-          pcDaemonState.textContent = daemon.state === 'unavailable' ? 'Unavailable' : 'Stopped';
-        }
-      }
-      if (pcMessage) {
-        pcMessage.textContent = statusOverride || daemon.message || auth.message || '';
-      }
-
-      const canStart = Boolean(!pcBusy && cli.available && auth.available && !remoteReady);
-      const canPair = Boolean(!pcBusy && cli.available && auth.available && remoteReady);
-      const canStop = Boolean(!pcBusy && cli.available && daemon.running && daemon.owner !== 'systemd');
-      if (pcStartBtn) {
-        pcStartBtn.textContent = daemonNoRemote ? 'Enable remote control' : 'Start remote host';
-        pcStartBtn.disabled = !canStart;
-      }
-      if (pcPairBtn) pcPairBtn.disabled = !canPair;
-      if (pcStopBtn) {
-        pcStopBtn.textContent = daemonNoRemote ? 'Stop daemon' : 'Stop remote host';
-        pcStopBtn.disabled = !canStop;
-      }
-      if (pcRefreshBtn) pcRefreshBtn.disabled = pcBusy;
-    }
-
-    function clearPairingDisplay() {
-      if (pcPairingCode) pcPairingCode.textContent = '';
-      if (pcPairingBox) pcPairingBox.hidden = true;
-    }
-
-    async function refreshRemote(statusOverride = '') {
+    async function refreshRemote({ includeDot = false, statusOverride = '' } = {}) {
       if (typeof api.codexDotRemoteStatus !== 'function') return;
       pcBusy = true;
-      renderRemoteSnapshot(latestRemote, statusOverride || 'Checking local Codex sign-in and remote-control host…');
+      renderRemoteSnapshot(latestRemote, statusOverride || 'Checking local Codex sign-in and Dot computer status…');
       try {
-        const result = await api.codexDotRemoteStatus();
+        const result = await api.codexDotRemoteStatus(includeDot);
         pcBusy = false;
         renderRemoteSnapshot(result, statusOverride);
       } catch {
         pcBusy = false;
-        renderRemoteSnapshot(null, 'Could not inspect the local Codex remote-control host.');
+        renderRemoteSnapshot(null, 'Could not inspect the local PC Dot connector.');
       }
     }
 
@@ -238,10 +259,9 @@
       pcDrawerOpen = want;
       if (pcDrawer) pcDrawer.hidden = !want;
       if (pcToggleBtn) pcToggleBtn.setAttribute('aria-expanded', String(want));
-      if (!want) clearPairingDisplay();
       if (want) {
         void api.codexDotHide?.();
-        void refreshRemote();
+        void refreshRemote({ includeDot: true });
       } else {
         syncBounds(false);
       }
@@ -251,23 +271,18 @@
       if (pcBusy || typeof api.codexDotRemoteAction !== 'function') return;
       pcBusy = true;
       renderRemoteSnapshot(latestRemote,
-        action === 'start' ? 'Starting local PC remote host…'
-          : action === 'stop' ? 'Stopping local PC remote host…'
-            : 'Generating short-lived pairing code…');
+        action === 'start' ? 'Registering this PC and connecting `codex exec-server` to Dot…'
+          : action === 'attach' ? 'Attaching this PC to Dot…'
+            : action === 'detach' ? 'Disconnecting and detaching this PC from Dot…'
+              : 'Disconnecting this PC from Dot…');
       try {
         const res = await api.codexDotRemoteAction(action);
         pcBusy = false;
-        if (res?.status === 'paired' && res.pairing?.code) {
-          if (pcPairingCode) pcPairingCode.textContent = res.pairing.code;
-          if (pcPairingBox) pcPairingBox.hidden = false;
-        } else if (action === 'stop') {
-          clearPairingDisplay();
-        }
         renderRemoteSnapshot(res?.snapshot || latestRemote,
           res?.status === 'canceled' ? 'Action canceled.' : (res?.message || ''));
       } catch {
         pcBusy = false;
-        renderRemoteSnapshot(latestRemote, 'Could not complete the local PC remote-host request.');
+        renderRemoteSnapshot(latestRemote, 'Could not complete the local PC connection request.');
       }
     }
 
@@ -295,16 +310,16 @@
           return;
         }
         if (res?.surface) updateSurfaceUi(res.surface);
+        if (res?.remote) renderRemoteSnapshot(res.remote);
       } catch { /* ignore */ }
       syncBounds(true);
-      void refreshRemote();
+      void refreshRemote({ includeDot: false });
     }
 
     async function deactivate({ notify = false } = {}) {
       if (!active && view.hidden) return;
       active = false;
       pcDrawerOpen = false;
-      clearPairingDisplay();
       if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
       if (pcDrawer) pcDrawer.hidden = true;
       if (pcToggleBtn) pcToggleBtn.setAttribute('aria-expanded', 'false');
@@ -336,21 +351,13 @@
     returnBtn?.addEventListener('click', () => { void deactivate({ notify: true }); });
     pcToggleBtn?.addEventListener('click', () => setPcDrawerOpen(!pcDrawerOpen));
     pcCloseBtn?.addEventListener('click', () => setPcDrawerOpen(false));
-    pcRefreshBtn?.addEventListener('click', () => { void refreshRemote(); });
-    pcStartBtn?.addEventListener('click', () => { void runRemoteAction('start'); });
-    pcPairBtn?.addEventListener('click', () => { void runRemoteAction('pair'); });
-    pcStopBtn?.addEventListener('click', () => { void runRemoteAction('stop'); });
-    pcPairingCopyBtn?.addEventListener('click', async () => {
-      const code = pcPairingCode?.textContent?.trim();
-      if (!code) return;
-      try {
-        await api.copyChatText?.(code);
-        if (pcMessage) pcMessage.textContent = 'Pairing code copied to clipboard.';
-      } catch {
-        if (pcMessage) pcMessage.textContent = 'Could not copy pairing code.';
-      }
+    pcRefreshBtn?.addEventListener('click', () => { void refreshRemote({ includeDot: true }); });
+    pcStartBtn?.addEventListener('click', () => {
+      const action = pcStartBtn.dataset.action === 'attach' ? 'attach' : 'start';
+      void runRemoteAction(action);
     });
-    pcPairingClearBtn?.addEventListener('click', clearPairingDisplay);
+    pcStopBtn?.addEventListener('click', () => { void runRemoteAction('stop'); });
+    pcDetachBtn?.addEventListener('click', () => { void runRemoteAction('detach'); });
 
     if (typeof ResizeObserver === 'function') {
       const ro = new ResizeObserver(() => syncBounds(false));
@@ -366,7 +373,7 @@
       try {
         const res = await api.codexDotStatus();
         applyState(res);
-        if (res?.enabled) void refreshRemote();
+        if (res?.enabled) void refreshRemote({ includeDot: false });
       } catch { /* keep disabled on error */ }
     }
 
@@ -394,7 +401,8 @@
       'Optional integration for ChatGPT / Codex subscribers. Adds a single persistent Dot assistant entry in the left sidebar without changing OMP sessions or model providers.',
       false,
     );
-    const enableStatus = el('p', 'Disabled by default. Enabling opens no network connection until you click Dot in the sidebar.', 'omp-settings-inline-status');
+    const enableStatus = el('p', 'omp-settings-inline-status',
+      'Disabled by default. Enabling opens no network connection until you click Dot in the sidebar.');
     enableStatus.id = 'settings-codex-dot-status';
     enableStatus.setAttribute('role', 'status');
 
@@ -408,12 +416,12 @@
       true,
     );
     const clearRow = el('div', 'omp-settings-browser-subrow');
-    const clearCopy = el('span', 'Clear Dot cookies, storage, and microphone grant');
+    const clearCopy = el('span', '', 'Clear Dot cookies, storage, and microphone grant');
     const clearBtn = el('button', '', 'Clear Dot session…');
     clearBtn.id = 'settings-codex-dot-clear';
     clearBtn.type = 'button';
     clearRow.append(clearCopy, clearBtn);
-    const sessionStatus = el('p', '', 'omp-settings-inline-status');
+    const sessionStatus = el('p', 'omp-settings-inline-status', '');
     sessionStatus.setAttribute('role', 'status');
 
     const sessionCard = el('div', 'omp-settings-card');
@@ -421,12 +429,12 @@
 
     const pcCard = el('div', 'omp-settings-card');
     const pcIntro = el('p', 'omp-settings-inline-status',
-      'To command Dot from your phone to use this Linux PC while you are away, OMP Desktop checks your installed Codex sign-in read-only and delegates to your installed `codex` CLI without copying credentials or spawning a competing daemon.');
+      'To connect this Linux PC to Dot without opening Codex Desktop, OMP Desktop checks `~/.codex/auth.json` read-only and spawns your unmodified installed `codex exec-server` on demand. No credentials are copied and the process stops when you disconnect or quit.');
     const pcSummary = el('dl', 'codex-dot-settings-dl');
     const authDd = el('dd', '', 'Checking…');
     const cliDd = el('dd', '', 'Checking…');
-    const daemonDd = el('dd', '', 'Checking…');
-    for (const [label, dd] of [['Codex sign-in', authDd], ['Installed CLI', cliDd], ['Remote host', daemonDd]]) {
+    const execDd = el('dd', '', 'Checking…');
+    for (const [label, dd] of [['Codex sign-in', authDd], ['Installed CLI', cliDd], ['This PC', execDd]]) {
       const row = el('div', 'codex-dot-settings-dl-row');
       row.append(el('dt', '', label), dd);
       pcSummary.append(row);
@@ -435,7 +443,7 @@
     const recheckBtn = el('button', '', 'Recheck local Codex');
     recheckBtn.id = 'settings-codex-dot-recheck';
     recheckBtn.type = 'button';
-    const pcStatus = el('p', '', 'omp-settings-inline-status');
+    const pcStatus = el('p', 'omp-settings-inline-status', '');
     pcStatus.setAttribute('role', 'status');
     pcActions.append(recheckBtn);
     pcCard.append(pcIntro, pcSummary, pcActions, pcStatus);
@@ -445,7 +453,7 @@
       enableCard,
       el('h3', 'omp-settings-group-label', 'Session & privacy'),
       sessionCard,
-      el('h3', 'omp-settings-group-label', 'Local PC remote control'),
+      el('h3', 'omp-settings-group-label', 'Local PC connection'),
       pcCard,
     );
 
@@ -457,14 +465,10 @@
         ? `Signed in${remote.auth.planType ? ` (${remote.auth.planType})` : ''} (read-only)`
         : (remote.auth?.status === 'expired' ? 'Sign-in expired' : remote.auth?.status === 'missing' ? 'Not signed in' : 'Unavailable');
       cliDd.textContent = remote.cli?.available
-        ? `${remote.cli.version || 'codex'}${remote.cli.source === 'codex-desktop' ? ' (Codex Desktop)' : ''}`
+        ? `${remote.cli.version || 'codex'}${remote.cli.source === 'codex-desktop' ? ' (Codex Desktop)' : ''}${remote.cli.execServerSupported ? ' · exec-server ready' : ' · update needed'}`
         : 'Not found';
-      daemonDd.textContent = remote.daemon?.running && remote.daemon?.remoteControlEnabled
-        ? `Remote control active (${remote.daemon.owner})`
-        : remote.daemon?.running
-          ? `Daemon running (remote control OFF${remote.daemon.appServerVersion ? ` · ${remote.daemon.appServerVersion}` : ''})`
-          : remote.daemon?.state === 'unavailable' ? 'Unavailable' : 'Stopped';
-      pcStatus.textContent = remote.daemon?.message || remote.auth?.message || '';
+      execDd.textContent = formatExecutorStateText(remote.executor || {});
+      pcStatus.textContent = remote.executor?.message || remote.auth?.message || '';
     }
 
     async function load() {
@@ -473,7 +477,7 @@
       try {
         const [st, remote] = await Promise.all([
           api.codexDotStatus?.().catch(() => null),
-          api.codexDotRemoteStatus?.().catch(() => null),
+          api.codexDotRemoteStatus?.(false).catch(() => null),
         ]);
         if (st && st.status === 'ready') {
           enableRow.toggle.checked = Boolean(st.enabled);
@@ -481,7 +485,7 @@
           persistRow.toggle.checked = st.persistSession !== false;
           persistRow.toggle.disabled = false;
           enableStatus.textContent = st.enabled
-            ? 'Codex Dot is shown in the left sidebar. Click Dot there to open your single persistent assistant, Live voice call, cloud computer, or This PC controls.'
+            ? 'Codex Dot is shown in the left sidebar. Click Dot there to open your single persistent assistant, Live voice call, cloud computer, or Connect PC controls.'
             : 'Disabled. OMP Desktop remains completely independent of Codex until you opt in.';
           onStateChange(st);
         }
@@ -524,7 +528,7 @@
         if (res?.status === 'ready') {
           persistRow.toggle.checked = res.persistSession !== false;
           sessionStatus.textContent = res.persistSession !== false
-            ? 'Dot stays signed in across restarts in its isolated partition.'
+            ? 'Dot stays signed in across restarts in the shared embedded browser session.'
             : 'Dot uses an ephemeral session cleared when OMP Desktop closes.';
           onStateChange(res);
         } else {
@@ -555,12 +559,12 @@
 
     recheckBtn.addEventListener('click', async () => {
       recheckBtn.disabled = true;
-      pcStatus.textContent = 'Rechecking local Codex sign-in and remote host…';
+      pcStatus.textContent = 'Rechecking local Codex sign-in and CLI…';
       try {
-        const remote = await api.codexDotRemoteStatus?.();
+        const remote = await api.codexDotRemoteStatus?.(false);
         applyRemote(remote);
       } catch {
-        pcStatus.textContent = 'Could not inspect the local Codex remote-control host.';
+        pcStatus.textContent = 'Could not inspect the local PC Dot connector.';
       } finally {
         recheckBtn.disabled = false;
       }

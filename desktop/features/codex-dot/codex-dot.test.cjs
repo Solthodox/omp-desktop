@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
@@ -18,7 +19,15 @@ const {
   chromeCompatibleUserAgent,
   sanitizeDotRequestHeaders,
 } = require('./dot-url.cjs');
-const { createCodexRemoteHost } = require('./remote-host.cjs');
+const {
+  PRODUCTION_API_BASE,
+  PRODUCTION_REGISTRY_BASE,
+  resolveApiBase,
+  resolveRegistryBase,
+  ensureInstallationId,
+  parseRendezvousLine,
+  createCodexRemoteHost,
+} = require('./remote-host.cjs');
 const { createCodexDotHost, toSurfaceBounds } = require('./dot-host.cjs');
 const { registerSessionPermissions } = require('../browser/session-permissions.cjs');
 
@@ -40,78 +49,212 @@ async function makeTempDir(t, prefix = 'omp-codex-dot-test-') {
   return dir;
 }
 
-async function writeFakeCodex(dir, stateFile) {
+async function writeFakeCodex(dir, recordFile, { supportExecServer = true, dropThenRecover = false } = {}) {
   const bin = path.join(dir, 'codex');
   const script = `#!/usr/bin/env node
 const fs = require('node:fs');
-const stateFile = ${JSON.stringify(stateFile)};
-const readState = () => { try { return JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { return { running: false }; } };
-const writeState = s => fs.writeFileSync(stateFile, JSON.stringify(s));
+const recordFile = ${JSON.stringify(recordFile)};
+const supportExecServer = ${JSON.stringify(supportExecServer)};
+const dropThenRecover = ${JSON.stringify(dropThenRecover)};
 const args = process.argv.slice(2);
 if (args[0] === '--version') {
   console.log('codex-cli 0.179.0-fixture');
   process.exit(0);
 }
-if (args[0] === 'app-server' && args[1] === 'daemon' && args[2] === 'version') {
-  const s = readState();
-  if (s.running) {
-    console.log(JSON.stringify({
-      status: 'running',
-      backend: 'pid',
-      ...(typeof s.remoteControlEnabled === 'boolean' ? { remoteControlEnabled: s.remoteControlEnabled } : {}),
-      socketPath: process.env.HOME + '/.codex/app-server-control/app-server-control.sock',
-      cliVersion: '0.179.0-fixture',
-      appServerVersion: s.appServerVersion || '0.179.0-fixture',
-    }));
-  } else {
-    console.log(JSON.stringify({ status: 'stopped', cliVersion: '0.179.0-fixture' }));
-  }
-  process.exit(0);
-}
-if (args[0] === 'app-server' && args[1] === 'daemon' && args[2] === 'enable-remote-control') {
-  const s = readState();
-  if (s.unsupported) {
-    console.log(JSON.stringify({ status: 'unsupported' }));
+if (args.includes('exec-server') && args.includes('--help')) {
+  if (supportExecServer) {
+    console.log('Usage: codex exec-server --concurrent-requests <N> --remote <URL> --environment-id <ID> --exit-on-stdin-close');
     process.exit(0);
   }
-  s.running = true;
-  s.remoteControlEnabled = true;
-  s.enables = (s.enables || 0) + 1;
-  writeState(s);
-  console.log(JSON.stringify({ status: 'enabled' }));
+  console.log('Usage: codex exec-server --listen <URL>');
   process.exit(0);
 }
-if (args[0] === 'remote-control' && args[1] === 'start') {
-  const s = readState();
-  s.running = true;
-  s.remoteControlEnabled = true;
-  s.starts = (s.starts || 0) + 1;
-  writeState(s);
-  console.log(JSON.stringify({ status: 'running' }));
-  process.exit(0);
-}
-if (args[0] === 'remote-control' && args[1] === 'stop') {
-  const s = readState();
-  s.running = false;
-  s.remoteControlEnabled = false;
-  s.stops = (s.stops || 0) + 1;
-  writeState(s);
-  console.log(JSON.stringify({ status: 'stopped' }));
-  process.exit(0);
-}
-if (args[0] === 'remote-control' && args[1] === 'pair') {
-  const s = readState();
-  if (!s.running) {
-    console.error('daemon not running');
-    process.exit(1);
+if (args.includes('exec-server')) {
+  fs.writeFileSync(recordFile, JSON.stringify({
+    pid: process.pid,
+    args,
+    exitOnStdinClose: process.env.CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE || '',
+    logFormat: process.env.LOG_FORMAT || '',
+    rustLog: process.env.RUST_LOG || '',
+  }));
+  const emit = (outcome, reason) => {
+    process.stderr.write(JSON.stringify({
+      target: 'codex_exec_server::remote',
+      fields: {
+        noise_event: 'rendezvous_connection',
+        noise_outcome: outcome,
+        ...(reason ? { noise_reason: reason } : {}),
+      },
+    }) + '\\n');
+  };
+  setTimeout(() => emit('ok'), 40);
+  if (dropThenRecover) {
+    setTimeout(() => emit('disconnected', 'transport_closed'), 220);
+    setTimeout(() => emit('ok'), 360);
   }
-  console.log(JSON.stringify({ code: 'ABCD-1234', expires_at: '2026-12-22T00:00:00Z' }));
-  process.exit(0);
+  process.stdin.resume();
+  process.stdin.on('end', () => process.exit(0));
+  process.on('SIGTERM', () => process.exit(0));
+  return;
 }
 process.exit(2);
 `;
   await fsp.writeFile(bin, script, { mode: 0o755 });
   return bin;
+}
+
+async function startMockDotBackend(t, {
+  expectedToken,
+  expectedAccountId,
+  adminBlocked = false,
+  requireReplace = true,
+  initialOtherAttached = {
+    kind: 'user',
+    environment_id: 'env-other-codex-desktop',
+    display_name: 'Old-Laptop',
+    computer_type: 'app_connection',
+    installation_id: '00000000-0000-4000-8000-000000000001',
+    is_attached: true,
+    status: 'offline',
+  },
+} = {}) {
+  const requests = [];
+  let registered = null;
+  let attachedEnvId = initialOtherAttached ? initialOtherAttached.environment_id : null;
+  let registryStatus = 'connected';
+
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const rawBody = Buffer.concat(chunks).toString('utf8');
+    let body = null;
+    try { body = rawBody ? JSON.parse(rawBody) : null; } catch { /* ignore */ }
+    const url = new URL(req.url, 'http://127.0.0.1');
+    requests.push({
+      method: req.method,
+      pathname: url.pathname,
+      search: url.search,
+      authorization: req.headers.authorization || '',
+      accountId: req.headers['chatgpt-account-id'] || '',
+      body,
+    });
+
+    if (expectedToken && req.headers.authorization !== `Bearer ${expectedToken}`) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ detail: 'unauthorized' }));
+      return;
+    }
+    if (expectedAccountId && req.headers['chatgpt-account-id'] !== expectedAccountId) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ detail: 'wrong account' }));
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/backend-api/flora/cca/executor') {
+      registered = {
+        executor_id: 'env-omp-desktop-123',
+        installation_id: body?.installation_id || '',
+        display_name: body?.displayName || 'Linux (OMP Desktop)',
+      };
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        executor_id: registered.executor_id,
+        custom_display_name: null,
+      }));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/backend-api/tbo') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        items: [{
+          id: 'tbo-dot-1',
+          is_primary: true,
+          status: 'active',
+          display_name: 'Xabiero',
+          active_root_thread_id: 'thread-dot-1',
+        }],
+      }));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/backend-api/tbo/tbo-dot-1/computers') {
+      const computers = [];
+      if (initialOtherAttached) {
+        computers.push({
+          ...initialOtherAttached,
+          is_attached: attachedEnvId === initialOtherAttached.environment_id,
+        });
+      }
+      if (registered) {
+        computers.push({
+          kind: 'user',
+          environment_id: registered.executor_id,
+          display_name: registered.display_name,
+          computer_type: 'app_connection',
+          installation_id: registered.installation_id,
+          is_attached: attachedEnvId === registered.executor_id,
+          status: registryStatus === 'connected' ? 'online' : 'offline',
+        });
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        thread_id: 'thread-dot-1',
+        local_computer_access_disabled_by_admin: adminBlocked,
+        computers,
+      }));
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/backend-api/tbo/tbo-dot-1/computers/env-omp-desktop-123/connect') {
+      if (requireReplace) {
+        res.writeHead(409, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ detail: 'single computer already attached' }));
+        return;
+      }
+      attachedEnvId = 'env-omp-desktop-123';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/backend-api/tbo/tbo-dot-1/computers/env-omp-desktop-123/connect-and-replace') {
+      attachedEnvId = 'env-omp-desktop-123';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/backend-api/tbo/tbo-dot-1/computers/env-omp-desktop-123/disconnect') {
+      if (attachedEnvId === 'env-omp-desktop-123') attachedEnvId = null;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/registry/api/cloud/environment/env-omp-desktop-123/status') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ environment_id: 'env-omp-desktop-123', status: registryStatus }));
+      return;
+    }
+
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ detail: 'not found' }));
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const addr = server.address();
+  t.after(async () => { await new Promise(done => server.close(() => done())); });
+  return {
+    apiBase: `http://127.0.0.1:${addr.port}/backend-api`,
+    registryBase: `http://127.0.0.1:${addr.port}/registry/api`,
+    requests,
+    getAttachedEnvId: () => attachedEnvId,
+    setRegistryStatus: s => { registryStatus = s; },
+  };
 }
 
 test('preferences default to disabled and persist atomically', async t => {
@@ -181,118 +324,217 @@ test('dot-url enforces production URL, loopback-only test override, strict schem
   assert.equal(chatgptHeaders['sec-ch-ua'], '"Chromium";v="145"');
 });
 
-test('remote-host inspects read-only auth without token leakage and honors single-owner daemon safety', async t => {
+test('remote-host enforces loopback-only endpoint overrides, stable installation IDs, and rendezvous log parsing', async t => {
+  assert.equal(resolveApiBase({}), PRODUCTION_API_BASE);
+  assert.equal(resolveApiBase({ OMP_DESKTOP_CODEX_DOT_API_BASE_URL: 'http://127.0.0.1:41234/backend-api/' }), 'http://127.0.0.1:41234/backend-api');
+  assert.throws(() => resolveApiBase({ OMP_DESKTOP_CODEX_DOT_API_BASE_URL: 'https://evil.example/backend-api' }));
+
+  assert.equal(resolveRegistryBase({}), PRODUCTION_REGISTRY_BASE);
+  assert.equal(resolveRegistryBase({ OMP_DESKTOP_CODEX_DOT_REGISTRY_URL: 'http://127.0.0.1:41234/api/' }), 'http://127.0.0.1:41234/api');
+  assert.throws(() => resolveRegistryBase({ OMP_DESKTOP_CODEX_DOT_REGISTRY_URL: 'https://evil.example/api' }));
+
+  const dir = await makeTempDir(t);
+  const id1 = await ensureInstallationId(dir);
+  const id2 = await ensureInstallationId(dir);
+  assert.equal(id1, id2);
+  const stat = await fsp.stat(path.join(dir, 'codex-dot-executor-installation-id'));
+  assert.equal(stat.mode & 0o777, 0o600);
+
+  assert.deepEqual(
+    parseRendezvousLine(JSON.stringify({
+      target: 'codex_exec_server::remote',
+      fields: { noise_event: 'rendezvous_connection', noise_outcome: 'ok' },
+    })),
+    { outcome: 'ok', reason: null },
+  );
+  assert.deepEqual(
+    parseRendezvousLine('INFO codex_exec_server::remote: noise_event="rendezvous_connection" noise_outcome="disconnected" noise_reason="transport_closed"'),
+    { outcome: 'disconnected', reason: 'transport_closed' },
+  );
+  assert.equal(parseRendezvousLine('INFO unrelated: hello world'), null);
+});
+
+test('remote-host registers local executor, spawns codex exec-server without leaking tokens, attaches to Dot, tracks reconnects, and cleans up', async t => {
   const dir = await makeTempDir(t);
   const home = path.join(dir, 'home');
+  const userDataDir = path.join(dir, 'user-data');
   const binDir = path.join(dir, 'bin');
   await fsp.mkdir(path.join(home, '.codex'), { recursive: true });
+  await fsp.mkdir(userDataDir, { recursive: true });
   await fsp.mkdir(binDir, { recursive: true });
-  const stateFile = path.join(dir, 'daemon-state.json');
-  const fakeCodex = await writeFakeCodex(binDir, stateFile);
+
+  const validToken = syntheticJwt({ expOffsetSec: 3600, accountId: 'acct-secret-2', planType: 'pro' });
+  const backend = await startMockDotBackend(t, {
+    expectedToken: validToken,
+    expectedAccountId: 'acct-secret-2',
+    requireReplace: true,
+  });
+
+  const recordFile = path.join(dir, 'spawn-record.json');
+  const fakeCodex = await writeFakeCodex(binDir, recordFile, { supportExecServer: true, dropThenRecover: true });
   const env = {
     HOME: home,
     PATH: process.env.PATH,
     OMP_DESKTOP_CODEX_CLI: fakeCodex,
-    OMP_DESKTOP_CODEX_SKIP_SYSTEMD: '1',
+    OMP_DESKTOP_CODEX_SKIP_HOSTNAMECTL: '1',
+    OMP_DESKTOP_CODEX_DOT_API_BASE_URL: backend.apiBase,
+    OMP_DESKTOP_CODEX_DOT_REGISTRY_URL: backend.registryBase,
   };
 
-  const remote = createCodexRemoteHost({ env, platform: 'linux' });
+  const events = [];
+  const remote = createCodexRemoteHost({
+    userDataDir,
+    env,
+    platform: 'linux',
+    rendezvousTimeoutMs: 4000,
+    onChange: snap => events.push(snap.executor.state),
+  });
+  t.after(() => remote.dispose());
 
-  // Missing auth.json
-  const missing = await remote.inspect();
+  // 1. Missing auth.json blocks start without calling backend
+  const missing = await remote.inspect({ includeDot: true });
   assert.equal(missing.auth.available, false);
   assert.equal(missing.auth.status, 'missing');
   assert.equal(missing.cli.available, true);
-  assert.equal(missing.daemon.running, false);
-  const blockedStart = await remote.start();
-  assert.equal(blockedStart.status, 'auth-required');
+  assert.equal(missing.cli.execServerSupported, true);
+  assert.equal((await remote.start()).status, 'auth-required');
+  assert.equal(backend.requests.length, 0);
 
-  // Expired auth.json
+  // 2. Expired auth.json blocks start and never leaks token or account ID
   const expiredToken = syntheticJwt({ expOffsetSec: -600, accountId: 'acct-secret-1' });
   await fsp.writeFile(path.join(home, '.codex', 'auth.json'), JSON.stringify({
     auth_mode: 'chatgpt',
     tokens: { access_token: expiredToken, account_id: 'acct-secret-1' },
   }));
-  const expired = await remote.inspect();
+  const expired = await remote.inspect({ includeDot: false });
   assert.equal(expired.auth.available, false);
   assert.equal(expired.auth.status, 'expired');
   assert.equal(JSON.stringify(expired).includes(expiredToken), false);
   assert.equal(JSON.stringify(expired).includes('acct-secret-1'), false);
 
-  // Valid auth.json: start -> pair -> stop
-  const validToken = syntheticJwt({ expOffsetSec: 3600, accountId: 'acct-secret-2', planType: 'pro' });
+  // 3. Valid auth.json: inspect with includeDot sees previously attached offline computer
   await fsp.writeFile(path.join(home, '.codex', 'auth.json'), JSON.stringify({
     auth_mode: 'chatgpt',
     tokens: { access_token: validToken, account_id: 'acct-secret-2' },
   }));
+  const beforeConnect = await remote.inspect({ includeDot: true });
+  assert.equal(beforeConnect.auth.available, true);
+  assert.equal(beforeConnect.auth.planType, 'pro');
+  assert.equal(beforeConnect.executor.dotName, 'Xabiero');
+  assert.equal(beforeConnect.executor.otherAttachedName, 'Old-Laptop');
+  assert.equal(beforeConnect.executor.otherAttachedStatus, 'offline');
+  assert.equal(JSON.stringify(beforeConnect).includes(validToken), false);
+  assert.equal(JSON.stringify(beforeConnect).includes('acct-secret-2'), false);
 
-  const ready = await remote.inspect();
-  assert.equal(ready.auth.available, true);
-  assert.equal(ready.auth.planType, 'pro');
-  assert.equal(JSON.stringify(ready).includes(validToken), false);
-  assert.equal(JSON.stringify(ready).includes('acct-secret-2'), false);
-
+  // 4. Start -> registers via /flora/cca/executor, spawns codex exec-server, falls back to /connect-and-replace
   const started = await remote.start();
   assert.equal(started.status, 'started');
-  assert.equal(started.snapshot.daemon.running, true);
-  assert.equal(started.snapshot.daemon.owner, 'omp-desktop');
-  assert.equal(started.snapshot.daemon.socketLabel, '~/.codex/app-server-control/app-server-control.sock');
+  assert.equal(started.snapshot.executor.state, 'connected');
+  assert.equal(started.snapshot.executor.ready, true);
+  assert.equal(started.snapshot.executor.dotAttached, true);
+  assert.equal(started.snapshot.executor.dotName, 'Xabiero');
+  assert.equal(backend.getAttachedEnvId(), 'env-omp-desktop-123');
 
-  const paired = await remote.pair();
-  assert.equal(paired.status, 'paired');
-  assert.equal(paired.pairing.code, 'ABCD-1234');
+  // Verify no sensitive identifiers or tokens leaked into renderer snapshot or child argv
+  const serialized = JSON.stringify(started);
+  assert.equal(serialized.includes(validToken), false);
+  assert.equal(serialized.includes('acct-secret-2'), false);
+  assert.equal(serialized.includes('env-omp-desktop-123'), false);
 
+  const spawned = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
+  assert.equal(spawned.args.includes('exec-server'), true);
+  assert.equal(spawned.args.includes('--remote'), true);
+  assert.equal(spawned.args.includes(backend.registryBase), true);
+  assert.equal(spawned.args.includes('--environment-id'), true);
+  assert.equal(spawned.args.includes('env-omp-desktop-123'), true);
+  assert.equal(spawned.args.join(' ').includes(validToken), false);
+  assert.equal(spawned.exitOnStdinClose, 'true');
+  assert.equal(spawned.logFormat, 'json');
+  assert.match(spawned.rustLog, /codex_exec_server::remote=info/);
+
+  // 5. Wait for simulated disconnect -> reconnect events from child logs
+  await new Promise(resolve => setTimeout(resolve, 480));
+  assert.equal(events.includes('reconnecting'), true);
+  assert.equal(remote.getSnapshot().executor.state, 'connected');
+
+  // 6. Stop cleanly kills child process (no orphan) without detaching from Dot
   const stopped = await remote.stop();
   assert.equal(stopped.status, 'stopped');
-  assert.equal(stopped.snapshot.daemon.running, false);
+  assert.equal(stopped.snapshot.executor.running, false);
+  assert.equal(stopped.snapshot.executor.state, 'disconnected');
+  assert.equal(backend.getAttachedEnvId(), 'env-omp-desktop-123');
+  assert.throws(() => process.kill(spawned.pid, 0));
 
-  // External daemon already running WITH remoteControlEnabled: single-owner check must NOT invoke start again.
-  await fsp.writeFile(stateFile, JSON.stringify({ running: true, remoteControlEnabled: true, starts: 1 }));
-  const freshRemote = createCodexRemoteHost({ env, platform: 'linux' });
-  const extStart = await freshRemote.start();
-  assert.equal(extStart.status, 'already-running');
-  assert.equal(extStart.owner, 'external');
-  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).starts, 1);
+  // 7. Detach calls /tbo/:id/computers/:envId/disconnect
+  const detached = await remote.detach();
+  assert.equal(detached.status, 'detached');
+  assert.equal(detached.snapshot.executor.dotAttached, false);
+  assert.equal(backend.getAttachedEnvId(), null);
 
-  // Running daemon WITHOUT remoteControlEnabled (e.g. older 0.157.1 daemon): reports running-no-remote and enables it.
-  await fsp.writeFile(stateFile, JSON.stringify({ running: true, appServerVersion: '0.157.1', starts: 1 }));
-  const noRcRemote = createCodexRemoteHost({ env, platform: 'linux' });
-  const noRcStatus = await noRcRemote.inspect();
-  assert.equal(noRcStatus.daemon.state, 'running-no-remote');
-  assert.equal(noRcStatus.daemon.remoteControlEnabled, false);
-  const enabledRc = await noRcRemote.start();
-  assert.equal(enabledRc.status, 'started');
-  assert.equal(enabledRc.snapshot.daemon.remoteControlEnabled, true);
-  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).enables, 1);
-
-  // Older daemon reporting unsupported on enable-remote-control surfaces a clear error.
-  await fsp.writeFile(stateFile, JSON.stringify({ running: true, appServerVersion: '0.157.1', unsupported: true }));
-  const unsupportedRemote = createCodexRemoteHost({ env, platform: 'linux' });
-  const unsupportedRes = await unsupportedRemote.start();
-  assert.equal(unsupportedRes.status, 'error');
-  assert.match(unsupportedRes.message, /does not support remote control/i);
-
-  // Systemd-owned daemon: refuses both start and stop.
-  const systemdRemote = createCodexRemoteHost({
-    env: { ...env, OMP_DESKTOP_CODEX_SKIP_SYSTEMD: '0' },
+  // 8. Unsupported CLI (missing --remote in `exec-server --help`) is truthfully reported
+  const oldBinDir = path.join(dir, 'old-bin');
+  await fsp.mkdir(oldBinDir, { recursive: true });
+  const oldCodex = await writeFakeCodex(oldBinDir, recordFile, { supportExecServer: false });
+  const oldRemote = createCodexRemoteHost({
+    userDataDir,
+    env: { ...env, OMP_DESKTOP_CODEX_CLI: oldCodex },
     platform: 'linux',
-    runner: async (cmd, args) => {
-      if (cmd === 'systemctl') return { ok: true, code: 0, timedOut: false, stdout: 'active\n', stderr: '' };
-      if (args[0] === '--version') return { ok: true, code: 0, timedOut: false, stdout: 'codex-cli 0.179.0\n', stderr: '' };
-      return { ok: true, code: 0, timedOut: false, stdout: JSON.stringify({ status: 'running' }), stderr: '' };
-    },
   });
-  const sysStop = await systemdRemote.stop();
-  assert.equal(sysStop.status, 'refused-systemd');
+  const oldSnap = await oldRemote.inspect({ includeDot: false });
+  assert.equal(oldSnap.cli.available, true);
+  assert.equal(oldSnap.cli.execServerSupported, false);
+  assert.equal(oldSnap.executor.state, 'unavailable');
+  assert.equal((await oldRemote.start()).status, 'unavailable');
 });
 
-test('dot-host enforces opt-in gating, zoom-scaled bounds, and native confirmation decline/approve paths', async t => {
+test('remote-host stops cleanly when Dot local computer access is disabled by workspace admin', async t => {
+  const dir = await makeTempDir(t);
+  const home = path.join(dir, 'home');
+  const userDataDir = path.join(dir, 'user-data');
+  const binDir = path.join(dir, 'bin');
+  await fsp.mkdir(path.join(home, '.codex'), { recursive: true });
+  await fsp.mkdir(userDataDir, { recursive: true });
+  await fsp.mkdir(binDir, { recursive: true });
+
+  const validToken = syntheticJwt({ expOffsetSec: 3600, accountId: 'acct-admin-blocked', planType: 'enterprise' });
+  await fsp.writeFile(path.join(home, '.codex', 'auth.json'), JSON.stringify({
+    auth_mode: 'chatgpt',
+    tokens: { access_token: validToken, account_id: 'acct-admin-blocked' },
+  }));
+  const backend = await startMockDotBackend(t, {
+    expectedToken: validToken,
+    expectedAccountId: 'acct-admin-blocked',
+    adminBlocked: true,
+  });
+  const fakeCodex = await writeFakeCodex(binDir, path.join(dir, 'rec.json'));
+  const remote = createCodexRemoteHost({
+    userDataDir,
+    env: {
+      HOME: home,
+      PATH: process.env.PATH,
+      OMP_DESKTOP_CODEX_CLI: fakeCodex,
+      OMP_DESKTOP_CODEX_SKIP_HOSTNAMECTL: '1',
+      OMP_DESKTOP_CODEX_DOT_API_BASE_URL: backend.apiBase,
+      OMP_DESKTOP_CODEX_DOT_REGISTRY_URL: backend.registryBase,
+    },
+    rendezvousTimeoutMs: 4000,
+  });
+  t.after(() => remote.dispose());
+
+  const res = await remote.start();
+  assert.equal(res.status, 'error');
+  assert.match(res.message, /administrator/i);
+  assert.equal(remote.isRunning(), false);
+});
+
+test('dot-host enforces opt-in gating, zoom-scaled bounds, native confirmation decline/approve, and clean dispose', async t => {
   const dir = await makeTempDir(t);
   const confirms = [];
   let approveNext = false;
   let clearedCount = 0;
   let surfaceInstances = 0;
   let lastSurface;
+  let disposedRemote = false;
 
   const fakeWindow = {
     isDestroyed: () => false,
@@ -300,24 +542,32 @@ test('dot-host enforces opt-in gating, zoom-scaled bounds, and native confirmati
   };
   const fakeDoc = { getZoomFactor: () => 1.25 };
 
-  let daemonRunning = false;
+  let running = false;
+  let attached = false;
   const fakeRemote = {
     inspect: async () => ({
       auth: { available: true, status: 'ready', planType: 'plus', message: 'Signed in.' },
-      cli: { available: true, source: 'path', version: 'codex-cli 0.179.0' },
-      daemon: {
-        state: daemonRunning ? 'running' : 'stopped',
-        running: daemonRunning,
-        remoteControlEnabled: daemonRunning,
-        owner: daemonRunning ? 'omp-desktop' : 'none',
-        socketLabel: '',
-        appServerVersion: '0.179.0',
-        message: daemonRunning ? 'Running.' : 'Stopped.',
+      cli: { available: true, source: 'path', version: 'codex-cli 0.179.0', execServerSupported: true },
+      executor: {
+        state: running ? 'connected' : 'disconnected',
+        running,
+        ready: running,
+        retrying: false,
+        displayName: 'Test-PC (OMP Desktop)',
+        dotName: 'Xabiero',
+        dotAttached: attached,
+        otherAttachedName: attached ? '' : 'Old-Laptop',
+        otherAttachedStatus: attached ? '' : 'offline',
+        adminBlocked: false,
+        message: running ? 'Connected.' : 'Disconnected.',
       },
     }),
-    start: async () => { daemonRunning = true; return { status: 'started', snapshot: await fakeRemote.inspect() }; },
-    stop: async () => { daemonRunning = false; return { status: 'stopped', snapshot: await fakeRemote.inspect() }; },
-    pair: async () => ({ status: 'paired', pairing: { code: 'TEST-9999' }, snapshot: await fakeRemote.inspect() }),
+    start: async () => { running = true; attached = true; return { status: 'started', snapshot: await fakeRemote.inspect() }; },
+    attach: async () => { attached = true; return { status: 'attached', snapshot: await fakeRemote.inspect() }; },
+    stop: async () => { running = false; return { status: 'stopped', snapshot: await fakeRemote.inspect() }; },
+    detach: async () => { running = false; attached = false; return { status: 'detached', snapshot: await fakeRemote.inspect() }; },
+    isRunning: () => running,
+    dispose: () => { disposedRemote = true; running = false; },
   };
 
   const host = createCodexDotHost({
@@ -371,13 +621,15 @@ test('dot-host enforces opt-in gating, zoom-scaled bounds, and native confirmati
   approveNext = true;
   assert.equal(await lastSurface.opts.confirmMediaAccess('https://chatgpt.com'), true);
 
-  // Remote start: decline leaves daemon stopped; approve starts it
+  // Remote start: decline leaves executor stopped; confirmation discloses currently attached computer
   approveNext = false;
   assert.equal((await host.remoteAction('start')).status, 'canceled');
-  assert.equal(daemonRunning, false);
+  assert.equal(running, false);
+  assert.match(confirms.at(-1).detail, /Old-Laptop \(offline\)/);
   approveNext = true;
   assert.equal((await host.remoteAction('start')).status, 'started');
-  assert.equal(daemonRunning, true);
+  assert.equal(running, true);
+  assert.equal(attached, true);
 
   // Clear session: decline preserves surface; approve clears storage
   approveNext = false;
@@ -387,10 +639,14 @@ test('dot-host enforces opt-in gating, zoom-scaled bounds, and native confirmati
   assert.equal((await host.clearSession()).status, 'cleared');
   assert.equal(clearedCount, 1);
 
-  // Disable disposes the surface
+  // Disable disposes the surface AND stops running local executor
   await host.setEnabled(false);
   assert.equal(lastSurface.isDisposed(), true);
+  assert.equal(running, false);
   assert.equal(toSurfaceBounds(fakeDoc, { x: -1, y: 0, width: 100, height: 100 }, { width: 800, height: 600 }), null);
+
+  host.dispose();
+  assert.equal(disposedRemote, true);
   assert.ok(confirms.length >= 4);
 });
 

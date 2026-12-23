@@ -19,7 +19,7 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
-const { app, BrowserWindow, WebContentsView, Menu, clipboard, ClipboardItem, dialog, nativeImage, protocol, shell,
+const { app, BrowserWindow, WebContentsView, Menu, clipboard, ClipboardItem, dialog, nativeImage, net: electronNet, protocol, shell,
   screen, ipcMain, globalShortcut, powerMonitor, desktopCapturer, MessageChannelMain } = require('electron');
 const { openGeneratedHtmlInBrowser, closeGeneratedHtmlBrowsers } =
   require('./features/files/open-generated-html-browser.cjs');
@@ -1178,6 +1178,7 @@ function createWorkspace(initialTarget) {
         window: mainWindow,
         userDataDir: app.getPath('userData'),
         env: process.env,
+        fetchImpl: (url, init) => electronNet.fetch(url, init),
         confirm: async ({ type = 'question', title, message, detail, confirmLabel = 'Continue' }) => {
           const { response } = await workspaceMessageBox({
             type,
@@ -2231,10 +2232,10 @@ function createWorkspace(initialTarget) {
       if (extra.length || !codexDotHost) return stale();
       return codexDotHost.clearSession();
     });
-    ipcMain.handle('omp:codex-dot-remote-status', async (event, ...extra) => {
+    ipcMain.handle('omp:codex-dot-remote-status', async (event, includeDot = false, ...extra) => {
       trusted(event);
-      if (extra.length || !codexDotHost) return stale();
-      return codexDotHost.remoteStatus();
+      if (extra.length || typeof includeDot !== 'boolean' || !codexDotHost) return stale();
+      return codexDotHost.remoteStatus({ includeDot });
     });
     ipcMain.handle('omp:codex-dot-remote-action', async (event, action, ...extra) => {
       trusted(event);

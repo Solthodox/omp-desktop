@@ -144,7 +144,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   codexDotLayout: bounds => ipcRenderer.invoke('omp:codex-dot-layout', bounds),
   codexDotControl: action => ipcRenderer.invoke('omp:codex-dot-control', action),
   codexDotClearSession: () => ipcRenderer.invoke('omp:codex-dot-clear-session'),
-  codexDotRemoteStatus: () => ipcRenderer.invoke('omp:codex-dot-remote-status'),
+  codexDotRemoteStatus: (includeDot = false) => ipcRenderer.invoke('omp:codex-dot-remote-status', Boolean(includeDot)),
   codexDotRemoteAction: action => ipcRenderer.invoke('omp:codex-dot-remote-action', action),
   onCodexDotState: callback => ipcRenderer.on('omp:codex-dot-state', (_event, state) => callback(state)),
   getBrowserPrefs: () => ipcRenderer.invoke('omp:browser-prefs'),

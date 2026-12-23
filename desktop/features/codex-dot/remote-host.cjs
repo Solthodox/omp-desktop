@@ -1,14 +1,78 @@
 'use strict';
 
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { stripVTControlCharacters } = require('node:util');
 const { readCodexAuth } = require('../settings/codex-auth.cjs');
 
-const DEFAULT_TIMEOUT_MS = 6000;
-const PAIR_TIMEOUT_MS = 12000;
+const PRODUCTION_API_BASE = 'https://chatgpt.com/backend-api';
+const PRODUCTION_REGISTRY_BASE = 'https://codex-cloud-environments.chatgpt.com/api';
 const BUNDLED_CODEX_FALLBACK = '/opt/codex-desktop/resources/codex';
+const INSTALLATION_ID_FILENAME = 'codex-dot-executor-installation-id';
+
+const CLI_PROBE_TIMEOUT_MS = 6000;
+const HTTP_TIMEOUT_MS = 15000;
+const RENDEZVOUS_TIMEOUT_MS = 15000;
+const MAX_LINE_BYTES = 16384;
+const MAX_RESTART_FAILURES = 5;
+const READY_RESET_MS = 60000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const RENDEZVOUS_TARGET = 'codex_exec_server::remote';
+const RENDEZVOUS_OUTCOMES = new Set(['ok', 'disconnected', 'error']);
+
+function isLoopbackUrl(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) return false;
+  if (url.username || url.password || url.hash) return false;
+  const host = url.hostname.toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
+}
+
+// Never send a real ChatGPT bearer token to an arbitrary remote host. Only the
+// fixed production endpoint or a loopback test endpoint is permitted.
+function resolveApiBase(env = process.env) {
+  const override = (
+    (typeof env?.OMP_DESKTOP_CODEX_DOT_API_BASE_URL === 'string' && env.OMP_DESKTOP_CODEX_DOT_API_BASE_URL.trim()) ||
+    (typeof env?.CODEX_API_BASE_URL === 'string' && env.CODEX_API_BASE_URL.trim()) ||
+    ''
+  ).replace(/\/+$/, '');
+  if (!override || override === PRODUCTION_API_BASE) return PRODUCTION_API_BASE;
+  if (isLoopbackUrl(override)) return override;
+  throw new Error('Blocked non-loopback API base URL override.');
+}
+
+function resolveRegistryBase(env = process.env) {
+  const override = (
+    typeof env?.OMP_DESKTOP_CODEX_DOT_REGISTRY_URL === 'string'
+      ? env.OMP_DESKTOP_CODEX_DOT_REGISTRY_URL.trim()
+      : ''
+  ).replace(/\/+$/, '');
+  if (!override || override === PRODUCTION_REGISTRY_BASE) return PRODUCTION_REGISTRY_BASE;
+  if (isLoopbackUrl(override)) return override;
+  throw new Error('Blocked non-loopback registry URL override.');
+}
+
+function buildAuthHeaders(auth, { json = false, noCache = false } = {}) {
+  const headers = {
+    Authorization: `Bearer ${auth.accessToken}`,
+    'ChatGPT-Account-Id': auth.accountId,
+    originator: 'codex_desktop',
+    'User-Agent': 'Codex Desktop/26.1215.41732 (Linux; x64)',
+    'Accept-Language': 'en-US',
+  };
+  if (auth.isFedramp) headers['X-OpenAI-Fedramp'] = 'true';
+  if (json) headers['Content-Type'] = 'application/json';
+  if (noCache) headers['Cache-Control'] = 'no-cache';
+  return headers;
+}
 
 async function isExecutableFile(filePath) {
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath)) return false;
@@ -38,7 +102,7 @@ async function findCodexExecutable({ env = process.env, fallbackPath = BUNDLED_C
   return null;
 }
 
-function runCommand(command, args, { env = process.env, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+function runCommand(command, args, { env = process.env, timeoutMs = CLI_PROBE_TIMEOUT_MS } = {}) {
   return new Promise(resolve => {
     execFile(command, args, {
       env,
@@ -57,81 +121,290 @@ function runCommand(command, args, { env = process.env, timeoutMs = DEFAULT_TIME
   });
 }
 
-function parseJsonObject(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-  } catch {
-    // Some CLI builds print log lines before the final JSON line.
-    const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean).reverse();
-    for (const line of lines) {
-      if (!line.startsWith('{') || !line.endsWith('}')) continue;
-      try {
-        const parsed = JSON.parse(line);
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-      } catch { /* ignore */ }
-    }
-    return null;
-  }
-}
-
-function redactHome(value, env = process.env) {
-  if (typeof value !== 'string' || !value) return '';
-  const home = (typeof env?.HOME === 'string' && env.HOME) ? env.HOME : os.homedir();
-  if (home && value.startsWith(home)) return '~' + value.slice(home.length);
-  return value;
+function sanitizeLabel(value, maxLen = 96) {
+  if (typeof value !== 'string') return '';
+  return stripVTControlCharacters(value).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
 function sanitizeVersion(value) {
   if (typeof value !== 'string') return '';
-  const cleaned = value.replace(/[^\w.+:~ -]/g, '').trim();
-  return cleaned.slice(0, 64);
+  return value.replace(/[^\w.+:~ -]/g, '').trim().slice(0, 64);
 }
 
-async function checkSystemdRemoteOwner({ env = process.env, platform = process.platform, runner = runCommand } = {}) {
-  if (platform !== 'linux') return false;
-  if (env?.OMP_DESKTOP_CODEX_SKIP_SYSTEMD === '1') return false;
-  const result = await runner('systemctl', ['--user', 'is-active', 'codex-remote-control.service'], {
-    env,
-    timeoutMs: 2000,
-  });
-  return result.ok && result.stdout.trim() === 'active';
+function formatDisplayName(rawHost, suffix = ' (OMP Desktop)') {
+  const host = sanitizeLabel(rawHost, 100) || 'Linux computer';
+  if (!suffix) return host.slice(0, 100);
+  const maxBase = Math.max(1, 100 - suffix.length);
+  return `${host.slice(0, maxBase).replace(/[\uD800-\uDBFF]$/, '')}${suffix}`;
 }
 
-function extractPairingCode(parsed, rawStdout) {
-  if (parsed) {
-    for (const key of ['code', 'pairingCode', 'pairing_code', 'token', 'pin']) {
-      if (typeof parsed[key] === 'string' && parsed[key].trim()) {
-        return {
-          code: parsed[key].trim().slice(0, 128),
-          expiresAt: typeof parsed.expiresAt === 'string' ? parsed.expiresAt
-            : typeof parsed.expires_at === 'string' ? parsed.expires_at
-            : '',
-          url: typeof parsed.url === 'string' && /^https:\/\/[A-Za-z0-9.-]+/.test(parsed.url) ? parsed.url.slice(0, 512) : '',
-        };
-      }
-    }
+async function resolveDisplayName({ platform = process.platform, env = process.env, runner = runCommand } = {}) {
+  if (platform === 'linux' && env?.OMP_DESKTOP_CODEX_SKIP_HOSTNAMECTL !== '1') {
+    const res = await runner('/usr/bin/hostnamectl', ['--pretty'], { env, timeoutMs: 1000 });
+    if (res.ok && res.stdout.trim()) return formatDisplayName(res.stdout.trim());
   }
-  const match = String(rawStdout || '').match(/\b([A-Z0-9]{4}(?:-[A-Z0-9]{4}){1,3}|[0-9]{6,8})\b/);
-  if (match) return { code: match[1], expiresAt: '', url: '' };
-  return null;
+  return formatDisplayName(os.hostname() || 'Linux computer');
+}
+
+async function ensureInstallationId(userDataDir) {
+  if (!userDataDir) return crypto.randomUUID();
+  const target = path.join(userDataDir, INSTALLATION_ID_FILENAME);
+  try {
+    const existing = (await fs.readFile(target, 'utf8')).trim();
+    if (UUID_RE.test(existing)) return existing;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+  }
+  await fs.mkdir(userDataDir, { recursive: true });
+  const fresh = crypto.randomUUID();
+  const temp = `${target}.${crypto.randomUUID()}`;
+  try {
+    await fs.writeFile(temp, `${fresh}\n`, { flag: 'wx', mode: 0o600 });
+    try {
+      await fs.link(temp, target);
+      return fresh;
+    } catch (error) {
+      if (error?.code === 'EEXIST') {
+        const raced = (await fs.readFile(target, 'utf8')).trim();
+        if (UUID_RE.test(raced)) return raced;
+        await fs.rename(temp, target);
+        return fresh;
+      }
+      await fs.rename(temp, target);
+      return fresh;
+    }
+  } finally {
+    await fs.rm(temp, { force: true }).catch(() => {});
+  }
+}
+
+function parseRendezvousLine(line) {
+  if (typeof line !== 'string' || !line) return null;
+  const cleaned = stripVTControlCharacters(line).trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(cleaned);
+      const outcome = parsed?.fields?.noise_outcome;
+      if (parsed?.target === RENDEZVOUS_TARGET &&
+          parsed?.fields?.noise_event === 'rendezvous_connection' &&
+          RENDEZVOUS_OUTCOMES.has(outcome)) {
+        const reason = typeof parsed.fields.noise_reason === 'string' && /^[a-z0-9_]+$/.test(parsed.fields.noise_reason)
+          ? parsed.fields.noise_reason
+          : null;
+        return { outcome, reason };
+      }
+    } catch { /* fall through to text matcher */ }
+  }
+  if (!cleaned.includes(RENDEZVOUS_TARGET) || !cleaned.includes('noise_event="rendezvous_connection"')) {
+    return null;
+  }
+  const outcomeMatch = /\bnoise_outcome="(ok|disconnected|error)"/.exec(cleaned);
+  if (!outcomeMatch) return null;
+  const reasonMatch = /\bnoise_reason="([a-z0-9_]+)"/.exec(cleaned);
+  return { outcome: outcomeMatch[1], reason: reasonMatch ? reasonMatch[1] : null };
+}
+
+function createLineReader(onLine) {
+  let buffer = '';
+  let truncated = false;
+  const emit = text => {
+    const clean = text.slice(0, MAX_LINE_BYTES).replace(/\r$/, '');
+    truncated = false;
+    onLine(clean);
+  };
+  return {
+    push(chunk) {
+      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
+      const parts = `${buffer}${text}`.split('\n');
+      buffer = parts.pop() || '';
+      for (const part of parts) emit(part);
+      if (buffer.length > MAX_LINE_BYTES) {
+        buffer = buffer.slice(0, MAX_LINE_BYTES);
+        truncated = true;
+      }
+    },
+    flush() {
+      if (buffer.length > 0 || truncated) {
+        emit(buffer);
+        buffer = '';
+      }
+    },
+  };
+}
+
+function defaultFetch(url, init) {
+  if (typeof globalThis.fetch !== 'function') {
+    return Promise.reject(new Error('Fetch API is unavailable in this runtime.'));
+  }
+  return globalThis.fetch(url, init);
 }
 
 function createCodexRemoteHost({
+  userDataDir = '',
   env = process.env,
   platform = process.platform,
   fallbackPath = BUNDLED_CODEX_FALLBACK,
   runner = runCommand,
+  spawner = spawn,
+  fetchImpl = defaultFetch,
+  rendezvousTimeoutMs = RENDEZVOUS_TIMEOUT_MS,
+  restartBaseDelayMs = 2000,
+  onChange = () => {},
 } = {}) {
-  let startedByDesktop = false;
-  let enabledRemoteInSession = false;
+  let installationIdPromise = null;
+  let installationIdValue = null;
+  let wantConnected = false;
+  let child = null;
+  let attempt = 0;
+  let activeAttempt = null;
+  let ready = false;
+  let retrying = false;
+  let readySince = null;
+  let restartFailures = 0;
+  let restartTimer = null;
+  let startPromise = null;
+  let disposed = false;
 
-  async function inspect() {
+  let environmentId = null;
+  let displayName = '';
+  let lastError = '';
+  let dotInfo = {
+    dotId: null,
+    threadId: '',
+    dotName: '',
+    dotAttached: null,
+    otherAttachedName: '',
+    otherAttachedStatus: '',
+    adminBlocked: false,
+  };
+
+  let lastAuthSummary = {
+    available: false,
+    status: 'missing',
+    planType: null,
+    message: 'Checking Codex sign-in…',
+  };
+  let lastCliSummary = {
+    available: false,
+    source: null,
+    version: '',
+    execServerSupported: false,
+  };
+
+  function getInstallationId() {
+    if (!installationIdPromise) {
+      installationIdPromise = ensureInstallationId(userDataDir)
+        .then(id => { installationIdValue = id; return id; })
+        .catch(error => { installationIdPromise = null; throw error; });
+    }
+    return installationIdPromise;
+  }
+
+  function clearRestartTimer() {
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+  }
+
+  function computeExecutorSnapshot() {
+    const running = Boolean(child);
+    let state = 'disconnected';
+    if (!lastCliSummary.available || !lastCliSummary.execServerSupported) {
+      state = 'unavailable';
+    } else if (running && ready) {
+      state = 'connected';
+    } else if (running && retrying) {
+      state = 'reconnecting';
+    } else if (running || (wantConnected && restartTimer)) {
+      state = restartTimer ? 'reconnecting' : 'connecting';
+    }
+
+    let message = lastError;
+    if (!message) {
+      if (!lastCliSummary.available) {
+        message = 'No installed `codex` CLI was found. Install Codex CLI (`codex login`) to connect this PC to Dot without Codex Desktop.';
+      } else if (!lastCliSummary.execServerSupported) {
+        message = 'Your installed `codex` CLI does not support `exec-server --remote`. Update `codex` CLI to connect this PC to Dot.';
+      } else if (!lastAuthSummary.available) {
+        message = lastAuthSummary.message || 'Sign in with `codex login` or Codex Desktop before connecting this PC to Dot.';
+      } else if (dotInfo.adminBlocked) {
+        message = 'Local computer access for Dot is disabled by your workspace administrator.';
+      } else if (state === 'connected' && dotInfo.dotAttached === true) {
+        message = `Connected to ${dotInfo.dotName || 'Dot'} as ${displayName || 'this PC'}. Dot can reach this PC from desktop or phone while OMP Desktop stays open — no Codex Desktop app needed.`;
+      } else if (state === 'connected' && dotInfo.dotAttached === false) {
+        message = dotInfo.otherAttachedName
+          ? `This PC is online, while ${dotInfo.dotName || 'Dot'} is attached to ${dotInfo.otherAttachedName}${dotInfo.otherAttachedStatus ? ` (${dotInfo.otherAttachedStatus})` : ''}. Click Attach to Dot to switch.`
+          : `This PC is online in Codex Cloud Environments, but not attached to ${dotInfo.dotName || 'Dot'} yet. Click Attach to Dot.`;
+      } else if (state === 'connected') {
+        message = `This PC (${displayName || 'local executor'}) is online in Codex Cloud Environments. Open Dot to verify or click Refresh status.`;
+      } else if (state === 'connecting') {
+        message = 'Connecting this PC to Codex Cloud Environments…';
+      } else if (state === 'reconnecting') {
+        message = 'Connection interrupted; reconnecting this PC to Dot…';
+      } else if (dotInfo.otherAttachedName) {
+        message = `${dotInfo.dotName || 'Dot'} is currently attached to ${dotInfo.otherAttachedName}${dotInfo.otherAttachedStatus ? ` (${dotInfo.otherAttachedStatus})` : ''}. Click Connect this PC to bring this computer online without opening Codex Desktop.`;
+      } else {
+        message = 'This PC is disconnected. Click Connect this PC so Dot can reach this computer without opening Codex Desktop.';
+      }
+    }
+
+    return {
+      auth: { ...lastAuthSummary },
+      cli: { ...lastCliSummary },
+      executor: {
+        state,
+        running,
+        ready,
+        retrying,
+        displayName,
+        dotName: dotInfo.dotName || '',
+        dotAttached: dotInfo.dotAttached,
+        otherAttachedName: dotInfo.otherAttachedName || '',
+        otherAttachedStatus: dotInfo.otherAttachedStatus || '',
+        adminBlocked: Boolean(dotInfo.adminBlocked),
+        message,
+      },
+    };
+  }
+
+  function emitChange() {
+    if (disposed) return;
+    try {
+      onChange(computeExecutorSnapshot());
+    } catch { /* ignore listener errors */ }
+  }
+
+  async function requestJson(url, { method = 'GET', headers = {}, body, timeoutMs = HTTP_TIMEOUT_MS, signal } = {}) {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    const response = await fetchImpl(url, {
+      method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+      redirect: 'error',
+      credentials: 'omit',
+      signal: combinedSignal,
+    });
+    const cfMitigated = response.headers?.get?.('cf-mitigated')?.toLowerCase?.() === 'challenge';
+    let parsed = null;
+    try {
+      const text = await response.text();
+      if (text) parsed = JSON.parse(text);
+    } catch { /* non-JSON body */ }
+    return {
+      ok: Boolean(response.ok) && !cfMitigated,
+      status: response.status,
+      cfMitigated,
+      data: parsed,
+    };
+  }
+
+  async function probeAuthAndCli() {
     const auth = await readCodexAuth({ env });
     // Never forward tokens, account IDs, or raw file paths to the renderer.
-    const authSummary = {
+    lastAuthSummary = {
       available: auth.available === true,
       status: auth.available ? 'ready' : (auth.reason || 'error'),
       planType: auth.available && auth.planType ? auth.planType : null,
@@ -142,257 +415,648 @@ function createCodexRemoteHost({
 
     const cli = await findCodexExecutable({ env, fallbackPath });
     if (!cli) {
-      startedByDesktop = false;
-      enabledRemoteInSession = false;
-      return {
-        auth: authSummary,
-        cli: { available: false, source: null, version: '' },
-        daemon: {
-          state: 'unavailable',
-          running: false,
-          remoteControlEnabled: false,
-          owner: 'none',
-          socketLabel: '',
-          appServerVersion: '',
-          message: 'No installed `codex` CLI was found. Install Codex CLI or Codex Desktop to connect this PC to Dot.',
-        },
-      };
+      lastCliSummary = { available: false, source: null, version: '', execServerSupported: false };
+      return { auth, cli: null };
     }
 
-    const [versionProbe, daemonProbe, systemdActive] = await Promise.all([
-      runner(cli.path, ['--version'], { env, timeoutMs: DEFAULT_TIMEOUT_MS }),
-      runner(cli.path, ['app-server', 'daemon', 'version'], { env, timeoutMs: DEFAULT_TIMEOUT_MS }),
-      checkSystemdRemoteOwner({ env, platform, runner }),
+    const [versionProbe, helpProbe] = await Promise.all([
+      runner(cli.path, ['--version'], { env, timeoutMs: CLI_PROBE_TIMEOUT_MS }),
+      runner(cli.path, ['exec-server', '--help'], { env, timeoutMs: CLI_PROBE_TIMEOUT_MS }),
     ]);
 
     const cliVersion = sanitizeVersion(versionProbe.ok ? versionProbe.stdout.split(/\r?\n/)[0] : '');
-    const daemonJson = parseJsonObject(daemonProbe.stdout);
-    const daemonStatus = typeof daemonJson?.status === 'string' ? daemonJson.status.toLowerCase() : '';
-    const running = daemonStatus === 'running' || systemdActive;
-    if (!running) {
-      startedByDesktop = false;
-      enabledRemoteInSession = false;
+    const helpText = `${helpProbe.stdout}\n${helpProbe.stderr}`;
+    const execServerSupported = helpProbe.ok &&
+      helpText.includes('--remote') &&
+      helpText.includes('--environment-id');
+
+    lastCliSummary = {
+      available: true,
+      source: cli.source,
+      version: cliVersion,
+      execServerSupported,
+    };
+    return { auth, cli };
+  }
+
+  async function queryDotComputers(auth) {
+    let apiBase;
+    try {
+      apiBase = resolveApiBase(env);
+    } catch {
+      return null;
     }
-
-    // `codex app-server daemon version` may omit `remoteControlEnabled` when an
-    // older managed daemon (or non-remote-control daemon) is running. Treat
-    // remote control as active only when explicitly reported true, owned by
-    // `codex-remote-control.service`, or explicitly started/enabled in this session.
-    const reportedRemote = typeof daemonJson?.remoteControlEnabled === 'boolean'
-      ? daemonJson.remoteControlEnabled
-      : (typeof daemonJson?.remote_control_enabled === 'boolean'
-        ? daemonJson.remote_control_enabled
-        : null);
-    const remoteControlEnabled = running && (
-      systemdActive ||
-      reportedRemote === true ||
-      (reportedRemote === null && enabledRemoteInSession)
-    );
-
-    let owner = 'none';
-    if (systemdActive) owner = 'systemd';
-    else if (running) owner = startedByDesktop ? 'omp-desktop' : 'external';
-
-    const socketLabel = redactHome(typeof daemonJson?.socketPath === 'string' ? daemonJson.socketPath : '', env);
-    const appServerVersion = sanitizeVersion(daemonJson?.appServerVersion || daemonJson?.managedCodexVersion || '');
-
-    let state = 'stopped';
-    if (running && remoteControlEnabled) state = 'running';
-    else if (running) state = 'running-no-remote';
-
-    let message;
-    if (systemdActive) {
-      message = 'Local PC remote host is active via the user systemd service (`codex-remote-control.service`). Dot can reach this PC even while Codex Desktop is closed.';
-    } else if (running && remoteControlEnabled && owner === 'omp-desktop') {
-      message = 'Local PC remote host is active (enabled from OMP Desktop). Dot can reach this PC even while Codex Desktop is closed.';
-    } else if (running && remoteControlEnabled) {
-      message = 'Local PC remote host is active (managed by Codex Desktop or CLI). OMP Desktop will not start a competing daemon.';
-    } else if (running) {
-      const verNote = appServerVersion ? ` (running ${appServerVersion})` : '';
-      message = `A Codex app-server daemon is running${verNote}, but remote control is not confirmed enabled. Click Enable remote control to expose this PC to Dot without keeping Codex Desktop open.`;
-    } else if (!authSummary.available) {
-      message = 'Sign in with Codex Desktop or `codex login` before connecting this PC to Dot.';
-    } else {
-      message = 'Local PC remote host is stopped. Start it here so Dot can reach this PC without keeping Codex Desktop open.';
+    const headers = buildAuthHeaders(auth, { noCache: true });
+    const listRes = await requestJson(`${apiBase}/tbo?limit=10&include_room_preview=false`, { headers });
+    if (!listRes.ok || !Array.isArray(listRes.data?.items)) {
+      return { errorStatus: listRes.status, cfMitigated: listRes.cfMitigated };
     }
+    const items = listRes.data.items;
+    const primary = items.find(item => item?.is_primary === true) ||
+      items.find(item => item?.status === 'active') ||
+      items[0];
+    if (!primary || typeof primary.id !== 'string' || !primary.id) {
+      dotInfo = {
+        dotId: null,
+        threadId: '',
+        dotName: '',
+        dotAttached: null,
+        otherAttachedName: '',
+        otherAttachedStatus: '',
+        adminBlocked: false,
+      };
+      return { found: false };
+    }
+    const dotId = primary.id;
+    const threadId = (typeof primary.active_root_thread_id === 'string' && primary.active_root_thread_id) ||
+      (typeof primary.root_thread_id === 'string' && primary.root_thread_id) ||
+      '';
+    const dotName = sanitizeLabel(primary.display_name || 'Dot', 64) || 'Dot';
+    const query = threadId ? `?expected_thread_id=${encodeURIComponent(threadId)}` : '';
+    const compRes = await requestJson(`${apiBase}/tbo/${encodeURIComponent(dotId)}/computers${query}`, { headers });
+    if (!compRes.ok || !compRes.data || typeof compRes.data !== 'object') {
+      dotInfo = { ...dotInfo, dotId, threadId, dotName };
+      return { found: true, dotId, threadId, dotName, computersUnavailable: true };
+    }
+    const computers = Array.isArray(compRes.data.computers) ? compRes.data.computers : [];
+    const userComputers = computers.filter(item => item && item.kind === 'user' && typeof item.environment_id === 'string');
+    const installId = installationIdValue || await getInstallationId().catch(() => null);
+    const ours = userComputers.find(item =>
+      (environmentId && item.environment_id === environmentId) ||
+      (installId && item.installation_id === installId)
+    ) || null;
+    if (ours && !environmentId) {
+      environmentId = ours.environment_id;
+    }
+    if (ours && typeof ours.display_name === 'string' && ours.display_name.trim()) {
+      displayName = sanitizeLabel(ours.display_name, 100);
+    }
+    const otherAttached = userComputers.find(item =>
+      item.is_attached === true && (!ours || item.environment_id !== ours.environment_id)
+    ) || null;
 
+    dotInfo = {
+      dotId,
+      threadId: typeof compRes.data.thread_id === 'string' && compRes.data.thread_id ? compRes.data.thread_id : threadId,
+      dotName,
+      dotAttached: ours ? Boolean(ours.is_attached) : false,
+      otherAttachedName: otherAttached ? sanitizeLabel(otherAttached.display_name || 'Another computer', 100) : '',
+      otherAttachedStatus: otherAttached && typeof otherAttached.status === 'string' ? sanitizeLabel(otherAttached.status, 32) : '',
+      adminBlocked: compRes.data.local_computer_access_disabled_by_admin === true,
+    };
+    return { found: true, dotId, threadId: dotInfo.threadId, dotName, ours, otherAttached };
+  }
+
+  async function checkRegistryStatus(auth, envId) {
+    if (!auth?.available || !envId) return 'unknown';
+    let registryBase;
+    try {
+      registryBase = resolveRegistryBase(env);
+    } catch {
+      return 'unknown';
+    }
+    try {
+      const res = await requestJson(
+        `${registryBase}/cloud/environment/${encodeURIComponent(envId)}/status`,
+        { headers: buildAuthHeaders(auth, { noCache: true }), timeoutMs: 8000 },
+      );
+      if (res.ok && res.data?.environment_id === envId &&
+          ['connected', 'offline', 'unknown'].includes(res.data?.status)) {
+        return res.data.status;
+      }
+      return 'unknown';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  async function registerLocalExecutor(auth) {
+    const apiBase = resolveApiBase(env);
+    const installationId = await getInstallationId();
+    const fallbackName = await resolveDisplayName({ platform, env, runner });
+    const res = await requestJson(`${apiBase}/flora/cca/executor`, {
+      method: 'POST',
+      headers: buildAuthHeaders(auth, { json: true }),
+      body: JSON.stringify({
+        displayName: fallbackName,
+        installation_id: installationId,
+      }),
+    });
+    if (res.cfMitigated) {
+      throw new Error('ChatGPT blocked the local PC registration with a Cloudflare challenge. Try again or refresh your Codex sign-in.');
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error('Codex sign-in was rejected when registering this PC. Run `codex login` (or open Codex Desktop) and try again.');
+    }
+    if (!res.ok) {
+      throw new Error(`Could not register this PC with Codex Cloud Environments (HTTP ${res.status}).`);
+    }
+    const executorId = typeof res.data?.executor_id === 'string' ? res.data.executor_id.trim() : '';
+    if (!executorId) {
+      throw new Error('Codex Cloud Environments returned an invalid registration response.');
+    }
+    environmentId = executorId;
+    const customName = typeof res.data?.custom_display_name === 'string' && res.data.custom_display_name.trim()
+      ? sanitizeLabel(res.data.custom_display_name, 100)
+      : '';
+    displayName = customName || fallbackName;
+    return executorId;
+  }
+
+  async function attachRegisteredComputerToDot(auth, envId) {
+    const queried = await queryDotComputers(auth).catch(() => null);
+    if (!queried || queried.errorStatus) {
+      return {
+        attached: null,
+        message: `This PC (${displayName}) is online in Codex Cloud Environments, but OMP Desktop could not reach Dot’s computers list${queried?.errorStatus ? ` (HTTP ${queried.errorStatus})` : ''}.`,
+      };
+    }
+    if (!queried.found || !dotInfo.dotId) {
+      return {
+        attached: false,
+        message: `This PC (${displayName}) is online in Codex Cloud Environments, but no active Dot was found yet. Finish setting up Dot, then click Attach to Dot.`,
+      };
+    }
+    if (dotInfo.adminBlocked) {
+      return {
+        attached: false,
+        adminBlocked: true,
+        message: 'Local computer access for Dot is disabled by your workspace administrator.',
+      };
+    }
+    if (dotInfo.dotAttached === true) {
+      return {
+        attached: true,
+        message: `Connected to ${dotInfo.dotName || 'Dot'} as ${displayName}. Dot can now use this PC without opening Codex Desktop.`,
+      };
+    }
+    const apiBase = resolveApiBase(env);
+    const headers = buildAuthHeaders(auth, { json: true });
+    const query = dotInfo.threadId ? `?expected_thread_id=${encodeURIComponent(dotInfo.threadId)}` : '';
+    const baseEndpoint = `${apiBase}/tbo/${encodeURIComponent(dotInfo.dotId)}/computers/${encodeURIComponent(envId)}`;
+
+    let attachRes = await requestJson(`${baseEndpoint}/connect${query}`, { method: 'POST', headers });
+    if (!attachRes.ok && [400, 404, 405, 409, 422].includes(attachRes.status)) {
+      attachRes = await requestJson(`${baseEndpoint}/connect-and-replace${query}`, { method: 'POST', headers });
+    }
+    if (!attachRes.ok) {
+      return {
+        attached: false,
+        message: attachRes.cfMitigated
+          ? 'This PC is online, but attaching it to Dot hit a Cloudflare challenge.'
+          : `This PC is online, but attaching it to ${dotInfo.dotName || 'Dot'} failed (HTTP ${attachRes.status}).`,
+      };
+    }
+    dotInfo = {
+      ...dotInfo,
+      dotAttached: true,
+      otherAttachedName: '',
+      otherAttachedStatus: '',
+    };
     return {
-      auth: authSummary,
-      cli: { available: true, source: cli.source, version: cliVersion },
-      daemon: {
-        state,
-        running,
-        remoteControlEnabled,
-        owner,
-        socketLabel,
-        appServerVersion,
-        message,
-      },
+      attached: true,
+      message: `Connected to ${dotInfo.dotName || 'Dot'} as ${displayName}. Dot can now use this PC without opening Codex Desktop.`,
     };
   }
 
-  async function start() {
-    const before = await inspect();
-    if (!before.cli.available) {
-      return { status: 'unavailable', message: before.daemon.message, snapshot: before };
+  function killChild(proc) {
+    if (!proc) return Promise.resolve();
+    return new Promise(resolve => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(killTimer);
+        resolve();
+      };
+      const killTimer = setTimeout(() => {
+        try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+        done();
+      }, 2000);
+      killTimer.unref?.();
+      proc.once?.('exit', done);
+      proc.once?.('close', done);
+      try { proc.stdin?.end?.(); } catch { /* ignore */ }
+      try { proc.kill('SIGTERM'); } catch { done(); }
+    });
+  }
+
+  function scheduleRestart() {
+    if (disposed || !wantConnected || restartTimer) return;
+    restartFailures += 1;
+    if (restartFailures > MAX_RESTART_FAILURES) {
+      wantConnected = false;
+      lastError = 'Local PC executor exited repeatedly. Check `codex login` and network connectivity, then click Connect this PC again.';
+      emitChange();
+      return;
     }
-    if (!before.auth.available) {
-      return { status: 'auth-required', message: before.auth.message, snapshot: before };
+    const delay = Math.min(restartBaseDelayMs * (2 ** (restartFailures - 1)), 30000);
+    retrying = true;
+    emitChange();
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      if (disposed || !wantConnected) return;
+      void startInternal({ allowRestart: true }).catch(() => {});
+    }, delay);
+    restartTimer.unref?.();
+  }
+
+  async function spawnAndWaitForRendezvous(cli, auth, envId) {
+    const registryBase = resolveRegistryBase(env);
+    const currentAttempt = ++attempt;
+    activeAttempt = currentAttempt;
+    ready = false;
+    retrying = false;
+    lastError = '';
+
+    const homeDir = (typeof env?.HOME === 'string' && env.HOME) ? env.HOME : os.homedir();
+    const existingRustLog = typeof env?.RUST_LOG === 'string' ? env.RUST_LOG.trim() : '';
+    const rustLog = [existingRustLog || 'info', `${RENDEZVOUS_TARGET}=info`].join(',');
+    const childEnv = {
+      ...env,
+      CODEX_EXEC_SERVER_EXIT_ON_STDIN_CLOSE: 'true',
+      CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'codex_work_desktop',
+      LOG_FORMAT: 'json',
+      RUST_LOG: rustLog,
+    };
+
+    const proc = spawner(cli.path, [
+      '-c', 'forced_login_method="chatgpt"',
+      'exec-server',
+      '--concurrent-requests', '32',
+      '--remote', registryBase,
+      '--environment-id', envId,
+    ], {
+      cwd: homeDir,
+      env: childEnv,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    child = proc;
+    emitChange();
+
+    let resolveInitial;
+    const initialRendezvous = new Promise(resolve => { resolveInitial = resolve; });
+    const settleInitial = value => {
+      if (!resolveInitial) return;
+      const fn = resolveInitial;
+      resolveInitial = null;
+      fn(value);
+    };
+
+    const onLine = line => {
+      if (disposed || child !== proc || activeAttempt !== currentAttempt) return;
+      const event = parseRendezvousLine(line);
+      if (!event) return;
+      if (event.outcome === 'ok') {
+        const wasReady = ready;
+        ready = true;
+        retrying = false;
+        lastError = '';
+        if (!wasReady) readySince = Date.now();
+        settleInitial({ ok: true });
+        emitChange();
+      } else {
+        ready = false;
+        retrying = true;
+        readySince = null;
+        emitChange();
+      }
+    };
+
+    const stdoutReader = createLineReader(onLine);
+    const stderrReader = createLineReader(onLine);
+    proc.stdout?.on('data', chunk => stdoutReader.push(chunk));
+    proc.stderr?.on('data', chunk => stderrReader.push(chunk));
+
+    proc.once('error', () => {
+      stdoutReader.flush();
+      stderrReader.flush();
+      if (child !== proc) return;
+      child = null;
+      activeAttempt = null;
+      ready = false;
+      retrying = false;
+      readySince = null;
+      lastError = 'Could not start the installed `codex exec-server` process.';
+      settleInitial({ ok: false, error: lastError });
+      emitChange();
+    });
+
+    proc.once('exit', (code, signal) => {
+      stdoutReader.flush();
+      stderrReader.flush();
+      if (child !== proc) return;
+      const livedReadyMs = readySince ? Date.now() - readySince : 0;
+      if (livedReadyMs >= READY_RESET_MS) restartFailures = 0;
+      child = null;
+      activeAttempt = null;
+      ready = false;
+      readySince = null;
+      const reason = code !== null ? `exit code ${code}` : (signal ? `signal ${signal}` : 'unknown exit');
+      if (wantConnected && !disposed) {
+        const earlyMessage = `Installed \`codex exec-server\` exited (${reason}). Check \`codex login\` and network connectivity.`;
+        settleInitial({ ok: false, error: earlyMessage });
+        if (livedReadyMs > 0) {
+          lastError = '';
+          scheduleRestart();
+        } else {
+          retrying = false;
+          wantConnected = false;
+          lastError = earlyMessage;
+          emitChange();
+        }
+      } else {
+        retrying = false;
+        settleInitial({ ok: false, error: 'Local PC executor was stopped.' });
+        emitChange();
+      }
+    });
+
+    const timeoutTimer = setTimeout(() => {
+      settleInitial({ ok: false, timedOut: true });
+    }, rendezvousTimeoutMs);
+    timeoutTimer.unref?.();
+
+    const outcome = await initialRendezvous;
+    clearTimeout(timeoutTimer);
+
+    if (outcome.ok) return { ok: true };
+    if (outcome.timedOut && child === proc && !disposed) {
+      const regStatus = await checkRegistryStatus(auth, envId);
+      if (regStatus === 'connected' && child === proc) {
+        ready = true;
+        retrying = false;
+        readySince = Date.now();
+        lastError = '';
+        emitChange();
+        return { ok: true };
+      }
+      return { ok: false, timedOut: true };
     }
-    if (before.daemon.running && before.daemon.remoteControlEnabled) {
+    return { ok: false, error: outcome.error || 'Local PC executor failed to connect.' };
+  }
+
+  async function startInternal({ allowRestart = false } = {}) {
+    clearRestartTimer();
+    const { auth, cli } = await probeAuthAndCli();
+    if (!cli) {
+      wantConnected = false;
+      const snapshot = computeExecutorSnapshot();
+      return { status: 'unavailable', message: snapshot.executor.message, snapshot };
+    }
+    if (!lastCliSummary.execServerSupported) {
+      wantConnected = false;
+      const snapshot = computeExecutorSnapshot();
+      return { status: 'unavailable', message: snapshot.executor.message, snapshot };
+    }
+    if (!auth.available) {
+      wantConnected = false;
+      const snapshot = computeExecutorSnapshot();
+      return { status: 'auth-required', message: snapshot.auth.message, snapshot };
+    }
+
+    if (child && ready) {
+      const attached = await attachRegisteredComputerToDot(auth, environmentId);
+      if (attached.adminBlocked) {
+        await stop();
+        const snapshot = computeExecutorSnapshot();
+        return { status: 'error', message: attached.message, snapshot };
+      }
+      const snapshot = computeExecutorSnapshot();
+      emitChange();
       return {
         status: 'already-running',
-        owner: before.daemon.owner,
-        message: before.daemon.message,
-        snapshot: before,
+        message: attached.message || snapshot.executor.message,
+        snapshot,
       };
     }
-    const cli = await findCodexExecutable({ env, fallbackPath });
-    if (!cli) {
-      return { status: 'unavailable', message: 'Could not locate the installed `codex` CLI.', snapshot: before };
+
+    if (child && !allowRestart) {
+      await killChild(child);
+      child = null;
+      ready = false;
+      retrying = false;
     }
 
-    // If a managed app-server daemon is already running without remote control,
-    // ask the installed CLI to enable remote control on that existing daemon
-    // rather than spawning a competing instance.
-    let res;
-    if (before.daemon.running && !before.daemon.remoteControlEnabled) {
-      res = await runner(cli.path, ['app-server', 'daemon', 'enable-remote-control'], {
-        env,
-        timeoutMs: PAIR_TIMEOUT_MS,
-      });
-      if (res.ok) enabledRemoteInSession = true;
-    } else {
-      res = await runner(cli.path, ['remote-control', 'start', '--json'], {
-        env,
-        timeoutMs: PAIR_TIMEOUT_MS,
-      });
-      if (res.ok) {
-        startedByDesktop = true;
-        enabledRemoteInSession = true;
+    wantConnected = true;
+    lastError = '';
+    emitChange();
+
+    let envId;
+    try {
+      envId = await registerLocalExecutor(auth);
+    } catch (error) {
+      wantConnected = false;
+      lastError = error instanceof Error ? error.message : 'Could not register this PC with Codex Cloud Environments.';
+      emitChange();
+      return { status: 'error', message: lastError, snapshot: computeExecutorSnapshot() };
+    }
+
+    if (!wantConnected || disposed) {
+      return { status: 'stopped', message: 'Local PC connection was canceled.', snapshot: computeExecutorSnapshot() };
+    }
+
+    const rendezvous = await spawnAndWaitForRendezvous(cli, auth, envId);
+    if (!rendezvous.ok) {
+      if (rendezvous.timedOut && child) {
+        const snapshot = computeExecutorSnapshot();
+        return {
+          status: 'connecting',
+          message: 'Local PC executor started and is still completing its connection to Codex Cloud Environments. Click Refresh status in a few seconds.',
+          snapshot,
+        };
       }
+      wantConnected = false;
+      lastError = rendezvous.error || 'Could not connect this PC to Codex Cloud Environments.';
+      emitChange();
+      return { status: 'error', message: lastError, snapshot: computeExecutorSnapshot() };
     }
 
-    const parsed = parseJsonObject(res.stdout);
-    const parsedStatus = typeof parsed?.status === 'string' ? parsed.status.toLowerCase() : '';
-    const after = await inspect();
-
-    if (parsedStatus === 'unsupported') {
-      enabledRemoteInSession = false;
-      const refreshed = await inspect();
-      return {
-        status: 'error',
-        message: 'The currently running Codex daemon version does not support remote control. Stop it first, then click Start remote host (or update the daemon via `codex app-server daemon update`).',
-        snapshot: refreshed,
-      };
+    restartFailures = 0;
+    const attached = await attachRegisteredComputerToDot(auth, envId);
+    if (attached.adminBlocked) {
+      await stop();
+      return { status: 'error', message: attached.message, snapshot: computeExecutorSnapshot() };
     }
-
-    if (!res.ok && !after.daemon.remoteControlEnabled) {
-      return {
-        status: 'error',
-        message: res.timedOut
-          ? 'Enabling the Codex remote-control host timed out.'
-          : 'Could not enable remote control on the installed `codex` daemon. If an older daemon is running, stop it first and start again.',
-        snapshot: after,
-      };
-    }
-
+    emitChange();
     return {
       status: 'started',
-      message: 'Local PC remote host is enabled. Dot can now reach this PC without Codex Desktop open (pair once with a code if this PC is not yet attached to your Dot).',
-      snapshot: after,
+      message: attached.message,
+      snapshot: computeExecutorSnapshot(),
+    };
+  }
+
+  async function inspect({ includeDot = false } = {}) {
+    const { auth } = await probeAuthAndCli();
+    if (auth.available && includeDot) {
+      await queryDotComputers(auth).catch(() => {});
+      if (child && environmentId && !ready) {
+        const regStatus = await checkRegistryStatus(auth, environmentId);
+        if (regStatus === 'connected' && child) {
+          ready = true;
+          retrying = false;
+          readySince = readySince || Date.now();
+        }
+      }
+    }
+    return computeExecutorSnapshot();
+  }
+
+  function start() {
+    if (disposed) {
+      return Promise.resolve({ status: 'unavailable', message: 'Codex Dot host is shut down.', snapshot: computeExecutorSnapshot() });
+    }
+    if (startPromise) return startPromise;
+    const p = startInternal().finally(() => {
+      if (startPromise === p) startPromise = null;
+    });
+    startPromise = p;
+    return p;
+  }
+
+  async function attach() {
+    const { auth, cli } = await probeAuthAndCli();
+    if (!cli || !lastCliSummary.execServerSupported) {
+      const snapshot = computeExecutorSnapshot();
+      return { status: 'unavailable', message: snapshot.executor.message, snapshot };
+    }
+    if (!auth.available) {
+      const snapshot = computeExecutorSnapshot();
+      return { status: 'auth-required', message: snapshot.auth.message, snapshot };
+    }
+    if (!child || !environmentId) {
+      return start();
+    }
+    const attached = await attachRegisteredComputerToDot(auth, environmentId);
+    emitChange();
+    return {
+      status: attached.attached ? 'attached' : 'error',
+      message: attached.message,
+      snapshot: computeExecutorSnapshot(),
     };
   }
 
   async function stop() {
-    const before = await inspect();
-    if (!before.cli.available) {
-      return { status: 'unavailable', message: before.daemon.message, snapshot: before };
-    }
-    if (!before.daemon.running) {
-      startedByDesktop = false;
-      enabledRemoteInSession = false;
-      return { status: 'stopped', message: 'Local PC remote host is already stopped.', snapshot: before };
-    }
-    if (before.daemon.owner === 'systemd') {
-      return {
-        status: 'refused-systemd',
-        message: 'This remote host is managed by `codex-remote-control.service`. Stop it with `systemctl --user stop codex-remote-control.service`.',
-        snapshot: before,
-      };
-    }
-    const cli = await findCodexExecutable({ env, fallbackPath });
-    if (!cli) {
-      return { status: 'unavailable', message: 'Could not locate the installed `codex` CLI.', snapshot: before };
-    }
-    const res = await runner(cli.path, ['remote-control', 'stop', '--json'], { env, timeoutMs: PAIR_TIMEOUT_MS });
-    startedByDesktop = false;
-    enabledRemoteInSession = false;
-    const after = await inspect();
-    if (!res.ok && after.daemon.running) {
-      return {
-        status: 'error',
-        message: res.timedOut
-          ? 'Stopping the Codex remote-control host timed out.'
-          : 'Could not stop the Codex remote-control host.',
-        snapshot: after,
-      };
-    }
-    return { status: 'stopped', message: 'Local PC remote host stopped.', snapshot: after };
+    wantConnected = false;
+    clearRestartTimer();
+    const proc = child;
+    child = null;
+    activeAttempt = null;
+    ready = false;
+    retrying = false;
+    readySince = null;
+    lastError = '';
+    if (proc) await killChild(proc);
+    emitChange();
+    const snapshot = computeExecutorSnapshot();
+    return {
+      status: 'stopped',
+      message: 'This PC is now disconnected from Dot. Dot can no longer run commands on this computer until you reconnect.',
+      snapshot,
+    };
   }
 
-  async function pair() {
-    const before = await inspect();
-    if (!before.cli.available) {
-      return { status: 'unavailable', message: before.daemon.message, snapshot: before };
-    }
-    if (!before.auth.available) {
-      return { status: 'auth-required', message: before.auth.message, snapshot: before };
-    }
-    if (!before.daemon.running || !before.daemon.remoteControlEnabled) {
+  async function detach() {
+    wantConnected = false;
+    clearRestartTimer();
+    const proc = child;
+    child = null;
+    activeAttempt = null;
+    ready = false;
+    retrying = false;
+    readySince = null;
+    lastError = '';
+    if (proc) await killChild(proc);
+
+    const { auth } = await probeAuthAndCli();
+    if (!auth.available) {
+      emitChange();
       return {
-        status: 'not-running',
-        message: 'Start or enable the local PC remote host before creating a pairing code.',
-        snapshot: before,
+        status: 'stopped',
+        message: 'Stopped the local PC executor. Sign in to Codex to detach this PC from Dot remotely.',
+        snapshot: computeExecutorSnapshot(),
       };
     }
-    const cli = await findCodexExecutable({ env, fallbackPath });
-    if (!cli) {
-      return { status: 'unavailable', message: 'Could not locate the installed `codex` CLI.', snapshot: before };
+    await queryDotComputers(auth).catch(() => {});
+    if (dotInfo.dotId && environmentId) {
+      try {
+        const apiBase = resolveApiBase(env);
+        const query = dotInfo.threadId ? `?expected_thread_id=${encodeURIComponent(dotInfo.threadId)}` : '';
+        const res = await requestJson(
+          `${apiBase}/tbo/${encodeURIComponent(dotInfo.dotId)}/computers/${encodeURIComponent(environmentId)}/disconnect${query}`,
+          { method: 'POST', headers: buildAuthHeaders(auth, { json: true }) },
+        );
+        if (res.ok) {
+          dotInfo = { ...dotInfo, dotAttached: false };
+          emitChange();
+          return {
+            status: 'detached',
+            message: `This PC was stopped and detached from ${dotInfo.dotName || 'Dot'}.`,
+            snapshot: computeExecutorSnapshot(),
+          };
+        }
+        emitChange();
+        return {
+          status: 'error',
+          message: `Stopped the local PC executor, but detaching from ${dotInfo.dotName || 'Dot'} returned HTTP ${res.status}.`,
+          snapshot: computeExecutorSnapshot(),
+        };
+      } catch {
+        emitChange();
+        return {
+          status: 'error',
+          message: 'Stopped the local PC executor, but could not reach Dot to detach this computer.',
+          snapshot: computeExecutorSnapshot(),
+        };
+      }
     }
-    const res = await runner(cli.path, ['remote-control', 'pair', '--json'], { env, timeoutMs: PAIR_TIMEOUT_MS });
-    const parsed = parseJsonObject(res.stdout);
-    const pairing = extractPairingCode(parsed, res.stdout);
-    if (!res.ok || !pairing) {
-      return {
-        status: 'error',
-        message: res.timedOut
-          ? 'Creating a pairing code timed out.'
-          : 'Could not create a pairing code from the installed `codex` CLI.',
-        snapshot: before,
-      };
-    }
+    emitChange();
     return {
-      status: 'paired',
-      pairing,
-      message: 'Short-lived pairing code generated. Enter it in ChatGPT / Dot on your phone or clear it when done.',
-      snapshot: before,
+      status: 'detached',
+      message: 'This PC is disconnected and not attached to Dot.',
+      snapshot: computeExecutorSnapshot(),
     };
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    wantConnected = false;
+    clearRestartTimer();
+    const proc = child;
+    child = null;
+    activeAttempt = null;
+    ready = false;
+    retrying = false;
+    readySince = null;
+    if (proc) {
+      try { proc.stdin?.end?.(); } catch { /* ignore */ }
+      try { proc.kill('SIGTERM'); } catch { /* ignore */ }
+    }
   }
 
   return {
     inspect,
     start,
+    attach,
     stop,
-    pair,
-    wasStartedByDesktop: () => startedByDesktop,
+    detach,
+    dispose,
+    getSnapshot: () => computeExecutorSnapshot(),
+    isRunning: () => Boolean(child),
   };
 }
 
 module.exports = {
+  PRODUCTION_API_BASE,
+  PRODUCTION_REGISTRY_BASE,
   BUNDLED_CODEX_FALLBACK,
+  resolveApiBase,
+  resolveRegistryBase,
   findCodexExecutable,
-  parseJsonObject,
-  extractPairingCode,
+  ensureInstallationId,
+  parseRendezvousLine,
+  formatDisplayName,
   createCodexRemoteHost,
 };

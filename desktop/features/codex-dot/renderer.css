@@ -164,6 +164,11 @@ body.codex-dot-active .codex-dot-view {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--positive, #8dcaac) 24%, transparent);
 }
 
+.codex-dot-pc-btn.is-pending .codex-dot-pc-dot {
+  background: var(--warning, #d9b574);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warning, #d9b574) 24%, transparent);
+}
+
 .codex-dot-pc-drawer {
   padding: 18px 20px;
   border-bottom: 1px solid var(--line, #303033);
