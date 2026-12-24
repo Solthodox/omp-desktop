@@ -26,6 +26,7 @@ const { openGeneratedHtmlInBrowser, closeGeneratedHtmlBrowsers } =
 const { createInteractiveOwner } = require('./features/chat/interactive/interactive-owner.cjs');
 const { createTerminalSurface } = require('./features/chat/interactive/terminal-surface.cjs');
 const { createPtyTransport } = require('./features/chat/interactive/pty-transport.cjs');
+const { createPluginsHost } = require('./features/plugins/plugins-host.cjs');
 const { createSettingsHostAdapter, scopedSettingsRead } = require('./features/settings/settings-host.cjs');
 const { createProvidersHost } = require('./features/providers/providers-host.cjs');
 const { createSubscriptionUsageHost, unavailable: usageUnavailable, changed: usageSelectionChanged } = require('./features/providers/subscription-usage.cjs');
@@ -921,7 +922,7 @@ function createWorkspace(initialTarget) {
       generation, sessionId, selectedExecutable, selectedVersion, cwd, resolved.agentConfig.root, args, expectedConfigFiles,
     ])).digest('hex');
     return { token, executable: selectedExecutable, version: selectedVersion, cwd,
-      agentDir: resolved.agentConfig.root, profile: selectedProfile, profileArgs: args,
+      agentDir: resolved.agentConfig.root, profile: selectedProfile, effectiveProfile: resolved.profile, profileArgs: args,
       env, readEnv: env, configFiles, expectedConfigFiles, sessionId };
   }
   let settingsWriter;
@@ -2372,6 +2373,43 @@ function createWorkspace(initialTarget) {
       const owner = generation;
       const snapshot = await subscriptionUsage.get(input.profile, input.refresh);
       return owner === generation && !switching && !setupProcess ? snapshot : usageSelectionChanged();
+    });
+    const pluginsHost = createPluginsHost({
+      resolveScope: async profile => {
+        if (!providersRequest({profile},['profile'])) return null;
+        const before = generation;
+        const scope = await resolveSettingsScope('global',profile);
+        if (before !== generation || switching || setupProcess) return null;
+        return { ...scope, profile:scope.effectiveProfile, home:scope.env.HOME || app.getPath('home') };
+      },
+      helper:unpacked('plugins','plugins-bridge.mjs'),
+      confirm:async details => {
+        const adding = details.action === 'add';
+        const result = await workspaceMessageBox({
+          type:'warning', title:adding?'Register marketplace':'Install plugin',
+          message:adding ? 'Trust this marketplace source?' : 'Install '+details.id+'?',
+          detail:adding ? details.source+'\n\nOMP may fetch this catalog. No plugins are installed by registering it.' :
+            'Source: '+details.source+'\nVersion: '+(details.version||'Not specified by catalog')+'\nScope: '+(details.scope==='project'?'This project':'Selected profile')+
+            '\n\nInstalling enables third-party plugin capabilities for future OMP sessions. '+(details.pinned?'The catalog declares a commit pin.':'The source may change independently of its catalog version.')+' Only install code you trust. Existing chats will not be reloaded.',
+          buttons:['Cancel',adding?'Add marketplace':'Install'], defaultId:0, cancelId:0, noLink:true,
+        });
+        return result.response===1;
+      },
+    });
+    ipcMain.handle('omp:plugins-inventory', async(event,request)=>{
+      trusted(event);
+      const input=providersRequest(request,['profile']);
+      return input ? pluginsHost.inventory(input.profile) : {status:'unavailable'};
+    });
+    ipcMain.handle('omp:plugins-add', async(event,request)=>{
+      trusted(event);
+      const input=providersRequest(request,['profile','source']);
+      return input ? pluginsHost.mutate(input.profile,'add',{source:input.source}) : {status:'unavailable'};
+    });
+    ipcMain.handle('omp:plugins-install', async(event,request)=>{
+      trusted(event);
+      const input=providersRequest(request,['profile','id','scope']);
+      return input ? pluginsHost.mutate(input.profile,'install',{id:input.id,scope:input.scope}) : {status:'unavailable'};
     });
     ipcMain.handle('omp:providers-list', async (event, request) => {
       trusted(event);

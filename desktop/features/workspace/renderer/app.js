@@ -1116,6 +1116,7 @@ function closeFullSettings() {
 
 async function openSettings(section, trigger) {
   if (setupPurpose) return;
+  pluginsExplorer?.close();
   if (browserFullscreen) setBrowserFullscreen(false);
   document.getElementById('profile-popover')?.hidePopover?.();
   document.getElementById('model-options').hidePopover?.();
@@ -1211,6 +1212,7 @@ const codexDot = typeof window.createCodexDotController === 'function'
     computerPreviewStatus: document.getElementById('codex-dot-computer-preview-status'),
     computerPreviewCloseBtn: document.getElementById('codex-dot-computer-preview-close'),
     onActivate: () => {
+      pluginsExplorer?.close();
       if (browserFullscreen) setBrowserFullscreen(false);
       document.getElementById('profile-popover')?.hidePopover?.();
       document.getElementById('model-options')?.hidePopover?.();
@@ -1226,6 +1228,26 @@ const codexDot = typeof window.createCodexDotController === 'function'
     },
   })
   : null;
+const pluginsExplorer = window.createPluginsExplorer?.({
+  api: window.ompDesktop,
+  getProfile: currentProfile,
+  getScope: () => project,
+  onOpen: async () => {
+    if (codexDot?.isActive()) await codexDot.deactivate();
+    if (browserFullscreen) setBrowserFullscreen(false);
+    document.getElementById('profile-popover')?.hidePopover?.();
+    const interactiveView = document.getElementById('close-interactive-view');
+    if (interactive && interactiveView && !interactiveView.hidden) {
+      await window.ompDesktop.hideInteractive(owner);
+      interactiveView.hidden = true;
+    }
+    closeSessionsRail();
+  },
+});
+document.getElementById('sessions-rail')?.addEventListener('click', event => {
+  if (!pluginsExplorer?.isActive() || event.target.closest('#plugins-nav, #toggle-sessions, #profile-trigger')) return;
+  if (event.target.closest('button, a, [role=button]')) pluginsExplorer.close();
+}, true);
 profilePopover?.addEventListener('toggle', event => {
   if (event.newState === 'open') codexDot?.pauseSurface();
   else if (settingsView.hidden && !settingsDialog.open) codexDot?.resumeSurface();
@@ -1241,6 +1263,7 @@ const profilePopoverSub = document.getElementById('profile-popover-sub');
 const profileSwitcherList = document.getElementById('profile-switcher-list');
 
 async function switchToProfile(targetMode, targetName = '', { setupSecurity = false } = {}) {
+  pluginsExplorer?.close();
   profilePopover?.hidePopover?.();
   if (busy) return;
   const cur = currentProfile();
