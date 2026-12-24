@@ -645,12 +645,20 @@ const llamaPanel = window.createLlamaPanel({
   api: window.ompDesktop,
   onOpen: () => workspacePanels.openLlama(),
 });
+function bindSubagentScope(scope, available) {
+  // A first native task may already have pushed its roster while its journal is unmaterialized.
+  // Correlate those push-only rows to this exact writer/document WITHOUT granting panel capability.
+  const hasLease = Boolean(available && scope?.handle && Number.isSafeInteger(scope?.owner));
+  const sameLiveSession = !scope?.handle && connected && Number.isSafeInteger(owner) && !identityBlocked &&
+    scope?.sessionId && scope.sessionId === document.getElementById('connection-session').textContent;
+  subagentsView.setScope(sameLiveSession ? { ...scope, owner } : scope, hasLease);
+}
 const workspacePanels = window.createWorkspacePanels({
   autoresearch: researchView,
   llama: llamaPanel,
   git: gitView, files: filesView, changes: reportedChanges, subagents: {
     show: () => subagentsView.show(),
-    setScope: (scope, available) => subagentsView.setScope(scope, available && Number.isSafeInteger(scope?.owner)),
+    setScope: bindSubagentScope,
   },
   terminal: workspaceShellPanel,
   browser: workspaceBrowserPanel,
@@ -1167,6 +1175,7 @@ function closeFullSettings() {
 
 async function openSettings(section, trigger) {
   if (setupPurpose) return;
+  closeMissionControl();
   pluginsExplorer?.close();
   if (browserFullscreen) setBrowserFullscreen(false);
   document.getElementById('profile-popover')?.hidePopover?.();
@@ -1261,6 +1270,7 @@ const codexDot = typeof window.createCodexDotController === 'function'
     computerPreviewStatus: document.getElementById('codex-dot-computer-preview-status'),
     computerPreviewCloseBtn: document.getElementById('codex-dot-computer-preview-close'),
     onActivate: () => {
+      closeMissionControl();
       pluginsExplorer?.close();
       if (browserFullscreen) setBrowserFullscreen(false);
       document.getElementById('profile-popover')?.hidePopover?.();
@@ -1282,6 +1292,7 @@ const pluginsExplorer = window.createPluginsExplorer?.({
   getProfile: currentProfile,
   getScope: () => project,
   onOpen: async () => {
+    closeMissionControl();
     if (codexDot?.isActive()) await codexDot.deactivate();
     if (browserFullscreen) setBrowserFullscreen(false);
     document.getElementById('profile-popover')?.hidePopover?.();
@@ -1293,6 +1304,101 @@ const pluginsExplorer = window.createPluginsExplorer?.({
     closeSessionsRail();
   },
 });
+// The feature owns its one revision subscription; the shell owns only navigation.
+// Never call navigate(), startWriter(), or a native answer/approval operation on reveal.
+const missionNav = document.getElementById('mission-nav');
+const missionRoot = document.getElementById('mission-view');
+let missionTransition = 0, missionScopePending = true;
+// Do not expose rows from a previously accepted host scope while the scope fields are being
+// edited, including when an old writer invalidates the badge before the new catalog is verified.
+const scopedMissionApi = {
+  missionSnapshot: () => missionScopePending ? Promise.resolve({revision: 0, rows: [], limited: false}) : window.ompDesktop.missionSnapshot(),
+  missionReveal: request => missionScopePending ? Promise.resolve({status: 'stale'}) : window.ompDesktop.missionReveal(request),
+  onMissionChanged: callback => window.ompDesktop.onMissionChanged?.(callback),
+};
+const missionControl = window.ompMissionControl?.create({
+  root: missionRoot, badge: document.getElementById('mission-nav-badge'), api: scopedMissionApi,
+  onReturn: () => closeMissionControl(true),
+  getProfileLabel: () => currentProfile().name || (currentProfile().mode === 'default' ? 'Default profile' : 'OMP profile'),
+});
+missionNav.disabled = !missionControl;
+function closeMissionControl(restoreFocus = false) {
+  ++missionTransition;
+  if (missionRoot.hidden) return;
+  missionControl?.close();
+  missionRoot.hidden = true;
+  missionNav.removeAttribute('aria-current');
+  document.body.classList.remove('mission-active');
+  if (restoreFocus) (promptText.checkVisibility() && !promptText.disabled ? promptText :
+    missionNav.checkVisibility() ? missionNav : document.getElementById('toggle-sessions')).focus({ preventScroll: true });
+}
+async function openMissionControl() {
+  if (!missionControl || !missionRoot.hidden || setupPurpose || !settingsView.hidden ||
+      settingsDialog.open || document.querySelector('dialog[open]')) return;
+  const ticket = ++missionTransition;
+  pluginsExplorer?.close();
+  if (codexDot?.isActive()) await codexDot.deactivate();
+  if (ticket !== missionTransition) return;
+  if (browserFullscreen) setBrowserFullscreen(false);
+  profilePopover?.hidePopover?.();
+  document.getElementById('model-options')?.hidePopover?.();
+  const closeInteractive = document.getElementById('close-interactive-view');
+  if (interactive && !closeInteractive.hidden) {
+    await window.ompDesktop.hideInteractive(owner);
+    if (ticket !== missionTransition) return;
+    closeInteractive.hidden = true;
+  }
+  missionRoot.hidden = false;
+  document.body.classList.add('mission-active');
+  missionNav.setAttribute('aria-current', 'page');
+  closeSessionsRail(missionRoot);
+  void missionControl.open();
+}
+missionNav.addEventListener('click', () => void openMissionControl());
+missionRoot.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !event.defaultPrevented) {
+    event.preventDefault();
+    closeMissionControl(true);
+  }
+});
+const offMissionReveal = window.ompDesktop.onMissionReveal?.(async update => {
+  if (missionScopePending || !['question', 'form', 'approval', 'plan', 'chat', 'agent'].includes(update?.source)) return;
+  closeMissionControl();
+  const ticket = missionTransition, writer = owner, scope = draftScope();
+  pluginsExplorer?.close();
+  if (codexDot?.isActive()) await codexDot.deactivate();
+  if (ticket !== missionTransition || writer !== owner || scope !== draftScope() || missionScopePending) return;
+  if (!settingsView.hidden) closeFullSettings();
+  if (browserFullscreen) setBrowserFullscreen(false);
+  closeSessionsRail(promptText);
+  // Preserve any open modal; it is still the only place entitled to collect a decision.
+  const modal = document.querySelector('dialog[open]');
+  if (modal) {
+    if (!modal.contains(document.activeElement))
+      modal.querySelector('input:not([type=hidden]),button')?.focus({ preventScroll: true });
+    return;
+  }
+  if (update.source === 'agent' && connected) {
+    // Resolve the exact native row before selecting the roster (showing the roster refreshes it).
+    if (subagentsView.reveal(update.token)) return;
+    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+    workspacePanels.openTab('subagents');
+    return;
+  }
+  const target = update.source === 'plan' ? document.getElementById('plan-review-card') :
+    ['form','question'].includes(update.source) ? document.getElementById('question-notice') : null;
+  if (target && !target.hidden) {
+    target.tabIndex = -1; target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'nearest' });
+  }
+});
+window.addEventListener('pagehide', () => {
+  offMissionReveal?.();
+  missionControl?.dispose();
+}, { once: true });
+document.getElementById('sessions-rail')?.addEventListener('click', event => {
+  if (!event.target.closest('#mission-nav, #toggle-sessions, #profile-trigger') &&
+      event.target.closest('button, a, [role=button]')) closeMissionControl();
+}, true);
 document.getElementById('sessions-rail')?.addEventListener('click', event => {
   if (!pluginsExplorer?.isActive() || event.target.closest('#plugins-nav, #toggle-sessions, #profile-trigger')) return;
   if (event.target.closest('button, a, [role=button]')) pluginsExplorer.close();
@@ -1312,6 +1418,7 @@ const profilePopoverSub = document.getElementById('profile-popover-sub');
 const profileSwitcherList = document.getElementById('profile-switcher-list');
 
 async function switchToProfile(targetMode, targetName = '', { setupSecurity = false } = {}) {
+  closeMissionControl();
   pluginsExplorer?.close();
   profilePopover?.hidePopover?.();
   if (busy) return;
@@ -1885,6 +1992,11 @@ function cannotSwitch() {
 }
 
 function showProject(path) {
+  if (path !== project) {
+    closeMissionControl();
+    missionScopePending = true;
+    missionControl?.resetScope();
+  }
   project = path;
   subscriptionUsage.scopeChanged();
   projectFolder.textContent = path.slice(path.lastIndexOf('/') + 1) || '/';
@@ -2420,6 +2532,10 @@ async function loadSessions(cursor, { background = false } = {}) {
         if (refresh && target?.handle && target === selected) setSelected(target, message);
         return;
       }
+      if (missionScopePending && usageScope === subscriptionUsage.selectionKey()) {
+        missionScopePending = false;
+        missionControl?.invalidate();
+      }
       subscriptionUsage.scopeReady(usageScope);
       primeProvidersForSelection(usageScope);
       sessionNavigator.setPinsAvailable(result.pinsAvailable);
@@ -2564,6 +2680,9 @@ document.getElementById('open-workspace-settings').addEventListener('click', eve
 });
 
 function changedScope() {
+  closeMissionControl();
+  missionScopePending = true;
+  missionControl?.resetScope();
   resetSelection();
   rememberScope();
   profileNameField.hidden = profileMode.value !== 'named';
@@ -2886,7 +3005,7 @@ async function bindWorkspaceTabs() {
   if (revision !== workspaceBinding) return;
   if (result.workspaceKey && result.workspaceKey !== scope.workspaceKey) {
     scope.workspaceKey = result.workspaceKey;
-    subagentsView.setScope(scope, Boolean(scope.handle && Number.isSafeInteger(scope.owner)));
+    bindSubagentScope(scope, Boolean(scope.handle));
   }
   workspacePanels.bind(result);
   if (result.restoredBrowser && workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
@@ -6149,6 +6268,7 @@ newChatDialog.addEventListener('close', async () => {
 
 async function navigate(row, match, unsentKey, folder, localTarget = false, verifiedCatalogLink = false) {
   if (localTarget ? (!cliReady || !project || busy) : !canNavigate()) return;
+  closeMissionControl();
   if (codexDot?.isActive()) await codexDot.deactivate();
   if (row && !match && !verifiedCatalogLink && !sessionNavigator.has(row.handle)) return;
   const sameChat = row && selected?.handle === row.handle;

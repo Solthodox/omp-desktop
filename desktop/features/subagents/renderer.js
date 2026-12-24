@@ -16,6 +16,11 @@ window.createSubagentsView = function createSubagentsView({
   let scope, available = false, rosterReady = false, revision = 0, rows = [], historyRows = [],
     vibeWorkers = [], unavailableReason, summary = {}, workspaceOpen = false, dismissed = false, narrowOpen = false,
     pushRevision = 0, listRequestSerial = 0;
+  // Read-only identities from the most recent native roster for this retained writer.
+  // This is not a workspace-panel lease and cannot authorize a transcript read, steer or stop.
+  let sourceTokens = new Set();
+  const tokensOf = snapshot => new Set(snapshot.slice(0,256).map(row => row?.token)
+    .filter(t => typeof t === 'string' && t.length > 0 && t.length <= 512));
   const details = new Map();
   const reads = new Map();
   let detailSerial = 0;
@@ -163,7 +168,9 @@ window.createSubagentsView = function createSubagentsView({
       return;
     }
     fields.task.textContent = row.task || displayName(row) || 'Subagent task';
-    fields.progress.textContent = row.progress?.text || row.status || '';
+    const progress = row.progress?.text || row.status || '';
+    fields.progress.textContent = !available && sourceTokens.has(row.token)
+      ? [progress, 'Live status only. Transcript and controls require a verified chat.'].filter(Boolean).join(' · ') : progress;
     fields.result.hidden = !row.result;
     fields.result.textContent = row.result || '';
     const canStop = validScope && !instance.busy && !row.saved && !!row.token && row.canStop;
@@ -436,11 +443,13 @@ window.createSubagentsView = function createSubagentsView({
       if (result?.status === 'unavailable') {
         available = false;
         rosterReady = false;
+        sourceTokens.clear();
         unavailableReason = result.message || 'OMP does not expose a verified subagent list for this chat.';
         paint();
         return;
       }
       const snapshot = Array.isArray(result) ? result : Array.isArray(result?.children) ? result.children : [];
+      sourceTokens = tokensOf(snapshot);
       const previous = rows;
       const next = mergeRows(previous, snapshot);
       refreshDetailData(previous, next);
@@ -475,6 +484,13 @@ window.createSubagentsView = function createSubagentsView({
     if (event.key === 'Escape') { event.preventDefault(); closeFloat(); }
   });
   return {
+    reveal(token) {
+      if (typeof token !== 'string' || !sourceTokens.has(token)) return false;
+      const live = rows.find(row => !row.saved && row.token === token);
+      if (!live) return false;
+      requestOpen(live);
+      return true;
+    },
     show() { void refresh(); },
     createDetail(key, panel) {
       if (typeof key !== 'string' || !key || !panel) throw new TypeError('A child key and panel are required.');
@@ -508,6 +524,8 @@ window.createSubagentsView = function createSubagentsView({
         scope?.sessionId && scope.sessionId === nextScope?.sessionId &&
         (!scope?.workspaceKey || !nextScope?.workspaceKey));
       const sameScope = sameParent && scope?.handle === nextScope?.handle && scope?.owner === nextScope?.owner;
+      if (!sameParent || !scope?.sessionId || scope.sessionId !== nextScope?.sessionId || scope.owner !== nextScope?.owner)
+        sourceTokens.clear();
       revision++;
       scope = nextScope;
       available = nextAvailable === true;
@@ -565,6 +583,7 @@ window.createSubagentsView = function createSubagentsView({
           expectedScope?.workspaceKey != null && scope?.workspaceKey != null &&
           expectedScope.workspaceKey !== scope.workspaceKey) return;
       const previous = rows;
+      sourceTokens = Number.isSafeInteger(scope?.owner) && scope?.sessionId && Array.isArray(children) ? tokensOf(children) : new Set();
       const next = mergeRows(previous, children);
       const nextKeys = new Set(next.map(rowKey));
       for (const prior of previous) {

@@ -216,7 +216,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
       if (openOnBind) openOnBind();
     },
     openTab(kind) {
-      if (!['git', 'changes', 'new', 'autoresearch'].includes(kind)) return;
+      if (!['git', 'changes', 'new', 'autoresearch', 'subagents'].includes(kind)) return;
       const selectTab = () => open({ kind }, { replace: kind !== 'new' && active?.descriptor.kind === 'new' });
       if (pending) queuedOpen = selectTab;
       else selectTab();

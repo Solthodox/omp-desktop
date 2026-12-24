@@ -172,6 +172,20 @@ let mascotHost;
 let explicitQuit = false;
 const busyChatViews = new Set();
 const allWorkspaceViews = new Set();
+const { createMissionControlRegistry } = require('./features/mission-control/registry.cjs');
+const { createWriterEvents, scopeKey: missionScopeKey, revealWithinDeadline } = require('./features/mission-control/writer-events.cjs');
+const missionOwners = new WeakMap(), missionViews = new WeakMap(), missionChanged = new Map();
+let missionTick;
+const mission = createMissionControlRegistry({ onChange(key, revision) {
+  missionChanged.set(key, revision);
+  if (!missionTick) missionTick = setTimeout(() => {
+    missionTick = undefined;
+    const visible = missionViews.get(chatWindows.active);
+    const revision = missionChanged.get(visible?.key());
+    missionChanged.clear();
+    if (revision !== undefined) visible.notify(revision);
+  }, 80).unref();
+} });
 const viewChatMeta = new WeakMap();
 const activeStatsChildren = new Set();
 let lastReplyView = null;
@@ -395,6 +409,98 @@ function createWorkspace(initialTarget) {
     },
   }));
   const pendingAsks = new Map();
+  let missionBinding, lastMissionScope;
+  const writerScopes = new WeakMap();
+  function missionKey() {
+    if (!selectedExecutable || releasingProfile || switching) return '';
+    const native = connection ? writerScopes.get(connection) : catalog?.currentScope()?.scope;
+    return missionScopeKey(selectedExecutable, native);
+  }
+  function notifyMission(revision) {
+    if (chatWindows.active === view && contents && !contents.isDestroyed() && contents.mainFrame?.url === pageUrl)
+      contents.send('omp:mission-changed', revision);
+  }
+  function missionScopeChanged(force = false) {
+    const key = missionKey();
+    if (force || lastMissionScope !== key) { lastMissionScope = key; notifyMission(0); }
+  }
+  async function resolveMissionScope(writer, sessionDir) {
+    const target = writer.target, profile = writer.effectiveProfile;
+    if (!target?.cwd || !profile || connection !== writer) return;
+    try {
+      const native = await resolveMetadataScope({cwd:target.cwd, profile, version:selectedVersion, env:process.env, sessionDir});
+      if (connection === writer && target.id === writer.target?.id && native.profile.mode === profile.mode &&
+          native.profile.name === profile.name) writerScopes.set(writer, native);
+    } catch { /* Mission Control cannot extend an unavailable native scope. */ }
+  }
+  function endMission(writer) {
+    if (missionBinding && (!writer || missionBinding.writer === writer)) {
+      const binding = missionBinding;
+      missionBinding = undefined;
+      missionOwners.delete(binding.ref);
+      binding.events.close();
+    }
+  }
+  function bindMission(writer, result) {
+    if (!writer || writer !== connection) return;
+    const target = writer.target, key = missionKey();
+    if (result.continuation || !target?.id || result.sessionId !== target.id || !target.path || !key) { endMission(writer); return; }
+    // Only pin either the acknowledged native writer or a verified, not-yet-materialized interactive writer.
+    const ack = writerWorkspaces.get(writer)?.row;
+    const provisional = writer.surface === 'interactive' && target.newSession && !target.identity &&
+      writer.currentSession?.sessionId === target.id && writer.currentSession?.sessionFile === target.path;
+    if (!provisional && (!ack || ack.id !== target.id || ack.path !== target.path || ack.cwd !== target.cwd ||
+        ack.identity !== target.identity)) { endMission(writer); return; }
+    const {id, path:file, cwd, identity} = target, gen = generation;
+    if (missionBinding?.writer === writer && missionBinding.gen === gen && missionBinding.id === id &&
+        missionBinding.file === file && missionBinding.cwd === cwd && missionBinding.key === key &&
+        (!missionBinding.identity || missionBinding.identity === identity)) {
+      missionBinding.identity = identity; return;
+    }
+    endMission();
+    const ref = {}, snap = catalog.currentScope();
+    const row = missionScopeKey(selectedExecutable,snap?.scope) === key && snap?.byPath.get(file);
+    // Do not use catalog.title: its fallback can be a full first prompt. Only an explicit
+    // savedTitle on the exact verified identity can be copied to the compact display DTO.
+    const savedTitle = identity && row && row.id === id && row.cwd === cwd && row.path === file &&
+      row.identity === identity && row.savedTitle;
+    if (!mission.attach(ref, {profileKey:key, project:cwd === app.getPath('home') ? 'Home' : path.basename(cwd) || 'Project',
+        chat:savedTitle || 'Chat ' + createHash('sha256').update(id).digest('hex').slice(0,6)})) return;
+    const record = {ref, writer, gen, id, file, cwd, identity, key, view, events:createWriterEvents(mission,ref)};
+    record.current = () => missionBinding === record && connection === writer && generation === gen && missionKey() === key &&
+      !writer.stopping && !writer.closed && !writer.failure && !writer.proposed && !releasingProfile && !switching &&
+      !contents.isDestroyed() && contents.mainFrame?.url === pageUrl && writer.target?.id === id &&
+      writer.target.path === file && writer.target.cwd === cwd && writer.target.identity === record.identity &&
+      (writer.surface === 'interactive' ? writer.currentSession?.sessionId === id && writer.currentSession?.sessionFile === file &&
+        writer.currentSession?.identity?.identity === record.identity : writer.validated && writer.mode !== 'startup');
+    // Re-reading this exact journal is deliberate: a pending native Ask may leave the writer's
+    // general-purpose mutation lease temporarily dirty, but navigation must neither grant that
+    // capability nor wait for the very decision being revealed. Unknown/replaced journals fail closed.
+    record.verify = async () => {
+      if (!record.current()) return false;
+      if (!record.identity) {
+        try { await fs.lstat(file); } catch (error) { return error.code === 'ENOENT' && record.current(); }
+        // A new writer may persist its first prompt and block on Ask before the ordinary writer
+        // lease is renewed. Only navigate to the existing owner if its exact reported journal now
+        // has matching id+cwd. Never install that inode, grant a lease or dispatch an answer here.
+      }
+      return await verifiedInteractive(writer.target) && record.current();
+    };
+    missionOwners.set(ref,record); missionBinding = record;
+    if (writer.surface !== 'interactive') record.events.roster(writer.listChildren?.());
+    missionScopeChanged();
+  }
+  function missionEvents(writer) {
+    // During a normal identity recheck native events can still settle an existing row. A reveal,
+    // unlike lifecycle bookkeeping, always requires fresh verified authority (record.current).
+    return missionBinding?.writer === writer && missionBinding.gen === generation ? missionBinding.events : null;
+  }
+  async function missionDecision(writer, source, id, signal, action, title) {
+    const close = !signal?.aborted && missionEvents(writer)?.decision(source,id,title);
+    if (close) signal?.addEventListener('abort',close,{once:true});
+    try { return await action(); }
+    finally { if (close) { signal?.removeEventListener('abort',close); close(); } }
+  }
 
   function launchFolder() {
     const cwd = process.cwd();
@@ -427,6 +533,7 @@ function createWorkspace(initialTarget) {
     const handle = panels.writer(writer, result, selectedVersion);
     const previous = writerWorkspaces.get(writer);
     writerWorkspaces.acknowledge(writer, selectedExecutable, result);
+    bindMission(writer, result);
     if (handle && previous && !previous.row.identity && writerWorkspaces.get(writer)?.row.identity)
       provisionalWorkspaces.delete(previous.key);
     return handle;
@@ -500,6 +607,7 @@ function createWorkspace(initialTarget) {
   }
 
   function nextGeneration() {
+    endMission();
     if (connection) inlineHost.invalidate(connection);
     revokeWorkspace();
     providersHost?.reset('This selection changed.', { preserveRoster: true });
@@ -559,12 +667,13 @@ function createWorkspace(initialTarget) {
     return catalog.draftKeyFor(writer.effectiveProfile, writer.target);
   }
 
-  function showOwnedForm(owner, current, request) {
+  function showOwnedForm(writer, owner, current, request) {
+    if (!current() || writer !== connection || request.signal?.aborted) return Promise.resolve({cancelled:true});
     const id = request.id || randomUUID();
     const forms = require('./features/tools/form-window.cjs');
-    return workspaceOverlay(() => forms.showForm(mainWindow, contents, request, current, id, active => {
+    return missionDecision(writer, 'form', id, request.signal, () => workspaceOverlay(() => forms.showForm(mainWindow, contents, request, current, id, active => {
       if (current() && (active || !request.id)) contents.send('omp:form-state', { generation: owner, id, active });
-    }, () => chatWindows.active === view));
+    }, () => chatWindows.active === view)));
   }
 
   async function browserSkillEnabled(selection) {
@@ -712,23 +821,26 @@ function createWorkspace(initialTarget) {
       onVoice: frame => { inlineHost.frame(candidate, frame); callHost?.voice(candidate, frame); },
       settingsExtension: selection.mode === 'tools' && supportsNativeDesktopFeatures(selectedVersion) ?
         unpacked('settings', 'live-settings-bridge.mjs') : undefined,
-      showForm: request => showOwnedForm(owner, current, request),
-      showDialog: async options => {
-        await chatWindows.waitForActive(view);
-        if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
+      showForm: request => showOwnedForm(candidate, owner, current, request),
+      showDialog: options => missionDecision(candidate, options.title === 'OMP tool approval' ? 'approval' : 'question',
+        randomUUID(), options.signal, async () => {
+        await chatWindows.waitForActive(view, options.signal);
+        if (options.signal?.aborted || !current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
         const mainVisible = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized());
         const callParent = mainVisible ? null : callHost?.dialogParent?.();
         try { inkHost?.clear?.(); } catch { /* clear ink before native confirmation */ }
         const box = callParent
           ? await dialog.showMessageBox(callParent, { ...options, defaultId: 0, cancelId: 0, noLink: true })
           : await workspaceMessageBox(options);
-        if (!current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
+        if (options.signal?.aborted || !current() || candidate.stopping) throw new Error('The requesting OMP session has closed.');
         return box;
-      },
+      }, options.title === 'OMP tool approval' ? undefined : 'Review confirmation'),
       showAsk: ({ questions, signal }) => new Promise((resolve, reject) => {
         if (!current() || candidate.stopping || signal.aborted) return reject(new Error('The requesting OMP session has closed.'));
         const requestId = randomUUID();
+        const clear = missionEvents(candidate)?.decision('question',requestId);
         const finish = result => {
+          clear?.();
           if (mainWindow && !mainWindow.isDestroyed() && contents.mainFrame.url === pageUrl)
             contents.send('omp:ask-cancelled', { requestId, generation: owner });
           signal.removeEventListener('abort', aborted);
@@ -746,6 +858,7 @@ function createWorkspace(initialTarget) {
     const current = () => connection === candidate && owner === generation &&
       mainWindow && !mainWindow.isDestroyed() && contents.mainFrame.url === pageUrl;
     candidate.onClose = message => {
+      endMission(candidate);
       inlineHost.invalidate(candidate);
       browserSession?.revoke();
       callBindings.delete(candidate);
@@ -764,6 +877,7 @@ function createWorkspace(initialTarget) {
     candidate.onTurn = update => {
       callHost?.turn(candidate, update);
       if (update.kind === 'identity-error') {
+        endMission(candidate);
         inlineHost.invalidate(candidate);
         callBindings.delete(candidate);
         void callHost?.invalidate(candidate);
@@ -773,6 +887,7 @@ function createWorkspace(initialTarget) {
         void activeComputerUseWriter?.release();
       }
       if (!current()) return;
+      missionEvents(candidate)?.turn(update);
       if (update.kind === 'subagents') {
         contents.send('omp:subagents', { generation: owner, sessionId: candidate.target?.id, children: update.children });
         return;
@@ -785,6 +900,7 @@ function createWorkspace(initialTarget) {
     };
     try {
       const result = await candidate.start();
+      if (current() && result.mode !== 'startup') await resolveMissionScope(candidate, candidate.resume?.sessionDir);
       if (current()) {
         const panelHandle = result.mode === 'startup' ? null : writerPanels(candidate, result);
         return { ...result, generation: owner, panelHandle, draftKey: writerDraftKey(candidate, result) };
@@ -796,6 +912,7 @@ function createWorkspace(initialTarget) {
       await candidate.stop();
       return stale();
     } catch (error) {
+      endMission(candidate);
       if (computerUseWriter && activeComputerUseWriter === computerUseWriter) {
         activeComputerUseWriter = null;
         void computerUseWriter.close();
@@ -839,6 +956,7 @@ function createWorkspace(initialTarget) {
 
   async function stopOwner(writer = connection) {
     if (!writer) return;
+    endMission(writer);
     inlineHost.invalidate(writer);
     revokeWorkspace();
     compatibilityShown = false;
@@ -1094,7 +1212,7 @@ function createWorkspace(initialTarget) {
         extensionEntry: unpacked('chat/interactive', 'bridge.mjs'),
         browserExtension: browserSession && unpacked('browser', 'browser-extension.mjs'),
         isOwner: current, validateIdentity,
-        showForm: request => showOwnedForm(owner, current, request),
+        showForm: request => showOwnedForm(candidate, owner, current, request),
         onTerminal: data => {
           if (!current()) return false;
           if (terminalPending.length || !terminalSurface?.write(data)) {
@@ -1106,11 +1224,15 @@ function createWorkspace(initialTarget) {
         onEvent: update => {
           if (!current()) return;
           if (update.type === 'question') {
+            missionEvents(candidate)?.formDelivery(update);
             contents.send('omp:form-state', { generation: owner, ...update });
           } else if (update.type === 'subagents' && update.sessionId === candidate.target?.id) {
+            missionEvents(candidate)?.roster(update.children);
             contents.send('omp:subagents', { generation: owner, sessionId: update.sessionId, children: update.children });
           } else if (update.type === 'plan_review_failed' || update.type === 'plan_review_requested' || update.type === 'plan_review_resolved' ||
               update.type === 'plan_review_receipt') {
+            if (update.type === 'plan_review_requested') missionEvents(candidate)?.review(update.review?.reviewId);
+            if (update.type === 'plan_review_resolved') missionEvents(candidate)?.resolveReview(update.reviewId);
             contents.send('omp:plan-review', { ...update, generation: owner });
           } else if (update.type === 'mode') {
             candidate.activeMode = update.mode;
@@ -1127,6 +1249,7 @@ function createWorkspace(initialTarget) {
             const materialized = update.status === 'materialized';
             const same = update.sessionId === previous.id && update.sessionFile === previous.path;
             if (materialized && same && !previous.newSession && previous.identity === update.identity?.identity) return;
+            if (!materialized || !same) endMission(candidate);
             panels.block();
             contents.send('omp:turn-event', { kind: 'identity-check', generation: owner,
               message: 'Verifying the OMP journal…' });
@@ -1161,8 +1284,9 @@ function createWorkspace(initialTarget) {
             })();
           }
         },
-        onTurn: update => { if (current()) contents.send('omp:turn-event', { ...update, generation: owner }); },
+        onTurn: update => { if (current()) { missionEvents(candidate)?.turn(update); contents.send('omp:turn-event', { ...update, generation: owner }); } },
         onClose: () => {
+          endMission(candidate);
           browserSession?.revoke();
           interactiveBrowserSessions.delete(candidate);
           if (!current()) return;
@@ -1183,15 +1307,20 @@ function createWorkspace(initialTarget) {
       candidate.cwd = scope.cwd;
       candidate.effectiveProfile = newSession ? result.identity.profile : scope.profile;
       candidate.activeMode = result.activeMode || 'tools';
+      await resolveMissionScope(candidate,scope.sessionDir);
+      if (!current()) throw new Error('Interactive OMP selection changed.');
       const panelHandle = result.identity?.identity ? writerPanels(candidate, result) : null;
+      if (!result.identity?.identity) bindMission(candidate,result);
       let pendingReview = candidate.pendingReview;
       if (!pendingReview) {
         try { pendingReview = await candidate.pendingPlan(); }
         catch { /* A missing plan API does not grant plan review authority. */ }
       }
+      if (current() && pendingReview) missionEvents(candidate)?.review(pendingReview.reviewId);
       return { ...result, status: 'ready', generation: owner, panelHandle,
         pendingReview, draftKey: writerDraftKey(candidate, result), interactive: true, protocolVersion: 2 };
     } catch {
+      endMission(candidate);
       browserSession?.revoke();
       if (connection === candidate) connection = undefined;
       await candidate?.close().catch(() => {});
@@ -1309,8 +1438,10 @@ function createWorkspace(initialTarget) {
       nodeIntegration: false, contextIsolation: true, sandbox: true,
     } });
     contents = view.webContents;
+    missionViews.set(view,{key:missionKey,notify:notifyMission});
     allWorkspaceViews.add(view);
     contents.once('destroyed', () => {
+      endMission(); missionViews.delete(view);
       codexDotHost?.releaseWorkspace(contents);
       subscriptionUsage?.reset();
       if (connection) {
@@ -1403,6 +1534,7 @@ function createWorkspace(initialTarget) {
       return row && row.id === target.id && row.path === target.path &&
         row.cwd === target.cwd && row.identity === target.identity;
     }, discardDocument, mainWindow, () => {
+      missionScopeChanged(true);
       require('./features/tools/form-window.cjs').activateForm(contents);
       workspaceEvent('bind');
       const activeMeta = viewChatMeta.get(view);
@@ -1437,7 +1569,7 @@ function createWorkspace(initialTarget) {
         terminalSurface.hide();
         contents.send('omp:terminal-layout', { generation });
       }
-    }, { key: profileKey, release: releaseProfile });
+    }, { key: profileKey, missionKey, release: releaseProfile });
     registerHandlers(contents.ipc);
     void contents.loadFile(page).catch(error => {
       initialDetection = null;
@@ -2733,6 +2865,30 @@ function createWorkspace(initialTarget) {
       }
       return { status: 'selected', handle: highlightedHandle, draftKey: result.draftKey };
     });
+    ipcMain.handle('omp:mission-snapshot', (event, ...args) => {
+      trusted(event);
+      const key = missionKey();
+      return !args.length && key && chatWindows.active === view ? mission.snapshot(key) : {revision:0, rows:[], limited:false};
+    });
+    ipcMain.handle('omp:mission-reveal', async (event, request, ...extra) => {
+      trusted(event);
+      if (extra.length || chatWindows.active !== view) return {status:'unavailable'};
+      const key = missionKey(), gen = generation, found = mission.lookup(key,request);
+      const record = found && missionOwners.get(found.ownerRef);
+      return revealWithinDeadline(async (withinDeadline, signal) => {
+        const current = () => withinDeadline() && record && generation === gen && !contents.isDestroyed() &&
+          event.senderFrame === contents.mainFrame && contents.mainFrame.url === pageUrl && !releasingProfile &&
+          key === missionKey() && record.current() && mission.lookup(key,request)?.ownerRef === found.ownerRef;
+        try {
+          if (!current() || !await record.verify() || !current() || chatWindows.active !== view) return {status:'stale'};
+          const activated = await chatWindows.activateExisting(view,record.view,key,current,signal);
+          if (activated.status !== 'activated' || chatWindows.active !== record.view || !current()) return {status:'stale'};
+          const token = found.row.source === 'agent' && record.events.childToken(found.key);
+          record.view.webContents.send('omp:mission-reveal-source',{source:found.row.source,...(token && {token})});
+          return {status:'revealed'};
+        } catch { return {status:'unavailable'}; }
+      });
+    });
     ipcMain.handle('omp:list-sessions', (event, selection) => {
       trusted(event);
       if (selection && (typeof selection !== 'object' || 'cwd' in selection)) return stale();
@@ -2740,7 +2896,7 @@ function createWorkspace(initialTarget) {
       return catalog.list({
         cwd: project, profile: selection?.profile, cursor: selection?.cursor,
         version: selectedVersion, env: process.env,
-      });
+      }).then(result => { missionScopeChanged(); return result; });
     });
     ipcMain.handle('omp:search-sessions', async (event, request, ...extra) => {
       trusted(event);

@@ -17,6 +17,7 @@ A **feature is a durable user capability**, not a PR, an upstream command, a pla
 | [live-assistant](../desktop/features/live-assistant/) | Floating OMP Live call bar, task-scoped voice writer adapter, separate Dictation draft capture, bounded notes/captions and click-through screen ink | `media-voice` / `media-dictation` candidate, Stop/End controls, native confirmations and honest audio/macOS limits |
 | [attachments](../desktop/features/attachments/) | Composer image selection and validated PNG input/output | `desktop-live-png-attachments`, `desktop-input-images` |
 | [tools](../desktop/features/tools/) | Tool feed, host-side dialog projection and native approval decisions | `desktop-tool-feed`, per-call approve/deny |
+| [mission-control](../desktop/features/mission-control/) | In-memory, profile-scoped aggregation of existing Desktop-owned OMP work, decisions and outcomes; owner-validated reveal to the native chat | `desktop-mission-control`: no new writer, polling or approval authority |
 | [autoresearch](../desktop/features/autoresearch/) | OMP experiment controls and read-only iteration history, metrics, logs and retained diffs | `autoresearch-experiment` |
 | [review](../desktop/features/review/) | Code Review sidebar, bundled OMP local target selection and separate verified review turn | [Candidate QA](qa/code-review.md), no Desktop-generated review prompt |
 | [git](../desktop/features/git/) | Read-only worktree changes and staged/unstaged diffs | `desktop-git-panel` |

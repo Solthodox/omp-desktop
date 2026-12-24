@@ -158,6 +158,18 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   getMascotState: () => ipcRenderer.invoke('omp:get-mascot-state'),
   onMascotState: callback => ipcRenderer.on('omp:mascot-state', (_event, state) => callback(state)),
   onMascotFollowUp: callback => ipcRenderer.on('omp:mascot-follow-up', (_event, text) => callback(text)),
+  missionSnapshot: () => ipcRenderer.invoke('omp:mission-snapshot'),
+  missionReveal: request => ipcRenderer.invoke('omp:mission-reveal', request),
+  onMissionChanged: callback => {
+    const listener = (_event, revision) => callback(revision);
+    ipcRenderer.on('omp:mission-changed', listener);
+    return () => ipcRenderer.removeListener('omp:mission-changed', listener);
+  },
+  onMissionReveal: callback => {
+    const listener = (_event, source) => callback(source);
+    ipcRenderer.on('omp:mission-reveal-source', listener);
+    return () => ipcRenderer.removeListener('omp:mission-reveal-source', listener);
+  },
   onChatActivityState: callback => ipcRenderer.on('omp:chat-activity-state', (_event, state) => callback(state)),
   onPreviewContextReady: callback => ipcRenderer.on('omp:preview-context-ready', (_event, update) => callback(update)),
   openWorkspaceBrowser: lease => ipcRenderer.invoke('omp:workspace-browser-open', lease),

@@ -47,13 +47,22 @@ function createChatWindows(limit = 8) {
     activationWaiters.delete(view);
     for (const waiter of waiters) error ? waiter.reject(error) : waiter.resolve();
   }
-  function waitForActive(view) {
-    if (quitting || !entries.has(view)) return Promise.reject(new Error('This workspace is no longer available.'));
+  function waitForActive(view, signal) {
+    if (signal?.aborted || quitting || !entries.has(view)) return Promise.reject(new Error('This workspace is no longer available.'));
     if (active === view) return Promise.resolve();
     return new Promise((resolve, reject) => {
       let waiters = activationWaiters.get(view);
       if (!waiters) activationWaiters.set(view, waiters = []);
-      waiters.push({ resolve, reject });
+      const cleanup = () => signal?.removeEventListener('abort', abort);
+      const waiter = { resolve: () => { cleanup(); resolve(); }, reject: error => { cleanup(); reject(error); } };
+      const abort = () => {
+        const index = waiters.indexOf(waiter);
+        if (index >= 0) waiters.splice(index, 1);
+        if (!waiters.length) activationWaiters.delete(view);
+        waiter.reject(new Error('The request is no longer available.'));
+      };
+      waiters.push(waiter);
+      signal?.addEventListener('abort', abort, { once:true });
     });
   }
   function register(view, matches, stop, window, onActivate, onDeactivate, onResize, profileLifecycle) {
@@ -100,19 +109,31 @@ function createChatWindows(limit = 8) {
     });
     if (!active) void activate(view);
   }
-  async function activate(view) {
+  // An expired reveal must release its ready waiter without closing an existing
+  // workspace, even when load never completes. Normal route keeps legacy behavior.
+  function waitReady(ready, signal) {
+    if (!signal) return ready;
+    if (signal.aborted) return Promise.resolve(false);
+    return new Promise((resolve, reject) => {
+      const abort = () => { cleanup(); resolve(false); };
+      const cleanup = () => signal.removeEventListener('abort',abort);
+      signal.addEventListener('abort',abort,{once:true});
+      ready.then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
+    });
+  }
+  async function activate(view, guard, signal) {
     const entry = entries.get(view);
-    if (!entry || quitting || leaving || host?.isDestroyed()) return { status: 'unavailable' };
+    if (!entry || quitting || leaving || host?.isDestroyed() || guard && !guard()) return { status: 'unavailable' };
     const request = ++activationRequest;
-    if (!await entry.ready) {
-      if (entries.has(view)) {
+    if (!await waitReady(entry.ready,signal)) {
+      if (!guard && entries.has(view)) {
         entry.stop();
         if (!host.isDestroyed()) host.contentView.removeChildView(view);
         if (!view.webContents.isDestroyed()) view.webContents.close();
       }
       return { status: 'unavailable' };
     }
-    if (request !== activationRequest || !entries.has(view) || quitting || host?.isDestroyed())
+    if (request !== activationRequest || !entries.has(view) || quitting || leaving || host?.isDestroyed() || guard && !guard())
       return { status: 'unavailable' };
     const changed = active !== view;
     if (changed) {
@@ -141,6 +162,17 @@ function createChatWindows(limit = 8) {
     settleActivation(view);
     announce();
     return { status: 'activated' };
+  }
+  // Reveal is only a navigation to an already retained, same-scope owner. Unlike route(),
+  // it must never create or restore a chat on a miss. The row may have expired during ready.
+  async function activateExisting(from, to, expectedProfileKey, stillCurrent, signal) {
+    const sameScope = view => entries.get(view)?.profileLifecycle?.missionKey?.() === expectedProfileKey;
+    const valid = () => Boolean(!signal?.aborted && expectedProfileKey && !quitting && !leaving && host && !host.isDestroyed() &&
+      entries.has(from) && entries.has(to) && !from.webContents.isDestroyed() && !to.webContents.isDestroyed() &&
+      sameScope(from) && sameScope(to) && stillCurrent());
+    if (typeof stillCurrent !== 'function' || active !== from || !valid()) return { status: 'unavailable' };
+    const result = await activate(to, () => active === from && valid(), signal);
+    return result.status === 'activated' && active === to && valid() ? result : { status: 'unavailable' };
   }
   function back(from) {
     if (!entries.has(from) || active !== from || quitting || leaving) return { status: 'unavailable' };
@@ -227,7 +259,7 @@ function createChatWindows(limit = 8) {
     }
   }
   return {
-    register, route, back, leaveProfile, closeAll, shutdown, drain, resize, waitForActive, reportActivity, markSeen,
+    register, route, activateExisting, back, leaveProfile, closeAll, shutdown, drain, resize, waitForActive, reportActivity, markSeen,
     get active() { return active; },
     get size() { return entries.size; },
   };
