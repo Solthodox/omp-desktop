@@ -9,6 +9,7 @@ import { getKnownRoleIds, roleCandidatePool } from '@oh-my-pi/pi-coding-agent/co
 import { formatModelString } from '@oh-my-pi/pi-coding-agent/config/model-resolver';
 import { formatModelRoleAlias } from '@oh-my-pi/pi-coding-agent/config/model-roles';
 import { composerMcpStatus } from '../chat/composer-mcp.mjs';
+import { getOAuthCredentialProvider } from '@oh-my-pi/pi-ai/oauth';
 
 const MAX_FRAME = 1_048_576;
 const ok = fields => ({ status: 'ok', ...fields });
@@ -66,6 +67,17 @@ function assertScope(ctx, settings, scope) {
 async function readOperation(ctx, settings, modelRegistry, request) {
   const { operation, scope, payload = {} } = request;
   if (!assertScope(ctx, settings, scope)) return fail('stale');
+  if (operation === 'refreshModels') {
+    const providerId = payload.providerId;
+    if (typeof providerId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(providerId)) return fail('invalid');
+    if (!modelRegistry) return fail('unavailable');
+    try {
+      await modelRegistry.refreshProvider(getOAuthCredentialProvider(providerId), 'online');
+    } catch { return fail('unavailable'); }
+    await ctx.refreshScopedModels?.();
+    if (!assertScope(ctx, settings, scope)) return fail('stale');
+    return ok({ providerId });
+  }
   if (operation === 'eligibility') {
     const setupVersion = Number(lookup('setupVersion')?.get(settings) ?? 0);
     const setupWizardEnabled = lookup('startup.setupWizard')?.get(settings) !== false;
@@ -243,7 +255,7 @@ async function mutateOperation(ctx, settings, modelRegistry, request) {
 
 export async function handleLiveSettingsRequest(ctx, settings, request) {
   const { operation } = request || {};
-  if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation)) return fail('unsupported');
+  if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility', 'refreshModels'].includes(operation)) return fail('unsupported');
   if (!settings) return fail('unavailable');
   const result = ['applySetting', 'setRole'].includes(operation)
     ? await mutateOperation(ctx, settings, ctx?.modelRegistry, request)

@@ -432,7 +432,11 @@ window.createImageComposer = function createImageComposer({ onChange, enabled, o
     filesSnapshot: () => attachedFiles.slice(),
     renderSent: (container, sent) => {
       const gallery = document.createElement('div');
-      gallery.className = 'image-gallery';
+      gallery.className = sent.length > 1 ? 'image-gallery is-grid' : 'image-gallery';
+      if (sent.length > 1) {
+        gallery.dataset.count = String(sent.length);
+        if (sent.length > 6) gallery.classList.add('is-many');
+      }
       gallery.append(...sent.map((image, index) => tile(image, false, index + 1)));
       container.append(gallery);
     },

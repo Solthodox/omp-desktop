@@ -27,6 +27,7 @@ const { createInteractiveOwner } = require('./features/chat/interactive/interact
 const { createTerminalSurface } = require('./features/chat/interactive/terminal-surface.cjs');
 const { createPtyTransport } = require('./features/chat/interactive/pty-transport.cjs');
 const { createSettingsHostAdapter, scopedSettingsRead } = require('./features/settings/settings-host.cjs');
+const { createProvidersHost } = require('./features/providers/providers-host.cjs');
 const { profileArgs } = require('./features/workspace/workspace.cjs');
 const { openSecretEditor } = require('./features/settings/secret-editor.cjs');
 const { detect, probe } = require('./features/installation/discovery.cjs');
@@ -377,6 +378,7 @@ function createWorkspace(initialTarget) {
     });
   }
   let settingsAdapters = new Map();
+  let providersHost;
   let terminalSurface, switching = false, setupProcess;
   let workspaceRequest = 0, previousWorkspace, nativeOverlays = 0, compatibilityShown = false;
   const provisionalWorkspaces = new Set();
@@ -497,6 +499,7 @@ function createWorkspace(initialTarget) {
   function nextGeneration() {
     if (connection) inlineHost.invalidate(connection);
     revokeWorkspace();
+    providersHost?.reset('This selection changed.');
     settingsAdapters.clear();
     if (management?.sender === contents) management.abort();
     proposedFolder = undefined;
@@ -943,6 +946,47 @@ function createWorkspace(initialTarget) {
     settingsAdapters.set(key, adapter);
     return adapter;
   }
+  async function refreshLiveModels(profile, providerId) {
+    const writer = connection;
+    if (!writer?.settingsEnabled) return;
+    const owner = generation;
+    try {
+      const result = await settingsFor(profile).refreshModels({ providerId });
+      if (result?.status !== 'ok' || owner !== generation || writer !== connection) return;
+      if (contents && !contents.isDestroyed() && contents.mainFrame.url === pageUrl)
+        contents.send('omp:providers-models-refreshed', { providerId });
+    } catch { /* sign-in already succeeded; model refresh is best-effort */ }
+  }
+  function getProvidersHost() {
+    if (providersHost) return providersHost;
+    providersHost = createProvidersHost({
+      resolveScope: async profile => {
+        profileArgs(profile);
+        const scope = await resolveSettingsScope('global', profile);
+        return { executable: scope.executable, cwd: scope.cwd, args: scope.profileArgs,
+          env: { ...process.env }, scopeKey: JSON.stringify([generation, scope.token]) };
+      },
+      extensionPath: unpacked('providers', 'providers-bridge.mjs'),
+      openExternal: url => shell.openExternal(url),
+      onAuthChanged: (profile, providerId) => { void refreshLiveModels(profile, providerId); },
+    });
+    return providersHost;
+  }
+  const providersUnavailable = { status: 'unavailable', message: 'Providers are unavailable for this OMP profile.' };
+  function providersRequest(request, keys) {
+    if (!request || typeof request !== 'object' || Array.isArray(request) ||
+        Object.keys(request).length !== keys.length || !keys.every(key => Object.hasOwn(request, key)) ||
+        !request.profile || typeof request.profile !== 'object' || Array.isArray(request.profile) ||
+        switching || setupProcess || !selectedExecutable || !supportsNativeDesktopFeatures(selectedVersion))
+      return null;
+    try { profileArgs(request.profile); }
+    catch { return null; }
+    return request;
+  }
+  function sendProvidersEvent(payload) {
+    if (contents && !contents.isDestroyed() && contents.mainFrame.url === pageUrl)
+      contents.send('omp:providers-event', payload);
+  }
   async function settingsAction(event, request, method, confirm = false) {
     trusted(event);
     if (!request || typeof request !== 'object' || Array.isArray(request) ||
@@ -1232,6 +1276,7 @@ function createWorkspace(initialTarget) {
         void chatWindows.closeAll();
       });
       mainWindow.on('closed', () => {
+        providersHost?.dispose(); providersHost = undefined;
         void callHost?.invalidate();
         foregroundWindow = undefined; workspaceShells = undefined; workspaceBrowsers = undefined; browserBridge = undefined;
       });
@@ -1263,6 +1308,7 @@ function createWorkspace(initialTarget) {
     contents.session.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
     const releaseProfile = () => {
       if (releasingProfile) return releasingProfile;
+      providersHost?.dispose(); providersHost = undefined;
       const cleanup = [];
       const previousWriter = connection, setup = setupProcess, surface = terminalSurface;
       connection = undefined; setupProcess = undefined; terminalSurface = undefined;
@@ -2290,6 +2336,60 @@ function createWorkspace(initialTarget) {
         isCurrent: () => writer === connection && owner === generation && !writer.stopping,
         apply: edit => adapter.applySetting({ scope: request.scope, token: request.token, edit }),
       }));
+    });
+    ipcMain.handle('omp:providers-list', async (event, request) => {
+      trusted(event);
+      const input = providersRequest(request, ['profile']);
+      if (!input) return providersUnavailable;
+      try { return await getProvidersHost().list(input.profile); }
+      catch { return providersUnavailable; }
+    });
+    ipcMain.handle('omp:providers-login-start', async (event, request) => {
+      trusted(event);
+      const input = providersRequest(request, ['profile', 'providerId']);
+      if (!input || typeof input.providerId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(input.providerId))
+        return providersUnavailable;
+      try { return await getProvidersHost().startLogin(input.profile, input.providerId, payload => sendProvidersEvent(payload)); }
+      catch { return providersUnavailable; }
+    });
+    ipcMain.handle('omp:providers-login-answer', async (event, request) => {
+      trusted(event);
+      const input = providersRequest(request, ['profile', 'loginId', 'promptId', 'value']);
+      if (!input || typeof input.loginId !== 'string' || !input.loginId || input.loginId.length > 128 ||
+          typeof input.promptId !== 'string' || !input.promptId || input.promptId.length > 64 ||
+          typeof input.value !== 'string') return providersUnavailable;
+      try {
+        return await getProvidersHost().answerLogin(input.profile, { loginId: input.loginId, promptId: input.promptId, value: input.value });
+      } catch { return providersUnavailable; }
+    });
+    ipcMain.handle('omp:providers-login-cancel', async (event, request) => {
+      trusted(event);
+      const input = providersRequest(request, ['profile', 'loginId']);
+      if (!input || typeof input.loginId !== 'string' || !input.loginId || input.loginId.length > 128) return providersUnavailable;
+      try { return await getProvidersHost().cancelLogin(input.profile, input.loginId); }
+      catch { return providersUnavailable; }
+    });
+    ipcMain.handle('omp:providers-logout', async (event, request) => {
+      trusted(event);
+      const input = providersRequest(request, ['profile', 'providerId', 'credentialId', 'action']);
+      if (!input || typeof input.providerId !== 'string' || typeof input.action !== 'string' ||
+          !Number.isSafeInteger(input.credentialId) || input.credentialId <= 0) return providersUnavailable;
+      try { return await getProvidersHost().logout(input.profile, input.providerId, input.credentialId, input.action); }
+      catch { return providersUnavailable; }
+    });
+    ipcMain.handle('omp:providers-open-link', async (event, request) => {
+      trusted(event);
+      const input = providersRequest(request, ['profile', 'providerId', 'kind']);
+      if (!input || typeof input.providerId !== 'string' || typeof input.kind !== 'string') return providersUnavailable;
+      try { return await getProvidersHost().openLink(input.profile, input.providerId, input.kind); }
+      catch { return providersUnavailable; }
+    });
+    ipcMain.handle('omp:providers-open-login-url', async (event, request) => {
+      trusted(event);
+      const input = providersRequest(request, ['profile', 'loginId']);
+      if (!input || typeof input.loginId !== 'string' || !input.loginId || input.loginId.length > 128) return providersUnavailable;
+      try { return await getProvidersHost().openLoginUrl(input.profile, input.loginId); }
+      catch { return providersUnavailable; }
     });
     ipcMain.handle('omp:locate', async (event) => {
       trusted(event);

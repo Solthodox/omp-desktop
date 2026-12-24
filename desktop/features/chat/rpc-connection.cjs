@@ -1091,7 +1091,7 @@ class RpcConnection {
   }
 
   async settingsRequest(operation, payload) {
-    if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation) ||
+    if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility', 'refreshModels'].includes(operation) ||
         !this.hasVerifiedProject() ||
         !payload || payload.operation !== operation || typeof payload.scope !== 'object' || typeof payload.payload !== 'object')
       return { status: 'unavailable' };
@@ -1110,7 +1110,7 @@ class RpcConnection {
       const timer = setTimeout(() => {
         this.settingsRequests.delete(id);
         resolve({ status: ['applySetting', 'setRole'].includes(operation) ? 'uncertain' : 'unavailable' });
-      }, 12000);
+      }, operation === 'refreshModels' ? 45000 : 12000);
       timer.unref?.();
       this.settingsRequests.set(id, { resolve: value => { clearTimeout(timer); resolve(value); } });
     });

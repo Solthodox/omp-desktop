@@ -43,6 +43,23 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   stopSetup: () => ipcRenderer.invoke('omp:stop-setup'),
   settingsManifest: () => ipcRenderer.invoke('omp:settings-manifest'),
   listSettings: request => ipcRenderer.invoke('omp:list-settings', request),
+  providersList: request => ipcRenderer.invoke('omp:providers-list', request),
+  providersLoginStart: request => ipcRenderer.invoke('omp:providers-login-start', request),
+  providersLoginAnswer: request => ipcRenderer.invoke('omp:providers-login-answer', request),
+  providersLoginCancel: request => ipcRenderer.invoke('omp:providers-login-cancel', request),
+  providersLogout: request => ipcRenderer.invoke('omp:providers-logout', request),
+  providersOpenLink: request => ipcRenderer.invoke('omp:providers-open-link', request),
+  providersOpenLoginUrl: request => ipcRenderer.invoke('omp:providers-open-login-url', request),
+  onProvidersEvent: callback => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('omp:providers-event', listener);
+    return () => ipcRenderer.removeListener('omp:providers-event', listener);
+  },
+  onProvidersModelsRefreshed: callback => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('omp:providers-models-refreshed', listener);
+    return () => ipcRenderer.removeListener('omp:providers-models-refreshed', listener);
+  },
   applySetting: request => ipcRenderer.invoke('omp:apply-setting', request),
   roleChoices: request => ipcRenderer.invoke('omp:role-choices', request),
   setRole: request => ipcRenderer.invoke('omp:set-role', request),

@@ -15,6 +15,7 @@ window.createSessionNavigator = function ({
   const renameSave = document.getElementById('rename-save');
   const management = document.getElementById('management-status');
   const groups = new Map();
+  const groupItems = new Map();
   const groupMeta = new Map();
   const projectLabels = new Map();
   const emptyNotes = new Map();
@@ -47,6 +48,7 @@ window.createSessionNavigator = function ({
   function clearRows() {
     selectedButton = undefined;
     groups.clear();
+    groupItems.clear();
     groupMeta.clear();
     busyGroups.clear();
     projectLabels.clear();
@@ -87,6 +89,21 @@ window.createSessionNavigator = function ({
     }
     hint.textContent = context(parent);
     peers.hints.set(hint, parent);
+  }
+
+  function workspaceName(cwd) {
+    const path = String(cwd || '').replace(/\/+$/, '');
+    return path.slice(path.lastIndexOf('/') + 1) || (cwd ? '/' : 'Project unavailable');
+  }
+
+  function compareWorkspaces(left, right) {
+    return workspaceName(left).localeCompare(workspaceName(right), undefined, { sensitivity: 'base', numeric: true }) ||
+      String(left).localeCompare(String(right), undefined, { sensitivity: 'base', numeric: true });
+  }
+
+  function sortWorkspaces() {
+    const ordered = [...groupItems.entries()].sort(([left], [right]) => compareWorkspaces(left, right));
+    for (const [, item] of ordered) rows.append(item);
   }
 
   function makeHoverButton(iconName, title, cls, onClick, disabled = false) {
@@ -194,9 +211,11 @@ window.createSessionNavigator = function ({
         syncGroupIndicator(cwd);
       });
       groups.set(cwd, list);
+      groupItems.set(cwd, item);
       groupMeta.set(cwd, { toggle, list, spinner: groupSpinner });
       item.append(sessionItem(toggle, row, 'workspace').line, list);
       rows.append(item);
+      sortWorkspaces();
     }
     const item = document.createElement('li');
     const button = document.createElement('button');
@@ -274,6 +293,7 @@ window.createSessionNavigator = function ({
       toggle.setAttribute('aria-expanded', String(!list.hidden));
     });
     groups.set(clean, list);
+    groupItems.set(clean, item);
     const line = document.createElement('div');
     line.className = 'session-line';
     const actions = document.createElement('div');
@@ -288,7 +308,8 @@ window.createSessionNavigator = function ({
     });
     line.append(toggle, actions);
     item.append(line, list);
-    rows.prepend(item);
+    rows.append(item);
+    sortWorkspaces();
   }
 
   return {

@@ -301,6 +301,11 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
   const knownRoles = async ({ scope = 'global' } = {}) => roleChoices({ scope });
   const listComposerSkills = () => scoped('global', scope => cold(scope, 'listComposerSkills'));
   const savedModelCapacity = model => scoped('global', scope => cold(scope, 'savedModelCapacity', model));
+  const refreshModels = async ({ scope = 'global', providerId } = {}) => {
+    if (typeof providerId !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(providerId))
+      throw new TypeError('Invalid provider refresh request');
+    return scoped(scope, s => runRead(s, 'refreshModels', { providerId }));
+  };
   const eligibility = async () => {
     const scope = await resolveScope('global');
     return checkStartupEligibility({ ...scope, env: scope.env || scope.readEnv || {}, helper: req => cold(scope, 'eligibility', req) });
@@ -308,7 +313,7 @@ function createSettingsHostAdapter({ resolveScope, bridge, helper = path.join(__
   return Object.freeze({
     read: listSettings, apply: applySetting, roles: roleChoices,
     listSettings, applySetting, roleChoices, knownRoles, setRole, eligibility, coverage, secretEditorInfo, listComposerSkills,
-    savedModelCapacity,
+    savedModelCapacity, refreshModels,
     readAutoresearch: payload => scoped('global', scope => cold(scope, 'readAutoresearch', payload)),
   });
 }

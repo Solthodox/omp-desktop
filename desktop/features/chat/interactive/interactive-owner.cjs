@@ -813,12 +813,12 @@ function createInteractiveOwner({
   async function openPlanReview() { await requireVerified(); return request('openPlanReview'); }
   async function settingsRequest(operation, payload) {
     await requireVerified();
-    if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility'].includes(operation) ||
+    if (!['listSettings', 'applySetting', 'roleChoices', 'setRole', 'eligibility', 'refreshModels'].includes(operation) ||
         !record(payload) || payload.operation !== operation || !record(payload.scope) || !record(payload.payload))
       return { status: 'unavailable' };
     if ((activeTurn || question || reviewBusy) && ['applySetting', 'setRole'].includes(operation))
       return { status: 'busy' };
-    const result = await request('settings', payload);
+    const result = await request('settings', payload, operation === 'refreshModels' ? 45000 : 12000);
     await requireVerified();
     return record(result) ? result : { status: 'unavailable' };
   }

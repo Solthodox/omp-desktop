@@ -430,6 +430,8 @@ body:has(.settings-view:not([hidden])) .masthead { display: none; }
 }
 #new-chat .icon { width: 17px; height: 17px; }
 #new-chat:enabled:hover { background: var(--hover); }
+/* Retained-workspace return is driven programmatically; never render its empty rail button. */
+#return-to-other-chat { display: none; }
 #session-list-status, .panel-footnote { font-size: 12px; line-height: 1.45; }
 #session-list-status { margin: 0 8px 8px; }
 #session-list-status:not(.error), .panel-footnote { color: var(--muted); }
@@ -1038,6 +1040,52 @@ body:has(.settings-view:not([hidden])) .masthead { display: none; }
 #turns .image-tile img { display: block; width: auto; height: auto; max-width: 100%; max-height: 27rem; background: transparent; }
 #turns .image-tile img.pixel-preview { width: 9rem; background: var(--checks); }
 #turns .image-tile > span { padding: .3rem .65rem; font-size: 12px; color: var(--muted); background: color-mix(in srgb, var(--surface) 75%, var(--canvas)); }
+#turns .image-gallery.is-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .5rem;
+  width: min(22rem, 78cqi);
+  max-width: 100%;
+  align-items: stretch;
+}
+#turns .image-gallery.is-grid[data-count="3"],
+#turns .image-gallery.is-grid[data-count="5"],
+#turns .image-gallery.is-grid[data-count="6"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(27rem, 78cqi);
+}
+#turns .image-gallery.is-grid.is-many {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: min(33rem, 78cqi);
+}
+#turns .image-gallery.is-grid .image-tile {
+  display: block;
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: .6rem;
+}
+#turns .image-gallery.is-grid .image-tile > button {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+#turns .image-gallery.is-grid .image-tile img {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  object-fit: cover;
+}
+#turns .image-gallery.is-grid .image-tile img.pixel-preview {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+#turns .image-gallery.is-grid .image-tile > .image-tile-caption { display: none; }
 .project-image-offer { width: fit-content; max-width: 100%; margin: .7rem 0 0; }
 .project-image-view { display: block; max-width: 100%; min-height: 0; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: .75rem; background: transparent; }
 .project-image-view img { display: block; max-width: min(100%, 24rem); max-height: 18rem; object-fit: contain; }

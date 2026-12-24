@@ -143,6 +143,10 @@ function inspect(file) {
     const unpackedSettings = fs.readdirSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'settings')).sort();
     assert.deepEqual(unpackedSettings, ['codex-dictation-extension.mjs', 'codex-provider.cjs', 'dictation-provider.cjs', 'live-settings-bridge.mjs', 'settings-bridge.mjs'],
       'only the fixed settings extension entrypoints may be unpacked');
+    assert.ok(fs.statSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'providers', 'providers-bridge.mjs')).isFile(),
+      'the installed providers auth bridge must open outside ASAR');
+    assert.deepEqual(fs.readdirSync(path.join(`${asar}.unpacked`, 'desktop', 'features', 'providers')),
+      ['providers-bridge.mjs'], 'only the fixed providers auth bridge may be unpacked');
     assert.ok(!files.some(name => name.startsWith('/node_modules/@xterm/')), 'do not package unrestricted xterm dependencies');
     assert.ok(!files.some(name => name.endsWith('.test.cjs') || /^\/(?:references|node_modules|sessions|desktop\/test)(?:\/|$)/.test(name)),
       'the package must not include OMP CLI checkout, test fixtures, or a second session store');

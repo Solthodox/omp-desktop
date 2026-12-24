@@ -31,6 +31,7 @@ module.exports = {
     'desktop/features/models/chat-options.cjs',
     'desktop/features/settings/settings-bridge.mjs',
     'desktop/features/settings/live-settings-bridge.mjs',
+    'desktop/features/providers/providers-bridge.mjs',
     'desktop/features/live-assistant/screen-observer.mjs',
     'desktop/features/settings/dictation-provider.cjs',
     'desktop/features/settings/codex-provider.cjs',

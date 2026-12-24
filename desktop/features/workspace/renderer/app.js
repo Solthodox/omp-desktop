@@ -731,6 +731,7 @@ const modelOptions = window.createModelOptions({
     sessionInfo.refresh(true);
   },
 });
+window.ompDesktop.onProvidersModelsRefreshed?.(() => { void modelOptions.refresh(); });
 const imageComposer = window.createImageComposer({
   onChange: controls,
   enabled: () => !promptText.disabled,
@@ -897,6 +898,16 @@ function makeSettingsApi() {
   return {
     listSettings: request => window.ompDesktop.listSettings({ ...request, profile: currentProfile() }),
     applySetting: request => window.ompDesktop.applySetting({ ...request, profile: currentProfile() }),
+    providersList: request => window.ompDesktop.providersList({ ...request, profile: currentProfile() }),
+    providersLoginStart: request => window.ompDesktop.providersLoginStart({ ...request, profile: currentProfile() }),
+    providersLoginAnswer: request => window.ompDesktop.providersLoginAnswer({ ...request, profile: currentProfile() }),
+    providersLoginCancel: request => window.ompDesktop.providersLoginCancel({ ...request, profile: currentProfile() }),
+    providersLogout: request => window.ompDesktop.providersLogout({ ...request, profile: currentProfile() }),
+    providersOpenLink: request => window.ompDesktop.providersOpenLink({ ...request, profile: currentProfile() }),
+    providersOpenLoginUrl: request => window.ompDesktop.providersOpenLoginUrl({ ...request, profile: currentProfile() }),
+    onProvidersEvent: callback => window.ompDesktop.onProvidersEvent(callback),
+    onProvidersModelsRefreshed: callback => window.ompDesktop.onProvidersModelsRefreshed(callback),
+    onProvidersChanged: () => { void modelOptions.refresh(); },
     openSecretEditor: request => window.ompDesktop.openSecretEditor({
       scope: request.scope, token: request.token, profile: currentProfile(),
     }),
