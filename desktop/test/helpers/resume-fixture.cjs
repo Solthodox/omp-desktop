@@ -159,7 +159,8 @@ async function createResumeFixture(omp, { testRuntime = true, reasoningModel, us
     } finally {
       if (server.listening) await new Promise(resolve => server.close(resolve));
     }
-    if (!preserve) fs.rmSync(root, { recursive: true, force: true });
+    // Private display descendants may finish writing during fixture teardown.
+    if (!preserve) fs.rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
   }
   try {
     server.listen(0, '127.0.0.1');

@@ -4,7 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
-const { validId, validSource } = require('./plugin-projection.cjs');
+const {createCodexSource,validateSet,SLUG,HASH,scopeOK}=require('./codex-source.cjs');
+const { validId, validSource, hash } = require('./plugin-projection.cjs');
 const MAX_FRAME = 2 * 1024 * 1024;
 const DIRECTORY_ENV = ['PI_CONFIG_DIR','PI_CODING_AGENT_DIR','OMP_PROFILE','PI_PROFILE',
   'XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME'];
@@ -82,7 +83,7 @@ async function detachedPluginOperation(scope, action, payload, helper, isCurrent
 // catalog source. They never supply code, argv, env, cwd or a filesystem root.
 // Keep a host-owned catalog snapshot; require a native confirmation and check
 // the verified generation again before passing a mutation to OMP.
-function createPluginsHost({ resolveScope, confirm, helper, run = detachedPluginOperation }) {
+function createPluginsHost({ resolveScope, confirm, helper, run = detachedPluginOperation, codexSource=createCodexSource() }) {
   let snapshot, busy=false;
   const resolve = async profile => { try { return await resolveScope(profile); } catch { return null; } };
   const current = (scope,profile) => async () => (await resolve(profile))?.token === scope.token;
@@ -135,6 +136,56 @@ function createPluginsHost({ resolveScope, confirm, helper, run = detachedPlugin
     } catch { return unavailable(); }
     finally { busy=false; }
   }
-  return { inventory, mutate };
+  let catalogState, previewState, epoch=0;
+  async function codexCatalog(profile) {
+    if(busy)return {status:'busy'};
+    const op=++epoch; catalogState=previewState=undefined;
+    const scope=await resolve(profile);
+    if(!scope)return unavailable();
+    try {
+      const data=await codexSource.catalog();
+      if(op!==epoch||!await current(scope,profile)())return {status:'stale'};
+      catalogState={token:scope.token,data};
+      return {status:'ready',...data};
+    } catch {return {status:'unavailable',message:'Could not verify the pinned OpenAI catalog. Check your connection and try again.'};}
+  }
+  async function codexPreview(profile,input) {
+    if(busy)return {status:'busy'};
+    const op=++epoch; previewState=undefined;
+    const scope=await resolve(profile);
+    if(!scope||typeof input?.id!=='string'||!SLUG.test(input.id)||!scopeOK(input.scope))return {status:'invalid'};
+    if(input.scope==='project'&&scope.cwd===scope.home)return {status:'invalid',message:'Choose a project folder for a project install.'};
+    const catalog=catalogState;
+    if(!catalog||catalog.token!==scope.token||!catalog.data.plugins.some(p=>p.id===input.id))return {status:'stale'};
+    try {
+      const plan=await codexSource.inspect(input.id,catalog.data);
+      if(op!==epoch||!await current(scope,profile)())return {status:'stale'};
+      if(plan.id!==input.id||plan.revision!==catalog.data.revision||!HASH.test(plan.revision)||
+        (plan.portable&&!validateSet(plan)))return {status:'invalid'};
+      if(plan.portable)previewState={token:scope.token,scope:input.scope,plan,fingerprint:hash(plan.files)};
+      return {status:'ready',...plan,scope:input.scope,files:plan.files.map(f=>f.path)};
+    } catch {return {status:'unavailable',message:'Could not verify all pinned files. Nothing was installed.'};}
+  }
+  async function codexInstall(profile,input) {
+    if(busy)return {status:'busy'};
+    busy=true;
+    const review=previewState;
+    previewState=undefined;
+    try {
+      const scope=await resolve(profile);
+      if(!review||!scope||scope.token!==review.token||input?.id!==review.plan.id||
+        input.scope!==review.scope||input.revision!==review.plan.revision||
+        (input.scope==='project'&&scope.cwd===scope.home))return {status:'stale'};
+      const {plan,fingerprint}=review,isCurrent=current(scope,profile);
+      if(!await confirm({action:'codex',id:plan.id,scope:input.scope,source:plan.sourceUrl,
+        revision:plan.revision,files:plan.files.map(f=>f.path)}))return {status:'cancelled'};
+      if(!await isCurrent()||hash(plan.files)!==fingerprint)return {status:'stale'};
+      snapshot=undefined;
+      const result=await run(scope,'codex-install',{id:plan.id,scope:input.scope,revision:plan.revision,files:plan.files,fingerprint},helper,isCurrent);
+      if(!await isCurrent())return {status:'stale'};
+      return {status:['saved','invalid','unverified','stale','already-installed'].includes(result?.status)?result.status:'unverified'};
+    } catch {return {status:'unverified'};} finally {busy=false;}
+  }
+  return { inventory, mutate, codexCatalog, codexPreview, codexInstall };
 }
 module.exports = { createPluginsHost, detachedPluginOperation };

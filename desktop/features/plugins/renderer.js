@@ -13,6 +13,7 @@
     const discover=document.getElementById('plugins-discover'), refresh=document.getElementById('plugins-refresh');
     const add=document.getElementById('plugins-add'), dialog=document.getElementById('plugins-add-dialog');
     const source=document.getElementById('plugins-source'), scope=document.getElementById('plugins-scope');
+    const codexButton=document.getElementById('plugins-codex');
     const gridButton=document.getElementById('plugins-grid'), listButton=document.getElementById('plugins-list');
     const sizeControl=document.getElementById('plugins-size'), detail=document.getElementById('plugins-detail-dialog');
     let layout='grid', size='medium';
@@ -22,6 +23,9 @@
       if(['small','medium','large'].includes(saved.size))size=saved.size;
     }catch{}
     let active=false, epoch=0, tab='installed', data, busy=false, selection;
+    let nativeStatus='', codexStatus='', codexData, codexLoading=false, codexInstalling=false, portableOnly=false, codexRequest=0, previewRequest=0;
+    const officialCodexSource=value=>/^(?:https:\/\/github\.com\/)?openai\/plugins(?:\.git)?\/?$/i.test(value.trim());
+    const scopeName=value=>value==='project'?'this project':'the selected profile';
     const detailContent=document.getElementById('plugins-detail-content'), detailActions=document.getElementById('plugins-detail-actions');
     function display(){
       list.dataset.layout=layout;list.dataset.size=size;
@@ -76,6 +80,116 @@
       else detailActions.append(el('p','Installed via native OMP.','plugins-meta'));
       detail.showModal();
     }
+    function notice(text){codexStatus=text;if(tab==='codex')status.textContent=text;}
+    async function browseCodex(force=false){
+      if(!active||codexInstalling)return;
+      tab='codex';render();
+      if(!force&&(codexData||codexLoading))return;
+      const seq=++codexRequest, selectionKey=key();
+      codexLoading=true;codexData=undefined;
+      notice('Reading the OpenAI Codex catalog…');render();
+      let result;
+      try{result=await api.pluginsCodexCatalog({profile:getProfile()});}catch{}
+      if(!active||seq!==codexRequest||key()!==selectionKey)return;
+      codexLoading=false;
+      if(result?.status==='ready'&&Array.isArray(result.plugins)){
+        codexData=result;
+        notice(result.plugins.length+' Codex '+(result.plugins.length===1?'plugin':'plugins')+' · OpenAI catalog');
+      }else notice(result?.message||'Could not read the OpenAI catalog. Check your connection and refresh.');
+      render();
+    }
+    function renderCodex(){
+      const intro=el('section',undefined,'plugins-codex-intro');
+      const heading=el('div');heading.append(el('h2','OpenAI plugins'),el('span','Codex catalog','plugins-origin'));
+      intro.append(heading,el('p','Browse openai/plugins and adapt portable skills for OMP. Preview a plugin to see what transfers and what stays in Codex.'));
+      list.append(intro);
+      if(!codexData){
+        list.append(el('div',codexLoading?'Loading catalog…':'Catalog unavailable. Use Refresh to retry.','plugins-empty'));return;
+      }
+      const sourceRows=codexData.plugins, hasCompatibility=sourceRows.length>0&&sourceRows.every(row=>typeof row.supported==='boolean');
+      if(hasCompatibility){
+        const filter=el('label',undefined,'plugins-codex-filter'), toggle=el('input');
+        toggle.type='checkbox';toggle.checked=portableOnly;
+        filter.append(toggle,el('span','Portable candidates only ('+sourceRows.filter(row=>row.supported).length+')'));intro.append(filter);
+        toggle.addEventListener('change',()=>{portableOnly=toggle.checked;render();list.querySelector('.plugins-codex-filter input')?.focus();});
+      }
+      const query=search.value.trim().toLowerCase();
+      const rows=sourceRows.filter(row=>(!hasCompatibility||!portableOnly||row.supported)&&
+        [row.name,row.id,row.category,row.description].some(v=>(v||'').toLowerCase().includes(query)));
+      if(hasCompatibility)rows.sort((a,b)=>Number(b.supported)-Number(a.supported));
+      if(!rows.length){list.append(el('div',query||portableOnly?'No Codex plugins match these filters.':'This catalog contains no plugins.','plugins-empty'));return;}
+      const cards=el('div',undefined,'plugins-cards');
+      for(const row of rows){
+        const item=el('article',undefined,'plugins-card');
+        const body=el('div',undefined,'plugins-card-body'), title=el('h3');
+        const name=el('button',row.name,'plugins-card-title');name.type='button';
+        name.setAttribute('aria-label','Preview compatibility for '+row.name);title.append(name);
+        const category=el('p',row.category||'Codex plugin','plugins-category');
+        body.append(title,category);
+        if(hasCompatibility)body.append(el('p',row.supported?'Portable candidate':'Codex only','plugins-meta'));
+        if(row.description)body.append(el('p',row.description,'plugins-description'));
+        const actions=el('div',undefined,'plugins-card-actions'), preview=el('button','Preview');preview.type='button';
+        preview.setAttribute('aria-label','Preview '+row.name);actions.append(preview);
+        item.append(avatar(row),body,actions);item.addEventListener('click',()=>void previewCodex(row));cards.append(item);
+      }
+      list.append(cards);
+    }
+    function fileList(label,values){
+      const section=el('section',undefined,'plugins-contents');section.append(el('h3',label));
+      const ul=el('ul');for(const value of values)ul.append(el('li',value));section.append(ul);return section;
+    }
+    async function previewCodex(row){
+      if(!active||tab!=='codex'||!codexData||detail.open||codexInstalling)return;
+      const seq=++previewRequest,selectionKey=key(),chosenScope=scope.value;
+      const currentPreview=()=>active&&tab==='codex'&&seq===previewRequest&&key()===selectionKey&&chosenScope===scope.value&&detail.open;
+      document.getElementById('plugins-detail-avatar').replaceChildren(avatar(row));
+      document.getElementById('plugins-detail-title').textContent=row.name;
+      document.getElementById('plugins-detail-subtitle').textContent='OpenAI Codex catalog · Compatibility preview';
+      const progress=el('p','Inspecting the plugin manifest and files…','plugins-meta');
+      progress.setAttribute('role','status');detailContent.replaceChildren(progress);detailActions.replaceChildren();detail.showModal();
+      let result;
+      try{result=await api.pluginsCodexPreview({profile:getProfile(),id:row.id,scope:chosenScope});}catch{}
+      if(!currentPreview())return;
+      if(result?.status!=='ready'||result.id!==row.id||result.scope!==chosenScope||
+        !Array.isArray(result.files)||!Array.isArray(result.excluded)||!result.revision||result.revision!==codexData?.revision){
+        progress.textContent=result?.message||'Could not verify this catalog revision. Close the preview and refresh before retrying.';return;
+      }
+      const portable=result.portable===true&&result.files.length>0;
+      const outcome=el('section',undefined,'plugins-compatibility');
+      outcome.dataset.portable=String(portable);outcome.setAttribute('role','status');
+      outcome.append(el('strong',portable?'Portable skills available':'Not available in OMP'),
+        el('p',result.reason||(portable?'Only the listed files will be adapted for OMP.':'This plugin does not offer compatible portable skills.')));
+      detailContent.replaceChildren(outcome);
+      if(result.files.length)detailContent.append(fileList('Portable files',result.files));
+      if(result.excluded.length)detailContent.append(fileList('Not imported',result.excluded));
+      detailContent.append(el('p','Codex apps, connectors and authentication are not brought into OMP. A skill may still need tools that OMP does not provide.','plugins-meta'));
+      const fields=el('dl',undefined,'plugins-detail-fields');
+      for(const [label,value] of [['Source',result.sourceUrl||'github.com/openai/plugins'],['Revision',result.revision],['Install to',scopeName(chosenScope)]]){
+        fields.append(el('dt',label),el('dd',value));
+      }
+      detailContent.append(fields);
+      if(!portable){detailActions.append(el('p','Nothing will be installed.','plugins-meta'));return;}
+      if(data?.installed.some(p=>p.id==='codex-'+row.id+'@openai-portable'&&p.scope===chosenScope)){
+        detailActions.append(el('p','Already listed by OMP in '+scopeName(chosenScope)+'.','plugins-meta'));return;
+      }
+      const install=el('button','Review installation…','primary');install.type='button';
+      detailActions.append(el('p','Install only if you trust these instructions. You’ll confirm in a separate window.','plugins-meta'),install);
+      install.addEventListener('click',async()=>{
+        if(!currentPreview()||codexInstalling)return;
+        codexInstalling=true;install.disabled=true;detail.close();
+        notice('Awaiting installation confirmation…');render();
+        let saved;
+        try{saved=await api.pluginsCodexInstall({profile:getProfile(),id:row.id,scope:chosenScope,revision:result.revision});}catch{}
+        if(!active||seq!==previewRequest||key()!==selectionKey)return;
+        codexInstalling=false;
+        if(saved?.status==='ready'||saved?.status==='saved'){
+          tab='installed';await load('Portable skills installed in '+scopeName(chosenScope)+'. Start a new session to load them.');
+        }else{
+          notice(saved?.status==='cancelled'?'Cancelled. Nothing was installed.':saved?.message||'Installation was not confirmed. Refresh before retrying.');
+          render();
+        }
+      });
+    }
     gridButton.addEventListener('click',()=>{layout='grid';display();});
     listButton.addEventListener('click',()=>{layout='list';display();});
     sizeControl.addEventListener('change',()=>{size=sizeControl.value;display();});
@@ -83,13 +197,17 @@
     display();
     const key=()=>JSON.stringify([getProfile(),getScope()]);
     const current=(request,keyAtStart)=>active && request===epoch && keyAtStart===key();
-    function setStatus(text){ status.textContent=text; }
+    function setStatus(text){nativeStatus=text;if(tab!=='codex')status.textContent=text;}
     function render(){
       list.replaceChildren();
       installed.setAttribute('aria-pressed',String(tab==='installed'));
       discover.setAttribute('aria-pressed',String(tab==='discover'));
-      scope.hidden=tab!=='discover';
-      refresh.disabled=busy; add.disabled=busy;
+      codexButton.setAttribute('aria-pressed',String(tab==='codex'));
+      scope.hidden=tab==='installed';scope.disabled=codexInstalling;
+      installed.disabled=discover.disabled=codexButton.disabled=codexInstalling;
+      refresh.disabled=tab==='codex'?codexLoading||codexInstalling:busy; add.disabled=busy||codexInstalling;
+      status.textContent=tab==='codex'?codexStatus:nativeStatus;
+      if(tab==='codex'){renderCodex();return;}
       if(!data){ list.append(el('div',busy?'Reading installed OMP…':'No inventory loaded.','plugins-empty')); return; }
       const q=search.value.trim().toLowerCase();
       const matches=row=>[row.name,row.id,row.description,row.source,row.category,row.publisher,...(row.tags||[])].some(s=>String(s||'').toLowerCase().includes(q));
@@ -165,7 +283,7 @@
     }
     function close(){
       if(!active)return;
-      active=false;epoch++;busy=false;data=undefined;selection=undefined;
+      active=false;epoch++;codexRequest++;previewRequest++;busy=false;codexLoading=false;codexInstalling=false;data=undefined;codexData=undefined;selection=undefined;tab=tab==='codex'?'discover':tab;
       view.hidden=true;nav.removeAttribute('aria-current');
       document.body.classList.remove('plugins-active');
       if(dialog.open)dialog.close();
@@ -184,9 +302,14 @@
     installed.addEventListener('click',()=>{tab='installed';render();});
     discover.addEventListener('click',()=>{tab='discover';render();});
     search.addEventListener('input',render);scope.addEventListener('change',render);
-    refresh.addEventListener('click',()=>{if(!busy)void load();});
+    codexButton.addEventListener('click',()=>void browseCodex());
+    refresh.addEventListener('click',()=>{if(tab==='codex')void browseCodex(true);else if(!busy)void load();});
     add.addEventListener('click',()=>{if(busy)return;source.value='';dialog.returnValue='';dialog.showModal();});
+    document.getElementById('plugins-add-codex').addEventListener('click',()=>dialog.close('codex'));
+    dialog.querySelector('button[value=cancel]').addEventListener('click',()=>dialog.close('cancel'));
     dialog.addEventListener('close',()=>{
+      if(!active)return;
+      if(dialog.returnValue==='codex'||(dialog.returnValue==='add'&&officialCodexSource(source.value))){void browseCodex();return;}
       if(dialog.returnValue==='add' && source.value.trim()){tab='discover';void mutate('add',{source:source.value.trim()});}
     });
     return {close,isActive:()=>active,scopeChanged:()=>{if(active&&selection!==key())close();}};

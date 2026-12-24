@@ -394,6 +394,7 @@
           <div class="plugins-tabs" role="group" aria-label="Plugin view">
             <button id="plugins-installed" type="button" aria-pressed="true">Installed</button>
             <button id="plugins-discover" type="button" aria-pressed="false">Discover</button>
+            <button id="plugins-codex" type="button" aria-pressed="false" title="Browse OpenAI’s Codex plugin catalog">Codex catalog</button>
           </div>
           <input id="plugins-search" type="search" placeholder="Search plugins…" aria-label="Search plugins">
           <label id="plugins-scope-wrap" class="plugins-meta"><select id="plugins-scope" aria-label="Installation scope" hidden><option value="user">Selected profile</option><option value="project">This project</option></select></label>
@@ -1112,9 +1113,10 @@
     <form method="dialog">
       <h2 id="plugins-add-title">Add a marketplace</h2>
       <p>Enter an OMP-compatible catalog's GitHub owner/repository, HTTPS source, or absolute local catalog directory. Register only catalogs you trust; adding a catalog does not install its plugins.</p>
+      <div class="plugins-codex-shortcut"><span><strong>OpenAI Codex catalog</strong><small>Preview skills that can work in OMP.</small></span><button type="button" id="plugins-add-codex">Browse Codex</button></div>
       <label for="plugins-source">Catalog source</label>
       <input id="plugins-source" maxlength="1024" required placeholder="owner/repository" autocomplete="off" spellcheck="false">
-      <footer><button value="cancel" formnovalidate>Cancel</button><button class="primary" value="add">Review source…</button></footer>
+      <footer><button type="button" value="cancel">Cancel</button><button type="submit" class="primary" value="add">Review source…</button></footer>
     </form>
   </dialog>
   <section id="subscription-usage" popover="auto" role="dialog" aria-labelledby="subscription-usage-title" aria-describedby="subscription-usage-subtitle">

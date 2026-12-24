@@ -2392,6 +2392,15 @@ function createWorkspace(initialTarget) {
       },
       helper:unpacked('plugins','plugins-bridge.mjs'),
       confirm:async details => {
+        if(details.action==='codex'){
+          const result=await workspaceMessageBox({type:'warning',title:'Adapt Codex plugin',
+            message:'Install portable skills from '+details.id+'?',
+            detail:'Source: '+details.source+'\nScope: '+(details.scope==='project'?'This project':'Selected profile')+
+              '\n\nExactly these upstream files will be copied into a generated OMP package:\n'+details.files.join('\n')+
+              '\n\nSkills contain instructions for future OMP sessions. No Codex apps, scripts, authentication, hooks or servers are installed. No marketplace is registered.',
+            buttons:['Cancel','Install skills'],defaultId:0,cancelId:0,noLink:true});
+          return result.response===1;
+        }
         const adding = details.action === 'add';
         const result = await workspaceMessageBox({
           type:'warning', title:adding?'Register marketplace':'Install plugin',
@@ -2403,6 +2412,15 @@ function createWorkspace(initialTarget) {
         });
         return result.response===1;
       },
+    });
+    for(const [channel,method,keys] of [
+      ['omp:plugins-codex-catalog','codexCatalog',['profile']],
+      ['omp:plugins-codex-preview','codexPreview',['profile','id','scope']],
+      ['omp:plugins-codex-install','codexInstall',['profile','id','scope','revision']],
+    ]) ipcMain.handle(channel,async(event,request)=>{
+      trusted(event);
+      const input=providersRequest(request,keys);
+      return input ? pluginsHost[method](input.profile,input) : {status:'unavailable'};
     });
     ipcMain.handle('omp:plugins-inventory', async(event,request)=>{
       trusted(event);

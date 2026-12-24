@@ -92,3 +92,16 @@ body.plugins-active #toggle-workspace { display: none !important; }
 #plugins-detail-actions { display:flex; align-items:center; gap:12px; justify-content:space-between; padding-top:16px; border-top:1px solid var(--line); }
 #plugins-detail-actions button { flex:none; }
 @media(max-width:520px){.plugins-display-controls{width:100%;}.plugins-view-options{gap:6px;}#plugins-results[data-layout="list"] .plugins-card-body{min-width:calc(100% - 72px);}.plugins-detail-header h2{font-size:18px;}}
+
+/* Codex is a compatibility preview, not a native OMP marketplace registration. */
+.plugins-codex-intro,.plugins-compatibility,.plugins-codex-shortcut { border:1px solid var(--line); background:var(--surface-soft); border-radius:12px; padding:16px; margin:0 0 16px; }
+.plugins-codex-intro > div,.plugins-codex-shortcut { display:flex; gap:12px; align-items:center; justify-content:space-between; }
+.plugins-codex-intro h2 { font-size:18px; margin:0; }
+.plugins-origin { border:1px solid var(--line-strong); border-radius:20px; padding:3px 9px; color:var(--ink); font-size:11px; white-space:nowrap; }
+.plugins-codex-intro p,.plugins-compatibility p { margin:6px 0 0; font-size:13px; color:var(--muted); line-height:1.5; }
+.plugins-codex-shortcut small { display:block; color:var(--muted); margin-top:4px; }
+.plugins-codex-shortcut button { flex:none; }
+.plugins-contents { margin:18px 0; }
+.plugins-contents ul { margin:0; padding-left:20px; line-height:1.5; overflow-wrap:anywhere; font-size:13px; }
+.plugins-codex-filter { display:inline-flex; gap:7px; align-items:center; font-size:12px; margin-top:12px; cursor:pointer; }
+.plugins-codex-filter input { margin:0; accent-color:var(--accent); }

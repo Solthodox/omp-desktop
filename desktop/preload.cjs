@@ -49,6 +49,9 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
     ipcRenderer.on('omp:subscription-usage-invalidated', listener);
     return () => ipcRenderer.removeListener('omp:subscription-usage-invalidated', listener);
   },
+  pluginsCodexCatalog: request => ipcRenderer.invoke('omp:plugins-codex-catalog',request),
+  pluginsCodexPreview: request => ipcRenderer.invoke('omp:plugins-codex-preview',request),
+  pluginsCodexInstall: request => ipcRenderer.invoke('omp:plugins-codex-install',request),
   pluginsInventory: request => ipcRenderer.invoke('omp:plugins-inventory', request),
   pluginsAdd: request => ipcRenderer.invoke('omp:plugins-add', request),
   pluginsInstall: request => ipcRenderer.invoke('omp:plugins-install', request),

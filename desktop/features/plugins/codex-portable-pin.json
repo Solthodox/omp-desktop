@@ -1,0 +1,337 @@
+{
+  "revision": "e9ae26d8afef9899c8e7cf6b3d50b1755d337cf3",
+  "catalogBlob": "ea8a0c4bc4530ea9a5ddafcd5937da58c0e33ac9",
+  "recipes": {
+    "expo": {
+      "LICENSE": "548fbcb6e0cc27e99b2cd341feb421a67eafdd2f",
+      "skills/expo-api-routes/SKILL.md": "85cb198652e603fe9cf707355a582ad398ae017a",
+      "skills/expo-tailwind-setup/SKILL.md": "d37fe3298bd003ee44df6636dc8ebc970a4f1b65",
+      "skills/native-data-fetching/SKILL.md": "d59cb38e6add6b3bb2fbd1562fbd27d1d2d2304f",
+      "skills/native-data-fetching/references/expo-router-loaders.md": "ca3942c4e1291f1cf9c65dc1a1762fef71280056"
+    },
+    "superpowers": {
+      "LICENSE": "abf0390320aa14406af7a520b9b0739fdda9bf08",
+      "skills/receiving-code-review/SKILL.md": "950da7b74bf6dbed6b8726d12ddadd65a9f5fda7",
+      "skills/verification-before-completion/SKILL.md": "7d45333cc4a49c57a80df6c1fe2fa777a207afbc"
+    },
+    "supabase": {
+      "LICENSE": "b053c22c8bb95dd318ab1e175304ce725b489919",
+      "skills/supabase-postgres-best-practices/SKILL.md": "d9ef1949f807d0b41ca85d9a0837ad78bf1c58de",
+      "skills/supabase-postgres-best-practices/references/_contributing.md": "1c055aff9ad2bf12cfe7edc0002f2f77fe6980d2",
+      "skills/supabase-postgres-best-practices/references/_sections.md": "8ba57c23e8119e411fcc8a230cda08e695792cac",
+      "skills/supabase-postgres-best-practices/references/_template.md": "91ace90e10a4d8ef354a82bb1994842e6979ebed",
+      "skills/supabase-postgres-best-practices/references/advanced-full-text-search.md": "582cbeaada9378a280ad61f57e06c10d258e3c43",
+      "skills/supabase-postgres-best-practices/references/advanced-jsonb-indexing.md": "e3d261ea117fd7b1ad9c4f0d45308407b898ed5a",
+      "skills/supabase-postgres-best-practices/references/conn-idle-timeout.md": "40b9cc50dd12cf347ed189fac965673b533f3f99",
+      "skills/supabase-postgres-best-practices/references/conn-limits.md": "cb3e400c0234e7e9196c1650423faad66375b70b",
+      "skills/supabase-postgres-best-practices/references/conn-pooling.md": "e2ebd581d3c85bff0a077e8d9a2cb562d2513d03",
+      "skills/supabase-postgres-best-practices/references/conn-prepared-statements.md": "555547d834e35b5059152dfb2288eca5e9838ea0",
+      "skills/supabase-postgres-best-practices/references/data-batch-inserts.md": "997947cb17bfed67f29eaa8da2a58de2306cc2c1",
+      "skills/supabase-postgres-best-practices/references/data-n-plus-one.md": "2109186ff88b3ba1cc32789f81e2a00d345c6e3f",
+      "skills/supabase-postgres-best-practices/references/data-pagination.md": "633d839323612e212a833dd96828cb31fdfb39f8",
+      "skills/supabase-postgres-best-practices/references/data-upsert.md": "bc95e2305d955679446c70854cb2b56b183aa56d",
+      "skills/supabase-postgres-best-practices/references/lock-advisory.md": "572eaf0dcf518ac925c4cde41beb60b62852b79c",
+      "skills/supabase-postgres-best-practices/references/lock-deadlock-prevention.md": "974da5edec32f79de0fcdc771d4ef759dc3e049d",
+      "skills/supabase-postgres-best-practices/references/lock-short-transactions.md": "e6b8ef2633248a4aa4394628e48d8cb693e7e6ab",
+      "skills/supabase-postgres-best-practices/references/lock-skip-locked.md": "77bdbb97045010ce2fdbd90733e8f764be82881a",
+      "skills/supabase-postgres-best-practices/references/monitor-explain-analyze.md": "542978c3bafc510fa8d7a8864cff994ad40be4d7",
+      "skills/supabase-postgres-best-practices/references/monitor-pg-stat-statements.md": "d7e82f1aacd105d53789eb6188d11e8ea39e7310",
+      "skills/supabase-postgres-best-practices/references/monitor-vacuum-analyze.md": "e0e8ea0b7db8c1513a0d1605be477192bc21d91d",
+      "skills/supabase-postgres-best-practices/references/query-composite-indexes.md": "fea64523fd5bb3696f943d486ccaf2aea75d27b8",
+      "skills/supabase-postgres-best-practices/references/query-covering-indexes.md": "9d2a4947b94516dd975e1044d132bb007280f478",
+      "skills/supabase-postgres-best-practices/references/query-index-types.md": "93b32590f4bfe377869274f45414ae6e43d168fa",
+      "skills/supabase-postgres-best-practices/references/query-missing-indexes.md": "e6daace7dd368c75cdf87dc61be4afd6ff66cbbe",
+      "skills/supabase-postgres-best-practices/references/query-partial-indexes.md": "3e61a3417b9cce3c8cee99b39b78b7ebf495dd1f",
+      "skills/supabase-postgres-best-practices/references/schema-constraints.md": "1d2ef8f9a968cd6fa882c7299134c30ace06373c",
+      "skills/supabase-postgres-best-practices/references/schema-data-types.md": "f253a5819d05531371e04485ab84f552fbb32fbe",
+      "skills/supabase-postgres-best-practices/references/schema-foreign-key-indexes.md": "6c3d6ff622b8a9df358f6673f323292e682ce87c",
+      "skills/supabase-postgres-best-practices/references/schema-lowercase-identifiers.md": "f0072940b159ff64e0c2d4fbb499133cb8f49a66",
+      "skills/supabase-postgres-best-practices/references/schema-partitioning.md": "13137a03275fa45001c870a40b0069204d44e005",
+      "skills/supabase-postgres-best-practices/references/schema-primary-keys.md": "fb0fbb166fac9ea38c127d807a263282acc2dc93",
+      "skills/supabase-postgres-best-practices/references/security-privileges.md": "448ec345fab6c5a0116c584d65638b86d758c558",
+      "skills/supabase-postgres-best-practices/references/security-rls-basics.md": "c61e1a8503de113be0981759b82f5e37090f344c",
+      "skills/supabase-postgres-best-practices/references/security-rls-performance.md": "c3c7c416d57d9a46a9993f4e0c20f772fb64483d"
+    }
+  },
+  "surfaces": {
+    "adobe": [
+      "Codex apps",
+      "Skills"
+    ],
+    "airtable": [
+      "Codex apps",
+      "MCP servers",
+      "Skills"
+    ],
+    "atlassian-rovo": [
+      "Codex apps",
+      "MCP servers",
+      "Agents"
+    ],
+    "boltz-api-cli": [
+      "Skills"
+    ],
+    "build-ios-apps": [
+      "MCP servers",
+      "Agents",
+      "Skills"
+    ],
+    "build-macos-apps": [
+      "Agents",
+      "Commands",
+      "Skills"
+    ],
+    "build-web-apps": [
+      "Agents",
+      "Skills"
+    ],
+    "build-web-data-visualization": [
+      "Agents",
+      "Skills"
+    ],
+    "canva": [
+      "Codex apps",
+      "MCP servers",
+      "Skills"
+    ],
+    "chatcut": [
+      "Codex apps",
+      "Skills"
+    ],
+    "circleci": [
+      "Skills"
+    ],
+    "clickup": [
+      "Codex apps",
+      "MCP servers"
+    ],
+    "cloudflare": [
+      "MCP servers",
+      "Commands",
+      "Skills"
+    ],
+    "coderabbit": [
+      "Skills"
+    ],
+    "codex-security": [
+      "Codex apps",
+      "MCP servers",
+      "Scripts",
+      "Skills"
+    ],
+    "consensus": [
+      "Codex apps",
+      "MCP servers"
+    ],
+    "creative-production": [
+      "Codex apps",
+      "MCP servers",
+      "Scripts",
+      "Skills"
+    ],
+    "data-analytics": [
+      "Codex apps",
+      "MCP servers",
+      "Scripts",
+      "Skills"
+    ],
+    "datadog": [
+      "Codex apps",
+      "MCP servers"
+    ],
+    "daybreak-red-team": [
+      "MCP servers",
+      "Scripts",
+      "Skills"
+    ],
+    "defense-factory": [
+      "MCP servers",
+      "Scripts",
+      "Skills"
+    ],
+    "dropbox": [
+      "Codex apps",
+      "MCP servers",
+      "Skills"
+    ],
+    "expo": [
+      "Agents",
+      "Commands",
+      "Skills"
+    ],
+    "figma": [
+      "Codex apps",
+      "MCP servers",
+      "Agents",
+      "Commands",
+      "Hooks",
+      "Scripts",
+      "Skills"
+    ],
+    "game-studio": [
+      "Scripts",
+      "Skills"
+    ],
+    "github": [
+      "Codex apps",
+      "MCP servers"
+    ],
+    "gmail": [
+      "Codex apps",
+      "MCP servers"
+    ],
+    "google-calendar": [
+      "Codex apps",
+      "MCP servers"
+    ],
+    "google-drive": [
+      "Codex apps",
+      "MCP servers",
+      "Skills"
+    ],
+    "granola": [
+      "Codex apps",
+      "MCP servers"
+    ],
+    "higgsfield": [
+      "Codex apps",
+      "MCP servers",
+      "Skills"
+    ],
+    "hyperframes": [
+      "Skills"
+    ],
+    "life-science-research": [
+      "Skills"
+    ],
+    "linear": [
+      "Codex apps",
+      "MCP servers"
+    ],
+    "lovable": [
+      "Codex apps"
+    ],
+    "magicpath": [
+      "Skills"
+    ],
+    "mixpanel-headless": [
+      "Skills"
+    ],
+    "monday-com": [
+      "Codex apps",
+      "MCP servers"
+    ],
+    "ngs-analysis": [
+      "Scripts",
+      "Skills"
+    ],
+    "notion": [
+      "Codex apps",
+      "MCP servers",
+      "Agents",
+      "Skills"
+    ],
+    "nvidia": [
+      "Skills"
+    ],
+    "openai-ads-conversions": [
+      "Skills"
+    ],
+    "openai-developers": [
+      "Codex apps",
+      "MCP servers",
+      "Scripts",
+      "Skills"
+    ],
+    "outlook-calendar": [
+      "Codex apps"
+    ],
+    "outlook-email": [
+      "Codex apps"
+    ],
+    "plugin-eval": [
+      "Scripts",
+      "Skills"
+    ],
+    "posthog": [
+      "Codex apps",
+      "MCP servers",
+      "Skills"
+    ],
+    "product-design": [
+      "Agents",
+      "Scripts",
+      "Skills"
+    ],
+    "public-equity-investing": [
+      "Codex apps",
+      "Skills"
+    ],
+    "remotion": [
+      "Skills"
+    ],
+    "sentry": [
+      "MCP servers",
+      "Skills"
+    ],
+    "sharepoint": [
+      "Codex apps"
+    ],
+    "shopify": [
+      "Codex apps",
+      "MCP servers",
+      "Skills"
+    ],
+    "slack": [
+      "Codex apps",
+      "MCP servers"
+    ],
+    "sofa": [
+      "MCP servers",
+      "Skills"
+    ],
+    "stripe": [
+      "Codex apps",
+      "MCP servers",
+      "Skills"
+    ],
+    "supabase": [
+      "Codex apps",
+      "MCP servers",
+      "Skills"
+    ],
+    "superpowers": [
+      "Skills"
+    ],
+    "teams": [
+      "Codex apps"
+    ],
+    "temporal": [
+      "Skills"
+    ],
+    "test-android-apps": [
+      "Agents",
+      "Skills"
+    ],
+    "twilio-developer-kit": [
+      "Skills"
+    ],
+    "vercel": [
+      "Codex apps",
+      "MCP servers",
+      "Agents",
+      "Commands",
+      "Skills"
+    ],
+    "zoom": [
+      "Codex apps",
+      "MCP servers",
+      "Agents",
+      "Commands",
+      "Skills"
+    ],
+    "zotero": [
+      "Skills"
+    ]
+  }
+}

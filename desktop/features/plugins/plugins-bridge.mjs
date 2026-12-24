@@ -7,6 +7,7 @@ import * as marketplace from '@oh-my-pi/pi-coding-agent/extensibility/plugins/ma
 import * as dirs from '@oh-my-pi/pi-utils/dirs';
 import { resolveOrDefaultProjectRegistryPath } from '@oh-my-pi/pi-coding-agent/discovery/helpers';
 import projection from './plugin-projection.cjs';
+import adoption from './codex-adoption.cjs';
 
 const DIRECTORY_ENV = ['PI_CONFIG_DIR','PI_CODING_AGENT_DIR','OMP_PROFILE','PI_PROFILE',
   'XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME'];
@@ -47,13 +48,15 @@ async function operation(request) {
       pluginDir.includes('omp-plugins-bootstrap-')) return { status:'unavailable' };
   // Leave any migration to the native CLI explicitly, never as an effect of
   // opening the explorer or reviewing an install.
-  if (readRegistry !== targetRegistry && ['add','install'].includes(action)) return { status:'unavailable' };
-  const manager = new marketplace.MarketplaceManager({
+  if (readRegistry !== targetRegistry && ['add','install','codex-install'].includes(action)) return { status:'unavailable' };
+  const nativeOptions = {
     marketplacesRegistryPath: readRegistry,
     installedRegistryPath: marketplace.getInstalledPluginsRegistryPath(),
     projectInstalledRegistryPath: await resolveOrDefaultProjectRegistryPath(scope.cwd),
     marketplacesCacheDir: marketplace.getMarketplacesCacheDir(), pluginsCacheDir: marketplace.getPluginsCacheDir(),
-  });
+  };
+  const manager = new marketplace.MarketplaceManager(nativeOptions);
+  if(action==='codex-install')return adoption.installAdoption({payload,scope,manager,marketplace,nativeOptions});
   if (action === 'inventory') {
     const npm = await new PluginManager(scope.cwd).list();
     const installed = await manager.listInstalledPlugins();

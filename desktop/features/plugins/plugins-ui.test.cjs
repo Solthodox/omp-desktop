@@ -97,3 +97,88 @@ test('Plugins sidebar: native cached catalog, search, safe metadata, cancel, pre
   assert.equal(await read("document.querySelector('#plugins-view').hidden"),true);
   assert.equal(await read("document.querySelector('#prompt-text').value"),'unsent fixture draft');
 });
+
+// Use the actual workspace, IPC, confirmation and installed OMP. Replace only
+// the public GitHub source with deterministic local data in this test process.
+test('Codex catalog: URL shortcut, pinned compatibility preview, cancel, explicit native project install and preserved draft',{
+  skip:!omp||process.env.OMP_DESKTOP_UI_TEST!=='1'||process.platform!=='linux'||Boolean(process.env.OMP_DESKTOP_TEST_BINARY),timeout:120000
+},async t=>{
+  const fixture=await createResumeFixture(omp);
+  let display,win;
+  t.after(async()=>{try{await win?.close();}finally{try{await display?.close();}finally{await fixture.close();}}});
+  const home=fixture.env.HOME,agent=path.join(home,'.omp','agent'),cwd=fixture.project('codex-plugins-ui');
+  fs.mkdirSync(agent,{recursive:true});
+  fs.copyFileSync(path.join(fixture.agent,'models.yml'),path.join(agent,'models.yml'));
+  fs.writeFileSync(path.join(agent,'config.yml'),fs.readFileSync(path.join(fixture.agent,'config.yml'),'utf8')+'\nsetupVersion: 3\nstartup:\n  setupWizard: false\n');
+  const desktop=path.resolve(__dirname,'../..'), bootstrap=path.join(fixture.root,'codex-fixture.cjs');
+  const revision='a'.repeat(40),marker=path.join(fixture.root,'codex-source-calls');
+  const files=[{path:'skills/demo/SKILL.md',text:'---\nname: demo\ndescription: Local fixture skill\n---\n# Fixture\nSynthetic content only.\n'},
+    {path:'LICENSE',text:'MIT License\n\nCopyright 2026 Fixture\n'}];
+  fs.writeFileSync(bootstrap,`
+const fs=require('node:fs');
+const host=require(${JSON.stringify(path.join(__dirname,'plugins-host.cjs'))}), original=host.createPluginsHost;
+const revision=${JSON.stringify(revision)};
+const log=op=>fs.appendFileSync(${JSON.stringify(marker)},op+'\\n');
+const codexSource={
+  catalog:async()=>{log('catalog');return {revision,plugins:[{id:'superpowers',name:'Portable fixture',category:'Developer tools',supported:true},{id:'figma',name:'Connector fixture',category:'Design',supported:false}]};},
+  inspect:async(id)=>{log('inspect:'+id);return {id,name:id==='superpowers'?'Portable fixture':'Connector fixture',revision,sourceUrl:'https://github.com/openai/plugins/tree/'+revision+'/plugins/'+id,
+      files:id==='superpowers'?${JSON.stringify(files)}:[],excluded:['Codex connector <not-markup>'],reason:id==='superpowers'?'Review the listed portable files.':'Requires a Codex-only connector.',portable:id==='superpowers'};}
+};
+host.createPluginsHost=options=>original({...options,codexSource});
+require(${JSON.stringify(path.join(desktop,'main.cjs'))});
+`);
+  display=await privateDisplay(fixture.root,fixture.env);
+  win=await fixtureWindow({...pinnedCliEnvironment(fixture.root,omp,fixture.env),DBUS_SESSION_BUS_ADDRESS:display.DBUS_SESSION_BUS_ADDRESS},
+    {...display,cwd,entrypoint:bootstrap});
+  const read=js=>win.evaluate(js),click=selector=>read('document.querySelector('+JSON.stringify(selector)+').click()');
+  const text=(selector)=>read('document.querySelector('+JSON.stringify(selector)+').textContent');
+  await until(()=>read("cliReady&&!busy&&!setupPurpose&&document.querySelector('#app-boot-splash').hidden"),35000);
+  await read("document.querySelector('#prompt-text').value='unchanged draft';document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}))");
+  await click('#plugins-nav');
+  await until(()=>read("document.querySelector('#plugins-status').textContent.includes('installed')"),35000);
+  assert.equal(fs.existsSync(marker),false);
+  await click('#plugins-add');
+  await read("document.querySelector('#plugins-source').value='https://github.com/openai/plugins'");
+  await click('#plugins-add-dialog button[value=add]');
+  await until(()=>read("document.querySelector('#plugins-status').textContent.includes('2 Codex plugins')"));
+  assert.equal(await read("document.querySelector('#plugins-codex').getAttribute('aria-pressed')"),'true');
+  const view='#plugins-results';
+  assert.equal(await read("document.querySelectorAll('#plugins-results .plugins-card').length"),2);
+  assert.equal(await read("document.querySelector('#plugins-results img')===null"),true);
+  assert.equal(fs.readFileSync(marker,'utf8'),'catalog\n');
+  await click('.plugins-codex-filter input');
+  assert.equal(await read("document.querySelectorAll('#plugins-results .plugins-card').length"),1);
+  assert.match(await text(view),/Portable fixture/);
+  await click('.plugins-codex-filter input');
+  await read("document.querySelector('#plugins-scope').value='project';document.querySelector('#plugins-scope').dispatchEvent(new Event('change'))");
+  await click('[aria-label="Preview Connector fixture"]');
+  await until(()=>read("document.querySelector('#plugins-detail-content').textContent.includes('Not available in OMP')"));
+  assert.match(await text('#plugins-detail-content'),/Requires a Codex-only connector/);
+  assert.equal(await read("document.querySelector('#plugins-detail-actions button')===null"),true);
+  assert.equal(await read("document.querySelector('#plugins-detail-content not-markup')===null"),true);
+  await click('#plugins-detail-close');
+  await click('[aria-label="Preview Portable fixture"]');
+  await until(()=>read("!!document.querySelector('#plugins-detail-actions button')"));
+  assert.match(await text('#plugins-detail-content'),/Portable files.*SKILL.md.*LICENSE/s);
+  assert.match(await text('#plugins-detail-content'),/Not imported.*Codex connector <not-markup>/s);
+  assert.match(await text('#plugins-detail-content'),new RegExp(revision));
+  if(process.env.OMP_PLUGINS_UI_SCREENSHOT){
+    const {data}=await win.cdp.send('Page.captureScreenshot',{format:'png'});
+    fs.writeFileSync(process.env.OMP_PLUGINS_UI_SCREENSHOT.replace(/\.png$/,'-codex.png'),Buffer.from(data,'base64'));
+  }
+  await click('#plugins-detail-actions button');
+  await display.button(win.pid,'Adapt Codex plugin','Cancel');
+  await until(()=>read("document.querySelector('#plugins-status').textContent.includes('Nothing was installed')"));
+  await click('#plugins-installed');
+  assert.match(await text(view),/No installed plugins/);
+  await click('#plugins-codex');
+  await click('[aria-label="Preview Portable fixture"]');
+  await until(()=>read("!!document.querySelector('#plugins-detail-actions button')"));
+  await click('#plugins-detail-actions button');
+  await display.button(win.pid,'Adapt Codex plugin','Install');
+  await until(()=>read("document.querySelector('#plugins-installed').getAttribute('aria-pressed')==='true'&&document.querySelector('#plugins-status').textContent.includes('installed in this project')"),35000);
+  assert.match(await text(view),/superpowers/i);
+  assert.match(await text(view),/This project/);
+  await click('#plugins-close');
+  assert.equal(await read("document.querySelector('#prompt-text').value"),'unchanged draft');
+});
