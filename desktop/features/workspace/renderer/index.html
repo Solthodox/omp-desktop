@@ -398,7 +398,16 @@
           <button id="plugins-add" type="button">Add marketplace</button>
           <button id="plugins-refresh" class="icon-button" type="button" aria-label="Refresh plugin inventory" title="Refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
         </div>
-        <p id="plugins-status" role="status" aria-live="polite"></p>
+        <div class="plugins-view-options">
+          <p id="plugins-status" role="status" aria-live="polite"></p>
+          <div class="plugins-display-controls">
+            <div class="plugins-tabs" role="group" aria-label="Catalog layout">
+              <button id="plugins-grid" type="button" aria-pressed="true" title="Grid view">▦ <span>Grid</span></button>
+              <button id="plugins-list" type="button" aria-pressed="false" title="List view">☰ <span>List</span></button>
+            </div>
+            <label class="plugins-size-label">Size <select id="plugins-size" aria-label="Plugin card size"><option value="small">Small</option><option value="medium" selected>Medium</option><option value="large">Large</option></select></label>
+          </div>
+        </div>
         <div id="plugins-results"></div>
       </div>
     </section>
@@ -1078,6 +1087,15 @@
         <button type="submit" value="submit">Submit answers</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="plugins-detail-dialog" aria-labelledby="plugins-detail-title">
+    <header class="plugins-detail-header">
+      <div id="plugins-detail-avatar"></div>
+      <div><h2 id="plugins-detail-title"></h2><p id="plugins-detail-subtitle" class="plugins-meta"></p></div>
+      <button id="plugins-detail-close" class="icon-button" type="button" aria-label="Close plugin details" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </header>
+    <div id="plugins-detail-content"></div>
+    <footer id="plugins-detail-actions"></footer>
   </dialog>
   <dialog id="plugins-add-dialog" aria-labelledby="plugins-add-title">
     <form method="dialog">

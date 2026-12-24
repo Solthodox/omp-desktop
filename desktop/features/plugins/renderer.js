@@ -13,7 +13,74 @@
     const discover=document.getElementById('plugins-discover'), refresh=document.getElementById('plugins-refresh');
     const add=document.getElementById('plugins-add'), dialog=document.getElementById('plugins-add-dialog');
     const source=document.getElementById('plugins-source'), scope=document.getElementById('plugins-scope');
+    const gridButton=document.getElementById('plugins-grid'), listButton=document.getElementById('plugins-list');
+    const sizeControl=document.getElementById('plugins-size'), detail=document.getElementById('plugins-detail-dialog');
+    let layout='grid', size='medium';
+    try {
+      const saved=JSON.parse(localStorage.getItem('omp.plugins.display.v1')||'{}');
+      if(['grid','list'].includes(saved.layout))layout=saved.layout;
+      if(['small','medium','large'].includes(saved.size))size=saved.size;
+    }catch{}
     let active=false, epoch=0, tab='installed', data, busy=false, selection;
+    const detailContent=document.getElementById('plugins-detail-content'), detailActions=document.getElementById('plugins-detail-actions');
+    function display(){
+      list.dataset.layout=layout;list.dataset.size=size;
+      gridButton.setAttribute('aria-pressed',String(layout==='grid'));
+      listButton.setAttribute('aria-pressed',String(layout==='list'));
+      sizeControl.value=size;
+      try{localStorage.setItem('omp.plugins.display.v1',JSON.stringify({layout,size}));}catch{}
+    }
+    // All badges are locally generated, stable per plugin ID, with no remote icon lookups.
+    function avatar(row){
+      let hue=0;
+      for(const ch of row.id||row.name)hue=(Math.imul(hue,31)+ch.codePointAt(0))>>>0;
+      const letters=row.name.split(/[-_.\/]+/).filter(Boolean);
+      const initials=(letters.length>1?letters[0][0]+letters[1][0]:row.name.slice(0,2)).toUpperCase();
+      const badge=el('span',initials,'plugins-avatar plugins-color-'+(hue%8));
+      badge.setAttribute('aria-hidden','true');return badge;
+    }
+    const installedInScope=row=>data?.installed.some(p=>p.id===row.id&&p.scope===scope.value);
+    function installButton(row){
+      const already=installedInScope(row);
+      const btn=el('button',already?'Installed':'Install');btn.type='button';btn.disabled=busy||already;
+      btn.setAttribute('aria-label',(already?'Installed: ':'Install ')+row.id);
+      btn.addEventListener('click',event=>{
+        event.stopPropagation();if(detail.open)detail.close();void mutate('install',{id:row.id,scope:scope.value});
+      });
+      return btn;
+    }
+    function openDetails(row,catalog){
+      if(!active||!data||busy||detail.open)return;
+      const entry=catalog?row:data.marketplaces.flatMap(c=>c.plugins).find(p=>p.id===row.id);
+      document.getElementById('plugins-detail-avatar').replaceChildren(avatar(row));
+      document.getElementById('plugins-detail-title').textContent=row.name;
+      document.getElementById('plugins-detail-subtitle').textContent=[entry?.publisher||row.publisher,entry?.category||row.category,row.version&&'v'+row.version].filter(Boolean).join(' · ');
+      detailContent.replaceChildren();
+      detailContent.append(el('h3','About this plugin'),el('p',row.description||entry?.description||'No description provided by the catalog.','plugins-detail-description'));
+      const tags=entry?.tags||row.tags||[];
+      if(tags.length){const chips=el('div',undefined,'plugins-tags');tags.forEach(tag=>chips.append(el('span',tag,'plugins-pill')));detailContent.append(chips);}
+      const fields=el('dl',undefined,'plugins-detail-fields');
+      const values=[
+        ['Publisher',entry?.publisher||row.publisher],['Category',entry?.category||row.category],
+        ['Version',row.version],['License',entry?.license||row.license],
+        ['Marketplace',entry?.catalog||(!catalog&&row.kind==='marketplace'?row.id.split('@')[1]:'')],
+        ['Source',entry?.source||row.source],['Homepage',entry?.homepage||row.homepage],
+        ['Scope',catalog?(scope.value==='project'?'This project':'Selected profile'):(row.scope==='project'?'This project':'Selected profile')],
+        ['Status',catalog?(installedInScope(row)?'Installed in selected scope':'Available to install'):(row.shadowed?'Shadowed':row.enabled===true?'Enabled':row.enabled===false?'Disabled':'Unknown')],
+        ['Source pin',catalog?(row.pinned?'Commit pinned':'Not confirmed commit-pinned'):'']
+      ];
+      for(const [label,value] of values){if(value){fields.append(el('dt',label),el('dd',value));}}
+      detailContent.append(fields);
+      detailActions.replaceChildren();
+      if(catalog){detailActions.append(el('p','Installation requires your confirmation. Only install sources you trust.','plugins-meta'),installButton(row));}
+      else detailActions.append(el('p','Installed via native OMP.','plugins-meta'));
+      detail.showModal();
+    }
+    gridButton.addEventListener('click',()=>{layout='grid';display();});
+    listButton.addEventListener('click',()=>{layout='list';display();});
+    sizeControl.addEventListener('change',()=>{size=sizeControl.value;display();});
+    document.getElementById('plugins-detail-close').addEventListener('click',()=>detail.close());
+    display();
     const key=()=>JSON.stringify([getProfile(),getScope()]);
     const current=(request,keyAtStart)=>active && request===epoch && keyAtStart===key();
     function setStatus(text){ status.textContent=text; }
@@ -25,31 +92,31 @@
       refresh.disabled=busy; add.disabled=busy;
       if(!data){ list.append(el('div',busy?'Reading installed OMP…':'No inventory loaded.','plugins-empty')); return; }
       const q=search.value.trim().toLowerCase();
-      const matches=row=>[row.name,row.id,row.description,row.source,row.category].some(s=>String(s||'').toLowerCase().includes(q));
+      const matches=row=>[row.name,row.id,row.description,row.source,row.category,row.publisher,...(row.tags||[])].some(s=>String(s||'').toLowerCase().includes(q));
       function card(row, catalog){
         const item=el('article',undefined,'plugins-card');
-        const badge=el('span',row.name.slice(0,1).toUpperCase(),'plugins-avatar'); badge.setAttribute('aria-hidden','true');
+        const badge=avatar(row);
         item.append(badge);
         const body=el('div',undefined,'plugins-card-body');
-        const h=el('h3',row.name); body.append(h);
+        const h=el('h3');const name=el('button',row.name,'plugins-card-title');name.type='button';
+        name.setAttribute('aria-label','View details for '+row.name);h.append(name);body.append(h);
+        name.addEventListener('click',event=>{event.stopPropagation();openDetails(row,catalog);});
+        item.addEventListener('click',()=>openDetails(row,catalog));
         body.append(el('p',[row.version ? 'v'+row.version : null,catalog ? row.catalog : row.scope==='project' ? 'This project' : 'Selected profile',row.kind==='package'?'Package / link':null].filter(Boolean).join(' · '),'plugins-meta'));
+        if(row.category||row.publisher)body.append(el('p',[row.category,row.publisher].filter(Boolean).join(' · '),'plugins-category'));
         if(row.description)body.append(el('p',row.description,'plugins-description'));
         body.append(el('p',row.source,'plugins-source-label'));
         item.append(body);
         const actions=el('div',undefined,'plugins-card-actions');
         if(catalog){
-          const already=data.installed.some(p=>p.id===row.id&&p.scope===scope.value);
-          const btn=el('button',already?'Installed':'Install'); btn.type='button'; btn.disabled=busy||already;
-          btn.setAttribute('aria-label',(already?'Installed: ':'Install ')+row.id);
-          btn.addEventListener('click',()=>mutate('install',{id:row.id,scope:scope.value}));
-          actions.append(btn);
+          actions.append(installButton(row));
         }else actions.append(el('span',row.shadowed?'Shadowed':row.enabled===true?'Enabled':row.enabled===false?'Disabled':'Status unknown','plugins-pill'));
         item.append(actions); return item;
       }
       if(tab==='installed'){
         const rows=data.installed.filter(matches);
         if(!rows.length)list.append(el('div',q?'No installed plugins match your search.':'No installed plugins in the selected OMP profile and project. Discover plugins from a configured marketplace.','plugins-empty'));
-        rows.forEach(row=>list.append(card(row,false)));
+        const cards=el('div',undefined,'plugins-cards');rows.forEach(row=>cards.append(card(row,false)));list.append(cards);
       } else {
         if(!data.marketplaces.length) list.append(el('div','No marketplaces configured. Add a catalog you trust to explore its plugins. OMP does not subscribe to a marketplace by default.','plugins-empty'));
         let total=0;
@@ -60,7 +127,7 @@
           section.append(el('h3',catalog.name),el('p',catalog.source,'plugins-meta'));
           if(catalog.unavailable) section.append(el('p','Catalog could not be read. Refresh it using OMP before browsing.','plugins-empty'));
           if(!catalog.unavailable&&!rows.length)section.append(el('p','This catalog has no matching plugins.','plugins-empty'));
-          rows.forEach(row=>{section.append(card(row,true));total++;});
+          const cards=el('div',undefined,'plugins-cards');rows.forEach(row=>{cards.append(card(row,true));total++;});section.append(cards);
           if(catalog.truncated)section.append(el('p','Only the first 500 entries are available here.','plugins-meta'));
           list.append(section);
         }
@@ -102,6 +169,7 @@
       view.hidden=true;nav.removeAttribute('aria-current');
       document.body.classList.remove('plugins-active');
       if(dialog.open)dialog.close();
+      if(detail.open)detail.close();
       onClose?.();
     }
     async function open(){

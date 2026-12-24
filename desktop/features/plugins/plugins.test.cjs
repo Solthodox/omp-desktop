@@ -84,3 +84,13 @@ test('scope-specific install receipt and add remain distinct; no auto retry or r
   assert.deepEqual(install.payload,{id:'review@remote',scope:'project',fingerprint:makeData().marketplaces[1].plugins[0].fingerprint});
   assert.deepEqual(f.operations.map(o=>o.action),['add','inventory','preview','install']);
 });
+
+test('store details project bounded author, license, category and tags; never remote icon or author email',()=>{
+  const row=projectInventory([],[],[{entry,plugins:[{...plugin,author:{name:'Alice',email:'PRIVATE'},license:'MIT',category:'Development',tags:['one',null,'two'],homepage:'https://example.org/page',icon:'https://example.org/PRIVATE'}]}]).marketplaces[0].plugins[0];
+  assert.equal(row.publisher,'Alice');
+  assert.equal(row.license,'MIT');
+  assert.equal(row.category,'Development');
+  assert.deepEqual(row.tags,['one','two']);
+  assert.equal(row.homepage,'example.org/page');
+  assert.doesNotMatch(JSON.stringify(row),/PRIVATE/);
+});

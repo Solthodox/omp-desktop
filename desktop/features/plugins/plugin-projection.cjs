@@ -37,6 +37,17 @@ function sourceLabel(raw) {
   }
   return 'Catalog entry';
 }
+// Native catalogs expose author/category/tags, not a standardized trusted image.
+// Keep only bounded display fields; do not load external icon/homepage URLs.
+function displayMetadata(plugin) {
+  return {
+    publisher:clean(typeof plugin?.author==='string'?plugin.author:plugin?.author?.name,100),
+    license:clean(plugin?.license,80),
+    category:clean(plugin?.category,80),
+    tags:Array.isArray(plugin?.tags)?plugin.tags.slice(0,12).map(x=>clean(x,45)).filter(Boolean):[],
+    homepage:plugin?.homepage?sourceLabel(plugin.homepage):''
+  };
+}
 function projectInventory(npm, installed, catalogs) {
   if (![npm,installed,catalogs].every(Array.isArray)) throw new Error('Invalid native inventory');
   const installedRows = [];
@@ -44,7 +55,7 @@ function projectInventory(npm, installed, catalogs) {
     if (typeof row?.name !== 'string' || !NPM.test(row.name)) continue;
     installedRows.push({ id:row.name, name:row.name, version:clean(row.version,80), scope:'user', kind:'package',
       enabled:row.enabled === true ? true : row.enabled === false ? false : null,
-      description:clean(row.manifest?.description,500), source:'OMP package / local link',
+      description:clean(row.manifest?.description,1500), ...displayMetadata(row.manifest), source:'OMP package / local link',
       features:Array.isArray(row.enabledFeatures) ? row.enabledFeatures.filter(validName).slice(0,30) : [] });
   }
   for (const row of installed.slice(0,2000)) {
@@ -61,7 +72,7 @@ function projectInventory(npm, installed, catalogs) {
     for (const plugin of (Array.isArray(plugins) ? plugins.slice(0,500) : [])) {
       if (!validName(plugin?.name)) continue;
       items.push({ id:plugin.name+'@'+entry.name, name:plugin.name, catalog:entry.name,
-        version:clean(plugin.version,80), description:clean(plugin.description,500), category:clean(plugin.category,80),
+        version:clean(plugin.version,80), description:clean(plugin.description,1500), ...displayMetadata(plugin),
         source:sourceLabel(plugin.source), fingerprint:hash([entry.name,entry.sourceType,entry.sourceUri,plugin]),
         pinned: Boolean(plugin.source && typeof plugin.source === 'object' &&
            typeof plugin.source.sha === 'string' && /^[a-f0-9]{40,64}$/i.test(plugin.source.sha)) });

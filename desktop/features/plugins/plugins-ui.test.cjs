@@ -24,7 +24,7 @@ test('Plugins sidebar: native cached catalog, search, safe metadata, cancel, pre
   fs.mkdirSync(path.join(catalog,'.omp-plugin'),{recursive:true});
   fs.mkdirSync(path.join(catalog,'demo'),{recursive:true});
   fs.writeFileSync(path.join(catalog,'.omp-plugin','marketplace.json'),JSON.stringify({
-    name:'ui-fixture',owner:{name:'Fixture'},plugins:[{name:'demo-plugin',description:'<img src=x onerror=alert(1)> Example description',source:'./demo',version:'1.0.0'}]
+    name:'ui-fixture',owner:{name:'Fixture'},plugins:[{name:'demo-plugin',description:'<img src=x onerror=alert(1)> Example description',source:'./demo',version:'1.0.0',author:{name:'Fixture Publisher',email:'private@example.invalid'},category:'development',tags:['testing'],license:'MIT',homepage:'https://example.invalid/demo',icon:'https://example.invalid/remote.svg'},...['design-kit','review-helper','media-tool'].map(name=>({name,description:'Fixture plugin for '+name,source:'./demo',category:'utilities'}))]
   }));
   fs.writeFileSync(path.join(catalog,'demo','package.json'),JSON.stringify({name:'demo-plugin',version:'1.0.0',omp:{}}));
   const scope={token:'ui-fixture',executable:omp,cwd,home,agentDir,profile:{mode:'default'},env:fixture.env};
@@ -44,6 +44,36 @@ test('Plugins sidebar: native cached catalog, search, safe metadata, cancel, pre
   assert.match(await read("document.querySelector('#plugins-results').innerText"),/demo-plugin/);
   assert.equal(await read("document.querySelector('#plugins-results img')===null"),true);
   assert.match(await read("document.querySelector('#plugins-results').innerText"),/Example description/);
+  assert.equal(await read("document.querySelector('#plugins-results').dataset.layout"),'grid');
+  assert.equal(await read("document.querySelectorAll('.plugins-card').length"),4);
+  assert.ok(await read("new Set([...document.querySelectorAll('.plugins-avatar')].map(n=>n.className)).size>1"));
+  assert.ok(await read("getComputedStyle(document.querySelector('.plugins-cards')).display==='grid'"));
+  await click('#plugins-list');
+  assert.equal(await read("document.querySelector('#plugins-results').dataset.layout"),'list');
+  await click('#plugins-grid');
+  await read("document.querySelector('#plugins-size').value='small';document.querySelector('#plugins-size').dispatchEvent(new Event('change'))");
+  assert.equal(await read("document.querySelector('#plugins-results').dataset.size"),'small');
+  assert.ok(await read("getComputedStyle(document.querySelector('.plugins-cards')).gridTemplateColumns.split(' ').length>=2"));
+  await click('.plugins-card-title');
+  assert.equal(await read("document.querySelector('#plugins-detail-dialog').open"),true);
+  assert.match(await read("document.querySelector('#plugins-detail-content').innerText"),/Fixture Publisher/);
+  assert.match(await read("document.querySelector('#plugins-detail-content').innerText"),/MIT/);
+  assert.match(await read("document.querySelector('#plugins-detail-content').innerText"),/Example description/);
+  assert.equal(await read("document.querySelector('#plugins-detail-content img')===null"),true);
+  assert.doesNotMatch(await read("document.querySelector('#plugins-detail-content').innerText"),/private@example|remote.svg/);
+  if(process.env.OMP_PLUGINS_UI_SCREENSHOT){
+    await new Promise(resolve=>setTimeout(resolve,220));
+    await win.cdp.send('Page.enable');
+    const {data}=await win.cdp.send('Page.captureScreenshot',{format:'png'});
+    fs.writeFileSync(process.env.OMP_PLUGINS_UI_SCREENSHOT.replace(/\.png$/,'-detail.png'),Buffer.from(data,'base64'));
+  }
+  await click('#plugins-detail-close');
+  assert.equal(await read("document.querySelector('#plugins-detail-dialog').open"),false);
+  await read("document.querySelector('#plugins-size').value='large';document.querySelector('#plugins-size').dispatchEvent(new Event('change'))");
+  assert.equal(await read("document.querySelector('#plugins-results').dataset.size"),'large');
+  assert.deepEqual(await read("JSON.parse(localStorage.getItem('omp.plugins.display.v1'))"),{layout:'grid',size:'large'});
+  await read("document.querySelector('#plugins-size').value='medium';document.querySelector('#plugins-size').dispatchEvent(new Event('change'))");
+
   await read("document.querySelector('#plugins-search').value='no-such-plugin';document.querySelector('#plugins-search').dispatchEvent(new Event('input'))");
   assert.match(await read("document.querySelector('#plugins-results').innerText"),/No marketplace plugins match/);
   await read("document.querySelector('#plugins-search').value='';document.querySelector('#plugins-search').dispatchEvent(new Event('input'))");
@@ -52,6 +82,7 @@ test('Plugins sidebar: native cached catalog, search, safe metadata, cancel, pre
   await click('#plugins-add-dialog button[value=cancel]');
   assert.equal(await read("document.querySelector('#plugins-add-dialog').open"),false);
   if(process.env.OMP_PLUGINS_UI_SCREENSHOT){
+    await new Promise(resolve=>setTimeout(resolve,220));
     await win.cdp.send('Page.enable');
     const {data}=await win.cdp.send('Page.captureScreenshot',{format:'png'});
     fs.writeFileSync(process.env.OMP_PLUGINS_UI_SCREENSHOT,Buffer.from(data,'base64'));
