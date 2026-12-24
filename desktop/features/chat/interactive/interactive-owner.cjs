@@ -209,7 +209,7 @@ function createInteractiveOwner({
     if (message.type === 'response' && Number.isSafeInteger(message.id)) {
       const pending = requests.get(message.id);
       if (pending) {
-        if (pending.method === 'invokeComposerSkill' && message.result?.status === 'admitted') activeTurn = true;
+        if (['invokeComposerSkill', 'startCodeReview'].includes(pending.method) && message.result?.status === 'admitted') activeTurn = true;
         requests.delete(message.id);
         pending.resolve(message.result);
       }
@@ -678,6 +678,38 @@ function createInteractiveOwner({
       }
     });
   }
+  function listCodeReviewTargets(kind) {
+    if (!['uncommitted', 'base', 'commit'].includes(kind)) return { status: 'refused' };
+    return withComposerAction(expected => request('listCodeReviewTargets', { ...expected, kind, deadline: Date.now() + 18000 }, 20000));
+  }
+  function startCodeReview(kind, target) {
+    if (!['uncommitted', 'base', 'commit'].includes(kind) ||
+        (kind === 'uncommitted' ? target !== undefined :
+          typeof target !== 'string' || !target || target.length > 512 || /[\u0000-\u001f\u007f-\u009f]/u.test(target)))
+      return { status: 'refused', message: 'Choose an offered review target.' };
+    return withComposerAction(async expected => {
+      let result;
+      try { result = await request('startCodeReview', { ...expected, kind, target, deadline: Date.now() + 25000 }, 30000); }
+      catch { return { status: 'uncertain', message: 'OMP did not confirm the review. Check this chat before retrying.' }; }
+      if (!record(result)) return { status: 'uncertain', message: 'OMP did not confirm the review.' };
+      if (result.status === 'admitted') projectUserMessage(kind === 'uncommitted' ? 'Code review · Uncommitted changes' :
+        'Code review · ' + (kind === 'base' ? 'Base branch: ' : 'Commit: ') + target);
+      return result;
+    });
+  }
+  async function composerExtendedContext(action) {
+    if (!supportsNativeDesktopFeatures(version) || !['read', 'status', 'on', 'off'].includes(action))
+      return { status: 'unavailable' };
+    const perform = async expected => {
+      const result = await request('composerExtendedContext', { ...expected, action });
+      await requireVerified();
+      if (sessionId !== expected.sessionId || sessionFile !== expected.sessionFile) return { status: 'unavailable' };
+      return result;
+    };
+    if (action !== 'read') return withComposerAction(perform);
+    await requireVerified();
+    return perform({ sessionId, sessionFile, cwd });
+  }
   async function setComposerAdvisor(enabled) {
     if (typeof enabled !== 'boolean') throw new Error('Choose Advisor on or Advisor off.');
     return withComposerAction(async expected => {
@@ -894,8 +926,8 @@ function createInteractiveOwner({
       return activeTurn || question ? request('abortTurn') : { status: 'idle' };
     },
     start, send, steer, autoresearch, recoverQuestion, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
-    settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listComposerSkills, invokeComposerSkill, setComposerAdvisor,
-    compactComposerContext, listComposerMcp, btwAsk, btwCancel, btwHistory,
+    settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listComposerSkills, invokeComposerSkill, setComposerAdvisor, composerExtendedContext,
+    compactComposerContext, listComposerMcp, listCodeReviewTargets, startCodeReview, btwAsk, btwCancel, btwHistory,
     get settingsEnabled() {
       return started && !closed && isOwner() && Boolean(identity) &&
         identity.sessionId === sessionId && identity.sessionFile === sessionFile && identity.cwd === cwd;

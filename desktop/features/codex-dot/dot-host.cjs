@@ -78,8 +78,11 @@ function createCodexDotHost({
   if (!userDataDir) throw new TypeError('userDataDir is required');
   let prefs = { ...DEFAULTS };
   let prefsLoaded = false;
+  let pendingPrefs = null;
   let surface = null;
+  let surfaceGeneration = 0;
   let active = false;
+  let workspaceOwner = null;
   let visible = false;
   let lastBounds = null;
   let suspendedBounds = null;
@@ -127,6 +130,7 @@ function createCodexDotHost({
       dotName: prefs.dotName || '',
       active: prefs.enabled && active,
       visible: prefs.enabled && visible,
+      chatOpen: Boolean(surface),
       surface: { ...surfaceState },
       ...(latestRemoteSnapshot ? { remote: latestRemoteSnapshot } : {}),
       computer: dotComputerHost.status(),
@@ -167,17 +171,22 @@ function createCodexDotHost({
 
   async function ensurePrefs() {
     if (prefsLoaded) return prefs;
-    prefs = await getCodexDotPrefs(userDataDir);
-    prefsLoaded = true;
-    return prefs;
+    pendingPrefs ||= getCodexDotPrefs(userDataDir).then(value => {
+      prefs = value;
+      prefsLoaded = true;
+      return prefs;
+    }).finally(() => { pendingPrefs = null; });
+    return pendingPrefs;
   }
 
   function disposeSurface() {
-    if (!surface) return;
+    ++surfaceGeneration;
+    suspendedBounds = null;
     const old = surface;
     surface = null;
     visible = false;
     lastBounds = null;
+    if (!old) return;
     old.dispose();
     surfaceState = {
       url: homeUrl,
@@ -191,25 +200,28 @@ function createCodexDotHost({
   }
 
   function ensureSurface() {
-    if (disposed || !prefs.enabled) return null;
+    if (disposed || !prefs.enabled || !active) return null;
     if (surface) return surface;
+    const generation = ++surfaceGeneration;
     surface = surfaceFactory({
       window,
       persist: prefs.persistSession,
       env,
       confirmMediaAccess: async origin => {
-        if (disposed || !prefs.enabled) return false;
+        if (disposed || !prefs.enabled || generation !== surfaceGeneration) return false;
         let host = 'chatgpt.com';
         try { host = new URL(origin).host || host; } catch { /* ignore */ }
-        return Boolean(await confirm({
+        const approved = Boolean(await confirm({
           type: 'question',
           title: 'Allow microphone for Codex Dot?',
           message: `Allow ${host} to use your microphone for a live call with Dot?`,
-          detail: 'Audio is sent directly to OpenAI’s ChatGPT Dot voice service inside this isolated view. This grant applies only to Codex Dot until you clear the Dot session, disable Dot, or quit OMP Desktop. OMP chats and local tools are not granted microphone access.',
+          detail: 'Audio is sent directly to OpenAI’s ChatGPT Dot voice service inside this isolated view. This grant ends when this embedded chat is closed, you leave the Dot tab, or its session is cleared. Closing the chat does not disconnect the PC. OMP chats and local tools are not granted microphone access.',
           confirmLabel: 'Allow microphone',
         }));
+        return approved && !disposed && generation === surfaceGeneration;
       },
       onState: next => {
+        if (disposed || generation !== surfaceGeneration) return;
         surfaceState = { ...surfaceState, ...next };
         const inferred = extractDotNameFromTitle(surfaceState.title);
         if (inferred) rememberDotName(inferred, { authoritative: false });
@@ -233,6 +245,7 @@ function createCodexDotHost({
     prefs = await updateCodexDotPrefs(userDataDir, { enabled });
     if (!enabled) {
       active = false;
+      workspaceOwner = null;
       disposeSurface();
       await dotComputerHost.disable?.().catch(() => {});
       if (typeof executorHost.stop === 'function' && executorHost.isRunning?.()) {
@@ -252,9 +265,9 @@ function createCodexDotHost({
       const wasVisible = visible;
       const prevBounds = lastBounds;
       disposeSurface();
-      if (prefs.enabled && active && wasVisible && prevBounds) {
+      if (prefs.enabled && active) {
         const nextSurface = ensureSurface();
-        if (nextSurface?.show(prevBounds)) {
+        if (wasVisible && prevBounds && nextSurface?.show(prevBounds)) {
           visible = true;
           lastBounds = prevBounds;
         }
@@ -264,25 +277,42 @@ function createCodexDotHost({
     return { status: 'ready', ...snapshot() };
   }
 
-  async function open() {
-    await ensurePrefs();
+  async function open(owner = null) {
+    // Different workspace renderers share one main window, never a chat guest.
+    if (workspaceOwner !== owner) disposeSurface();
+    workspaceOwner = owner;
+    const generation = surfaceGeneration;
+    if (!prefsLoaded) await ensurePrefs();
+    if (generation !== surfaceGeneration) return { status: 'unavailable' };
     if (!prefs.enabled) {
       return { status: 'disabled', message: 'Enable Codex Dot in Settings → Integrations → Codex Dot first.' };
     }
+    if (disposed) return { status: 'unavailable' };
     active = true;
-    ensureSurface();
     broadcast();
     return { status: 'ready', ...snapshot() };
   }
 
   function hide({ deactivate = false } = {}) {
-    if (deactivate) active = false;
+    if (deactivate) {
+      active = false;
+      workspaceOwner = null;
+      disposeSurface();
+    }
     visible = false;
     lastBounds = null;
     suspendedBounds = null;
     surface?.hide();
     broadcast();
     return { status: 'ready', ...snapshot() };
+  }
+
+  function ownsWorkspace(owner) {
+    return Boolean(owner) && owner === workspaceOwner;
+  }
+
+  function releaseWorkspace(owner) {
+    if (ownsWorkspace(owner)) hide({ deactivate: true });
   }
 
   function suspend() {
@@ -296,7 +326,7 @@ function createCodexDotHost({
     if (disposed || !prefs.enabled || !active || !suspendedBounds) return;
     const bounds = suspendedBounds;
     suspendedBounds = null;
-    const current = ensureSurface();
+    const current = surface;
     if (current?.show(bounds)) {
       visible = true;
       lastBounds = bounds;
@@ -304,7 +334,9 @@ function createCodexDotHost({
   }
 
   async function layout(document, bounds) {
-    await ensurePrefs();
+    const generation = surfaceGeneration;
+    if (!prefsLoaded) await ensurePrefs();
+    if (generation !== surfaceGeneration) return { status: 'hidden' };
     if (disposed || !prefs.enabled || !active) {
       surface?.hide();
       visible = false;
@@ -319,8 +351,8 @@ function createCodexDotHost({
       lastBounds = null;
       return { status: 'hidden' };
     }
-    const current = ensureSurface();
-    if (!current) return { status: 'unavailable' };
+    const current = surface;
+    if (!current) return { status: 'hidden' };
     const shown = current.show(dip);
     visible = Boolean(shown);
     lastBounds = shown ? dip : null;
@@ -328,8 +360,26 @@ function createCodexDotHost({
   }
 
   async function control(action) {
-    await ensurePrefs();
+    const generation = surfaceGeneration;
+    if (!prefsLoaded) await ensurePrefs();
+    if (generation !== surfaceGeneration) return { status: 'unavailable' };
     if (!prefs.enabled) return { status: 'disabled' };
+    if (disposed) return { status: 'unavailable' };
+    if (action === 'open-chat') {
+      if (!active) return { status: 'unavailable' };
+      try {
+        if (!ensureSurface()) return { status: 'unavailable' };
+      } catch {
+        return { status: 'unavailable', message: 'Could not open Dot chat.', ...snapshot() };
+      }
+      broadcast();
+      return { status: 'ok', ...snapshot() };
+    }
+    if (action === 'close-chat') {
+      disposeSurface();
+      broadcast();
+      return { status: 'ok', ...snapshot() };
+    }
     if (!['back', 'reload', 'home', 'external'].includes(action)) return { status: 'invalid' };
     if (action === 'external') {
       const targetUrl = surface?.getCurrentUrl?.() || homeUrl;
@@ -343,7 +393,7 @@ function createCodexDotHost({
         return { status: 'unavailable', message: 'Could not open Codex Dot in your browser.' };
       }
     }
-    const current = ensureSurface();
+    const current = surface;
     if (!current) return { status: 'unavailable' };
     const ok = current.control(action);
     return { status: ok ? 'ok' : 'unavailable', ...snapshot() };
@@ -359,21 +409,23 @@ function createCodexDotHost({
       confirmLabel: 'Clear Dot session',
     }));
     if (!approved) return { status: 'canceled', ...snapshot() };
-    const wasActive = active;
+    const wasOpen = Boolean(surface);
     const wasVisible = visible;
     const prevBounds = lastBounds;
     disposeSurface();
+    const generation = surfaceGeneration;
     try {
       await clearSessionData();
     } catch {
+      broadcast();
       return { status: 'unavailable', message: 'Could not clear Codex Dot session data.', ...snapshot() };
     }
     if (prefs.dotName) {
       prefs = await updateCodexDotPrefs(userDataDir, { dotName: '' }).catch(() => ({ ...prefs, dotName: '' }));
     }
-    if (prefs.enabled && wasActive && wasVisible && prevBounds) {
+    if (wasOpen && prefs.enabled && active && generation === surfaceGeneration) {
       const next = ensureSurface();
-      if (next?.show(prevBounds)) {
+      if (wasVisible && prevBounds && next?.show(prevBounds)) {
         visible = true;
         lastBounds = prevBounds;
       }
@@ -554,6 +606,7 @@ function createCodexDotHost({
     if (disposed) return;
     disposed = true;
     active = false;
+    workspaceOwner = null;
     disposeSurface();
     await dotComputerHost.shutdown?.().catch(() => {});
     executorHost.dispose?.();
@@ -563,6 +616,7 @@ function createCodexDotHost({
     if (disposed) return;
     disposed = true;
     active = false;
+    workspaceOwner = null;
     disposeSurface();
     dotComputerHost.dispose?.();
     executorHost.dispose?.();
@@ -573,6 +627,8 @@ function createCodexDotHost({
     setEnabled,
     setPersistSession,
     open,
+    ownsWorkspace,
+    releaseWorkspace,
     hide,
     suspend,
     relayout,

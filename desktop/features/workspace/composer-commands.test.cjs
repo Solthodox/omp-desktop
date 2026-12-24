@@ -15,7 +15,7 @@ const { writeModelFixture } = require('../../test/helpers/model-fixture.cjs');
 const omp = process.env.OMP_DESKTOP_TEST_CLI;
 const options = { skip: !omp || process.platform !== 'linux' || process.env.OMP_DESKTOP_UI_TEST !== '1', timeout: 90000 };
 const builtin = ['/autoresearch', '/plan', '/vibe', '/goal', '/guided-goal', '/btw', '/model', '/effort',
-  '/advisor on', '/advisor off', '/compact', '/mcp'];
+  '/advisor on', '/advisor off', '/extended-context on', '/extended-context off', '/compact', '/mcp'];
 const q = JSON.stringify;
 const digest = data => createHash('sha256').update(data).digest('hex');
 const journal = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -892,4 +892,65 @@ test('Plan image sends attached PNGs from a saved preview, supports image-only f
   await check(() => read('!connected'), 'did not disconnect');
   await openSaved(saved);
   await check(() => read('document.querySelectorAll("#turns li[data-role=user] img").length >= 2'), 'reopened chat did not restore persisted attachments');
+});
+
+test('Extended context reads the live OMP policy, preserves drafts and never admits provider prompts', options, async t => {
+  const f = await createResumeFixture(omp);
+  let d, ui;
+  t.after(async () => { try { await ui?.close(); } finally { try { await d?.close(); } finally { await f.close(); } } });
+  const cwd = f.project('context'), overridden = f.project('overridden');
+  fs.appendFileSync(path.join(f.agent, 'config.yml'), 'setupVersion: 3\nextendedContext: true\n');
+  fs.mkdirSync(path.join(overridden, '.omp'), { recursive: true });
+  fs.writeFileSync(path.join(overridden, '.omp/config.yml'), 'extendedContext: false\n');
+  const saved = await f.seedChat(cwd, { text: 'Context policy fixture' });
+  const other = await f.seedChat(overridden, { text: 'Override fixture' });
+  const calls = f.server.completionCalls;
+  d = await privateDisplay(f.root, f.env); ui = await launch(f, d, cwd);
+  const app = await drive(ui);
+  const { read, check, idle, type, enter, rows, point, draft, openSaved } = app;
+  await idle();
+  const visible = '!document.getElementById("extended-context-chip").hidden';
+  await check(() => read(visible), 'pre-enabled policy was not read from OMP');
+  await type('keep my unsent draft');
+  await point('#clear-extended-context-chip');
+  await check(() => read('!busy && !(' + visible + ') && /context is off/i.test(turnStatus.textContent)'), 'chip did not switch off');
+  assert.equal(await draft(), 'keep my unsent draft');
+  await type('/extended');
+  await check(async () => (await rows('Commands')).length === 2, 'Expected two context choices');
+  assert.deepEqual(await rows('Commands'), ['/extended-context on', '/extended-context off']);
+  assert.equal(await read('document.querySelector(\'[data-command="/extended-context on"] use\').getAttribute("href")'), '#i-extended-context');
+  await point('[data-command="/extended-context on"]');
+  await check(() => read('!busy && ' + visible), 'RPC did not verify enabled');
+  assert.equal(await draft(), '');
+  assert.equal((await read('window.ompDesktop.composerExtendedContext(owner + 100, "off")')).status, 'unavailable');
+  await openSaved(saved);
+  await type('/plan'); await enter();
+  await check(() => read('interactive && activeMode === "plan" && !busy'), 'Plan writer did not open');
+  await type('/extended-context off'); await enter();
+  await check(() => read('!busy && /context is off/i.test(turnStatus.textContent)'), 'Plan writer did not verify policy');
+  await type('/extended-context on'); await enter();
+  await check(() => read('!busy && ' + visible), 'Plan writer did not enable policy');
+  await openSaved(other);
+  assert.equal(await read(visible), false, 'preview exposed another writer’s setting');
+  await type('/extended-context on'); await enter();
+  await check(() => read('!busy && /still off/i.test(turnStatus.textContent)'), 'effective override was not reported');
+  assert.equal(await read(visible), false);
+  assert.equal(f.server.completionCalls, calls);
+});
+
+test('Extended context confirms exact native replies, with no inferred state on missing or duplicated output', () => {
+  const { extendedContextOutput } = require('../chat/composer-commands.cjs');
+  for (const [action, text, enabled] of [
+    ['on', 'Extended context enabled.', true], ['off', 'Extended context disabled.', false],
+    ['status', 'Extended context is on.', true], ['status', 'Extended context is off.', false],
+  ]) {
+    const output = extendedContextOutput(action);
+    output.accept('Ignore this arbitrary model text');
+    assert.throws(() => output.confirm());
+    output.accept(text);
+    assert.equal(output.confirm(), enabled);
+    output.accept(text);
+    assert.throws(() => output.confirm());
+  }
+  assert.throws(() => extendedContextOutput('toggle'));
 });

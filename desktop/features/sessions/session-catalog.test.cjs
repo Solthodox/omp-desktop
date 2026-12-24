@@ -564,3 +564,23 @@ test('saved-title search reuses normalized title keys per snapshot, paginates, r
   const oldExact = await catalog.search({ query: 'alpha beta' });
   assert.equal(oldExact.hits.some(h => h.row.id === rows[5].id), false);
 });
+
+test('native parent links resolve only verified rows in the same catalog and expire on removal', async t => {
+  const root = scratch(t), directory = path.join(root, 'journals'), catalog = new SessionCatalog();
+  const opts = { ...scope(root), sessionDir: directory };
+  const source = journal(directory, root, 'Parent');
+  const child = journal(directory, root, 'Child', { header: { parentSession: source.file } });
+  const external = journal(path.join(root, 'other-profile'), root, 'Unrelated');
+  const forged = journal(directory, root, 'External reference', { header: { parentSession: external.file } });
+  const continuation = journal(directory, root, 'Continuation', { header: { parentSession: source.id, continuationOf: source.id } });
+  const list = await rows(catalog, opts);
+  const get = id => list.find(row => row.id === id).handle;
+  const preview = await catalog.preview(get(child.id));
+  assert.equal(preview.parentLink.status, 'ready');
+  assert.equal(preview.parentLink.row.id, source.id);
+  assert.equal(preview.parentLink.row.path, undefined);
+  assert.deepEqual((await catalog.preview(get(forged.id))).parentLink, { status: 'unavailable' });
+  assert.equal((await catalog.preview(get(continuation.id))).parentLink, undefined);
+  fs.unlinkSync(source.file);
+  assert.deepEqual((await catalog.preview(get(child.id))).parentLink, { status: 'unavailable' });
+});

@@ -86,20 +86,99 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     } catch { /* fall through */ }
     try { void navigator.clipboard?.writeText(text); } catch { /* ignore */ }
   };
-  const hashText = value => {
-    let hash = 0;
-    for (const ch of String(value || '')) hash = ((hash * 31) + ch.codePointAt(0)) >>> 0;
-    return hash;
+  // Display aliases only. OMP still owns provider discovery, credentials and login IDs.
+  // Only values from this local table can become an asset filename.
+  const marks = new Map();
+  for (const family of [
+    'openai openai-codex openai-codex-device',
+    'anthropic anthropic-long-lived',
+    'antigravity antigravity-cli google-antigravity',
+    'deepseek',
+    'google google-ai-ultra google-ai-plan google-gemini-cli google-ai-studio',
+    'cursor',
+    'google-vertex',
+    'azure azure-openai azure-openai-responses',
+    'openrouter',
+    'xai xai-oauth',
+    'github-copilot',
+    'gitlab gitlab-duo gitlab-duo-agent',
+    'mistral',
+    'groq',
+    'amazon-bedrock bedrock-mantle',
+    'baseten',
+    'cerebras',
+    'cloudflare-ai-gateway cloudflare-workers-ai',
+    'deepinfra',
+    'fireworks-ai firepass fireworks',
+    'huggingface',
+    'inception',
+    'kimi-for-coding kimi-code kimi-code-global moonshot moonshotai',
+    'lmstudio lm-studio',
+    'meta muse-code',
+    'minimax minimax-cn minimax-code minimax-code-cn',
+    'nvidia',
+    'ollama-cloud ollama',
+    'opencode opencode-zen opencode-go',
+    'perplexity',
+    'siliconflow siliconflow-cn',
+    'synthetic',
+    'togetherai together',
+    'vercel vercel-ai-gateway',
+    'xiaomi xiaomi-token-plan-ams xiaomi-token-plan-cn xiaomi-token-plan-sgp',
+    'zai zai-coding-plan zhipu-coding-plan',
+    'alibaba alibaba-coding-plan alibaba-token-plan qwen-portal',
+    'nano-gpt nanogpt',
+    'venice',
+    'scaleway',
+    'chutes',
+    'kilo',
+  ]) {
+    const ids = family.split(' ');
+    for (const id of ids) marks.set(id, ids[0]);
+  }
+  const brandHue = new Map(Object.entries({
+    openai: 159, anthropic: 21, antigravity: 235, deepseek: 218, google: 214,
+    'github-copilot': 257, openrouter: 226, 'kimi-for-coding': 248, mistral: 31,
+  }));
+  const markHash = value => {
+    let hash = 2166136261;
+    for (const ch of value) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619);
+    return hash >>> 0;
   };
-  const monogram = (label, seed) => {
-    const tile = h('span', 'omp-providers-monogram', '');
-    const source = String(label || '').trim();
-    tile.textContent = (source.match(/[A-Za-z0-9]/)?.[0] || source[0] || '?').toUpperCase();
-    const hue = hashText(seed || label) % 360;
-    tile.style.background = `hsl(${hue} 26% 30%)`;
-    tile.style.color = `hsl(${hue} 45% 82%)`;
-    tile.setAttribute('aria-hidden', 'true');
+  const providerMark = (id, brand = marks.get(id)) => {
+    const hash = markHash(brand || id);
+    const tile = h('span', 'omp-provider-mark');
+    tile.setAttribute('aria-hidden', 'true'); // The adjacent label already names the provider.
+    tile.style.setProperty('--provider-hue', String(brandHue.get(brand) ?? hash % 360));
+    if (brand) {
+      const img = h('img');
+      img.alt = '';
+      img.draggable = false;
+      img.src = `../../providers/marks/${brand}.svg`;
+      tile.append(img);
+    } else {
+      // A symmetric fingerprint. SVG geometry contains only locally generated numbers.
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('focusable', 'false');
+      const shape = document.createElementNS(ns, 'path');
+      let d = '';
+      for (let y = 0; y < 5; y++) {
+        for (let x = 0; x < 5; x++) {
+          const bit = y * 3 + Math.min(x, 4 - x);
+          if (((hash >>> bit) & 1) || (x === 2 && y === 2)) d += `M${2.5 + x * 4} ${2.5 + y * 4}h3v3h-3z`;
+        }
+      }
+      shape.setAttribute('d', d);
+      svg.append(shape);
+      tile.append(svg);
+    }
     return tile;
+  };
+  const groupMark = group => {
+    const family = marks.get(group.members[0].id);
+    return family && group.members.every(member => marks.get(member.id) === family) ? family : null;
   };
   const methodLabel = provider => METHOD_LABELS[provider?.loginKind] || 'Custom sign-in';
   const providerName = provider => (provider?.stored && provider?.connectedName) ? provider.connectedName : (provider?.name || provider?.id || 'Provider');
@@ -125,6 +204,9 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
   let search = '';
   let reloadPending = false;
   let loginSerial = 0;
+  // A prompt may be closed while its native start/cancel handshake is in flight.
+  // Close the dialog immediately, but serialize the next start with that handoff.
+  let loginHandoff = Promise.resolve();
   let activeLogin = null;
   let dialogState = null;
   let returnFocus = null;
@@ -244,7 +326,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
       row.title = 'Unavailable in this environment.';
     }
     const name = providerName(provider);
-    row.append(monogram(name, provider.id));
+    row.append(providerMark(provider.id));
     const copy = h('span', 'omp-provider-copy');
     copy.append(h('strong', 'omp-provider-name', name));
     let detail = methodLabel(provider);
@@ -281,7 +363,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
       row.classList.add('is-unavailable');
       row.title = 'Unavailable in this environment.';
     }
-    row.append(monogram(group.title, group.title));
+    row.append(providerMark(group.title, groupMark(group)));
     const copy = h('span', 'omp-provider-copy');
     copy.append(h('strong', 'omp-provider-name', group.title));
     copy.append(h('span', 'omp-provider-detail', group.label || `${group.members.length} sign-in methods`));
@@ -312,7 +394,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
       state.setAttribute('role', 'alert');
       state.append(h('p', '', loadError));
       const retry = button('Retry', 'omp-providers-button omp-providers-retry');
-      retry.addEventListener('click', () => { void load(); });
+      retry.addEventListener('click', () => { void load({ refresh: true }); });
       state.append(retry);
       list.append(state);
       return;
@@ -331,14 +413,14 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     }
   }
 
-  async function load() {
+  async function load({ refresh = false } = {}) {
     if (loading) { reloadPending = true; return; }
     loading = true;
     loadError = null;
     refreshBtn.disabled = true;
     renderList();
     let result = null;
-    try { result = await api.providersList({}); }
+    try { result = await api.providersList(refresh ? { refresh: true } : {}); }
     catch { result = null; }
     loading = false;
     refreshBtn.disabled = false;
@@ -357,12 +439,12 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     }
   }
 
-  function showDialogHeader({ title, seed, badge }) {
+  function showDialogHeader({ title, seed, badge, brand }) {
     dialog.replaceChildren();
     const titleId = 'omp-provider-dialog-title';
     dialog.setAttribute('aria-labelledby', titleId);
     const header = h('header', 'omp-provider-dialog-head');
-    header.append(monogram(title, seed));
+    header.append(providerMark(seed, brand));
     const heading = h('div', 'omp-provider-dialog-heading');
     const h2 = h('h2', 'omp-provider-dialog-title', title);
     h2.id = titleId;
@@ -382,12 +464,13 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     return { body, close };
   }
 
-  function cancelLoginFireAndForget(loginId) {
+  async function cancelLogin(loginId) {
     if (!loginId || typeof api.providersLoginCancel !== 'function') return;
-    try {
-      const pending = api.providersLoginCancel({ loginId });
-      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-    } catch { /* ignore */ }
+    try { await api.providersLoginCancel({ loginId }); } catch { /* host guards the next start */ }
+  }
+
+  function queueLoginCancel(loginId) {
+    loginHandoff = loginHandoff.then(() => cancelLogin(loginId));
   }
 
   function dismissDialogSilently() {
@@ -404,7 +487,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     const login = activeLogin;
     activeLogin = null;
     ++loginSerial;
-    if (login?.loginId) cancelLoginFireAndForget(login.loginId);
+    if (login?.loginId) queueLoginCancel(login.loginId);
     dialogState = null;
     if (dialog.open) dialog.close();
     dialog.replaceChildren();
@@ -416,7 +499,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
   function openGroupView(group) {
     dialogState = { type: 'group', group };
     const { body, close } = showDialogHeader({
-      title: group.title, seed: group.title, badge: group.label || `${group.members.length} sign-in methods`,
+      title: group.title, seed: group.title, brand: groupMark(group), badge: group.label || `${group.members.length} sign-in methods`,
     });
     const methods = h('div', 'omp-provider-method-list');
     for (const member of group.members) {
@@ -429,6 +512,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
         row.title = 'Unavailable in this environment.';
         row.classList.add('is-unavailable');
       }
+      row.append(providerMark(member.id));
       const copy = h('span', 'omp-provider-copy');
       copy.append(h('strong', 'omp-provider-name', member.name));
       const detail = hasAccounts(member) ? accountLabelFor(member) : '';
@@ -719,7 +803,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
         acceptBtn.disabled = true;
         view.statusLine.hidden = false;
         view.statusText.textContent = 'Cancelling…';
-        cancelLoginFireAndForget(login.loginId);
+        queueLoginCancel(login.loginId);
       });
       acceptBtn.addEventListener('click', async () => {
         if (busy) return;
@@ -897,25 +981,31 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     if (activeLogin) {
       const previous = activeLogin.loginId;
       activeLogin = null;
-      cancelLoginFireAndForget(previous);
+      queueLoginCancel(previous);
     }
     ++loginSerial;
     const serial = loginSerial;
     const view = openLoginView(provider);
-    let started = null;
-    try { started = await api.providersLoginStart({ providerId: provider.id }); }
-    catch { started = null; }
-    if (serial !== loginSerial || dialogState?.type !== 'login' || dialogState.providerId !== provider.id) {
-      if (started?.status === 'started' && typeof started.loginId === 'string') cancelLoginFireAndForget(started.loginId);
-      return;
-    }
-    if (started?.status !== 'started' || typeof started.loginId !== 'string' || !started.loginId) {
-      showLoginErrorView(provider, startFailureMessage(started));
-      return;
-    }
-    activeLogin = {
-      loginId: started.loginId, providerId: provider.id, provider, promptId: null, view,
+    const isCurrent = () => serial === loginSerial && dialogState?.type === 'login' && dialogState.providerId === provider.id;
+    const start = async () => {
+      if (!isCurrent()) return;
+      let started = null;
+      try { started = await api.providersLoginStart({ providerId: provider.id }); }
+      catch { /* show the ordinary unavailable state */ }
+      if (!isCurrent()) {
+        if (started?.status === 'started') await cancelLogin(started.loginId);
+        return;
+      }
+      if (started?.status !== 'started' || typeof started.loginId !== 'string' || !started.loginId) {
+        showLoginErrorView(provider, startFailureMessage(started));
+        return;
+      }
+      activeLogin = {
+        loginId: started.loginId, providerId: provider.id, provider, promptId: null, view,
+      };
     };
+    loginHandoff = loginHandoff.then(start, start);
+    return loginHandoff;
   }
 
   function handleProviderEvent(event) {
@@ -959,7 +1049,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     search = searchInput.value;
     renderList();
   });
-  refreshBtn.addEventListener('click', () => { void load(); });
+  refreshBtn.addEventListener('click', () => { void load({ refresh: true }); });
   renderList();
 
   return {

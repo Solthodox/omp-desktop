@@ -28,6 +28,8 @@ window.createSideChatPanel = function createSideChatPanel({
   let historyRequest = 0;
   let starting = false;
   let newTopicSelected = false;
+  // Null is a deliberate new topic; undefined means no quotation-bound draft.
+  let pinnedDraftTopic, focusAfterShow = false;
   const latest = record => record.followUps?.at(-1) || record;
 
   function setStatus(message = '', isError = false) {
@@ -50,7 +52,8 @@ window.createSideChatPanel = function createSideChatPanel({
     attachBtn.disabled = !available || busy;
     newTopicBtn.disabled = !available || busy;
     sendBtn.hidden = busy;
-    sendBtn.disabled = !available || (!inputEl.value.trim() && attachedFiles.length === 0);
+    const missingTopic = pinnedDraftTopic != null && !records.some(record => record.id === pinnedDraftTopic);
+    sendBtn.disabled = !available || missingTopic || (!inputEl.value.trim() && attachedFiles.length === 0);
     stopBtn.hidden = !busy;
     stopBtn.disabled = !busy || starting;
     inputEl.placeholder = !available
@@ -93,7 +96,14 @@ window.createSideChatPanel = function createSideChatPanel({
 
   function renderTopicSelector() {
     topicSelect.replaceChildren();
-    topicSelect.hidden = records.length === 0;
+    topicSelect.hidden = records.length === 0 && !activeRecordId;
+    if (activeRecordId && !records.some(record => record.id === activeRecordId)) {
+      const missing = document.createElement('option');
+      missing.value = activeRecordId;
+      missing.textContent = 'Original topic unavailable';
+      missing.selected = true;
+      topicSelect.append(missing);
+    }
     if (!activeRecordId) {
       const option = document.createElement('option');
       option.value = '';
@@ -333,11 +343,16 @@ window.createSideChatPanel = function createSideChatPanel({
     closeFileMenu();
     const current = generation;
     const targetRecordId = newTopic ? undefined : activeRecordId || undefined;
+    const preserveQuotedDraft = newTopic && pinnedDraftTopic !== undefined;
+    if (!newTopic && pinnedDraftTopic != null && !records.some(record => record.id === pinnedDraftTopic)) {
+      setStatus('The original topic is unavailable. Choose a topic before sending.', true);
+      return false;
+    }
     starting = true;
     historyRequest++;
     syncControls();
     let result;
-    try { result = await onAsk?.({ question, recordId: targetRecordId, files }); }
+    try { result = await onAsk?.({ question, recordId: targetRecordId, files }, () => current === generation); }
     catch { result = null; }
     if (current !== generation) return false;
     starting = false;
@@ -349,13 +364,14 @@ window.createSideChatPanel = function createSideChatPanel({
     if (!newTopic) {
       inputEl.value = '';
       attachedFiles = [];
+      pinnedDraftTopic = undefined;
       renderAttachedFiles();
     }
     if (result.record) {
-      activeRecordId = result.record.id;
+      if (!preserveQuotedDraft) activeRecordId = result.record.id;
       ingestRecord(result.record);
     }
-    newTopicSelected = false;
+    if (!preserveQuotedDraft) newTopicSelected = false;
     renderFeed();
     return true;
   }
@@ -375,7 +391,7 @@ window.createSideChatPanel = function createSideChatPanel({
       records.unshift(record);
     }
     records.sort((a, b) => (b.createdAt - a.createdAt) || a.id.localeCompare(b.id));
-    if (starting || (!activeRecordId && !newTopicSelected)) activeRecordId = record.id;
+    if (pinnedDraftTopic === undefined && (starting || (!activeRecordId && !newTopicSelected))) activeRecordId = record.id;
     if (latest(record).status === 'running') runningRecordId = record.id;
     else if (runningRecordId === record.id) runningRecordId = null;
     renderFeed();
@@ -395,12 +411,15 @@ window.createSideChatPanel = function createSideChatPanel({
   topicSelect.addEventListener('change', () => {
     activeRecordId = topicSelect.value || null;
     newTopicSelected = !activeRecordId;
+    if (pinnedDraftTopic !== undefined) pinnedDraftTopic = activeRecordId;
+    setStatus('');
     renderFeed();
   });
 
   newTopicBtn.addEventListener('click', () => {
     activeRecordId = null;
     newTopicSelected = true;
+    if (pinnedDraftTopic !== undefined) pinnedDraftTopic = null;
     setStatus('');
     renderFeed();
     inputEl.focus();
@@ -453,6 +472,11 @@ window.createSideChatPanel = function createSideChatPanel({
   return {
     show() {
       renderFeed();
+      if (focusAfterShow && !inputEl.disabled && inputEl.getClientRects().length) {
+        focusAfterShow = false;
+        inputEl.focus();
+        inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
+      }
       if (available) void this.refreshHistory();
     },
     hide() {
@@ -470,6 +494,8 @@ window.createSideChatPanel = function createSideChatPanel({
       historyRequest++;
       inputEl.value = '';
       starting = newTopicSelected = false;
+      pinnedDraftTopic = undefined;
+      focusAfterShow = false;
       records = [];
       activeRecordId = null;
       runningRecordId = null;
@@ -495,9 +521,28 @@ window.createSideChatPanel = function createSideChatPanel({
             turn.status = 'interrupted';
           }
         }
-        if (!newTopicSelected && !records.some(r => r.id === activeRecordId)) activeRecordId = records[0]?.id || null;
+        if (pinnedDraftTopic !== undefined) {
+          activeRecordId = pinnedDraftTopic;
+          if (activeRecordId && !records.some(record => record.id === activeRecordId))
+            setStatus('The original topic is unavailable. Choose a topic before sending.', true);
+        } else if (!newTopicSelected && !records.some(r => r.id === activeRecordId)) activeRecordId = records[0]?.id || null;
         renderFeed();
       } else setStatus('Could not load side chat history. Reopen Side chat to retry.', true);
+    },
+    canStageQuote() {
+      return available && !isRunning();
+    },
+    stageQuote(excerpt) {
+      if (!this.canStageQuote()) return { message: 'Wait for the side chat to finish before adding a quote.' };
+      const result = window.quoteChatSelectionDraft(inputEl.value, excerpt, inputEl.maxLength);
+      if (result.message) return result;
+      if (pinnedDraftTopic === undefined) pinnedDraftTopic = activeRecordId;
+      if (!pinnedDraftTopic) newTopicSelected = true;
+      inputEl.value = result.value;
+      closeFileMenu();
+      renderFeed();
+      focusAfterShow = true;
+      return result;
     },
     askNewTopic(question) {
       return submitQuestion(question, { newTopic: true });

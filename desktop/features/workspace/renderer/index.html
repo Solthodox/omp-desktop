@@ -21,10 +21,12 @@
   <link rel="stylesheet" href="../../subagents/renderer.css">
   <link rel="stylesheet" href="../../settings/renderer.css">
   <link rel="stylesheet" href="../../providers/subscription-usage.css">
+  <link rel="stylesheet" href="../../plugins/renderer.css">
   <link rel="stylesheet" href="../../providers/renderer.css">
   <link rel="stylesheet" href="../../tools/rpc-ask.css">
   <link rel="stylesheet" href="../../browser/browser-panel.css">
   <link rel="stylesheet" href="../../chat/side-chat-panel.css">
+  <link rel="stylesheet" href="../../chat/selection-actions.css">
   <link rel="stylesheet" href="../../chat/vibe-worker-panel.css">
   <link rel="stylesheet" href="../../chat/todo-card.css">
   <link rel="stylesheet" href="../../audit/audit-panel.css">
@@ -32,6 +34,7 @@
   <link rel="stylesheet" href="../../computer-use/renderer.css">
   <link rel="stylesheet" href="../../live-assistant/workspace.css">
   <link rel="stylesheet" href="../../codex-dot/renderer.css">
+  <link rel="stylesheet" href="../../review/renderer.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/vendor/marked.umd.js"></script>
   <script defer src="../../chat/render-markdown.js"></script>
@@ -44,6 +47,7 @@
   <script defer src="../../chat/interactive/goal-card.js"></script>
   <script defer src="../../settings/renderer.js"></script>
   <script defer src="../../providers/subscription-usage.js"></script>
+  <script defer src="../../plugins/renderer.js"></script>
   <script defer src="../../providers/renderer.js"></script>
   <script defer src="../../subagents/renderer.js"></script>
   <script defer src="../rails.js"></script>
@@ -68,6 +72,7 @@
   <script defer src="../panels.js"></script>
   <script defer src="../shell-panel.js"></script>
   <script defer src="../../browser/browser-panel.js"></script>
+  <script defer src="../../chat/selection-actions.js"></script>
   <script defer src="../../chat/side-chat-panel.js"></script>
   <script defer src="../../chat/vibe-worker-panel.js"></script>
   <script defer src="../../chat/todo-card.js"></script>
@@ -86,6 +91,7 @@
   <script defer src="../../sessions/session-load-status.js"></script>
   <script defer src="../../live-assistant/inline-dictation.js"></script>
   <script defer src="../../codex-dot/renderer.js"></script>
+  <script defer src="../../review/renderer.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -101,11 +107,13 @@
     <symbol id="i-model" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm-8 4.5 8 4.5 8-4.5M12 12v9"/></symbol>
     <symbol id="i-llama" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h5"/></symbol>
     <symbol id="i-effort" viewBox="0 0 24 24"><path d="M4 19h16M6 15v-3m4 3V9m4 6V6m4 9V3"/></symbol>
+    <symbol id="i-extended-context" viewBox="0 0 24 24"><path d="M8 3H4a1 1 0 0 0-1 1v4m13-5h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m13-5v4a1 1 0 0 1-1 1h-4M7 10l5-3 5 3-5 3-5-3Zm0 4 5 3 5-3"/></symbol>
     <symbol id="i-advisor" viewBox="0 0 24 24"><path d="M5 5h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2Zm3 5 2 2 5-5"/></symbol>
     <symbol id="i-mcp" viewBox="0 0 24 24"><path d="m8 3 4 4m3-1 4 4M6 8l8-3 6 6-3 8-5 1-7-7 1-5Zm4 8-5 5M14 9l-4 4m7-1-4 4"/></symbol>
     <symbol id="i-skill" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></symbol>
     <symbol id="i-sessions" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/></symbol>
     <symbol id="i-workspace" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M15 4v16"/></symbol>
+    <symbol id="i-plugins" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14v7M14 17.5h7"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h10m6 0h2"/><circle cx="10" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8m-3 3 3 3m-6 0 2 2"/></symbol>
     <symbol id="i-new" viewBox="0 0 24 24"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M10 14l.8-3.7 7.4-7.4a2.1 2.1 0 0 1 3 3l-7.4 7.4L10 14Zm6.7-9.6 3 3"/></symbol>
@@ -263,12 +271,18 @@
           <ul id="sessions-inline-results" aria-label="Matching saved chats"></ul>
           <button type="button" id="session-search-more" hidden>Search more</button>
         </section>
-        <button id="codex-dot-nav" class="codex-dot-nav" type="button" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
-          <span id="codex-dot-nav-label" class="codex-dot-nav-label">Dot</span>
-          <span id="codex-dot-nav-badge" class="codex-dot-nav-status" hidden aria-hidden="true"></span>
-        </button>
-        <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
+        <div class="workspace-primary-nav" role="group" aria-label="Workspace navigation">
+          <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
+          <button id="codex-dot-nav" class="codex-dot-nav" type="button" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
+            <span id="codex-dot-nav-label" class="codex-dot-nav-label">Dot</span>
+            <span id="codex-dot-nav-badge" class="codex-dot-nav-status" hidden aria-hidden="true"></span>
+          </button>
+          <button id="code-review-nav" type="button" disabled aria-haspopup="dialog">
+            <svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Code Review
+          </button>
+          <button id="plugins-nav" class="codex-dot-nav" type="button"><svg class="icon" aria-hidden="true"><use href="#i-plugins"/></svg>Plugins</button>
+        </div>
         <button id="return-to-other-chat" type="button" hidden aria-hidden="true"></button>
         <section id="unsent-section" aria-labelledby="unsent-heading" hidden>
           <h3 id="unsent-heading" class="section-label">Unsent chats</h3>
@@ -371,6 +385,36 @@
       </div>
     </nav>
     <div id="resize-sessions" class="rail-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Sessions width" aria-controls="sessions-rail" title="Drag to resize Sessions, or use the arrow keys"></div>
+    <section id="plugins-view" aria-label="OMP Plugins" hidden>
+      <div class="plugins-shell">
+        <header class="plugins-heading">
+          <div><h1>Plugins</h1><p>Manage plugins from the installed OMP, in your current profile and workspace.</p></div>
+          <button id="plugins-close" type="button" class="icon-button" aria-label="Return to chat" title="Return to chat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+        </header>
+        <div class="plugins-toolbar">
+          <div class="plugins-tabs" role="group" aria-label="Plugin view">
+            <button id="plugins-installed" type="button" aria-pressed="true">Installed</button>
+            <button id="plugins-discover" type="button" aria-pressed="false">Discover</button>
+            <button id="plugins-codex" type="button" aria-pressed="false" title="Browse OpenAI’s Codex plugin catalog">Codex catalog</button>
+          </div>
+          <input id="plugins-search" type="search" placeholder="Search plugins…" aria-label="Search plugins">
+          <label id="plugins-scope-wrap" class="plugins-meta"><select id="plugins-scope" aria-label="Installation scope" hidden><option value="user">Selected profile</option><option value="project">This project</option></select></label>
+          <button id="plugins-add" type="button">Add marketplace</button>
+          <button id="plugins-refresh" class="icon-button" type="button" aria-label="Refresh plugin inventory" title="Refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+        </div>
+        <div class="plugins-view-options">
+          <p id="plugins-status" role="status" aria-live="polite"></p>
+          <div class="plugins-display-controls">
+            <div class="plugins-tabs" role="group" aria-label="Catalog layout">
+              <button id="plugins-grid" type="button" aria-pressed="true" title="Grid view">▦ <span>Grid</span></button>
+              <button id="plugins-list" type="button" aria-pressed="false" title="List view">☰ <span>List</span></button>
+            </div>
+            <label class="plugins-size-label">Size <select id="plugins-size" aria-label="Plugin card size"><option value="small">Small</option><option value="medium" selected>Medium</option><option value="large">Large</option></select></label>
+          </div>
+        </div>
+        <div id="plugins-results"></div>
+      </div>
+    </section>
     <section id="codex-dot-view" class="codex-dot-view" aria-label="Codex Dot" hidden>
       <header class="codex-dot-header">
         <div class="codex-dot-heading">
@@ -378,37 +422,39 @@
           <h2 id="codex-dot-title">Dot</h2>
         </div>
         <div class="codex-dot-toolbar">
-          <button id="codex-dot-pc-toggle" class="codex-dot-pc-btn" type="button" aria-expanded="false" aria-controls="codex-dot-pc-drawer" title="Manage local PC connection">
+          <span id="codex-dot-pc-toggle" class="codex-dot-pc-btn" title="PC connection status" hidden>
             <span class="codex-dot-pc-dot" aria-hidden="true"></span>
-            <span id="codex-dot-pc-label">Connect PC</span>
-          </button>
-          <span class="codex-dot-divider" aria-hidden="true"></span>
+            <span id="codex-dot-pc-label">Checking PC…</span>
+          </span>
+          <button id="codex-dot-chat-toggle" class="codex-dot-chat-toggle" type="button" aria-controls="codex-dot-stage" aria-expanded="false" disabled>Open chat</button>
           <div class="codex-dot-icon-group" role="group" aria-label="Dot view controls">
             <button id="codex-dot-back" class="icon-button" type="button" title="Back" aria-label="Back" hidden disabled><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
-            <button id="codex-dot-reload" class="icon-button" type="button" title="Reload" aria-label="Reload"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
-            <button id="codex-dot-home" class="icon-button" type="button" title="Go to Dot home" aria-label="Go to Dot home"><svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg></button>
-            <button id="codex-dot-external" class="icon-button" type="button" title="Open in browser" aria-label="Open in browser"><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></button>
+            <button id="codex-dot-reload" class="icon-button" hidden type="button" title="Reload" aria-label="Reload"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+            <button id="codex-dot-home" class="icon-button" hidden type="button" title="Go to Dot home" aria-label="Go to Dot home"><svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg></button>
+            <button id="codex-dot-external" class="icon-button" hidden type="button" title="Open in browser" aria-label="Open in browser"><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></button>
             <button id="codex-dot-settings" class="icon-button" type="button" title="Codex Dot settings" aria-label="Codex Dot settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
             <button id="codex-dot-return" class="icon-button" type="button" title="Return to OMP chat" aria-label="Return to OMP chat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
           </div>
         </div>
       </header>
+      <p id="codex-dot-chat-error" class="codex-dot-chat-error" role="status" hidden></p>
       <section id="codex-dot-pc-drawer" class="codex-dot-pc-drawer" aria-label="Local PC Dot connection" hidden>
         <div class="codex-dot-pc-drawer-inner">
+          <div class="codex-dot-overview">
+            <p class="codex-dot-eyebrow">Dot workspace</p>
+            <h3>This computer</h3>
+            <p>Connect your PC here. The chat browser loads only when you choose <strong>Open chat</strong>.</p>
+          </div>
           <div class="codex-dot-pc-card">
             <div class="codex-dot-pc-drawer-head">
               <div class="codex-dot-pc-drawer-title-row">
-                <h3 id="codex-dot-pc-drawer-title">Connect this PC to Dot</h3>
+                <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
+                <h3 id="codex-dot-pc-drawer-title">PC connection</h3>
                 <span id="codex-dot-pc-drawer-badge" class="codex-dot-pc-state-badge">Disconnected</span>
               </div>
-              <button id="codex-dot-pc-close" class="icon-button" type="button" title="Close panel" aria-label="Close panel"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
             </div>
-            <p class="codex-dot-pc-intro">Runs your unmodified installed <code>codex exec-server</code> while connected so your Dot can reach this Linux PC from desktop or phone without opening Codex Desktop. Reads <code>~/.codex/auth.json</code> read-only and stops when you disconnect or close OMP Desktop.</p>
-            <dl class="codex-dot-pc-dl">
-              <div class="codex-dot-pc-dl-row"><dt>Codex sign-in</dt><dd id="codex-dot-pc-auth">Checking…</dd></div>
-              <div class="codex-dot-pc-dl-row"><dt>Installed CLI</dt><dd id="codex-dot-pc-cli">Checking…</dd></div>
-              <div class="codex-dot-pc-dl-row"><dt>This PC</dt><dd id="codex-dot-pc-daemon">Checking…</dd></div>
-            </dl>
+            <p class="codex-dot-pc-intro">Make this PC available to Dot wherever you chat. Closing the chat leaves the connection alone; disconnect here or quit OMP Desktop to stop it.</p>
+            <p id="codex-dot-pc-daemon" class="codex-dot-pc-current">Checking this PC…</p>
             <p id="codex-dot-pc-message" class="codex-dot-pc-status" role="status"></p>
             <div class="codex-dot-pc-actions">
               <button id="codex-dot-pc-start" class="primary" type="button" disabled>Connect this PC</button>
@@ -416,33 +462,40 @@
               <button id="codex-dot-pc-detach" class="quiet codex-dot-danger-btn" type="button" disabled>Detach from Dot</button>
               <button id="codex-dot-pc-refresh" class="quiet" type="button">Refresh</button>
             </div>
-            <section class="codex-dot-computer-section" aria-labelledby="codex-dot-computer-heading">
-              <h4 id="codex-dot-computer-heading">Let Dot control this PC</h4>
-              <p class="codex-dot-pc-intro">Separate from Connect this PC. Private desktop uses its own X11 display, window manager, DBus session, and browser profile, but shares your user account’s files and network.</p>
-              <div class="codex-dot-computer-controls">
-                <label class="codex-dot-computer-field">
-                  <span>Target</span>
-                  <select id="codex-dot-computer-target">
-                    <option value="current">Current desktop</option>
-                    <option value="private">Private desktop (works while locked)</option>
-                  </select>
-                </label>
-                <label class="codex-dot-computer-field">
-                  <span>Duration</span>
-                  <select id="codex-dot-computer-mode">
-                    <option value="session">Until disconnected or stopped</option>
-                    <option value="always">Always for this Dot</option>
-                  </select>
-                </label>
-              </div>
-              <p id="codex-dot-computer-status" class="codex-dot-pc-status" role="status">Off.</p>
-              <div class="codex-dot-pc-actions">
-                <button id="codex-dot-computer-apply" class="primary" type="button" disabled>Grant access…</button>
-                <button id="codex-dot-computer-revoke" class="quiet codex-dot-danger-btn" type="button" disabled>Revoke access</button>
-                <button id="codex-dot-computer-preview" class="quiet" type="button" disabled>Preview private desktop</button>
-              </div>
-            </section>
+            <details class="codex-dot-connection-details">
+              <summary>Connection details</summary>
+              <dl class="codex-dot-pc-dl">
+                <div class="codex-dot-pc-dl-row"><dt>Codex sign-in</dt><dd id="codex-dot-pc-auth">Checking…</dd></div>
+                <div class="codex-dot-pc-dl-row"><dt>Installed CLI</dt><dd id="codex-dot-pc-cli">Checking…</dd></div>
+              </dl>
+            </details>
           </div>
+          <section class="codex-dot-pc-card codex-dot-computer-section" aria-labelledby="codex-dot-computer-heading">
+            <h4 id="codex-dot-computer-heading">Let Dot control this PC</h4>
+            <p class="codex-dot-pc-intro">Separate from Connect this PC. Private desktop uses its own X11 display, window manager, DBus session, and browser profile, but shares your user account’s files and network.</p>
+            <div class="codex-dot-computer-controls">
+              <label class="codex-dot-computer-field">
+                <span>Target</span>
+                <select id="codex-dot-computer-target">
+                  <option value="current">Current desktop</option>
+                  <option value="private">Private desktop (works while locked)</option>
+                </select>
+              </label>
+              <label class="codex-dot-computer-field">
+                <span>Duration</span>
+                <select id="codex-dot-computer-mode">
+                  <option value="session">Until disconnected or stopped</option>
+                  <option value="always">Always for this Dot</option>
+                </select>
+              </label>
+            </div>
+            <p id="codex-dot-computer-status" class="codex-dot-pc-status" role="status">Off.</p>
+            <div class="codex-dot-pc-actions">
+              <button id="codex-dot-computer-apply" class="primary" type="button" disabled>Grant access…</button>
+              <button id="codex-dot-computer-revoke" class="quiet codex-dot-danger-btn" type="button" disabled>Revoke access</button>
+              <button id="codex-dot-computer-preview" class="quiet" type="button" disabled>Preview private desktop</button>
+            </div>
+          </section>
         </div>
       </section>
       <dialog id="codex-dot-computer-preview-dialog" class="codex-dot-preview-dialog" aria-labelledby="codex-dot-computer-preview-title">
@@ -453,7 +506,7 @@
         <p id="codex-dot-computer-preview-status" class="codex-dot-pc-status" role="status"></p>
         <img id="codex-dot-computer-preview-image" class="codex-dot-preview-image" alt="Private desktop preview">
       </dialog>
-      <div id="codex-dot-stage" class="codex-dot-stage">
+      <div id="codex-dot-stage" class="codex-dot-stage" hidden>
         <p id="codex-dot-stage-message" class="codex-dot-stage-message" role="status">Loading…</p>
       </div>
     </section>
@@ -523,6 +576,16 @@
               <div id="activity-summary"></div>
             </div>
           </aside>
+          <div id="chat-parent-divider" class="chat-parent-divider" hidden>
+            <span class="chat-parent-rule" aria-hidden="true"></span>
+            <button type="button" id="chat-parent-link" title="Open the original chat"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg><span>Continued from chat</span></button>
+            <span id="chat-parent-unavailable" hidden><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Continued from chat · Original unavailable</span>
+            <span class="chat-parent-rule" aria-hidden="true"></span>
+          </div>
+          <div id="chat-fork-menu" popover="auto" role="menu" aria-label="Reply actions" tabindex="-1">
+            <button type="button" id="chat-fork-action" role="menuitem" aria-describedby="chat-fork-hint"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Branch in new chat</button>
+            <p id="chat-fork-hint" role="note" hidden></p>
+          </div>
           <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
           <nav id="turn-rail" class="turn-rail" aria-label="Conversation turns" hidden>
             <ol id="turn-rail-list" class="turn-rail-list" aria-label="User prompts"></ol>
@@ -651,6 +714,10 @@
                 </div>
               </div>
               <span id="advisor-chip" class="advisor-chip" hidden title="Advisor is enabled for this chat"><span aria-hidden="true">✦</span><span id="advisor-chip-label">Advisor</span><button id="clear-advisor-chip" class="advisor-chip-close" type="button" aria-label="Disable Advisor" title="Disable Advisor">×</button></span>
+              <span id="extended-context-chip" class="extended-context-chip" hidden title="Extended context is enabled in OMP. Only supported models use a larger window; premium pricing may apply.">
+                <svg class="icon" aria-hidden="true"><use href="#i-extended-context"/></svg><span>Extended context</span>
+                <button id="clear-extended-context-chip" type="button" class="advisor-chip-close" aria-label="Turn extended context off" title="Turn extended context off">×</button>
+              </span>
               <span id="computer-use-chip" class="computer-use-chip" hidden>
                 <span class="computer-use-dot" aria-hidden="true"></span>
                 <span id="computer-use-state-label">Observing</span>
@@ -982,6 +1049,36 @@
       </template>
     </aside>
   </main>
+  <dialog id="code-review-dialog" class="code-review-dialog" aria-labelledby="code-review-title">
+    <div class="code-review-title-row">
+      <span class="code-review-title-icon"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg></span>
+      <div><h2 id="code-review-title">Code Review</h2><p class="scope-note">Powered by your installed OMP</p></div>
+    </div>
+    <div class="code-review-location"><small>Workspace</small><strong id="code-review-workspace"></strong></div>
+    <fieldset class="code-review-targets">
+      <legend>What would you like to review?</legend>
+      <label class="code-review-target">
+        <input type="radio" name="code-review-target" value="uncommitted" checked>
+        <span><strong>Uncommitted changes</strong><small>Review staged and unstaged changes in the working tree.</small></span>
+      </label>
+      <label class="code-review-target">
+        <input type="radio" name="code-review-target" value="base">
+        <span><strong>Compare with a base branch</strong><small>PR-style review of changes since the common ancestor.</small></span>
+      </label>
+      <label class="code-review-target">
+        <input type="radio" name="code-review-target" value="commit">
+        <span><strong>Review a commit</strong><small>Choose a recent commit offered by OMP.</small></span>
+      </label>
+    </fieldset>
+    <label id="code-review-choice-row" hidden><span id="code-review-choice-label"></span>
+      <select id="code-review-choice" aria-labelledby="code-review-choice-label"></select>
+    </label>
+    <p class="scope-note">Reviews open in a separate chat using your configured OMP models and tool policy. The existing chat and its draft are kept.</p>
+    <p id="code-review-status" role="status" aria-live="polite"></p>
+    <div class="code-review-actions"><button id="code-review-close" type="button">Cancel</button>
+      <button id="code-review-action" class="primary" type="button">Prepare review</button></div>
+  </dialog>
+
   <dialog id="llama-prompt-dialog" class="llama-prompt-dialog" aria-labelledby="llama-prompt-heading" aria-describedby="llama-prompt-message">
     <div class="llama-prompt-head">
       <span id="llama-prompt-icon" class="llama-prompt-icon" aria-hidden="true"><svg class="icon"><use href="#i-llama"/></svg></span>
@@ -1006,6 +1103,25 @@
         <button type="button" value="cancel" autofocus>Decline</button>
         <button type="submit" value="submit">Submit answers</button>
       </div>
+    </form>
+  </dialog>
+  <dialog id="plugins-detail-dialog" aria-labelledby="plugins-detail-title">
+    <header class="plugins-detail-header">
+      <div id="plugins-detail-avatar"></div>
+      <div><h2 id="plugins-detail-title"></h2><p id="plugins-detail-subtitle" class="plugins-meta"></p></div>
+      <button id="plugins-detail-close" class="icon-button" type="button" aria-label="Close plugin details" title="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </header>
+    <div id="plugins-detail-content"></div>
+    <footer id="plugins-detail-actions"></footer>
+  </dialog>
+  <dialog id="plugins-add-dialog" aria-labelledby="plugins-add-title">
+    <form method="dialog">
+      <h2 id="plugins-add-title">Add a marketplace</h2>
+      <p>Enter an OMP-compatible catalog's GitHub owner/repository, HTTPS source, or absolute local catalog directory. Register only catalogs you trust; adding a catalog does not install its plugins.</p>
+      <div class="plugins-codex-shortcut"><span><strong>OpenAI Codex catalog</strong><small>Preview skills that can work in OMP.</small></span><button type="button" id="plugins-add-codex">Browse Codex</button></div>
+      <label for="plugins-source">Catalog source</label>
+      <input id="plugins-source" maxlength="1024" required placeholder="owner/repository" autocomplete="off" spellcheck="false">
+      <footer><button type="button" value="cancel">Cancel</button><button type="submit" class="primary" value="add">Review source…</button></footer>
     </form>
   </dialog>
   <section id="subscription-usage" popover="auto" role="dialog" aria-labelledby="subscription-usage-title" aria-describedby="subscription-usage-subtitle">

@@ -196,16 +196,29 @@
 .omp-provider-row:hover:not(:disabled) { background: var(--hover); }
 .omp-provider-row:disabled,
 .omp-provider-row.is-unavailable { opacity: .5; cursor: default; }
-.omp-providers-monogram {
+.omp-provider-mark {
   display: inline-grid;
   place-items: center;
+  box-sizing: border-box;
   flex: none;
   width: 34px;
   height: 34px;
-  border-radius: var(--radius);
-  font-size: .92rem;
-  font-weight: 600;
-  line-height: 1;
+  border-radius: 9px;
+  color: hsl(var(--provider-hue) 58% 91%);
+  background: hsl(var(--provider-hue) 29% 26%);
+  border: 1px solid hsl(var(--provider-hue) 24% 37%);
+}
+.omp-provider-mark img, .omp-provider-mark svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+.omp-provider-mark img { filter: brightness(0) invert(.96); }
+.omp-provider-mark svg { width: 20px; height: 20px; fill: currentColor; }
+@media (forced-colors: active) {
+  .omp-provider-mark { forced-color-adjust: none; background: Canvas; color: CanvasText; border-color: CanvasText; }
+  .omp-provider-mark:has(img) { background: #21252b; }
 }
 .omp-provider-copy {
   display: flex;

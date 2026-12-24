@@ -26,6 +26,7 @@ const { openGeneratedHtmlInBrowser, closeGeneratedHtmlBrowsers } =
 const { createInteractiveOwner } = require('./features/chat/interactive/interactive-owner.cjs');
 const { createTerminalSurface } = require('./features/chat/interactive/terminal-surface.cjs');
 const { createPtyTransport } = require('./features/chat/interactive/pty-transport.cjs');
+const { createPluginsHost } = require('./features/plugins/plugins-host.cjs');
 const { createSettingsHostAdapter, scopedSettingsRead } = require('./features/settings/settings-host.cjs');
 const { createProvidersHost } = require('./features/providers/providers-host.cjs');
 const { createSubscriptionUsageHost, unavailable: usageUnavailable, changed: usageSelectionChanged } = require('./features/providers/subscription-usage.cjs');
@@ -286,6 +287,7 @@ function ensureBackgroundHosts() {
 
 // Each retained workspace keeps its own catalog, generation, OMP child and
 // IPC handlers. Changing the foreground view does not transfer a lease.
+let providerInventoryRevision = 0; // Cross-window invalidation, never credential data.
 function createWorkspace(initialTarget) {
   let navigation = initialTarget;
   let requestedJournal = initialTarget?.id ? initialTarget : null;
@@ -500,7 +502,7 @@ function createWorkspace(initialTarget) {
   function nextGeneration() {
     if (connection) inlineHost.invalidate(connection);
     revokeWorkspace();
-    providersHost?.reset('This selection changed.');
+    providersHost?.reset('This selection changed.', { preserveRoster: true });
     subscriptionUsage?.reset();
     settingsAdapters.clear();
     if (management?.sender === contents) management.abort();
@@ -539,9 +541,11 @@ function createWorkspace(initialTarget) {
     if (!writer || switching || owner !== generation || typeof writer.getChatOptions !== 'function') return stale();
     try {
       const result = await operation(writer);
+      if (result?.status === 'uncertain') return result;
+      if (result?.status === 'branched' && (owner !== generation || connection !== writer))
+        return { status: 'uncertain', message: 'OMP may have created a new chat, but the writer changed. Refresh sessions before sending.' };
       if (owner !== generation) return stale();
       if (connection === writer) return result;
-      if (result?.status === 'uncertain') return result;
       return result?.status === 'admitted' ?
         { status: 'uncertain', message: 'The OMP connection closed after acknowledging the input. Check the chat before retrying.' } : stale();
     } catch (error) {
@@ -919,7 +923,7 @@ function createWorkspace(initialTarget) {
       generation, sessionId, selectedExecutable, selectedVersion, cwd, resolved.agentConfig.root, args, expectedConfigFiles,
     ])).digest('hex');
     return { token, executable: selectedExecutable, version: selectedVersion, cwd,
-      agentDir: resolved.agentConfig.root, profile: selectedProfile, profileArgs: args,
+      agentDir: resolved.agentConfig.root, profile: selectedProfile, effectiveProfile: resolved.profile, profileArgs: args,
       env, readEnv: env, configFiles, expectedConfigFiles, sessionId };
   }
   let settingsWriter;
@@ -963,14 +967,21 @@ function createWorkspace(initialTarget) {
     if (providersHost) return providersHost;
     providersHost = createProvidersHost({
       resolveScope: async profile => {
+        const owner = generation, writer = connection;
         profileArgs(profile);
         const scope = await resolveSettingsScope('global', profile);
+        if (generation !== owner || writer !== connection || switching || setupProcess) return null;
+        // A chat gets a fresh auth owner. A finished read-only roster can survive
+        // a chat change only if the actual native provider discovery scope agrees.
+        const rosterKey = JSON.stringify([scope.executable, scope.version, scope.cwd, scope.agentDir,
+          scope.profileArgs, scope.effectiveProfile, scope.expectedConfigFiles, providerInventoryRevision]);
         return { executable: scope.executable, cwd: scope.cwd, args: scope.profileArgs,
-          env: { ...process.env }, scopeKey: JSON.stringify([generation, scope.token]) };
+          env: { ...process.env }, scopeKey: scope.token, rosterKey };
       },
       extensionPath: unpacked('providers', 'providers-bridge.mjs'),
       openExternal: url => shell.openExternal(url),
       onAuthChanged: (profile, providerId) => {
+        providerInventoryRevision++;
         subscriptionUsage?.reset();
         // The always-visible meter must discard any prior account snapshot immediately.
         // Notify only the trusted workspace, with no credential or provider identity.
@@ -1300,6 +1311,7 @@ function createWorkspace(initialTarget) {
     contents = view.webContents;
     allWorkspaceViews.add(view);
     contents.once('destroyed', () => {
+      codexDotHost?.releaseWorkspace(contents);
       subscriptionUsage?.reset();
       if (connection) {
         inlineHost.invalidate(connection);
@@ -1371,6 +1383,10 @@ function createWorkspace(initialTarget) {
         chatWindows.drain(stopOwner(writer));
       }
     };
+    contents.on('did-start-navigation', details => {
+      if (details?.isMainFrame && !details.isSameDocument) codexDotHost?.releaseWorkspace(contents);
+    });
+    contents.on('render-process-gone', () => codexDotHost?.releaseWorkspace(contents));
     contents.on('did-start-navigation', discardDocument);
     if (!initialTarget?.executable) {
       contents.once('did-start-navigation', details => {
@@ -2259,14 +2275,15 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:codex-dot-open', async (event, ...extra) => {
       trusted(event);
-      if (extra.length || !codexDotHost) return stale();
+      if (extra.length || !codexDotHost || chatWindows.active !== view) return stale();
       workspaceShells?.suspend(contents);
       workspaceBrowsers?.suspend(contents);
-      return codexDotHost.open();
+      return codexDotHost.open(contents);
     });
     ipcMain.handle('omp:codex-dot-hide', (event, deactivate = false, ...extra) => {
       trusted(event);
       if (extra.length || typeof deactivate !== 'boolean' || !codexDotHost) return stale();
+      if (!codexDotHost.ownsWorkspace(contents)) return { status: 'hidden' };
       const result = codexDotHost.hide({ deactivate });
       if (deactivate && !nativeOverlays) {
         workspaceShells?.relayout(contents);
@@ -2277,6 +2294,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:codex-dot-layout', async (event, bounds, ...extra) => {
       trusted(event);
       if (extra.length || !codexDotHost) return stale();
+      if (!codexDotHost.ownsWorkspace(contents) || chatWindows.active !== view) return { status: 'hidden' };
       if (nativeOverlays || compatibilityShown || setupProcess) {
         codexDotHost.hide({ deactivate: false });
         return { status: 'hidden' };
@@ -2286,6 +2304,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:codex-dot-control', async (event, action, ...extra) => {
       trusted(event);
       if (extra.length || typeof action !== 'string' || !codexDotHost) return stale();
+      if (!codexDotHost.ownsWorkspace(contents) || chatWindows.active !== view) return stale();
       return codexDotHost.control(action);
     });
     ipcMain.handle('omp:codex-dot-clear-session', async (event, ...extra) => {
@@ -2371,11 +2390,85 @@ function createWorkspace(initialTarget) {
       const snapshot = await subscriptionUsage.get(input.profile, input.refresh);
       return owner === generation && !switching && !setupProcess ? snapshot : usageSelectionChanged();
     });
+    const pluginsHost = createPluginsHost({
+      resolveScope: async profile => {
+        if (!providersRequest({profile},['profile'])) return null;
+        const before = generation;
+        const scope = await resolveSettingsScope('global',profile);
+        if (before !== generation || switching || setupProcess) return null;
+        return { ...scope, profile:scope.effectiveProfile, home:scope.env.HOME || app.getPath('home') };
+      },
+      helper:unpacked('plugins','plugins-bridge.mjs'),
+      confirm:async details => {
+        if(details.action==='codex-mcp'){
+          const result=await workspaceMessageBox({type:'warning',title:'Add vendor MCP connection',
+            message:'Add '+details.id+' vendor connection to OMP?',
+            detail:'Source: '+details.source+'\nEndpoint: '+details.endpoint+'\nScope: '+(details.scope==='project'?'This project':'Selected profile')+
+              '\n\n'+details.authNote+
+              '\n\nThe generated connection starts disabled. Enable it separately in OMP and authorize access through the vendor. No Codex applications, credentials, or account authorizations are imported.',
+            buttons:['Cancel','Add disabled connection'],defaultId:0,cancelId:0,noLink:true});
+          return result.response===1;
+        }
+        if(details.action==='codex'){
+          const result=await workspaceMessageBox({type:'warning',title:'Adapt Codex plugin',
+            message:'Install portable skills from '+details.id+'?',
+            detail:'Source: '+details.source+'\nScope: '+(details.scope==='project'?'This project':'Selected profile')+
+              '\n\nExactly these upstream files will be copied into a generated OMP package:\n'+details.files.join('\n')+
+              '\n\nSkills contain instructions for future OMP sessions. No Codex apps, scripts, authentication, hooks or servers are installed. No marketplace is registered.',
+            buttons:['Cancel','Install skills'],defaultId:0,cancelId:0,noLink:true});
+          return result.response===1;
+        }
+        const adding = details.action === 'add';
+        const result = await workspaceMessageBox({
+          type:'warning', title:adding?'Register marketplace':'Install plugin',
+          message:adding ? 'Trust this marketplace source?' : 'Install '+details.id+'?',
+          detail:adding ? details.source+'\n\nOMP may fetch this catalog. No plugins are installed by registering it.' :
+            'Source: '+details.source+'\nVersion: '+(details.version||'Not specified by catalog')+'\nScope: '+(details.scope==='project'?'This project':'Selected profile')+
+            '\n\nInstalling enables third-party plugin capabilities for future OMP sessions. '+(details.pinned?'The catalog declares a commit pin.':'The source may change independently of its catalog version.')+' Only install code you trust. Existing chats will not be reloaded.',
+          buttons:['Cancel',adding?'Add marketplace':'Install'], defaultId:0, cancelId:0, noLink:true,
+        });
+        return result.response===1;
+      },
+    });
+    for(const [channel,method,keys] of [
+      ['omp:plugins-codex-catalog','codexCatalog',['profile']],
+      ['omp:plugins-codex-preview','codexPreview',['profile','id','scope']],
+      ['omp:plugins-codex-install','codexInstall',['profile','id','scope','revision']],
+    ]) ipcMain.handle(channel,async(event,request)=>{
+      trusted(event);
+      const input=providersRequest(request,keys);
+      return input ? pluginsHost[method](input.profile,input) : {status:'unavailable'};
+    });
+    ipcMain.handle('omp:plugins-inventory', async(event,request)=>{
+      trusted(event);
+      const input=providersRequest(request,['profile']);
+      return input ? pluginsHost.inventory(input.profile) : {status:'unavailable'};
+    });
+    ipcMain.handle('omp:plugins-add', async(event,request)=>{
+      trusted(event);
+      const input=providersRequest(request,['profile','source']);
+      return input ? pluginsHost.mutate(input.profile,'add',{source:input.source}) : {status:'unavailable'};
+    });
+    ipcMain.handle('omp:plugins-install', async(event,request)=>{
+      trusted(event);
+      const input=providersRequest(request,['profile','id','scope']);
+      if (!input) return {status:'unavailable'};
+      const result = await pluginsHost.mutate(input.profile,'install',{id:input.id,scope:input.scope});
+      // A native package can register a provider extension in this or another window.
+      if (result.status === 'saved' || result.status === 'unverified') providerInventoryRevision++;
+      return result;
+    });
     ipcMain.handle('omp:providers-list', async (event, request) => {
       trusted(event);
-      const input = providersRequest(request, ['profile']);
-      if (!input) return providersUnavailable;
-      try { return await getProvidersHost().list(input.profile); }
+      const keys = request && Object.hasOwn(request, 'refresh') ? ['profile', 'refresh'] : ['profile'];
+      const input = providersRequest(request, keys);
+      if (!input || (keys.length === 2 && typeof input.refresh !== 'boolean')) return providersUnavailable;
+      const owner = generation, revision = providerInventoryRevision;
+      try {
+        const result = await getProvidersHost().list(input.profile, input.refresh === true);
+        return owner === generation && revision === providerInventoryRevision && !switching && !setupProcess ?
+          result : providersUnavailable;
+      }
       catch { return providersUnavailable; }
     });
     ipcMain.handle('omp:providers-login-start', async (event, request) => {
@@ -3255,6 +3348,15 @@ function createWorkspace(initialTarget) {
       }));
     ipcMain.handle('omp:invoke-composer-skill', (event, owner, name, args, images, ...extra) =>
       withChatWriter(event, owner, writer => extra.length ? stale() : writer.invokeComposerSkill(name, args, images)));
+    ipcMain.handle('omp:list-code-review-targets', (event, owner, kind, ...extra) =>
+      withChatWriter(event, owner, writer => extra.length || writer.surface !== 'interactive' ||
+        typeof writer.listCodeReviewTargets !== 'function' ? stale() : writer.listCodeReviewTargets(kind)));
+    ipcMain.handle('omp:start-code-review', (event, owner, kind, target, ...extra) =>
+      withChatWriter(event, owner, writer => extra.length || writer.surface !== 'interactive' ||
+        typeof writer.startCodeReview !== 'function' ? stale() : writer.startCodeReview(kind, target)));
+    ipcMain.handle('omp:composer-extended-context', (event, owner, action, ...extra) =>
+      withChatWriter(event, owner, writer => extra.length || !['read', 'status', 'on', 'off'].includes(action)
+        ? stale() : writer.composerExtendedContext(action)));
     ipcMain.handle('omp:set-composer-advisor', (event, owner, enabled, ...extra) =>
       withChatWriter(event, owner, writer => extra.length ? stale() : writer.setComposerAdvisor(enabled)));
     ipcMain.handle('omp:compact-composer-context', (event, owner, ...extra) =>
@@ -3287,55 +3389,75 @@ function createWorkspace(initialTarget) {
         withChatWriter(event, owner, writer => writer.prompt(message, images)));
     ipcMain.handle('omp:steer', (event, owner, message, images) =>
       withChatWriter(event, owner, writer => writer.steer(message, images)));
+    async function finishConversationBranch(writer, request, branch, fork = false) {
+      const unavailable = { status: 'uncertain',
+        message: 'OMP may have created a sibling, but its identity could not be verified. Refresh sessions before sending.' };
+      try {
+        const selection = catalog.currentScope()?.request;
+        if (!selection) throw new Error('source catalog unavailable');
+        let cursor, sourceRow, branchRow;
+        do {
+          const page = await catalog.list({ cwd: selection.cwd, profile: selection.profile,
+            cursor, version: selectedVersion, env: process.env });
+          if (page.status !== 'ready') throw new Error('catalog unavailable');
+          for (const row of page.sessions) {
+            if (row.id === branch.sessionId) {
+              if (branchRow) throw new Error('ambiguous sibling');
+              branchRow = row;
+            }
+            if (row.id === branch.sourceSessionId) {
+              if (sourceRow) throw new Error('ambiguous source');
+              sourceRow = row;
+            }
+          }
+          cursor = page.nextCursor;
+        } while (cursor && (!sourceRow || !branchRow));
+        if (!sourceRow || !branchRow) throw new Error('missing identity');
+        const source = await catalog.resolve(sourceRow.handle);
+        const sibling = await catalog.resolve(branchRow.handle);
+        if (source.status !== 'ready' || source.path !== branch.sourcePath ||
+            source.identity !== branch.sourceIdentity ||
+            sibling.status !== 'ready' || sibling.path !== branch.branchPath ||
+            sibling.identity !== branch.branchIdentity) throw new Error('changed identity');
+        const preview = await catalog.preview(branchRow.handle);
+        if (preview.status !== 'ready' || preview.leafId !== branch.branchLeafId ||
+            preview.history.some(row => row.entryId && !branch.prefixEntryIds.includes(row.entryId))) {
+          throw new Error('changed sibling history');
+        }
+        if (connection !== writer || request.owner !== generation || writer.target?.id !== branch.sessionId ||
+            writer.target?.identity !== branch.branchIdentity || (fork &&
+            (preview.parentLink?.status !== 'ready' || preview.parentLink.row.handle !== sourceRow.handle))) {
+          throw new Error('sibling writer unavailable');
+        }
+        const panelHandle = writerPanels(writer, { sessionId: branch.sessionId });
+        if (!panelHandle) throw new Error('sibling panel unavailable');
+        return { status: 'branched', sessionId: branch.sessionId, history: preview.history,
+          leafId: preview.leafId, row: branchRow, originalRow: sourceRow,
+          panelHandle, draftKey: writerDraftKey(writer, { sessionId: branch.sessionId }),
+          ...(preview.parentLink && { parentLink: preview.parentLink }) };
+      } catch {
+        await writer.stop();
+        return unavailable;
+      }
+    }
     ipcMain.handle('omp:branch-for-edit', (event, request, ...extra) =>
       withChatWriter(event, request?.owner, async writer => {
         if (extra.length || !request || Object.keys(request).length !== 5) return stale();
         const branch = await writer.branchForEdit(request.owner, request.entryId, request.expectedLeafId,
           request.message, request.images);
         if (branch.status !== 'branched') return branch;
-        const unavailable = { status: 'uncertain',
-          message: 'OMP may have created a sibling, but its identity could not be verified. Refresh sessions before sending.' };
-        try {
-          const selection = catalog.currentScope()?.request;
-          if (!selection) throw new Error('source catalog unavailable');
-          let cursor, sourceRow, branchRow;
-          do {
-            const page = await catalog.list({ cwd: selection.cwd, profile: selection.profile,
-              cursor, version: selectedVersion, env: process.env });
-            if (page.status !== 'ready') throw new Error('catalog unavailable');
-            for (const row of page.sessions) {
-              if (row.id === branch.sessionId) {
-                if (branchRow) throw new Error('ambiguous sibling');
-                branchRow = row;
-              }
-              if (row.id === branch.sourceSessionId) {
-                if (sourceRow) throw new Error('ambiguous source');
-                sourceRow = row;
-              }
-            }
-            cursor = page.nextCursor;
-          } while (cursor && (!sourceRow || !branchRow));
-          if (!sourceRow || !branchRow) throw new Error('missing identity');
-          const source = await catalog.resolve(sourceRow.handle);
-          const sibling = await catalog.resolve(branchRow.handle);
-          if (source.status !== 'ready' || source.path !== branch.sourcePath ||
-              source.identity !== branch.sourceIdentity ||
-              sibling.status !== 'ready' || sibling.path !== branch.branchPath ||
-              sibling.identity !== branch.branchIdentity) throw new Error('changed identity');
-          const preview = await catalog.preview(branchRow.handle);
-          if (preview.status !== 'ready' || preview.leafId !== branch.branchLeafId ||
-              preview.history.some(row => row.entryId && !branch.prefixEntryIds.includes(row.entryId))) {
-            throw new Error('changed sibling history');
-          }
-          const panelHandle = writerPanels(writer, { sessionId: branch.sessionId });
-          if (!panelHandle) throw new Error('sibling panel unavailable');
-          return { status: 'branched', sessionId: branch.sessionId, history: preview.history,
-            leafId: preview.leafId, row: branchRow, originalRow: sourceRow,
-            panelHandle, draftKey: writerDraftKey(writer, { sessionId: branch.sessionId }) };
-        } catch {
-          await writer.stop();
-          return unavailable;
-        }
+        return finishConversationBranch(writer, request, branch);
+      }));
+    ipcMain.handle('omp:fork-at-message', (event, request, ...extra) =>
+      withChatWriter(event, request?.owner, async writer => {
+        if (extra.length || !request || typeof request !== 'object' || Array.isArray(request) ||
+            Object.keys(request).length !== 3 || !['owner', 'entryId', 'expectedLeafId'].every(key => Object.hasOwn(request, key)))
+          return stale();
+        if (typeof writer.forkAtMessage !== 'function')
+          return { status: 'unavailable', message: 'Branch in new chat requires a structured OMP chat. Close the interactive view and reopen this chat.' };
+        const branch = await writer.forkAtMessage(request.entryId, request.expectedLeafId);
+        if (branch.status !== 'branched') return branch;
+        return finishConversationBranch(writer, request, branch, true);
       }));
     ipcMain.handle('omp:copy-chat-text', (event, ...args) => {
       trusted(event);

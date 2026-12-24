@@ -18,9 +18,9 @@ const { expectedModel, historyPager } = require('../sessions/session-history.cjs
 const { advisorNotes } = require('./advisor-notes.cjs');
 const { normalizeBtwRecord, formatBtwWithFiles } = require('./btw-state.cjs');
 const { extractTodoPhasesFromToolEnd } = require('./todo-state.cjs');
-const { projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, compactError } = require('./composer-commands.cjs');
+const { projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } = require('./composer-commands.cjs');
 const { authoredSkill, skillTurn } = require('../sessions/authored-skill.cjs');
-const { readSessionBranch } = require('../sessions/session-branch.cjs');
+const { readSessionBranch, inclusiveForkPrefix } = require('../sessions/session-branch.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
 const { PICKER_LIMIT, pickerRead, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, modelEfforts, optionChoice } = require('../models/chat-options.cjs');
 const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('./session-info.cjs');
@@ -265,7 +265,7 @@ class RpcConnection {
   // errors; a paging cursor that went stale is the one recoverable read failure.
   async #command(type, params, message, id = `desktop-${type}-${++this.nextRequest}`, timeout) {
     this.#assertOpen();
-    const mutating = ['prompt', 'abort', 'abort_and_restore_queue', 'abort_and_prompt', 'branch', 'compact'].includes(type);
+    const mutating = ['prompt', 'abort', 'abort_and_restore_queue', 'abort_and_prompt', 'branch', 'fork', 'compact'].includes(type);
     const voiceCommand = VOICE_COMMANDS.has(type);
     const response = this.waitFor(frame => frame.type === 'response' && frame.id === id && frame.command === type, timeout);
     try { this.child.stdin.write(JSON.stringify({ id, type, ...params }) + '\n'); }
@@ -335,7 +335,7 @@ class RpcConnection {
     return final;
   }
 
-  async #journal(state) {
+  async #journal(state, intentionalFork = false) {
     const target = this.target;
     const file = state.sessionFile;
     if (!file || !path.isAbsolute(file) || path.normalize(file) !== file ||
@@ -368,6 +368,9 @@ class RpcConnection {
               !await journalMatchesWriter(pinnedFile, header.identity, target.id, target.cwd,
                 entries?.entries, entries?.leafId)) throw new Error(JOURNAL_CHANGED);
         }
+      } else if (intentionalFork) {
+        if (header.continuationOf || header.parentSession !== target.path || this.proposed)
+          throw new Error(JOURNAL_CHANGED);
       } else if (header.continuationOf !== target.id || header.parentSession !== target.id ||
           (this.proposed && (file !== this.proposed.path || header.id !== this.proposed.id ||
             header.identity !== this.proposed.identity))) throw new Error(JOURNAL_CHANGED);
@@ -709,6 +712,10 @@ class RpcConnection {
     if (!frame || typeof frame !== 'object' || typeof frame.type !== 'string') {
       this.fail('OMP returned an invalid protocol frame.');
       void this.stop();
+      return;
+    }
+    if (frame.type === 'command_output' && this.extendedContextReply) {
+      this.extendedContextReply(frame.text);
       return;
     }
     if (frame.type === 'command_output' && this.composerAdvisorOutput) {
@@ -1664,6 +1671,48 @@ class RpcConnection {
     });
   }
 
+  async composerExtendedContext(action) {
+    if (!supportsNativeDesktopFeatures(this.version) || !this.hasVerifiedProject()) return { status: 'unavailable' };
+    if (action === 'read') {
+      // Passive reads never send a prompt or lock the writer. Text-only mode
+      // has no extension pipe; only display that writer's last verified state.
+      const target = this.target, revision = this.revision;
+      if (!this.settingsEnabled) return target.id === this.contextPolicy?.id && target.path === this.contextPolicy?.path
+        ? { status: 'ready', enabled: this.contextPolicy.enabled } : { status: 'unknown' };
+      const result = await this.#requestBridge('readComposerContextPolicy', {
+        cwd: this.cwd, sessionId: target.id, sessionFile: target.path,
+      });
+      if (!this.hasVerifiedProject() || target !== this.target || revision !== this.revision) return { status: 'unavailable' };
+      return result?.status === 'ready' && typeof result.enabled === 'boolean'
+        ? { status: 'ready', enabled: result.enabled } : { status: 'unavailable' };
+    }
+    if (!['on', 'off', 'status'].includes(action)) return { status: 'refused' };
+    return this.#withComposerAction(async (verify, gate) => {
+      await verify();
+      const offers = await this.#command('get_available_commands', {}, 'OMP could not verify Extended context.');
+      gate();
+      if (!Array.isArray(offers?.commands) ||
+          !offers.commands.some(c => c?.source === 'builtin' && c.name === 'extended-context'))
+        return { status: 'unsupported', message: 'This OMP writer does not offer /extended-context.' };
+      const native = async value => {
+        const output = extendedContextOutput(value);
+        this.extendedContextReply = output.accept;
+        try {
+          const data = await this.#command('prompt', { message: '/extended-context ' + value },
+            'OMP refused the Extended context command.', undefined, 10000);
+          if (data?.agentInvoked !== false) throw this.#uncertainInput();
+          gate();
+          return output.confirm();
+        } finally { this.extendedContextReply = undefined; }
+      };
+      this.contextPolicy = undefined;
+      if (action !== 'status') await native(action);
+      const enabled = await native('status');
+      this.contextPolicy = { id: this.target.id, path: this.target.path, enabled };
+      return { status: 'ready', enabled };
+    });
+  }
+
   async setComposerAdvisor(enabled) {
     const output = advisorOutput(enabled);
     return this.#withComposerAction(async (verify, gate) => {
@@ -1822,6 +1871,144 @@ class RpcConnection {
     }
     gate();
     return this.#submitPrompt('retry', { message: '/retry' });
+  }
+
+  async forkAtMessage(entryId, expectedLeafId) {
+    this.#assertOpen();
+    if (!this.hasVerifiedProject() || this.decoder.version !== 2) {
+      throw new Error('Branch in new chat requires a verified OMP RPC v2 chat.');
+    }
+    if (this.mode === 'startup' || this.activeTurn || this.dialogWaiting || this.checking ||
+        this.proposed || this.verifiedRevision !== this.revision) {
+      throw new Error('Wait for the verified chat writer to become idle before branching.');
+    }
+    if (typeof entryId !== 'string' || !entryId || entryId.length > 256 ||
+        typeof expectedLeafId !== 'string' || !expectedLeafId || expectedLeafId.length > 256) {
+      throw new Error('The selected conversation entry is no longer available.');
+    }
+    this.checking = true;
+    this.branchTransition = true;
+    const revision = this.revision, source = this.target, model = this.model;
+    let issued = false;
+    const idle = state => state.isSettled === true && state.hasPendingAsyncWork === false &&
+      state.queuedMessageCount === 0 && state.queuesEmpty === true;
+    const gate = () => {
+      this.#assertOpen();
+      if (this.revision !== revision || this.target !== source || this.proposed ||
+          this.activeTurn || this.dialogWaiting || this.verifiedRevision !== revision) {
+        throw new Error('The selected chat changed. Refresh it before branching.');
+      }
+    };
+    const readSource = () => readSessionBranch(source.path, {
+      id: source.id, cwd: this.cwd, identity: source.identity,
+    });
+    try {
+      const before = await this.#state();
+      const journal = await this.#journal(before);
+      if (!idle(before) || journal.id !== source.id || journal.identity !== source.identity ||
+          !sameModel(model, before.model)) {
+        throw new Error('Wait for the original chat to settle and clear any queued follow-ups before branching.');
+      }
+      const saved = await readSource();
+      const rpc = await this.#command('get_entries', {}, 'OMP could not verify the selected conversation branch.');
+      if (rpc?.leafId !== expectedLeafId || rpc.leafId !== saved.entries.at(-1)?.entryId) {
+        throw new Error('The selected conversation branch changed. Refresh it.');
+      }
+      const prefix = inclusiveForkPrefix(saved.entries, rpc.entries, entryId);
+      const lease = await this.#command('get_session_lease', { sessionIds: [source.id] },
+        'OMP could not verify the original chat writer lease.');
+      if (!Array.isArray(lease?.held) || !lease.held.includes(source.id) || !Array.isArray(lease.unknown) || lease.unknown.includes(source.id)) {
+        throw new Error('The original chat writer lease is unavailable.');
+      }
+      const latest = await this.#state();
+      if (!idle(latest) || latest.sessionId !== source.id || latest.sessionFile !== source.path ||
+          !sameModel(model, latest.model) || (await readSource()).digest !== saved.digest) {
+        throw new Error('The selected conversation branch changed. Refresh it.');
+      }
+      gate();
+      // One native inclusive fork; do not replay any prompt, copy a journal, or
+      // start another source writer. The existing process changes its lease.
+      issued = true;
+      let result;
+      try {
+        result = await this.#command('fork', { entryId }, 'OMP refused to branch this chat.');
+      } catch (error) {
+        if (!(error instanceof CommandRejected)) throw error;
+        // Even an explicit native refusal must leave the original source active.
+        const after = await this.#state();
+        const stillSource = await this.#journal(after);
+        if (stillSource.id !== source.id || stillSource.identity !== source.identity ||
+            (await readSource()).digest !== saved.digest) throw new MutationUncertain();
+        gate();
+        issued = false;
+        throw error;
+      }
+      if (result?.cancelled === true) {
+        const after = await this.#state();
+        const stillSource = await this.#journal(after);
+        if (stillSource.id !== source.id || stillSource.identity !== source.identity ||
+            (await readSource()).digest !== saved.digest) throw new MutationUncertain();
+        gate();
+        issued = false;
+        return { status: 'cancelled' };
+      }
+      if (result?.cancelled !== false) throw new MutationUncertain();
+      const state = await this.#settledState();
+      if (!state.sessionFile || !path.isAbsolute(state.sessionFile) || path.normalize(state.sessionFile) !== state.sessionFile ||
+          path.dirname(state.sessionFile) !== path.dirname(source.path) || state.sessionId === source.id ||
+          state.sessionFile === source.path || !idle(state) || !sameModel(model, state.model)) {
+        throw new MutationUncertain();
+      }
+      const verifiedFork = await this.#journal(state, true);
+      const child = await readSessionBranch(state.sessionFile, {
+        id: state.sessionId, cwd: this.cwd, identity: verifiedFork.identity,
+      });
+      const branchLeafId = child.entries.at(-1)?.entryId ?? null;
+      const copied = child.entries.filter(item => !(item.type === 'custom' &&
+        item.customType === 'session_activation' && !prefix.includes(item.entryId)));
+      if (child.parentSession !== source.path || child.continuationOf ||
+          copied.length !== prefix.length || prefix.some((id, index) => copied[index]?.entryId !== id)) {
+        throw new MutationUncertain();
+      }
+      const afterEntries = await this.#command('get_entries', {}, 'OMP could not verify the new branch history.');
+      const afterLease = await this.#command('get_session_lease', { sessionIds: [source.id, child.id] },
+        'OMP could not verify the new chat writer lease.');
+      if (afterEntries?.leafId !== branchLeafId || !Array.isArray(afterLease?.held) ||
+          !afterLease.held.includes(child.id) || afterLease.held.includes(source.id) ||
+          !Array.isArray(afterLease.unknown) || afterLease.unknown.some(id => id === source.id || id === child.id) ||
+          (await readSource()).digest !== saved.digest ||
+          (await readSessionBranch(verifiedFork.path, verifiedFork)).digest !== child.digest) throw new MutationUncertain();
+      this.#assertOpen();
+      // Do not use the continuation-adoption path: this is an explicitly
+      // requested fork with a distinct identity, not a lease-conflict sibling.
+      const next = verifiedFork;
+      this.target = next;
+      this.proposed = null;
+      this.sessionFile = next.path;
+      this.model = state.model;
+      this.echoIds.clear();
+      this.#setRetryEligible(false);
+      this.revision++;
+      this.verifiedRevision = this.revision;
+      if (this.mode === 'tools' && this.decoder.version === 2) await this.#startSubagents();
+      const branchResult = { status: 'branched', sessionId: next.id, sourceSessionId: source.id,
+        sourceIdentity: source.identity, branchIdentity: child.identity, branchLeafId,
+        prefixEntryIds: prefix };
+      Object.defineProperties(branchResult, {
+        sourcePath: { value: source.path }, branchPath: { value: next.path },
+      });
+      return branchResult;
+    } catch (error) {
+      if (issued) {
+        this.#identityFailure('OMP did not verify the requested fork. Refresh sessions before sending.');
+        throw new MutationUncertain();
+      }
+      throw error;
+    } finally {
+      this.checking = false;
+      this.branchTransition = false;
+      this.#checkWhenIdle();
+    }
   }
 
   async branchForEdit(owner, entryId, expectedLeafId, message, images) {

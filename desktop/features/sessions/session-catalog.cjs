@@ -219,6 +219,33 @@ class SessionCatalog {
 
   #previewRequest = 0;
 
+  // Native journals carry parentSession, not a Desktop-maintained ancestry
+  // store. Resolve only a row in this exact profile/catalog, never open a
+  // parent path taken from an untrusted journal or return that path to the UI.
+  async #parentLink(snapshot, row, check) {
+    const current = await readSelected(snapshot.scope, row);
+    check();
+    if (!sameJournal(row, current)) throw new CatalogError(STALE);
+    if (current.continuationOf || typeof current.parentSession !== 'string' || !current.parentSession)
+      return undefined;
+    const parent = current.parentSession;
+    let source;
+    if (path.isAbsolute(parent) && path.normalize(parent) === parent) {
+      source = snapshot.byPath.get(parent);
+    } else if (!path.isAbsolute(parent) && !parent.includes(path.sep)) {
+      // Whole-session native forks store the UUID rather than a filename.
+      const matches = snapshot.records.filter(candidate => candidate.id === parent);
+      if (matches.length === 1) source = matches[0];
+    }
+    if (!source || source === row || source.cwd !== row.cwd || source.unavailableReason)
+      return { status: 'unavailable' };
+    const verified = await this.resolve(source.handle);
+    check();
+    if (verified.status !== 'ready' || verified.path !== source.path || verified.identity !== source.identity)
+      return { status: 'unavailable' };
+    return { status: 'ready', row: sessionRow(source) };
+  }
+
   async preview(handle) {
     const snapshot = this.#snapshot;
     const row = snapshot?.byHandle.get(handle);
@@ -297,8 +324,11 @@ class SessionCatalog {
           result.history = archived.concat(result.history.filter(entry => !entry.planReceipt?.originFallback));
         }
         if (origin) result.history.unshift({ role: 'notice', text: 'An earlier planning chat is unavailable.' });
-        const response = { status: 'ready', ...result };
-        if (cacheable) {
+        const parentLink = await this.#parentLink(snapshot, row, check);
+        // A parent may be removed/replaced independently of the child. Resolve
+        // its handle on every preview rather than caching a stale navigation link.
+        const response = { status: 'ready', ...result, ...(parentLink && { parentLink }) };
+        if (cacheable && !parentLink) {
           this.#previewCache.delete(handle);
           this.#previewCache.set(handle, { snapshot, stamps, response });
           if (this.#previewCache.size > 8) this.#previewCache.delete(this.#previewCache.keys().next().value);

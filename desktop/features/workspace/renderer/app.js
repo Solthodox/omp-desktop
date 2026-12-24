@@ -90,6 +90,7 @@ let pendingDraftKey;
 let activeLeafId;
 let displayedEntryIds = [];
 let branchSelection, originalChatRow;
+let forkMenuChoice, parentChatLink;
 let settlingHistory = false, settledRefreshStarted = false, settlementEpoch = 0;
 let interactive = false;
 let planRequested = false;
@@ -251,9 +252,10 @@ const workspaceBrowserPanel = window.createWorkspaceBrowserPanel(window.ompDeskt
   },
 });
 const sideChatPanel = window.createSideChatPanel({
-  onAsk: async req => {
+  onAsk: async (req, stillCurrent = () => true) => {
+    const scope = draftScope(), id = selected?.id;
     const current = connected ? owner : await openControlWriter(true);
-    if (current === undefined || current !== owner) {
+    if (!stillCurrent() || current === undefined || current !== owner || scope !== draftScope() || id !== selected?.id || identityBlocked || selectionProblem) {
       return { status: 'error', message: 'Could not connect to this chat for Side chat.' };
     }
     return window.ompDesktop.btwAsk(current, req);
@@ -278,6 +280,37 @@ const sideChatPanel = window.createSideChatPanel({
   },
   onCopy: text => void window.ompDesktop.copyChatText?.(text),
 });
+// Selection actions operate only on the currently bound structured transcript.
+const selectionActions = window.createChatSelectionActions({
+  turns,
+  getContext() {
+    if (!composerScope() || !draftKey || busy || accepting || identityBlocked || selectionProblem ||
+        closingWriter || setupPurpose || dialogWaiting || !document.getElementById('app-boot-splash').hidden ||
+        document.querySelector('dialog[open]')) return undefined;
+    return JSON.stringify([draftScope(), draftKey, selected?.id, selected?.handle, owner, activeLeafId]);
+  },
+  canAsk: () => cliSupports('19.4.7') && !compaction && !setupPurpose && sideChatPanel.canStageQuote(),
+  addToChat(excerpt) {
+    if (promptText.disabled || pendingPlanLabel || composerSkill.name() || /^[\/!$^?]/u.test(promptText.value.trimStart()))
+      return { message: 'Finish the current command or unlock the composer before adding a quote.' };
+    const result = window.quoteChatSelectionDraft(promptText.value, excerpt, promptText.maxLength);
+    if (result.message) return result;
+    promptText.value = result.value;
+    promptText.setSelectionRange(result.value.length, result.value.length);
+    promptText.dispatchEvent(new Event('input', { bubbles: true }));
+    promptText.focus();
+    return result;
+  },
+  askInSideChat(excerpt) {
+    if (!cliSupports('19.4.7') || compaction || setupPurpose) return { message: 'Side chat is unavailable here.' };
+    const result = sideChatPanel.stageQuote(excerpt);
+    if (result.message) return result;
+    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+    workspacePanels.openSideChat();
+    return result;
+  },
+});
+
 let auditServerState = { running: false, url: '', port: null };
 const auditPanel = window.createAuditPanel ? window.createAuditPanel({
   panel: document.getElementById('audit-panel'),
@@ -717,6 +750,43 @@ returnToOtherChat.addEventListener('click', async () => {
   } finally { returnToOtherChat.disabled = false; }
 });
 const planReviewPending = () => !document.getElementById('plan-review-card').hidden;
+function canOpenCodeReview() {
+  return Boolean(cliReady && cliSupports('19.4.7') && project && chatMode.value === 'tools' &&
+    !cannotSwitch() && !catalogBusy && !backgroundSubagentsBusy && !planReviewPending() && !selectionProblem);
+}
+async function prepareCodeReview(kind, scope) {
+  const refused = { status: 'refused', message: 'The workspace or active chat changed. Check the workspace and try again.' };
+  if (!canOpenCodeReview() || project !== scope) return refused;
+  const previous = draftKey;
+  // Use the existing new-chat navigation/parking path rather than opening
+  // a review against a stale saved chat or copying its journal.
+  await navigate(undefined, undefined, undefined, undefined, true);
+  if (!connected || project !== scope || writerProject !== scope || selected?.cwd !== scope ||
+      draftKey === previous || identityBlocked || selectionProblem) return refused;
+  busy = true;
+  controls();
+  try {
+    if (!await ensureInteractive('tools') || identityBlocked || selectionProblem ||
+        project !== scope || writerProject !== scope) return refused;
+    const current = owner;
+    const result = await window.ompDesktop.listCodeReviewTargets(current, kind);
+    if (owner !== current || project !== scope || writerProject !== scope) return refused;
+    return result?.status === 'ready' ? { ...result, owner: current, scope } : result;
+  } finally { busy = false; controls(); }
+}
+async function runCodeReview(prepared, kind, target) {
+  if (!connected || !interactive || prepared.owner !== owner || project !== prepared.scope ||
+      writerProject !== prepared.scope || !canOpenCodeReview())
+    return { status: 'refused', message: 'The review chat changed. Close this dialog and prepare a new review.' };
+  const text = kind === 'uncommitted' ? 'Code review · Uncommitted changes' :
+    'Code review · ' + (kind === 'base' ? 'Base branch: ' : 'Commit: ') + target;
+  // Reuse ordinary turn admission and rendering without submitting the draft,
+  // synthesizing a provider prompt, or inventing a separate review history.
+  return submitSnapshot(prepared.owner, { text, images: [] }, { review: { kind, target } });
+}
+window.createCodeReview?.({ canOpen: canOpenCodeReview, scope: () => project,
+  prepare: prepareCodeReview, run: runCodeReview });
+
 const canNavigate = () => {
   const retainedWork = connected && (turnBusy || dialogWaiting || backgroundSubagentsBusy || planReviewPending()) &&
     !busy && !accepting && !admitting && !aborting && !changingOptions && !researchBusy() &&
@@ -901,6 +971,19 @@ const workspaceCliSettings = document.getElementById('workspace-cli-settings');
 const archivedChatsSettings = document.getElementById('archived-chats-settings');
 let fullSettingsPage, modelsSettingsPage, settingsReturnFocus;
 
+// The host owns the sanitized roster and deduplicates the startup read with Settings.
+// Do not turn session-catalog refreshes into a discovery loop, even on failure.
+let lastPrimedProviderScope;
+function primeProvidersForSelection(selectionKey) {
+  if (!cliReady || !project || setupPurpose || !cliSupports('19.4.7') ||
+      selectionKey !== subscriptionUsage.selectionKey() || selectionKey === lastPrimedProviderScope ||
+      typeof window.ompDesktop.providersList !== 'function') return;
+  lastPrimedProviderScope = selectionKey;
+  void window.ompDesktop.providersList({ profile: currentProfile() }).catch(() => {
+    // Opening Settings or clicking Refresh can retry; never block the workspace.
+  });
+}
+
 function makeSettingsApi() {
   return {
     listSettings: request => window.ompDesktop.listSettings({ ...request, profile: currentProfile() }),
@@ -1075,6 +1158,7 @@ if (browserPanelEl) {
 function closeFullSettings() {
   if (settingsView.hidden) return;
   settingsView.hidden = true;
+  refreshContextChip();
   workspaceLayout.hidden = false;
   codexDot?.resumeSurface();
   settingsReturnFocus?.focus();
@@ -1083,6 +1167,7 @@ function closeFullSettings() {
 
 async function openSettings(section, trigger) {
   if (setupPurpose) return;
+  pluginsExplorer?.close();
   if (browserFullscreen) setBrowserFullscreen(false);
   document.getElementById('profile-popover')?.hidePopover?.();
   document.getElementById('model-options').hidePopover?.();
@@ -1156,7 +1241,6 @@ const codexDot = typeof window.createCodexDotController === 'function'
     pcToggleBtn: document.getElementById('codex-dot-pc-toggle'),
     pcStatusLabel: document.getElementById('codex-dot-pc-label'),
     pcDrawer: document.getElementById('codex-dot-pc-drawer'),
-    pcDrawerTitle: document.getElementById('codex-dot-pc-drawer-title'),
     pcDrawerBadge: document.getElementById('codex-dot-pc-drawer-badge'),
     pcAuthState: document.getElementById('codex-dot-pc-auth'),
     pcCliState: document.getElementById('codex-dot-pc-cli'),
@@ -1166,7 +1250,6 @@ const codexDot = typeof window.createCodexDotController === 'function'
     pcStartBtn: document.getElementById('codex-dot-pc-start'),
     pcStopBtn: document.getElementById('codex-dot-pc-stop'),
     pcDetachBtn: document.getElementById('codex-dot-pc-detach'),
-    pcCloseBtn: document.getElementById('codex-dot-pc-close'),
     computerTargetSelect: document.getElementById('codex-dot-computer-target'),
     computerModeSelect: document.getElementById('codex-dot-computer-mode'),
     computerStatus: document.getElementById('codex-dot-computer-status'),
@@ -1178,6 +1261,7 @@ const codexDot = typeof window.createCodexDotController === 'function'
     computerPreviewStatus: document.getElementById('codex-dot-computer-preview-status'),
     computerPreviewCloseBtn: document.getElementById('codex-dot-computer-preview-close'),
     onActivate: () => {
+      pluginsExplorer?.close();
       if (browserFullscreen) setBrowserFullscreen(false);
       document.getElementById('profile-popover')?.hidePopover?.();
       document.getElementById('model-options')?.hidePopover?.();
@@ -1193,6 +1277,26 @@ const codexDot = typeof window.createCodexDotController === 'function'
     },
   })
   : null;
+const pluginsExplorer = window.createPluginsExplorer?.({
+  api: window.ompDesktop,
+  getProfile: currentProfile,
+  getScope: () => project,
+  onOpen: async () => {
+    if (codexDot?.isActive()) await codexDot.deactivate();
+    if (browserFullscreen) setBrowserFullscreen(false);
+    document.getElementById('profile-popover')?.hidePopover?.();
+    const interactiveView = document.getElementById('close-interactive-view');
+    if (interactive && interactiveView && !interactiveView.hidden) {
+      await window.ompDesktop.hideInteractive(owner);
+      interactiveView.hidden = true;
+    }
+    closeSessionsRail();
+  },
+});
+document.getElementById('sessions-rail')?.addEventListener('click', event => {
+  if (!pluginsExplorer?.isActive() || event.target.closest('#plugins-nav, #toggle-sessions, #profile-trigger')) return;
+  if (event.target.closest('button, a, [role=button]')) pluginsExplorer.close();
+}, true);
 profilePopover?.addEventListener('toggle', event => {
   if (event.newState === 'open') codexDot?.pauseSurface();
   else if (settingsView.hidden && !settingsDialog.open) codexDot?.resumeSurface();
@@ -1208,6 +1312,7 @@ const profilePopoverSub = document.getElementById('profile-popover-sub');
 const profileSwitcherList = document.getElementById('profile-switcher-list');
 
 async function switchToProfile(targetMode, targetName = '', { setupSecurity = false } = {}) {
+  pluginsExplorer?.close();
   profilePopover?.hidePopover?.();
   if (busy) return;
   const cur = currentProfile();
@@ -1810,6 +1915,33 @@ let profileAdvisorEnabled = false;
 let advisorOverriddenForChat = false;
 let advisorState = { enabled: false, noModel: false };
 let queuedModeAction = null;
+const contextChip = document.getElementById('extended-context-chip');
+const clearContextChip = document.getElementById('clear-extended-context-chip');
+let contextPolicyKey, contextReadEpoch = 0;
+function liveContextKey() {
+  return connected && owner !== undefined && !identityBlocked && !selectionProblem && cliSupports('19.4.7')
+    ? JSON.stringify([owner, document.getElementById('connection-session').textContent, draftScope(), writerModel, interactive]) : undefined;
+}
+// Event driven: at most one passive read per writer/model, no timers or discovery.
+function bindContextChip() {
+  const key = liveContextKey();
+  if (key === contextPolicyKey) return;
+  contextPolicyKey = key;
+  const epoch = ++contextReadEpoch;
+  contextChip.hidden = true;
+  if (!key) return;
+  void window.ompDesktop.composerExtendedContext(owner, 'read').then(result => {
+    if (epoch === contextReadEpoch && key === liveContextKey())
+      contextChip.hidden = result?.status !== 'ready' || result.enabled !== true;
+  }).catch(() => {});
+}
+function refreshContextChip() {
+  contextPolicyKey = undefined;
+  bindContextChip();
+}
+clearContextChip.addEventListener('click', () => {
+  void runComposerCommand({ action: 'extended-context', value: 'off', keepDraft: true });
+});
 
 async function refreshProfileAdvisor() {
   if (!cliReady) return;
@@ -1856,6 +1988,7 @@ function cliSupports(minVersion) {
 }
 
 function controls() {
+  document.getElementById('code-review-nav').disabled = !canOpenCodeReview();
   inlineController?.contextChanged();
   rescan.disabled = locate.disabled = profileMode.disabled = profileName.disabled =
     busy || connected || Boolean(setupPurpose);
@@ -1957,14 +2090,17 @@ function controls() {
   const btwAvailable = hasConversation && cliSupports('19.4.7');
   sideChatPanel.setAvailable(btwAvailable);
   workspacePanels.setSideChatAvailable(btwAvailable);
+  selectionActions.refresh();
   renderAdvisorChip();
+  bindContextChip();
+  clearContextChip.disabled = !nativeCommands;
   composerCommands.bind(commandScope, commandScope && JSON.stringify([
     draftScope(), draftKey, commandScope, document.getElementById('connection-session').textContent,
   ]), { plan: !modeBlocked, vibe: !modeBlocked, goal: !modeBlocked, 'guided-goal': !modeBlocked,
     autoresearch: !modeBlocked && !researchBusy(),
     btw: btwAvailable && Boolean(commandScope) && !busy && !compaction && !setupPurpose,
     model: commandReady, effort: commandReady,
-    advisor: nativeCommands, skill: nativeCommands, compact: nativeCommands, mcp: nativeCommands && connected });
+    advisor: nativeCommands, 'extended-context': nativeCommands, skill: nativeCommands, compact: nativeCommands, mcp: nativeCommands && connected });
   composerSkill.setDisabled(promptText.disabled);
   const hasInput = Boolean(composerSkill.name() || promptText.value.trim() || imageComposer.count() || imageComposer.busy());
   const showStop = connected && turnBusy && !compaction;
@@ -2001,6 +2137,7 @@ function controls() {
       (connected ? (interactive || dailyWire) && queueReady : preview && cliSupports('19.4.5')),
     edit: !queueMutationBlocked(),
   });
+  updateChatForkControls();
   const retryCandidate = connected ? dailyWire && (retryOffer || Boolean(savedRetryEntry)) :
     preview && cliSupports('19.4.5') && Boolean(savedRetryEntry);
   retryReply.hidden = !retryCandidate || identityBlocked || Boolean(selectionProblem) || turnBusy || Boolean(compaction);
@@ -2224,6 +2361,7 @@ document.getElementById('add-workspace')?.addEventListener('click', async () => 
 
 function setSelected(row, problem = '') {
   if (row?.id !== selected?.id) {
+    selectionActions.dismiss({ clearSelection: true });
     advisorOverriddenForChat = false;
     advisorState = { enabled: profileAdvisorEnabled, noModel: false };
     queuedModeAction = null;
@@ -2283,6 +2421,7 @@ async function loadSessions(cursor, { background = false } = {}) {
         return;
       }
       subscriptionUsage.scopeReady(usageScope);
+      primeProvidersForSelection(usageScope);
       sessionNavigator.setPinsAvailable(result.pinsAvailable);
       for (const row of result.sessions) {
         seenIds.add(row.id);
@@ -3669,12 +3808,16 @@ function createHistoryEntryRenderer({
     }
     if (advisor) renderAdvisorNotes(content, entry.notes);
     if (Number.isFinite(entry.at)) content.parentElement.dataset.at = String(entry.at);
-    if (assistant) finishAssistantMessage(content, entry.text, entry.at, { live: !historical });
+    if (assistant) {
+      finishAssistantMessage(content, entry.text, entry.at, { live: !historical });
+      if (entry.entryId && !entry.archived && entry.text?.trim()) attachForkAction(content.parentElement, entry.entryId);
+    }
     else if (entry.role === 'notice' && !entry.planReceipt && entry.text) {
       window.renderMessageText(content, entry.text, projectImagesForReply(content), projectDirectoriesForReply(content));
     }
     renderAttachments(content.parentElement, entry, 'Saved image');
     if (entry.role === 'user') {
+      window.renderCodeReviewRequest?.(content, entry.text);
       attachMessageFooter(content.parentElement, entry.text, entry.at);
       groupStart = groupEnd = entry.at;
       targetActivity.start(content.parentElement, { startedAt: entry.at });
@@ -3775,6 +3918,7 @@ function loadOlderHistoryChunk() {
       timelineScroller.prependNodes(fragment);
       turnRail?.refresh();
       timelineScroller.ensureScrollable();
+      updateChatForkControls();
     } finally {
       stagedActivity.reset();
       staging.remove();
@@ -3788,7 +3932,10 @@ function loadOlderHistoryChunk() {
   return true;
 }
 
-function installHistory(history, match, leafId) {
+function installHistory(history, match, leafId, parentLink) {
+  closeChatForkMenu();
+  renderChatParent(parentLink);
+  selectionActions.dismiss({ clearSelection: true });
   historyChunkEpoch++;
   loadingOlderChunk = false;
   cancelBrowserReply();
@@ -3854,8 +4001,203 @@ function installHistory(history, match, leafId) {
     [...savedChildren.values()]);
   timelineScroller.mount({ stickToBottom: !target, target });
   turnRail?.refresh();
+  updateChatForkControls();
   return target;
 }
+
+const chatForkMenu = document.getElementById('chat-fork-menu');
+const chatForkAction = document.getElementById('chat-fork-action');
+const chatForkHint = document.getElementById('chat-fork-hint');
+const chatParentDivider = document.getElementById('chat-parent-divider');
+const chatParentButton = document.getElementById('chat-parent-link');
+const chatParentUnavailable = document.getElementById('chat-parent-unavailable');
+
+function chatForkUnavailable(entryId, { allowPreview = false } = {}) {
+  if (typeof window.ompDesktop.forkAtMessage !== 'function') return 'Native chat branching is unavailable in this build.';
+  if (!selected?.handle || !activeLeafId || !displayedEntryIds.includes(entryId) || selectionProblem || identityBlocked)
+    return 'The saved conversation is not verified. Refresh the chat first.';
+  if (interactive) return 'Return to the structured chat before branching.';
+  if (cannotSwitch() || catalogBusy || settlingHistory || backgroundSubagentsBusy || planReviewPending() ||
+      followUps.hasRows(draftKey) || queuedModeAction || pendingPlanLabel || imageComposer.busy())
+    return 'Wait for work to finish and clear queued messages before branching.';
+  // Opening a saved journal can create an OMP continuation on contention.
+  // A reply fork is never authority to open another writer implicitly.
+  if (!allowPreview && (!connected || owner === undefined))
+    return 'Open this chat first: Chat details → Reconnect chat. Close any other writer of this chat before connecting.';
+  return '';
+}
+
+function updateChatForkAction(entryId) {
+  const reason = chatForkUnavailable(entryId);
+  chatForkAction.disabled = Boolean(reason);
+  chatForkHint.textContent = reason;
+  chatForkHint.hidden = !reason;
+}
+
+function attachForkAction(row, entryId) {
+  const footer = row.querySelector(':scope > .message-footer');
+  if (!footer) return;
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'icon-button chat-fork-trigger';
+  trigger.dataset.forkEntryId = entryId;
+  trigger.setAttribute('aria-label', 'More actions for this reply');
+  trigger.setAttribute('aria-haspopup', 'menu');
+  trigger.setAttribute('aria-controls', 'chat-fork-menu');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.append(explorerIcon('more'));
+  updateChatForkTrigger(trigger);
+  trigger.addEventListener('click', () => {
+    if (forkMenuChoice?.trigger === trigger) { closeChatForkMenu(true); return; }
+    closeChatForkMenu();
+    const reason = chatForkUnavailable(entryId, { allowPreview: true });
+    if (reason) return;
+    forkMenuChoice = { trigger, entryId, leafId: activeLeafId,
+      row: selected, key: draftKey, owner };
+    updateChatForkAction(entryId);
+    trigger.setAttribute('aria-expanded', 'true');
+    chatForkMenu.showPopover();
+    const rect = trigger.getBoundingClientRect();
+    const menu = chatForkMenu.getBoundingClientRect();
+    chatForkMenu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - menu.width - 8)) + 'px';
+    chatForkMenu.style.top = Math.max(8, rect.bottom + menu.height + 8 <= window.innerHeight
+      ? rect.bottom + 5 : rect.top - menu.height - 5) + 'px';
+    (chatForkAction.disabled ? chatForkMenu : chatForkAction).focus({ preventScroll: true });
+  });
+  footer.append(trigger);
+}
+
+function updateChatForkTrigger(trigger) {
+  const reason = chatForkUnavailable(trigger.dataset.forkEntryId, { allowPreview: true });
+  trigger.disabled = Boolean(reason);
+  trigger.title = reason || 'More actions for this saved reply';
+}
+
+function updateChatForkControls() {
+  for (const trigger of turns.querySelectorAll('.chat-fork-trigger')) updateChatForkTrigger(trigger);
+  if (forkMenuChoice && (chatForkUnavailable(forkMenuChoice.entryId, { allowPreview: true }) ||
+      forkMenuChoice.row?.handle !== selected?.handle || forkMenuChoice.leafId !== activeLeafId ||
+      forkMenuChoice.owner !== owner)) closeChatForkMenu();
+  else if (forkMenuChoice) updateChatForkAction(forkMenuChoice.entryId);
+  chatParentButton.disabled = !canNavigate();
+}
+
+function closeChatForkMenu(returnFocus = false) {
+  const trigger = forkMenuChoice?.trigger;
+  forkMenuChoice = undefined;
+  trigger?.setAttribute('aria-expanded', 'false');
+  if (chatForkMenu.matches(':popover-open')) chatForkMenu.hidePopover();
+  if (returnFocus && trigger?.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
+}
+
+chatForkMenu.addEventListener('beforetoggle', event => {
+  if (event.newState !== 'closed') return;
+  forkMenuChoice?.trigger.setAttribute('aria-expanded', 'false');
+  forkMenuChoice = undefined;
+});
+chatForkMenu.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeChatForkMenu(true);
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+    event.preventDefault();
+    if (!chatForkAction.disabled) chatForkAction.focus();
+  }
+});
+turns.addEventListener('scroll', () => closeChatForkMenu());
+window.addEventListener('resize', () => closeChatForkMenu());
+
+function renderChatParent(link) {
+  // The native journal proves only its parent, not the precise fork point after
+  // either chat is edited. Keep the lineage above the transcript, never guess a cut.
+  parentChatLink = link?.status === 'ready' && link.row?.handle ? link.row : undefined;
+  chatParentDivider.hidden = !link;
+  chatParentButton.hidden = !parentChatLink;
+  chatParentUnavailable.hidden = Boolean(parentChatLink);
+}
+
+chatParentButton.addEventListener('click', () => {
+  const row = parentChatLink;
+  if (!row || !canNavigate()) return;
+  // The parent may not be on the first catalog page. Navigation still uses
+  // the normal trusted host route and journal checks, not the renderer's path.
+  void navigate(row, undefined, undefined, undefined, false, true);
+});
+
+chatForkAction.addEventListener('click', async () => {
+  const choice = forkMenuChoice;
+  closeChatForkMenu();
+  if (!choice || choice.key !== draftKey || choice.row?.handle !== selected?.handle ||
+      choice.owner !== owner || choice.leafId !== activeLeafId || chatForkUnavailable(choice.entryId)) return;
+  if (!chatDrafts.canPark(draftKey, chatDrafts.capture(), undefined, false)) { showDraftLimit(); return; }
+  const fail = message => {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = message;
+    turnStatus.className = 'error';
+    turnStatus.textContent = message;
+  };
+  let focusDraft = false;
+  busy = true;
+  controls();
+  try {
+    const current = choice.owner;
+    if (!connected || current === undefined || current !== owner || choice.key !== draftKey || choice.row?.handle !== selected?.handle ||
+        choice.leafId !== activeLeafId || !displayedEntryIds.includes(choice.entryId) ||
+        turnBusy || backgroundSubagentsBusy || planReviewPending() || followUps.hasRows(draftKey) || identityBlocked) {
+      fail('The original chat or queued work changed. No branch was created.');
+      return;
+    }
+    const previous = chatDrafts.capture();
+    if (!chatDrafts.canPark(draftKey, previous, undefined, false)) { showDraftLimit(); return; }
+    beginSettlementEpoch();
+    const result = await sessionLoadStatus.track('Branching into a new chat…', () => window.ompDesktop.forkAtMessage({
+      owner: current, entryId: choice.entryId, expectedLeafId: choice.leafId,
+    }));
+    if (current !== owner) {
+      fail(result?.message || 'The writer disconnected. Refresh sessions to check whether the branch was created.');
+      return;
+    }
+    if (result.status !== 'branched') {
+      fail(result.message || (result.status === 'cancelled' ? 'OMP canceled the branch. Your original chat was kept.' :
+        'Branch refused. Your original draft was kept.'));
+      return;
+    }
+    if (!result.draftKey || !result.panelHandle || !result.row?.handle || !Array.isArray(result.history) ||
+        !result.leafId || result.sessionId === choice.row.id) {
+      fail('OMP may have created a new chat, but its identity could not be verified. Refresh sessions before sending.');
+      await closeWriter(false);
+      return;
+    }
+    // OMP already transitioned its writer to the verified sibling. Park the
+    // source draft under its original key and open the new identity exactly as
+    // for an edit branch, but never submit, copy or replay a prompt.
+    parkDraft(previous);
+    switchDraft(result.draftKey, true);
+    originalChatRow = undefined;
+    viewOriginal.hidden = true;
+    highlightedHandle = result.row.handle;
+    setSelected(result.row);
+    writerPanelHandle = result.panelHandle;
+    setPanelScope({ handle: writerPanelHandle });
+    installHistory(result.history, undefined, result.leafId, result.parentLink);
+    document.getElementById('connection-session').textContent = result.sessionId;
+    identityStatus.textContent = '';
+    sessionInfo.refresh(true);
+    turnStatus.className = '';
+    turnStatus.textContent = '';
+    connectionStatus.className = '';
+    connectionStatus.textContent = 'New branch created. Your original chat and draft were kept.';
+    await loadSessions();
+    focusDraft = true;
+  } catch {
+    fail('Could not verify the requested branch. Refresh sessions before trying again.');
+  } finally {
+    busy = false;
+    controls();
+    if (focusDraft && !promptText.disabled) promptText.focus();
+    else if (choice.trigger.isConnected && !choice.trigger.disabled) choice.trigger.focus({ preventScroll: true });
+  }
+});
 
 const editDialog = document.getElementById('edit-resend-dialog');
 const editText = document.getElementById('edit-resend-text');
@@ -3973,7 +4315,7 @@ document.getElementById('edit-resend-send').addEventListener('click', async () =
     setSelected(result.row);
     writerPanelHandle = result.panelHandle;
     setPanelScope({ handle: writerPanelHandle });
-    installHistory(result.history, undefined, result.leafId);
+    installHistory(result.history, undefined, result.leafId, result.parentLink);
     document.getElementById('connection-session').textContent = result.sessionId;
     editDialog.close();
     if (current === owner && !identityBlocked) {
@@ -4031,7 +4373,7 @@ acceptContinuation.addEventListener('click', async () => {
     }
     showIdentity(result);
     savedRetryEntry = result.failedEntryId;
-    if (result.history) installHistory(result.history);
+    if (result.history) installHistory(result.history, undefined, result.leafId, result.parentLink);
     const sendAfterConsent = consentedSend === result.sessionId && !identityBlocked;
     pendingSendTo = undefined;
     await loadSessions();
@@ -4137,7 +4479,7 @@ async function refreshSettledHistory(current, epoch) {
     }
   }
   setSelected(result.row);
-  installHistory(result.history, undefined, result.leafId);
+  installHistory(result.history, undefined, result.leafId, result.parentLink);
   for (const id of openOuterIds) {
     const outer = toolCards.get(id)?.item?.closest?.('.processing-activity');
     if (outer) outer.open = true;
@@ -4466,7 +4808,7 @@ function submitDraft(current, skill) {
   return submitSnapshot(current, admission.snapshot, { didAdmit: admission.commit, skill });
 }
 
-async function submitSnapshot(current, { text, images, files = [] }, { row, steer = false, didAdmit, skill } = {}) {
+async function submitSnapshot(current, { text, images, files = [] }, { row, steer = false, didAdmit, skill, review } = {}) {
   if (!connected || current !== owner || identityBlocked || selectionProblem || dialogWaiting || admitting ||
       compaction || (steer ? !canSteer() : turnBusy)) return;
   const activeCwd = selected?.cwd || writerProject || project || '';
@@ -4511,7 +4853,9 @@ async function submitSnapshot(current, { text, images, files = [] }, { row, stee
   const uncertain = { status: 'uncertain', message: 'OMP did not confirm admission. Check the chat before sending again.' };
   try {
     const payload = imageComposer.payload(images);
-    if (skill) {
+    if (review) {
+      result = await window.ompDesktop.startCodeReview(current, review.kind, review.target);
+    } else if (skill) {
       const skillArgs = files.length && typeof window.formatAttachedFilesPrompt === 'function'
         ? window.formatAttachedFilesPrompt(skill.args || '', files, activeCwd) : skill.args;
       result = await window.ompDesktop.invokeComposerSkill(current, skill.name, skillArgs, payload);
@@ -4557,6 +4901,7 @@ async function submitSnapshot(current, { text, images, files = [] }, { row, stee
   adoptWriterDraftKey(pendingDraftKey);
   pendingDraftKey = undefined;
   controls();
+  return result;
 }
 
 function steerFollowUp(row) {
@@ -5418,7 +5763,7 @@ async function runComposerCommand(command) {
     }
     return;
   }
-  if (['skill', 'advisor', 'compact', 'mcp'].includes(action) && !cliSupports('19.4.7'))
+  if (['skill', 'advisor', 'extended-context', 'compact', 'mcp'].includes(action) && !cliSupports('19.4.7'))
     return composerStatus('This installed OMP version cannot verify that command.');
   if (action === 'mcp' && !connected) return composerStatus('MCP status is only available in a connected chat.');
   if (action === 'skill') {
@@ -5461,6 +5806,21 @@ async function runComposerCommand(command) {
       replaceText('');
       composerStatus(status, false);
     }
+    if (action === 'extended-context') {
+      const key = liveContextKey();
+      ++contextReadEpoch;
+      const result = await window.ompDesktop.composerExtendedContext(current, command.value);
+      if (current !== owner || key !== liveContextKey()) return;
+      ++contextReadEpoch;
+      contextChip.hidden = result?.status !== 'ready' || result.enabled !== true;
+      if (result?.status !== 'ready' || typeof result.enabled !== 'boolean')
+        return composerStatus(result?.message || 'OMP did not confirm Extended context. Your draft was kept.');
+      if (!command.keepDraft) replaceText('');
+      const state = result.enabled ? 'on' : 'off';
+      composerStatus(command.value !== 'status' && command.value !== state
+        ? 'OMP reports Extended context is still ' + state + '. A higher-priority setting may override your choice.'
+        : 'Extended context is ' + state + (result.enabled ? ' where the model supports it.' : '.'), false);
+    }
     if (action === 'compact') await compactContext(current, () => replaceText(''), text);
     if (action === 'mcp') {
       const result = await window.ompDesktop.listComposerMcp(current);
@@ -5474,7 +5834,7 @@ async function runComposerCommand(command) {
     }
   } catch { composerStatus('OMP could not confirm this command. Your draft was kept.'); }
   finally { busy = false; controls(); }
-  if (action === 'advisor' && current === owner && connected) promptText.focus();
+  if (['advisor', 'extended-context'].includes(action) && current === owner && connected) promptText.focus();
   if ((action === 'model' || action === 'effort') && current !== undefined && current === owner && unchanged())
     modelOptions.openView(action, () => { if (current === owner) replaceText(''); });
 }
@@ -5645,7 +6005,7 @@ async function openPreview(row, match) {
         if (preview.context || preview.savedCost != null) {
           sessionInfo.setPreview({ context: preview.context, cost: preview.savedCost });
         }
-        const anchor = installHistory(preview.history, match, preview.leafId);
+        const anchor = installHistory(preview.history, match, preview.leafId, preview.parentLink);
         if (preview.pendingPlanReview) planCard.render({ ...preview.pendingPlanReview, reopened: true });
         savedRetryEntry = preview.failedEntryId;
         identityStatus.textContent = '';
@@ -5676,7 +6036,7 @@ async function refreshWriterHistory(current) {
   } catch { /* Report a failed read just like an unavailable journal. */ }
   if (current !== owner || identityBlocked || selected?.handle !== row?.handle || selectionProblem) return false;
   if (result?.status === 'ready') {
-    installHistory(result.history, undefined, result.leafId);
+    installHistory(result.history, undefined, result.leafId, result.parentLink);
     return true;
   }
   const message = result?.message || 'Could not verify this chat’s saved conversation. Refresh sessions to retry.';
@@ -5787,10 +6147,10 @@ newChatDialog.addEventListener('close', async () => {
   if (choice?.status === 'selected') await navigate(undefined, undefined, undefined, choice);
 });
 
-async function navigate(row, match, unsentKey, folder, localTarget = false) {
+async function navigate(row, match, unsentKey, folder, localTarget = false, verifiedCatalogLink = false) {
   if (localTarget ? (!cliReady || !project || busy) : !canNavigate()) return;
   if (codexDot?.isActive()) await codexDot.deactivate();
-  if (row && !match && !sessionNavigator.has(row.handle)) return;
+  if (row && !match && !verifiedCatalogLink && !sessionNavigator.has(row.handle)) return;
   const sameChat = row && selected?.handle === row.handle;
   if (!match && sameChat && !selectionProblem && (connected || highlightedHandle === row.handle)) {
     closeSessionsRail(promptText);
@@ -5871,7 +6231,7 @@ async function navigate(row, match, unsentKey, folder, localTarget = false) {
       anchor = await openPreview(row, match);
     } else if (unsentKey) connectionStatus.textContent = 'Unsent chat. Sending a message starts a new OMP session.';
     else await startWriter();
-    if (nextProject) await loadSessions();
+    if (nextProject || (verifiedCatalogLink && selected?.handle === row?.handle && !sessionNavigator.has(row.handle))) await loadSessions();
   } catch {
     connectionStatus.className = 'error';
     connectionStatus.textContent = row ? 'Could not open the selected chat. Refresh sessions to retry.' : 'Could not start OMP. Check Settings and choose New chat to retry.';

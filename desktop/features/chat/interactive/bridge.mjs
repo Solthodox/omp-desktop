@@ -1,3 +1,4 @@
+import { resolveNativeReview, validReviewKind, validReviewTarget } from '../../review/native-review.mjs';
 import { controlAutoresearch } from '../../autoresearch/control.mjs';
 import { createReadStream, writeSync } from 'node:fs';
 import * as fsp from 'node:fs/promises';
@@ -7,7 +8,7 @@ import { projectBridgeEvent } from './event-projection.cjs';
 import chatOptions from '../../models/chat-options.cjs';
 import { installAskFormBridge } from './ask-form-bridge.mjs';
 import { handleLiveSettingsRequest } from '../../settings/live-settings-bridge.mjs';
-import { projectSkillCommands, SKILL_PREFIX, skillInvocation, advisorOutput, compactError } from '../composer-commands.cjs';
+import { projectSkillCommands, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } from '../composer-commands.cjs';
 import { composerMcpStatus } from '../composer-mcp.mjs';
 import { MAX_LINE, MAX_IMAGE_LINE, sidebandReader, isImageRequest, validatePromptInput } from './sideband-frames.cjs';
 import { createRequire } from 'node:module';
@@ -541,6 +542,72 @@ async function invokeComposerSkill(id, args) {
   }
   return admitted ? undefined : SKILL_REFUSED;
 }
+async function nativeCodeReview(id, args, listing) {
+  const refused = { status: 'refused', message: 'This chat or review target changed. Nothing was sent.' };
+  if (!validReviewKind(args.kind) || (!listing && !validReviewTarget(args.kind, args.target)) ||
+      !Number.isSafeInteger(args.deadline) || args.deadline <= Date.now() || args.deadline - Date.now() > 30000) return refused;
+  const root = await verifiedRootSession(args);
+  const { session, ctx } = root;
+  const current = async () => {
+    try {
+      const next = await verifiedRootSession(args);
+      if (Date.now() >= args.deadline || next.session !== session || !idleRoot(next)) return false;
+      const state = await ctx.sessionModes?.getState?.();
+      return Date.now() < args.deadline && !['plan', 'goal', 'vibe'].some(mode => state?.[mode]?.status === 'active');
+    } catch { return false; }
+  };
+  const resolved = await resolveNativeReview({ session, ctx, kind: args.kind, target: args.target, listing, current });
+  if (listing || resolved.status !== 'ready') return resolved;
+  if (!await current() || typeof session.prompt !== 'function') return refused;
+  let admitted = false;
+  const uncertain = { status: 'uncertain', message: 'OMP did not confirm review admission. Check the chat before retrying.' };
+  const ends = agentEnds;
+  const failure = async status => {
+    if (ends !== agentEnds) return;
+    try {
+      if ((await verifiedRootSession(args)).session === session && ends === agentEnds)
+        send({ type: 'turn', update: { kind: 'result', status, settled: true } });
+    } catch { /* old writer no longer owns the displayed turn */ }
+  };
+  try {
+    // The installed bundled command produced this exact request. Submit it once
+    // in its own writer, with normal native tools and permission decisions.
+    const delivered = await session.prompt(resolved.prompt, {
+      runCommands: false, expandPromptTemplates: false, throwOnDrop: true,
+      onPromptAdmitted() {
+        if (admitted) return;
+        admitted = true;
+        send({ type: 'response', id, result: { status: 'admitted' } });
+      },
+    });
+    if (admitted && delivered === false) await failure('interrupted');
+  } catch {
+    if (!admitted) return uncertain;
+    await failure('error');
+  }
+  return admitted ? undefined : uncertain;
+}
+async function composerExtendedContext(args) {
+  const { action } = args;
+  if (!['on', 'off', 'status', 'read'].includes(action)) return { status: 'refused' };
+  const { BUILTIN_MODE_SLASH_COMMANDS } = await import('@oh-my-pi/pi-coding-agent/slash-commands/builtin-modes');
+  const handler = BUILTIN_MODE_SLASH_COMMANDS?.find(cmd => cmd.name === 'extended-context')?.handle;
+  if (!handler) return { status: 'unsupported', message: 'This OMP writer does not offer /extended-context.' };
+  const root = await verifiedRootSession(args);
+  if (!root.session.settings) return { status: 'unavailable' };
+  const native = async value => {
+    const output = extendedContextOutput(value);
+    await handler({ name: 'extended-context', args: value },
+      { session: root.session, settings: root.session.settings, output: output.accept });
+    if ((await verifiedRootSession(args)).session !== root.session) throw new Error('Root session changed.');
+    return output.confirm();
+  };
+  if (action === 'on' || action === 'off') {
+    if (!idleRoot(root)) return { status: 'refused', message: 'Wait for this chat to settle.' };
+    await native(action);
+  }
+  return { status: 'ready', enabled: await native('status') };
+}
 async function setComposerAdvisor(args) {
   const output = advisorOutput(args.enabled);
   const { BUILTIN_COLLABORATION_SLASH_COMMANDS } =
@@ -667,6 +734,22 @@ async function handle(message) {
         catch { result = SKILL_REFUSED; }
         finally { composerBusy = false; }
         if (!result) return; // Native admission already acknowledged this request.
+      }
+    } else if (method === 'listCodeReviewTargets' || method === 'startCodeReview') {
+      if (composerBusy) result = { status: 'refused', message: 'Wait for this chat’s current command to finish.' };
+      else {
+        composerBusy = true;
+        try { result = await nativeCodeReview(id, args, method === 'listCodeReviewTargets'); }
+        finally { composerBusy = false; }
+        if (!result) return;
+      }
+    } else if (method === 'composerExtendedContext') {
+      if (args.action === 'read') result = await composerExtendedContext(args);
+      else if (composerBusy) result = { status: 'refused' };
+      else {
+        composerBusy = true;
+        try { result = await composerExtendedContext(args); }
+        finally { composerBusy = false; }
       }
     } else if (method === 'setComposerAdvisor') {
       const refused = { status: 'refused', message: 'OMP did not confirm the Advisor change. Check this chat before retrying.' };
