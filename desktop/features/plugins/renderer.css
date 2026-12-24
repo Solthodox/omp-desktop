@@ -2,7 +2,6 @@
 #plugins-view[hidden] { display: none; }
 body.plugins-active .conversation, body.plugins-active #workspace-rail, body.plugins-active #resize-workspace,
 body.plugins-active #toggle-workspace { display: none !important; }
-#plugins-nav[aria-current="page"] { background: var(--active); }
 .plugins-shell { max-width: 920px; padding: 32px clamp(16px, 4vw, 48px); margin: 0 auto; }
 .plugins-heading { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; }
 .plugins-heading h1 { margin: 0 0 6px; font-size: 24px; font-weight: 600; letter-spacing: -.02em; }

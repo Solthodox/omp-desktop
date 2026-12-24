@@ -270,16 +270,18 @@
           <ul id="sessions-inline-results" aria-label="Matching saved chats"></ul>
           <button type="button" id="session-search-more" hidden>Search more</button>
         </section>
-        <button id="codex-dot-nav" class="codex-dot-nav" type="button" hidden>
-          <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
-          <span id="codex-dot-nav-label" class="codex-dot-nav-label">Dot</span>
-          <span id="codex-dot-nav-badge" class="codex-dot-nav-status" hidden aria-hidden="true"></span>
-        </button>
-        <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
-        <button id="code-review-nav" type="button" disabled aria-haspopup="dialog">
-          <svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Code Review
-        </button>
-        <button id="plugins-nav" class="codex-dot-nav" type="button"><svg class="icon" aria-hidden="true"><use href="#i-plugins"/></svg>Plugins</button>
+        <div class="workspace-primary-nav" role="group" aria-label="Workspace navigation">
+          <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
+          <button id="codex-dot-nav" class="codex-dot-nav" type="button" hidden>
+            <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
+            <span id="codex-dot-nav-label" class="codex-dot-nav-label">Dot</span>
+            <span id="codex-dot-nav-badge" class="codex-dot-nav-status" hidden aria-hidden="true"></span>
+          </button>
+          <button id="code-review-nav" type="button" disabled aria-haspopup="dialog">
+            <svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Code Review
+          </button>
+          <button id="plugins-nav" class="codex-dot-nav" type="button"><svg class="icon" aria-hidden="true"><use href="#i-plugins"/></svg>Plugins</button>
+        </div>
         <button id="return-to-other-chat" type="button" hidden aria-hidden="true"></button>
         <section id="unsent-section" aria-labelledby="unsent-heading" hidden>
           <h3 id="unsent-heading" class="section-label">Unsent chats</h3>

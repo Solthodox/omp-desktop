@@ -419,17 +419,38 @@ body:has(.settings-view:not([hidden])) .masthead { display: none; }
 .profile-menu-hint { margin-left: auto; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .profile-menu-hint.is-on { color: var(--positive); font-weight: 600; }
 .profile-mascot-icon { width: 16px; height: 16px; image-rendering: pixelated; flex: none; }
-#new-chat {
+/* Primary destinations share one quiet rail style instead of permanent button fills. */
+.workspace-primary-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 6px;
+}
+.workspace-primary-nav > button {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
   justify-content: flex-start;
-  min-height: 36px;
   padding: 6px 10px;
-  gap: 9px;
+  gap: 10px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--secondary);
+  text-align: left;
+  font-weight: 500;
+  box-shadow: none;
+}
+.workspace-primary-nav > button[hidden] { display: none; }
+.workspace-primary-nav > button .icon { width: 17px; height: 17px; flex: none; color: currentColor; }
+.workspace-primary-nav > button:not(:disabled):hover { background: var(--hover); border-color: transparent; color: var(--ink); }
+.workspace-primary-nav > button[aria-current="page"] {
+  background: var(--active);
   border-color: transparent;
-  background: var(--surface);
   color: var(--ink);
 }
-#new-chat .icon { width: 17px; height: 17px; }
-#new-chat:enabled:hover { background: var(--hover); }
+.workspace-primary-nav > button:focus-visible { outline-offset: -2px; }
 /* Retained-workspace return is driven programmatically; never render its empty rail button. */
 #return-to-other-chat { display: none; }
 #session-list-status, .panel-footnote { font-size: 12px; line-height: 1.45; }

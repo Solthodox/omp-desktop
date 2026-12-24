@@ -163,6 +163,8 @@ test('Codex Dot stays hidden by default, appears in the left sidebar on opt-in, 
 
     // Still zero requests until the user actually clicks Dot in the sidebar.
     assert.equal(await read('document.getElementById("codex-dot-nav").hidden'), false);
+    assert.equal(await read("getComputedStyle(document.querySelector('#codex-dot-nav')).backgroundColor"),'rgba(0, 0, 0, 0)');
+
     assert.equal(dotServer.dotHits(), 0);
     assert.equal(dotServer.apiHits(), 0);
 
@@ -171,6 +173,9 @@ test('Codex Dot stays hidden by default, appears in the left sidebar on opt-in, 
     await until(() => read('document.body.classList.contains("codex-dot-active") && !document.getElementById("codex-dot-view").hidden'), 10000);
     await until(() => dotServer.dotHits() > 0, 15000);
     await until(() => read('document.getElementById("codex-dot-title").textContent === "DotFixture" && document.getElementById("codex-dot-nav-label").textContent === "DotFixture"'), 15000);
+    assert.equal(await read("document.querySelector('#codex-dot-nav').getAttribute('aria-current')"),'page');
+    assert.notEqual(await read("getComputedStyle(document.querySelector('#codex-dot-nav')).backgroundColor"),'rgba(0, 0, 0, 0)');
+
     assert.equal(await read('getComputedStyle(document.getElementById("toggle-workspace")).display'), 'none');
 
     // 4. Open "This PC" drawer -> displays read-only auth, exec-server readiness, and Dot attached computer without leaking token.

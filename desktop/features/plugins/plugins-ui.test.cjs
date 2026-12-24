@@ -36,9 +36,15 @@ test('Plugins sidebar: native cached catalog, search, safe metadata, cancel, pre
   const click=id=>read("document.querySelector("+JSON.stringify(id)+").click()");
   await until(()=>read("cliReady && !busy && !setupPurpose && document.querySelector('#app-boot-splash').hidden"),35000);
   await read("document.querySelector('#prompt-text').value='unsent fixture draft'; document.querySelector('#prompt-text').dispatchEvent(new Event('input',{bubbles:true}));");
+  assert.deepEqual(await read("[...document.querySelector('.workspace-primary-nav').children].map(b=>b.id)"),['new-chat','codex-dot-nav','code-review-nav','plugins-nav']);
+  assert.ok(await read("[...document.querySelectorAll('.workspace-primary-nav > button:not([hidden])')].every(b=>getComputedStyle(b).backgroundColor==='rgba(0, 0, 0, 0)')"));
+  assert.ok(await read("new Set([...document.querySelectorAll('.workspace-primary-nav > button:not([hidden]) .icon')].map(i=>i.getBoundingClientRect().x)).size===1"));
   await click('#plugins-nav');
   await until(()=>read("document.querySelector('#plugins-status').textContent.includes('1 configured marketplace')"),35000);
   assert.equal(await read("document.querySelector('#plugins-view').hidden"),false);
+  assert.equal(await read("document.querySelector('#plugins-nav').getAttribute('aria-current')"),'page');
+  assert.notEqual(await read("getComputedStyle(document.querySelector('#plugins-nav')).backgroundColor"),'rgba(0, 0, 0, 0)');
+
   assert.match(await read("document.querySelector('#plugins-results').innerText"),/No installed plugins/);
   await click('#plugins-discover');
   assert.match(await read("document.querySelector('#plugins-results').innerText"),/demo-plugin/);
