@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="../../chat/interactive/goal-card.css">
   <link rel="stylesheet" href="../../subagents/renderer.css">
   <link rel="stylesheet" href="../../settings/renderer.css">
+  <link rel="stylesheet" href="../../providers/subscription-usage.css">
   <link rel="stylesheet" href="../../providers/renderer.css">
   <link rel="stylesheet" href="../../tools/rpc-ask.css">
   <link rel="stylesheet" href="../../browser/browser-panel.css">
@@ -42,6 +43,7 @@
   <script defer src="../../chat/interactive/plan-card.js"></script>
   <script defer src="../../chat/interactive/goal-card.js"></script>
   <script defer src="../../settings/renderer.js"></script>
+  <script defer src="../../providers/subscription-usage.js"></script>
   <script defer src="../../providers/renderer.js"></script>
   <script defer src="../../subagents/renderer.js"></script>
   <script defer src="../rails.js"></script>
@@ -357,6 +359,13 @@
             <span id="profile-avatar" class="profile-avatar" aria-hidden="true">OM</span>
             <span id="profile-label" class="profile-label">Default profile</span>
             <svg class="icon profile-settings-icon" aria-hidden="true"><use href="#i-settings"/></svg>
+          </button>
+          <button id="subscription-usage-trigger" type="button" popovertarget="subscription-usage" aria-haspopup="dialog" aria-controls="subscription-usage" aria-label="Subscription usage: quota not reported" title="Check subscription usage">
+            <svg class="usage-ring" viewBox="0 0 32 32" aria-hidden="true">
+              <circle class="usage-ring-track" cx="16" cy="16" r="13"/>
+              <circle id="subscription-usage-arc" class="usage-ring-arc" cx="16" cy="16" r="13" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 16 16)"/>
+            </svg>
+            <span id="subscription-usage-number" aria-hidden="true">–</span>
           </button>
         </div>
       </div>
@@ -999,6 +1008,20 @@
       </div>
     </form>
   </dialog>
+  <section id="subscription-usage" popover="auto" role="dialog" aria-labelledby="subscription-usage-title" aria-describedby="subscription-usage-subtitle">
+    <header class="usage-header">
+      <div>
+        <h2 id="subscription-usage-title">Subscription usage</h2>
+        <p id="subscription-usage-subtitle">Ring = lowest reported quota remaining.</p>
+      </div>
+      <button id="subscription-usage-close" class="icon-button" type="button" popovertarget="subscription-usage" popovertargetaction="hide" aria-label="Close subscription usage" title="Close" autofocus><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+    </header>
+    <div id="subscription-usage-accounts"></div>
+    <footer class="usage-footer">
+      <p id="subscription-usage-status" role="status" aria-live="polite" aria-atomic="true"></p>
+      <button id="subscription-usage-refresh" class="icon-button" type="button" aria-label="Refresh usage" title="Refresh usage"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+    </footer>
+  </section>
   <dialog id="omp-settings-dialog" class="models-settings-dialog" aria-label="Models and subagents">
     <div id="omp-settings-page"></div>
   </dialog>

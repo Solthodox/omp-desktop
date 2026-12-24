@@ -43,6 +43,12 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   stopSetup: () => ipcRenderer.invoke('omp:stop-setup'),
   settingsManifest: () => ipcRenderer.invoke('omp:settings-manifest'),
   listSettings: request => ipcRenderer.invoke('omp:list-settings', request),
+  getSubscriptionUsage: request => ipcRenderer.invoke('omp:subscription-usage', request),
+  onSubscriptionUsageInvalidated: callback => {
+    const listener = () => callback();
+    ipcRenderer.on('omp:subscription-usage-invalidated', listener);
+    return () => ipcRenderer.removeListener('omp:subscription-usage-invalidated', listener);
+  },
   providersList: request => ipcRenderer.invoke('omp:providers-list', request),
   providersLoginStart: request => ipcRenderer.invoke('omp:providers-login-start', request),
   providersLoginAnswer: request => ipcRenderer.invoke('omp:providers-login-answer', request),

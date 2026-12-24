@@ -28,6 +28,7 @@ const { createTerminalSurface } = require('./features/chat/interactive/terminal-
 const { createPtyTransport } = require('./features/chat/interactive/pty-transport.cjs');
 const { createSettingsHostAdapter, scopedSettingsRead } = require('./features/settings/settings-host.cjs');
 const { createProvidersHost } = require('./features/providers/providers-host.cjs');
+const { createSubscriptionUsageHost, unavailable: usageUnavailable, changed: usageSelectionChanged } = require('./features/providers/subscription-usage.cjs');
 const { profileArgs } = require('./features/workspace/workspace.cjs');
 const { openSecretEditor } = require('./features/settings/secret-editor.cjs');
 const { detect, probe } = require('./features/installation/discovery.cjs');
@@ -378,7 +379,7 @@ function createWorkspace(initialTarget) {
     });
   }
   let settingsAdapters = new Map();
-  let providersHost;
+  let providersHost, subscriptionUsage;
   let terminalSurface, switching = false, setupProcess;
   let workspaceRequest = 0, previousWorkspace, nativeOverlays = 0, compatibilityShown = false;
   const provisionalWorkspaces = new Set();
@@ -500,6 +501,7 @@ function createWorkspace(initialTarget) {
     if (connection) inlineHost.invalidate(connection);
     revokeWorkspace();
     providersHost?.reset('This selection changed.');
+    subscriptionUsage?.reset();
     settingsAdapters.clear();
     if (management?.sender === contents) management.abort();
     proposedFolder = undefined;
@@ -895,7 +897,7 @@ function createWorkspace(initialTarget) {
     const writer = connection;
     const expected = writer?.effectiveProfile ?? catalog.currentScope()?.request.profile ?? { mode: 'inherited' };
     if (expected.mode === 'inherited' && selectedProfile?.mode !== 'inherited')
-      throw new Error('Profile selection changed.');
+      throw Object.assign(new Error('Profile selection changed.'), { selectionChanged: true });
     const cwd = await fs.realpath(writer?.cwd ?? project);
     const args = profileArgs(selectedProfile);
     const resolved = await resolveMetadataScope({
@@ -903,7 +905,7 @@ function createWorkspace(initialTarget) {
     });
     if (connection !== writer || (expected.mode !== 'inherited' &&
         (resolved.profile.mode !== expected.mode || resolved.profile.name !== expected.name)))
-      throw new Error('Profile selection changed.');
+      throw Object.assign(new Error('Profile selection changed.'), { selectionChanged: true });
     const sessionId = writer?.target?.id;
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       key === 'HOME' || /^(?:OMP_|PI_|XDG_)/.test(key)));
@@ -968,7 +970,16 @@ function createWorkspace(initialTarget) {
       },
       extensionPath: unpacked('providers', 'providers-bridge.mjs'),
       openExternal: url => shell.openExternal(url),
-      onAuthChanged: (profile, providerId) => { void refreshLiveModels(profile, providerId); },
+      onAuthChanged: (profile, providerId) => {
+        subscriptionUsage?.reset();
+        // The always-visible meter must discard any prior account snapshot immediately.
+        // Notify only the trusted workspace, with no credential or provider identity.
+        try {
+          if (contents && !contents.isDestroyed() && contents.mainFrame?.url === pageUrl)
+            contents.send('omp:subscription-usage-invalidated');
+        } catch { /* the workspace may have closed */ }
+        void refreshLiveModels(profile, providerId);
+      },
     });
     return providersHost;
   }
@@ -1276,6 +1287,7 @@ function createWorkspace(initialTarget) {
         void chatWindows.closeAll();
       });
       mainWindow.on('closed', () => {
+        subscriptionUsage?.reset();
         providersHost?.dispose(); providersHost = undefined;
         void callHost?.invalidate();
         foregroundWindow = undefined; workspaceShells = undefined; workspaceBrowsers = undefined; browserBridge = undefined;
@@ -1288,6 +1300,7 @@ function createWorkspace(initialTarget) {
     contents = view.webContents;
     allWorkspaceViews.add(view);
     contents.once('destroyed', () => {
+      subscriptionUsage?.reset();
       if (connection) {
         inlineHost.invalidate(connection);
         callBindings.delete(connection);
@@ -2336,6 +2349,27 @@ function createWorkspace(initialTarget) {
         isCurrent: () => writer === connection && owner === generation && !writer.stopping,
         apply: edit => adapter.applySetting({ scope: request.scope, token: request.token, edit }),
       }));
+    });
+    ipcMain.handle('omp:subscription-usage', async (event, request) => {
+      trusted(event);
+      const keys = ['profile'];
+      if (request && Object.hasOwn(request, 'refresh')) keys.push('refresh');
+      const input = providersRequest(request, keys);
+      if (!input || (keys.length === 2 && typeof input.refresh !== 'boolean')) return usageUnavailable();
+      if (!subscriptionUsage) subscriptionUsage = createSubscriptionUsageHost({
+        resolveScope: async profile => {
+          const owner = generation, writer = connection;
+          const scope = await resolveSettingsScope('global', profile);
+          if (owner !== generation || connection !== writer || switching || setupProcess)
+            throw Object.assign(new Error('Selection changed.'), { selectionChanged: true });
+          return { executable: scope.executable, cwd: scope.cwd, args: scope.profileArgs, scopeKey: scope.token,
+            env: { ...process.env, PI_CODING_AGENT_DIR: scope.agentDir,
+              PI_CONFIG_FILES: scope.expectedConfigFiles.join(path.delimiter) } };
+        },
+      });
+      const owner = generation;
+      const snapshot = await subscriptionUsage.get(input.profile, input.refresh);
+      return owner === generation && !switching && !setupProcess ? snapshot : usageSelectionChanged();
     });
     ipcMain.handle('omp:providers-list', async (event, request) => {
       trusted(event);
