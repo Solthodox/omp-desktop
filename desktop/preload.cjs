@@ -138,6 +138,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   stopChild: (owner, token) => ipcRenderer.invoke('omp:stop-child', owner, token),
   retryReply: (owner, expectedFailedEntryId) => ipcRenderer.invoke('omp:retry-reply', owner, expectedFailedEntryId),
   branchForEdit: request => ipcRenderer.invoke('omp:branch-for-edit', request),
+  forkAtMessage: request => ipcRenderer.invoke('omp:fork-at-message', request),
   copyChatText: text => ipcRenderer.invoke('omp:copy-chat-text', text),
   openChatLink: url => ipcRenderer.invoke('omp:open-chat-link', url),
   fetchFavicon: url => ipcRenderer.invoke('omp:fetch-favicon', url),

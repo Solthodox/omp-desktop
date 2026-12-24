@@ -523,6 +523,16 @@
               <div id="activity-summary"></div>
             </div>
           </aside>
+          <div id="chat-parent-divider" class="chat-parent-divider" hidden>
+            <span class="chat-parent-rule" aria-hidden="true"></span>
+            <button type="button" id="chat-parent-link" title="Open the original chat"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg><span>Continued from chat</span></button>
+            <span id="chat-parent-unavailable" hidden><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Continued from chat · Original unavailable</span>
+            <span class="chat-parent-rule" aria-hidden="true"></span>
+          </div>
+          <div id="chat-fork-menu" popover="auto" role="menu" aria-label="Reply actions" tabindex="-1">
+            <button type="button" id="chat-fork-action" role="menuitem" aria-describedby="chat-fork-hint"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Branch in new chat</button>
+            <p id="chat-fork-hint" role="note" hidden></p>
+          </div>
           <ol id="turns" aria-label="Current session messages" tabindex="0"></ol>
           <nav id="turn-rail" class="turn-rail" aria-label="Conversation turns" hidden>
             <ol id="turn-rail-list" class="turn-rail-list" aria-label="User prompts"></ol>

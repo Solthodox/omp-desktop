@@ -90,6 +90,7 @@ let pendingDraftKey;
 let activeLeafId;
 let displayedEntryIds = [];
 let branchSelection, originalChatRow;
+let forkMenuChoice, parentChatLink;
 let settlingHistory = false, settledRefreshStarted = false, settlementEpoch = 0;
 let interactive = false;
 let planRequested = false;
@@ -2001,6 +2002,7 @@ function controls() {
       (connected ? (interactive || dailyWire) && queueReady : preview && cliSupports('19.4.5')),
     edit: !queueMutationBlocked(),
   });
+  updateChatForkControls();
   const retryCandidate = connected ? dailyWire && (retryOffer || Boolean(savedRetryEntry)) :
     preview && cliSupports('19.4.5') && Boolean(savedRetryEntry);
   retryReply.hidden = !retryCandidate || identityBlocked || Boolean(selectionProblem) || turnBusy || Boolean(compaction);
@@ -3669,7 +3671,10 @@ function createHistoryEntryRenderer({
     }
     if (advisor) renderAdvisorNotes(content, entry.notes);
     if (Number.isFinite(entry.at)) content.parentElement.dataset.at = String(entry.at);
-    if (assistant) finishAssistantMessage(content, entry.text, entry.at, { live: !historical });
+    if (assistant) {
+      finishAssistantMessage(content, entry.text, entry.at, { live: !historical });
+      if (entry.entryId && !entry.archived && entry.text?.trim()) attachForkAction(content.parentElement, entry.entryId);
+    }
     else if (entry.role === 'notice' && !entry.planReceipt && entry.text) {
       window.renderMessageText(content, entry.text, projectImagesForReply(content), projectDirectoriesForReply(content));
     }
@@ -3775,6 +3780,7 @@ function loadOlderHistoryChunk() {
       timelineScroller.prependNodes(fragment);
       turnRail?.refresh();
       timelineScroller.ensureScrollable();
+      updateChatForkControls();
     } finally {
       stagedActivity.reset();
       staging.remove();
@@ -3788,7 +3794,9 @@ function loadOlderHistoryChunk() {
   return true;
 }
 
-function installHistory(history, match, leafId) {
+function installHistory(history, match, leafId, parentLink) {
+  closeChatForkMenu();
+  renderChatParent(parentLink);
   historyChunkEpoch++;
   loadingOlderChunk = false;
   cancelBrowserReply();
@@ -3854,8 +3862,203 @@ function installHistory(history, match, leafId) {
     [...savedChildren.values()]);
   timelineScroller.mount({ stickToBottom: !target, target });
   turnRail?.refresh();
+  updateChatForkControls();
   return target;
 }
+
+const chatForkMenu = document.getElementById('chat-fork-menu');
+const chatForkAction = document.getElementById('chat-fork-action');
+const chatForkHint = document.getElementById('chat-fork-hint');
+const chatParentDivider = document.getElementById('chat-parent-divider');
+const chatParentButton = document.getElementById('chat-parent-link');
+const chatParentUnavailable = document.getElementById('chat-parent-unavailable');
+
+function chatForkUnavailable(entryId, { allowPreview = false } = {}) {
+  if (typeof window.ompDesktop.forkAtMessage !== 'function') return 'Native chat branching is unavailable in this build.';
+  if (!selected?.handle || !activeLeafId || !displayedEntryIds.includes(entryId) || selectionProblem || identityBlocked)
+    return 'The saved conversation is not verified. Refresh the chat first.';
+  if (interactive) return 'Return to the structured chat before branching.';
+  if (cannotSwitch() || catalogBusy || settlingHistory || backgroundSubagentsBusy || planReviewPending() ||
+      followUps.hasRows(draftKey) || queuedModeAction || pendingPlanLabel || imageComposer.busy())
+    return 'Wait for work to finish and clear queued messages before branching.';
+  // Opening a saved journal can create an OMP continuation on contention.
+  // A reply fork is never authority to open another writer implicitly.
+  if (!allowPreview && (!connected || owner === undefined))
+    return 'Open this chat first: Chat details → Reconnect chat. Close any other writer of this chat before connecting.';
+  return '';
+}
+
+function updateChatForkAction(entryId) {
+  const reason = chatForkUnavailable(entryId);
+  chatForkAction.disabled = Boolean(reason);
+  chatForkHint.textContent = reason;
+  chatForkHint.hidden = !reason;
+}
+
+function attachForkAction(row, entryId) {
+  const footer = row.querySelector(':scope > .message-footer');
+  if (!footer) return;
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'icon-button chat-fork-trigger';
+  trigger.dataset.forkEntryId = entryId;
+  trigger.setAttribute('aria-label', 'More actions for this reply');
+  trigger.setAttribute('aria-haspopup', 'menu');
+  trigger.setAttribute('aria-controls', 'chat-fork-menu');
+  trigger.setAttribute('aria-expanded', 'false');
+  trigger.append(explorerIcon('more'));
+  updateChatForkTrigger(trigger);
+  trigger.addEventListener('click', () => {
+    if (forkMenuChoice?.trigger === trigger) { closeChatForkMenu(true); return; }
+    closeChatForkMenu();
+    const reason = chatForkUnavailable(entryId, { allowPreview: true });
+    if (reason) return;
+    forkMenuChoice = { trigger, entryId, leafId: activeLeafId,
+      row: selected, key: draftKey, owner };
+    updateChatForkAction(entryId);
+    trigger.setAttribute('aria-expanded', 'true');
+    chatForkMenu.showPopover();
+    const rect = trigger.getBoundingClientRect();
+    const menu = chatForkMenu.getBoundingClientRect();
+    chatForkMenu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - menu.width - 8)) + 'px';
+    chatForkMenu.style.top = Math.max(8, rect.bottom + menu.height + 8 <= window.innerHeight
+      ? rect.bottom + 5 : rect.top - menu.height - 5) + 'px';
+    (chatForkAction.disabled ? chatForkMenu : chatForkAction).focus({ preventScroll: true });
+  });
+  footer.append(trigger);
+}
+
+function updateChatForkTrigger(trigger) {
+  const reason = chatForkUnavailable(trigger.dataset.forkEntryId, { allowPreview: true });
+  trigger.disabled = Boolean(reason);
+  trigger.title = reason || 'More actions for this saved reply';
+}
+
+function updateChatForkControls() {
+  for (const trigger of turns.querySelectorAll('.chat-fork-trigger')) updateChatForkTrigger(trigger);
+  if (forkMenuChoice && (chatForkUnavailable(forkMenuChoice.entryId, { allowPreview: true }) ||
+      forkMenuChoice.row?.handle !== selected?.handle || forkMenuChoice.leafId !== activeLeafId ||
+      forkMenuChoice.owner !== owner)) closeChatForkMenu();
+  else if (forkMenuChoice) updateChatForkAction(forkMenuChoice.entryId);
+  chatParentButton.disabled = !canNavigate();
+}
+
+function closeChatForkMenu(returnFocus = false) {
+  const trigger = forkMenuChoice?.trigger;
+  forkMenuChoice = undefined;
+  trigger?.setAttribute('aria-expanded', 'false');
+  if (chatForkMenu.matches(':popover-open')) chatForkMenu.hidePopover();
+  if (returnFocus && trigger?.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true });
+}
+
+chatForkMenu.addEventListener('beforetoggle', event => {
+  if (event.newState !== 'closed') return;
+  forkMenuChoice?.trigger.setAttribute('aria-expanded', 'false');
+  forkMenuChoice = undefined;
+});
+chatForkMenu.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeChatForkMenu(true);
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+    event.preventDefault();
+    if (!chatForkAction.disabled) chatForkAction.focus();
+  }
+});
+turns.addEventListener('scroll', () => closeChatForkMenu());
+window.addEventListener('resize', () => closeChatForkMenu());
+
+function renderChatParent(link) {
+  // The native journal proves only its parent, not the precise fork point after
+  // either chat is edited. Keep the lineage above the transcript, never guess a cut.
+  parentChatLink = link?.status === 'ready' && link.row?.handle ? link.row : undefined;
+  chatParentDivider.hidden = !link;
+  chatParentButton.hidden = !parentChatLink;
+  chatParentUnavailable.hidden = Boolean(parentChatLink);
+}
+
+chatParentButton.addEventListener('click', () => {
+  const row = parentChatLink;
+  if (!row || !canNavigate()) return;
+  // The parent may not be on the first catalog page. Navigation still uses
+  // the normal trusted host route and journal checks, not the renderer's path.
+  void navigate(row, undefined, undefined, undefined, false, true);
+});
+
+chatForkAction.addEventListener('click', async () => {
+  const choice = forkMenuChoice;
+  closeChatForkMenu();
+  if (!choice || choice.key !== draftKey || choice.row?.handle !== selected?.handle ||
+      choice.owner !== owner || choice.leafId !== activeLeafId || chatForkUnavailable(choice.entryId)) return;
+  if (!chatDrafts.canPark(draftKey, chatDrafts.capture(), undefined, false)) { showDraftLimit(); return; }
+  const fail = message => {
+    connectionStatus.className = 'error';
+    connectionStatus.textContent = message;
+    turnStatus.className = 'error';
+    turnStatus.textContent = message;
+  };
+  let focusDraft = false;
+  busy = true;
+  controls();
+  try {
+    const current = choice.owner;
+    if (!connected || current === undefined || current !== owner || choice.key !== draftKey || choice.row?.handle !== selected?.handle ||
+        choice.leafId !== activeLeafId || !displayedEntryIds.includes(choice.entryId) ||
+        turnBusy || backgroundSubagentsBusy || planReviewPending() || followUps.hasRows(draftKey) || identityBlocked) {
+      fail('The original chat or queued work changed. No branch was created.');
+      return;
+    }
+    const previous = chatDrafts.capture();
+    if (!chatDrafts.canPark(draftKey, previous, undefined, false)) { showDraftLimit(); return; }
+    beginSettlementEpoch();
+    const result = await sessionLoadStatus.track('Branching into a new chat…', () => window.ompDesktop.forkAtMessage({
+      owner: current, entryId: choice.entryId, expectedLeafId: choice.leafId,
+    }));
+    if (current !== owner) {
+      fail(result?.message || 'The writer disconnected. Refresh sessions to check whether the branch was created.');
+      return;
+    }
+    if (result.status !== 'branched') {
+      fail(result.message || (result.status === 'cancelled' ? 'OMP canceled the branch. Your original chat was kept.' :
+        'Branch refused. Your original draft was kept.'));
+      return;
+    }
+    if (!result.draftKey || !result.panelHandle || !result.row?.handle || !Array.isArray(result.history) ||
+        !result.leafId || result.sessionId === choice.row.id) {
+      fail('OMP may have created a new chat, but its identity could not be verified. Refresh sessions before sending.');
+      await closeWriter(false);
+      return;
+    }
+    // OMP already transitioned its writer to the verified sibling. Park the
+    // source draft under its original key and open the new identity exactly as
+    // for an edit branch, but never submit, copy or replay a prompt.
+    parkDraft(previous);
+    switchDraft(result.draftKey, true);
+    originalChatRow = undefined;
+    viewOriginal.hidden = true;
+    highlightedHandle = result.row.handle;
+    setSelected(result.row);
+    writerPanelHandle = result.panelHandle;
+    setPanelScope({ handle: writerPanelHandle });
+    installHistory(result.history, undefined, result.leafId, result.parentLink);
+    document.getElementById('connection-session').textContent = result.sessionId;
+    identityStatus.textContent = '';
+    sessionInfo.refresh(true);
+    turnStatus.className = '';
+    turnStatus.textContent = '';
+    connectionStatus.className = '';
+    connectionStatus.textContent = 'New branch created. Your original chat and draft were kept.';
+    await loadSessions();
+    focusDraft = true;
+  } catch {
+    fail('Could not verify the requested branch. Refresh sessions before trying again.');
+  } finally {
+    busy = false;
+    controls();
+    if (focusDraft && !promptText.disabled) promptText.focus();
+    else if (choice.trigger.isConnected && !choice.trigger.disabled) choice.trigger.focus({ preventScroll: true });
+  }
+});
 
 const editDialog = document.getElementById('edit-resend-dialog');
 const editText = document.getElementById('edit-resend-text');
@@ -3973,7 +4176,7 @@ document.getElementById('edit-resend-send').addEventListener('click', async () =
     setSelected(result.row);
     writerPanelHandle = result.panelHandle;
     setPanelScope({ handle: writerPanelHandle });
-    installHistory(result.history, undefined, result.leafId);
+    installHistory(result.history, undefined, result.leafId, result.parentLink);
     document.getElementById('connection-session').textContent = result.sessionId;
     editDialog.close();
     if (current === owner && !identityBlocked) {
@@ -4031,7 +4234,7 @@ acceptContinuation.addEventListener('click', async () => {
     }
     showIdentity(result);
     savedRetryEntry = result.failedEntryId;
-    if (result.history) installHistory(result.history);
+    if (result.history) installHistory(result.history, undefined, result.leafId, result.parentLink);
     const sendAfterConsent = consentedSend === result.sessionId && !identityBlocked;
     pendingSendTo = undefined;
     await loadSessions();
@@ -4137,7 +4340,7 @@ async function refreshSettledHistory(current, epoch) {
     }
   }
   setSelected(result.row);
-  installHistory(result.history, undefined, result.leafId);
+  installHistory(result.history, undefined, result.leafId, result.parentLink);
   for (const id of openOuterIds) {
     const outer = toolCards.get(id)?.item?.closest?.('.processing-activity');
     if (outer) outer.open = true;
@@ -5645,7 +5848,7 @@ async function openPreview(row, match) {
         if (preview.context || preview.savedCost != null) {
           sessionInfo.setPreview({ context: preview.context, cost: preview.savedCost });
         }
-        const anchor = installHistory(preview.history, match, preview.leafId);
+        const anchor = installHistory(preview.history, match, preview.leafId, preview.parentLink);
         if (preview.pendingPlanReview) planCard.render({ ...preview.pendingPlanReview, reopened: true });
         savedRetryEntry = preview.failedEntryId;
         identityStatus.textContent = '';
@@ -5676,7 +5879,7 @@ async function refreshWriterHistory(current) {
   } catch { /* Report a failed read just like an unavailable journal. */ }
   if (current !== owner || identityBlocked || selected?.handle !== row?.handle || selectionProblem) return false;
   if (result?.status === 'ready') {
-    installHistory(result.history, undefined, result.leafId);
+    installHistory(result.history, undefined, result.leafId, result.parentLink);
     return true;
   }
   const message = result?.message || 'Could not verify this chat’s saved conversation. Refresh sessions to retry.';
@@ -5787,10 +5990,10 @@ newChatDialog.addEventListener('close', async () => {
   if (choice?.status === 'selected') await navigate(undefined, undefined, undefined, choice);
 });
 
-async function navigate(row, match, unsentKey, folder, localTarget = false) {
+async function navigate(row, match, unsentKey, folder, localTarget = false, verifiedCatalogLink = false) {
   if (localTarget ? (!cliReady || !project || busy) : !canNavigate()) return;
   if (codexDot?.isActive()) await codexDot.deactivate();
-  if (row && !match && !sessionNavigator.has(row.handle)) return;
+  if (row && !match && !verifiedCatalogLink && !sessionNavigator.has(row.handle)) return;
   const sameChat = row && selected?.handle === row.handle;
   if (!match && sameChat && !selectionProblem && (connected || highlightedHandle === row.handle)) {
     closeSessionsRail(promptText);
@@ -5871,7 +6074,7 @@ async function navigate(row, match, unsentKey, folder, localTarget = false) {
       anchor = await openPreview(row, match);
     } else if (unsentKey) connectionStatus.textContent = 'Unsent chat. Sending a message starts a new OMP session.';
     else await startWriter();
-    if (nextProject) await loadSessions();
+    if (nextProject || (verifiedCatalogLink && selected?.handle === row?.handle && !sessionNavigator.has(row.handle))) await loadSessions();
   } catch {
     connectionStatus.className = 'error';
     connectionStatus.textContent = row ? 'Could not open the selected chat. Refresh sessions to retry.' : 'Could not start OMP. Check Settings and choose New chat to retry.';

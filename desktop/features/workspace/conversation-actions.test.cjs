@@ -381,6 +381,131 @@ test('image-only prompt is recallable and a missing saved blob cannot be restore
   assert.equal(ui.fixture.server.completionCalls, count);
 });
 
+test('native reply fork keeps the exact prefix, source draft and stable parent link, with no replay', options, async t => {
+  const firstText = 'native fork first marker', lastText = 'native fork later source marker';
+  const ui = await setup(t, async (f, north) => {
+    const source = await f.seedChat(north, { text: firstText });
+    const writer = await f.cliWriter(north, source.file);
+    try { await writer.prompt(lastText); }
+    finally { await writer.close(); }
+    return [source];
+  });
+  const [source] = ui.chats;
+  const read = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse);
+  const messages = file => read(file).filter(entry => entry.type === 'message');
+  const siblings = () => fs.readdirSync(path.dirname(source.file)).filter(file => file.endsWith('.jsonl'))
+    .map(file => path.join(path.dirname(source.file), file));
+  const original = messages(source.file);
+  const anchor = original.find(entry => entry.message?.role === 'assistant');
+  const prefix = original.slice(0, original.indexOf(anchor) + 1);
+  const count = ui.fixture.server.completionCalls;
+  await ui.choose(source);
+  const draft = 'Keep this draft in the original chat';
+  await ui.evaluate(`${node('#prompt-text')}.value = ${q(draft)};
+    ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }));`);
+  const trigger = `#turns .chat-fork-trigger[data-fork-entry-id=${q(anchor.id)}]`;
+  await ui.click(trigger);
+  assert.equal(await ui.evaluate(`${node('#chat-fork-action')}.disabled`), true);
+  assert.match(await ui.evaluate(`${node('#chat-fork-hint')}.textContent`), /Reconnect chat/i);
+  assert.equal(await ui.evaluate('connected'), false);
+  await ui.evaluate(`${node('#chat-fork-menu')}.hidePopover()`);
+  await ui.click('#chat-info-trigger');
+  await ui.click('#reconnect-chat');
+  await until(() => ui.evaluate('connected && !busy && !identityBlocked && !settlingHistory'));
+  assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), draft);
+  assert.equal(ui.fixture.server.completionCalls, count, 'explicitly connecting does not send a prompt');
+  await ui.ready(trigger);
+  await ui.evaluate(`${node(trigger)}.focus()`);
+  await until(() => ui.evaluate(`getComputedStyle(${node(trigger)}.parentElement).opacity === '1'`));
+  await ui.click(trigger);
+  assert.equal(await ui.evaluate(`${node(trigger)}.getAttribute('aria-expanded')`), 'true');
+  assert.equal(await ui.evaluate(`${node('#chat-fork-menu')}.matches(':popover-open')`), true);
+  assert.equal(await ui.evaluate(`${node('#chat-fork-action')}.textContent.trim()`), 'Branch in new chat');
+  if (process.env.OMP_DESKTOP_FORK_MENU_SCREENSHOT) {
+    const { data } = await ui.win.cdp.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(process.env.OMP_DESKTOP_FORK_MENU_SCREENSHOT, Buffer.from(data, 'base64'));
+  }
+  await ui.evaluate(`${node('#chat-fork-menu')}.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape',bubbles:true,cancelable:true}))`);
+  assert.equal(await ui.evaluate(`${node('#chat-fork-menu')}.matches(':popover-open')`), false);
+  assert.equal(await ui.evaluate(`document.activeElement === ${node(trigger)}`), true);
+  assert.equal(ui.fixture.server.completionCalls, count);
+  await ui.click(trigger);
+  await ui.click('#chat-fork-action');
+  await until(() => ui.evaluate(`!busy && selected?.id !== ${q(source.id)} && !!selected?.handle && !selectionProblem`), 30000)
+    .catch(async error => { throw new Error(`${error.message}: ${await ui.evaluate('connectionStatus.textContent + " / " + turnStatus.textContent')}`); });
+  const childId = await ui.evaluate('selected.id');
+  assert.equal(ui.fixture.server.completionCalls, count, 'branching never asks the provider for a reply');
+  const childFiles = siblings().filter(file => read(file).some(entry => entry.type === 'session' && entry.id === childId));
+  assert.equal(childFiles.length, 1, 'one native sibling exists');
+  assert.equal(siblings().length, 2, 'no extra chat created');
+  const childFile = childFiles[0];
+  assert.deepEqual(messages(childFile), prefix, 'the installed OMP fork retains the canonical inclusive assistant prefix only');
+  assert.deepEqual(messages(source.file), original, 'the original conversation remains unchanged');
+  assert.equal(read(childFile).find(entry => entry.type === 'session').parentSession, source.file);
+  assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), '');
+  assert.equal(await ui.evaluate(`${node('#chat-parent-link')}.hidden`), false);
+  assert.doesNotMatch(await ui.evaluate(`${node('#turns')}.textContent`), /native fork later source marker/);
+  if (process.env.OMP_DESKTOP_FORK_SCREENSHOT) {
+    const { data } = await ui.win.cdp.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(process.env.OMP_DESKTOP_FORK_SCREENSHOT, Buffer.from(data, 'base64'));
+  }
+  const childDraft = 'New branch independent draft';
+  await ui.evaluate(`${node('#prompt-text')}.value = ${q(childDraft)};
+    ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }));`);
+  await ui.click('#chat-parent-link');
+  await until(() => ui.evaluate(`!busy && selected?.id === ${q(source.id)} && !promptText.disabled`));
+  assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), draft);
+  assert.equal(await ui.evaluate(`${node('#chat-parent-divider')}.hidden`), true);
+  const child = { id: childId, cwd: source.cwd };
+  await ui.choose(child);
+  assert.equal(await ui.evaluate(`${node('#chat-parent-link')}.hidden`), false, 'native lineage survives reopening');
+  assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), childDraft);
+  await ui.click('#send-prompt');
+  await until(() => ui.evaluate(`!busy && !admitting && !turnBusy && !settlingHistory &&
+    document.querySelectorAll('#turns .chat-fork-trigger').length === 2 &&
+    Array.from(document.querySelectorAll('#turns .chat-fork-trigger')).every(button => !button.disabled)`), 30000);
+  assert.equal(ui.fixture.server.completionCalls, count + 1, 'only the intentional child prompt reaches the provider');
+  assert.deepEqual(messages(source.file), original, 'the branch can evolve independently');
+  await ui.evaluate('disconnectChat()');
+  await until(() => ui.evaluate('!connected && !busy && !catalogBusy'));
+  // Expendable fixture history only: removing the source must not invent a
+  // replacement, expose an original pathname, or prevent opening its child.
+  fs.unlinkSync(source.file);
+  await ui.evaluate('loadSessions()');
+  await until(() => ui.evaluate(`!catalogBusy && !${node('#chat-parent-unavailable')}.hidden`));
+  assert.equal(await ui.evaluate(`${node('#chat-parent-link')}.hidden`), true);
+  assert.equal(await ui.evaluate('selected.id'), childId);
+  assert.equal(ui.fixture.server.completionCalls, count + 1);
+});
+
+test('native reply fork refuses a held source writer without creating a sibling or losing the draft', options, async t => {
+  let held;
+  const ui = await setup(t, async (f, north) => {
+    const chat = await f.seedChat(north, { text: 'held fork source' });
+    held = await f.cliWriter(north, chat.file);
+    return [chat];
+  });
+  t.after(() => held.close());
+  const [source] = ui.chats;
+  await ui.choose(source);
+  const files = fs.readdirSync(path.dirname(source.file)).filter(name => name.endsWith('.jsonl'));
+  const calls = ui.fixture.server.completionCalls;
+  await ui.evaluate(`${node('#prompt-text')}.value = 'Draft must survive';
+    ${node('#prompt-text')}.dispatchEvent(new Event('input', { bubbles: true }));`);
+  await ui.click('#turns .chat-fork-trigger');
+  assert.equal(await ui.evaluate(`${node('#chat-fork-action')}.disabled`), true);
+  assert.match(await ui.evaluate(`${node('#chat-fork-hint')}.textContent`), /Reconnect chat.*other writer/i);
+  // A synthetic click event cannot bypass the action's own owner/preview gate.
+  await ui.evaluate(`${node('#chat-fork-action')}.dispatchEvent(new MouseEvent('click', { bubbles: true }))`);
+  await until(() => ui.evaluate('!busy'));
+  assert.equal(await ui.evaluate('connected'), false);
+  assert.equal(await ui.evaluate('selected.id'), source.id);
+  assert.equal(await ui.evaluate(`${node('#prompt-text')}.value`), 'Draft must survive');
+  assert.equal(await ui.evaluate(`${node('#chat-parent-divider')}.hidden`), true);
+  assert.deepEqual(fs.readdirSync(path.dirname(source.file)).filter(name => name.endsWith('.jsonl')), files);
+  assert.equal(ui.fixture.server.completionCalls, calls);
+});
+
 test('edit and resend branches before the selected user turn without replaying the original', options, async t => {
   let source;
   const ui = await setup(t, async (f, north) => {

@@ -539,9 +539,11 @@ function createWorkspace(initialTarget) {
     if (!writer || switching || owner !== generation || typeof writer.getChatOptions !== 'function') return stale();
     try {
       const result = await operation(writer);
+      if (result?.status === 'uncertain') return result;
+      if (result?.status === 'branched' && (owner !== generation || connection !== writer))
+        return { status: 'uncertain', message: 'OMP may have created a new chat, but the writer changed. Refresh sessions before sending.' };
       if (owner !== generation) return stale();
       if (connection === writer) return result;
-      if (result?.status === 'uncertain') return result;
       return result?.status === 'admitted' ?
         { status: 'uncertain', message: 'The OMP connection closed after acknowledging the input. Check the chat before retrying.' } : stale();
     } catch (error) {
@@ -3287,55 +3289,75 @@ function createWorkspace(initialTarget) {
         withChatWriter(event, owner, writer => writer.prompt(message, images)));
     ipcMain.handle('omp:steer', (event, owner, message, images) =>
       withChatWriter(event, owner, writer => writer.steer(message, images)));
+    async function finishConversationBranch(writer, request, branch, fork = false) {
+      const unavailable = { status: 'uncertain',
+        message: 'OMP may have created a sibling, but its identity could not be verified. Refresh sessions before sending.' };
+      try {
+        const selection = catalog.currentScope()?.request;
+        if (!selection) throw new Error('source catalog unavailable');
+        let cursor, sourceRow, branchRow;
+        do {
+          const page = await catalog.list({ cwd: selection.cwd, profile: selection.profile,
+            cursor, version: selectedVersion, env: process.env });
+          if (page.status !== 'ready') throw new Error('catalog unavailable');
+          for (const row of page.sessions) {
+            if (row.id === branch.sessionId) {
+              if (branchRow) throw new Error('ambiguous sibling');
+              branchRow = row;
+            }
+            if (row.id === branch.sourceSessionId) {
+              if (sourceRow) throw new Error('ambiguous source');
+              sourceRow = row;
+            }
+          }
+          cursor = page.nextCursor;
+        } while (cursor && (!sourceRow || !branchRow));
+        if (!sourceRow || !branchRow) throw new Error('missing identity');
+        const source = await catalog.resolve(sourceRow.handle);
+        const sibling = await catalog.resolve(branchRow.handle);
+        if (source.status !== 'ready' || source.path !== branch.sourcePath ||
+            source.identity !== branch.sourceIdentity ||
+            sibling.status !== 'ready' || sibling.path !== branch.branchPath ||
+            sibling.identity !== branch.branchIdentity) throw new Error('changed identity');
+        const preview = await catalog.preview(branchRow.handle);
+        if (preview.status !== 'ready' || preview.leafId !== branch.branchLeafId ||
+            preview.history.some(row => row.entryId && !branch.prefixEntryIds.includes(row.entryId))) {
+          throw new Error('changed sibling history');
+        }
+        if (connection !== writer || request.owner !== generation || writer.target?.id !== branch.sessionId ||
+            writer.target?.identity !== branch.branchIdentity || (fork &&
+            (preview.parentLink?.status !== 'ready' || preview.parentLink.row.handle !== sourceRow.handle))) {
+          throw new Error('sibling writer unavailable');
+        }
+        const panelHandle = writerPanels(writer, { sessionId: branch.sessionId });
+        if (!panelHandle) throw new Error('sibling panel unavailable');
+        return { status: 'branched', sessionId: branch.sessionId, history: preview.history,
+          leafId: preview.leafId, row: branchRow, originalRow: sourceRow,
+          panelHandle, draftKey: writerDraftKey(writer, { sessionId: branch.sessionId }),
+          ...(preview.parentLink && { parentLink: preview.parentLink }) };
+      } catch {
+        await writer.stop();
+        return unavailable;
+      }
+    }
     ipcMain.handle('omp:branch-for-edit', (event, request, ...extra) =>
       withChatWriter(event, request?.owner, async writer => {
         if (extra.length || !request || Object.keys(request).length !== 5) return stale();
         const branch = await writer.branchForEdit(request.owner, request.entryId, request.expectedLeafId,
           request.message, request.images);
         if (branch.status !== 'branched') return branch;
-        const unavailable = { status: 'uncertain',
-          message: 'OMP may have created a sibling, but its identity could not be verified. Refresh sessions before sending.' };
-        try {
-          const selection = catalog.currentScope()?.request;
-          if (!selection) throw new Error('source catalog unavailable');
-          let cursor, sourceRow, branchRow;
-          do {
-            const page = await catalog.list({ cwd: selection.cwd, profile: selection.profile,
-              cursor, version: selectedVersion, env: process.env });
-            if (page.status !== 'ready') throw new Error('catalog unavailable');
-            for (const row of page.sessions) {
-              if (row.id === branch.sessionId) {
-                if (branchRow) throw new Error('ambiguous sibling');
-                branchRow = row;
-              }
-              if (row.id === branch.sourceSessionId) {
-                if (sourceRow) throw new Error('ambiguous source');
-                sourceRow = row;
-              }
-            }
-            cursor = page.nextCursor;
-          } while (cursor && (!sourceRow || !branchRow));
-          if (!sourceRow || !branchRow) throw new Error('missing identity');
-          const source = await catalog.resolve(sourceRow.handle);
-          const sibling = await catalog.resolve(branchRow.handle);
-          if (source.status !== 'ready' || source.path !== branch.sourcePath ||
-              source.identity !== branch.sourceIdentity ||
-              sibling.status !== 'ready' || sibling.path !== branch.branchPath ||
-              sibling.identity !== branch.branchIdentity) throw new Error('changed identity');
-          const preview = await catalog.preview(branchRow.handle);
-          if (preview.status !== 'ready' || preview.leafId !== branch.branchLeafId ||
-              preview.history.some(row => row.entryId && !branch.prefixEntryIds.includes(row.entryId))) {
-            throw new Error('changed sibling history');
-          }
-          const panelHandle = writerPanels(writer, { sessionId: branch.sessionId });
-          if (!panelHandle) throw new Error('sibling panel unavailable');
-          return { status: 'branched', sessionId: branch.sessionId, history: preview.history,
-            leafId: preview.leafId, row: branchRow, originalRow: sourceRow,
-            panelHandle, draftKey: writerDraftKey(writer, { sessionId: branch.sessionId }) };
-        } catch {
-          await writer.stop();
-          return unavailable;
-        }
+        return finishConversationBranch(writer, request, branch);
+      }));
+    ipcMain.handle('omp:fork-at-message', (event, request, ...extra) =>
+      withChatWriter(event, request?.owner, async writer => {
+        if (extra.length || !request || typeof request !== 'object' || Array.isArray(request) ||
+            Object.keys(request).length !== 3 || !['owner', 'entryId', 'expectedLeafId'].every(key => Object.hasOwn(request, key)))
+          return stale();
+        if (typeof writer.forkAtMessage !== 'function')
+          return { status: 'unavailable', message: 'Branch in new chat requires a structured OMP chat. Close the interactive view and reopen this chat.' };
+        const branch = await writer.forkAtMessage(request.entryId, request.expectedLeafId);
+        if (branch.status !== 'branched') return branch;
+        return finishConversationBranch(writer, request, branch, true);
       }));
     ipcMain.handle('omp:copy-chat-text', (event, ...args) => {
       trusted(event);

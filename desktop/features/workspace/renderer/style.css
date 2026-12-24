@@ -914,6 +914,86 @@ body:has(.settings-view:not([hidden])) .masthead { display: none; }
   opacity: 1;
   pointer-events: auto;
 }
+#turns > li:has(.chat-fork-trigger[aria-expanded="true"]) > .message-footer {
+  opacity: 1;
+  pointer-events: auto;
+}
+.chat-fork-trigger {
+  width: 1.75rem;
+  min-height: 1.75rem;
+  height: 1.75rem;
+  padding: .24rem;
+  border-radius: 50%;
+  color: var(--muted);
+}
+.chat-fork-trigger[aria-expanded="true"], .chat-fork-trigger:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+#chat-fork-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: .35rem;
+  max-width: calc(100vw - 16px);
+  border: 1px solid var(--line-strong);
+  border-radius: .8rem;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-popover);
+}
+#chat-fork-hint {
+  max-width: 15rem;
+  color: var(--muted);
+  font-size: .78rem;
+  line-height: 1.4;
+  margin: .15rem .7rem .5rem;
+}
+#chat-fork-action {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: .55rem;
+  padding: .6rem .7rem;
+  min-height: 36px;
+  border: 0;
+  border-radius: .48rem;
+  background: transparent;
+  color: var(--ink);
+  white-space: normal;
+  box-shadow: none;
+}
+#chat-fork-action:is(:hover,:focus-visible) { background: var(--hover); }
+.timeline:has(.chat-parent-divider:not([hidden])) { grid-template-rows: auto minmax(0, 1fr); }
+.chat-parent-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .65rem;
+  padding: .5rem var(--chat-pad-end) .25rem var(--chat-pad-start);
+  color: var(--muted);
+  font-size: .8rem;
+}
+.chat-parent-rule { flex: 1 1 1rem; border-top: 1px solid var(--line); }
+.chat-parent-divider > :is(button, #chat-parent-unavailable) {
+  display: inline-flex;
+  align-items: center;
+  gap: .42rem;
+  justify-content: center;
+  text-align: center;
+  min-width: 0;
+}
+#chat-parent-link {
+  padding: .25rem .4rem;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--link);
+  font-size: inherit;
+}
+#chat-parent-link:hover { text-decoration: underline; }
+#chat-parent-link:disabled { color: var(--muted); }
+.chat-parent-divider .icon, #chat-fork-action .icon { flex: none; }
 @media (hover: none) {
   .message-footer { opacity: 1; pointer-events: auto; }
 }
