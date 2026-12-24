@@ -90,3 +90,88 @@ test('installed OMP: synthetic adoption is discoverable after restart, project o
   assert.ok(commands.some(x=>x.source==='skill'&&x.name.endsWith('fixture-skill')),JSON.stringify(commands.filter(x=>x.source==='skill').map(x=>x.name)));
   await host.codexPreview({},input);assert.equal((await host.codexInstall({},{...input,revision})).status,'already-installed');
 });
+
+const pin=require('./codex-portable-pin.json'), {hash}=require('./plugin-projection.cjs');
+test('a vendor plan is bound to the pinned declaration; unpinned external listings remain browse-only',async()=>{
+  const entry=(name,source)=>({name,source,policy:{installation:'AVAILABLE'}});
+  const cat=Buffer.from(JSON.stringify({name:'openai-curated',plugins:[
+    entry('notion',{source:'local',path:'./plugins/notion'}),entry('qodo',{source:'git-subdir',url:'https://example.invalid/repo.git'})]}));
+  const declaration=Buffer.from(JSON.stringify({mcpServers:{notion:{url:pin.connections.notion.url,type:'http',oauth_resource:'not imported'}}}));
+  const testPin={...pin,catalogBlob:digest(cat),connections:{notion:{...pin.connections.notion,blob:digest(declaration)}}};
+  let mcp=declaration, paths=[];
+  const source=createCodexSource({fixturePin:testPin,fetchBytes:async url=>{
+    paths.push(new URL(url).pathname);return url.endsWith('marketplace.json')?cat:mcp;
+  }});
+  const catalog=await source.catalog();assert.deepEqual(catalog.plugins.map(x=>x.supported),[true,false]);
+  assert.equal((await source.inspect('qodo',catalog)).compatibility,'External source');assert.equal(paths.length,1);
+  const plan=await source.inspect('notion',catalog);
+  assert.equal(plan.kind,'public-mcp');assert.equal(plan.endpoint,pin.connections.notion.url);assert.deepEqual(plan.files,[]);
+  assert.equal(Object.hasOwn(plan,'oauth_resource'),false);
+  mcp=Buffer.from('{}');await assert.rejects(source.inspect('notion',catalog));
+  for(const unsafe of [{command:'helper'},{headers:{Authorization:'secret'}},{url:'https://example.invalid'}]){
+    mcp=Buffer.from(JSON.stringify({mcpServers:{notion:{url:plan.endpoint,...unsafe}}}));
+    testPin.connections.notion.blob=digest(mcp);
+    await assert.rejects(source.inspect('notion',catalog));
+  }
+});
+test('skill licensing: allow known scoped notices only with their own complete skill sets',()=>{
+  const entry=path=>({path,text:'licensed test'}), valid=['skills/first/SKILL.md','skills/first/LICENSE.txt'];
+  assert.ok(validateSet({files:valid.map(entry)}));
+  for(const extra of ['skills/second/SKILL.md','skills/second/LICENSE.txt','skills/first/LICENSE.js']){
+    assert.equal(validateSet({files:[...valid,extra].map(entry)}),false);
+  }
+  for(const [id,files] of Object.entries(pin.recipes))assert.ok(validateSet({files:Object.keys(files).map(entry)}),id);
+});
+test('vendor additions require the exact host-owned endpoint, current scope and native approval',async()=>{
+  const id='higgsfield', endpoint=pin.connections[id].url;let allowed=false,token='1',writes=0;
+  const host=createPluginsHost({resolveScope:async()=>({token,cwd:'/fixture/project',home:'/fixture/home'}),
+    confirm:async d=>{assert.equal(d.action,'codex-mcp');assert.equal(d.endpoint,endpoint);return allowed;},
+    codexSource:{catalog:async()=>({revision:pin.revision,plugins:[{id}]}),inspect:async()=>({id,revision:pin.revision,kind:'public-mcp',
+      authNote:pin.connections[id].note,endpoint,files:[],portable:false})},
+    run:async(_,action,p)=>{assert.equal(action,'codex-install');assert.equal(p.endpoint,endpoint);assert.equal(p.kind,'public-mcp');writes++;return {status:'saved'};}});
+  const input={id,scope:'project',revision:pin.revision};
+  await host.codexCatalog({});await host.codexPreview({},input);
+  assert.equal((await host.codexInstall({},input)).status,'cancelled');assert.equal(writes,0);
+  await host.codexPreview({},input);token='2';allowed=true;assert.equal((await host.codexInstall({},input)).status,'stale');assert.equal(writes,0);
+  await host.codexCatalog({});await host.codexPreview({},input);
+  assert.equal((await host.codexInstall({},{...input,endpoint:'https://other.invalid'})).status,'saved');assert.equal(writes,1);
+});
+test('installed OMP: vendor adapter yields a disabled, independently activatable native definition in one project', {
+  skip:!cli||process.env.OMP_DESKTOP_UI_TEST!=='1'||process.platform!=='linux',timeout:120000
+},async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'omp-disabled-mcp-test-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const home=path.join(root,'home'),agentDir=path.join(home,'.omp','agent'),cwd=path.join(root,'project');
+  for(const dir of [agentDir,path.join(cwd,'.omp')])await fs.mkdir(dir,{recursive:true});
+  const scope={token:'local',cwd,home,agentDir,executable:path.resolve(cli),profile:{mode:'default'},env:{PI_CODING_AGENT_DIR:agentDir,OMP_PROFILE:'default',PI_PROFILE:'default'}};
+  const {detachedPluginOperation}=require('./plugins-host.cjs'), id='higgsfield', endpoint=pin.connections[id].url;
+  const payload={id,kind:'public-mcp',endpoint,scope:'project',revision:pin.revision,files:[],fingerprint:hash([id,pin.revision,endpoint])};
+  const helper=process.env.OMP_DESKTOP_TEST_BINARY?path.join(path.dirname(process.env.OMP_DESKTOP_TEST_BINARY),'resources','app.asar.unpacked','desktop','features','plugins','plugins-bridge.mjs'):path.join(__dirname,'plugins-bridge.mjs');
+  const invoke=p=>detachedPluginOperation(scope,'codex-install',p,helper,async()=>true);
+  assert.deepEqual(await invoke({...payload,endpoint:'https://unreviewed.invalid'}),{status:'invalid'});
+  assert.deepEqual(await invoke(payload),{status:'saved'});
+  assert.deepEqual(await invoke(payload),{status:'already-installed'});
+  const reg=JSON.parse(await fs.readFile(path.join(cwd,'.omp/plugins/installed_plugins.json'),'utf8'));
+  const dump=JSON.stringify(reg);assert.match(dump,/codex-higgsfield@openai-portable/);
+  const paths=(await fs.readdir(root,{recursive:true})).filter(p=>path.basename(p)==='.mcp.json');assert.ok(paths.length>0,paths.join(','));
+  const configPath=path.join(root,paths[0]), cfg=JSON.parse(await fs.readFile(configPath,'utf8'));
+  assert.deepEqual(cfg,{mcpServers:{vendor:{enabled:false,type:'http',url:endpoint}}});
+  // Substitute only inside fixture before starting any OMP instance in the project.
+  // Neither discovery nor activation below may contact an actual vendor.
+  cfg.mcpServers.vendor.url='http://127.0.0.1:9/mcp';await Promise.all(paths.map(f=>fs.writeFile(path.join(root,f),JSON.stringify(cfg))));
+  const probe=path.join(root,'metadata-only.mjs');
+  await fs.writeFile(probe,[
+    "import fs from 'node:fs';",
+    "import { loadAllMCPConfigs } from '@oh-my-pi/pi-coding-agent/mcp/config';",
+    "import * as dirs from '@oh-my-pi/pi-utils/dirs';",
+    "export default async function(){const {scope}=JSON.parse(fs.readFileSync(3,'utf8'));",
+    "const old=dirs.getAgentDir(),cwd=dirs.getProjectDir();",
+    "try {dirs.setProjectDir(scope.cwd);dirs.setAgentDir(scope.agentDir);",
+    "process.env.PI_CONFIG_DIR=Bun.env.PI_CONFIG_DIR=(await import('node:path')).relative(scope.bootstrapHome,(await import('node:path')).join(scope.home,'.omp'));",
+    "const name='codex-higgsfield:vendor';",
+    "const disabled=await loadAllMCPConfigs(scope.cwd);const active=await loadAllMCPConfigs(scope.cwd,{activate:name});",
+    "fs.writeSync(4,JSON.stringify({off:!Object.values(disabled.configs).some(s=>s.url==='http://127.0.0.1:9/mcp'),url:active.configs[name]?.url,names:Object.keys(active.configs)})+'\\n');",
+    "}catch(e){fs.writeSync(4,JSON.stringify({error:String(e)})+'\\n');}finally{dirs.setProjectDir(cwd);dirs.setAgentDir(old);}}"
+  ].join('\n'));
+  const data=await detachedPluginOperation(scope,'probe',{},probe,async()=>true);
+  assert.equal(data.off,true,JSON.stringify(data));assert.equal(data.url,cfg.mcpServers.vendor.url,JSON.stringify(data));
+});

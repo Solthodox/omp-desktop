@@ -55,9 +55,32 @@ function advisorOutput(enabled) {
   };
 }
 
+// The command acknowledgement reports the requested change, not necessarily the
+// effective value (project/environment overrides can take precedence). Use a
+// separate native status read after every mutation; never infer a token limit.
+function extendedContextOutput(action) {
+  if (!['on', 'off', 'status'].includes(action)) throw new Error('Choose Extended context on or off.');
+  let confirmed, ambiguous = false;
+  return {
+    accept(value) {
+      const text = typeof value === 'string' && value.length <= 96 ? value.trim() : '';
+      const expected = action === 'status' ? ['Extended context is off.', 'Extended context is on.'] :
+        action === 'on' ? [null, 'Extended context enabled.'] : ['Extended context disabled.', null];
+      const match = expected.indexOf(text);
+      if (match < 0) return;
+      if (confirmed !== undefined) ambiguous = true;
+      confirmed = match === 1;
+    },
+    confirm() {
+      if (ambiguous || typeof confirmed !== 'boolean') throw new Error('OMP did not confirm Extended context.');
+      return confirmed;
+    },
+  };
+}
+
 function compactError(message) {
   return typeof message === 'string' && /^(?:Already compacted|Nothing to compact(?: \([^)]+\))?)$/u.test(message) ?
     'There’s nothing to compact in this chat yet.' : 'OMP could not compact this chat. Your draft was kept.';
 }
 
-module.exports = { SKILL_PREFIX, SKILLS_UNAVAILABLE, validSkillName, projectSkillCommands, skillInvocation, advisorOutput, compactError };
+module.exports = { SKILL_PREFIX, SKILLS_UNAVAILABLE, validSkillName, projectSkillCommands, skillInvocation, advisorOutput, extendedContextOutput, compactError };

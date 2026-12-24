@@ -285,7 +285,15 @@ export default function liveSettingsBridge(api) {
         request.stage = 'select-settings';
         const settings = activeContext?.settings || api.pi.settings;
         request.stage = 'dispatch-operation';
-        if (request.operation === 'listComposerMcp') {
+        if (request.operation === 'readComposerContextPolicy') {
+          const scope = request.scope;
+          if (activeContext?.agent?.kind === 'main' && settings && scope?.cwd === activeContext.cwd &&
+              activeContext.sessionManager.getSessionId() === scope.sessionId &&
+              activeContext.sessionManager.getSessionFile() === scope.sessionFile) {
+            const enabled = lookup('extendedContext')?.get(settings);
+            if (typeof enabled === 'boolean') result = { status: 'ready', enabled };
+          }
+        } else if (request.operation === 'listComposerMcp') {
           result = composerMcpStatus(activeContext, request.scope || {});
         } else if (activeContext?.agent?.kind === 'main' && settings) {
           result = await handleLiveSettingsRequest(activeContext, settings, request);

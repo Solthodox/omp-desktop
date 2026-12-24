@@ -8,7 +8,7 @@ import { projectBridgeEvent } from './event-projection.cjs';
 import chatOptions from '../../models/chat-options.cjs';
 import { installAskFormBridge } from './ask-form-bridge.mjs';
 import { handleLiveSettingsRequest } from '../../settings/live-settings-bridge.mjs';
-import { projectSkillCommands, SKILL_PREFIX, skillInvocation, advisorOutput, compactError } from '../composer-commands.cjs';
+import { projectSkillCommands, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } from '../composer-commands.cjs';
 import { composerMcpStatus } from '../composer-mcp.mjs';
 import { MAX_LINE, MAX_IMAGE_LINE, sidebandReader, isImageRequest, validatePromptInput } from './sideband-frames.cjs';
 import { createRequire } from 'node:module';
@@ -587,6 +587,27 @@ async function nativeCodeReview(id, args, listing) {
   }
   return admitted ? undefined : uncertain;
 }
+async function composerExtendedContext(args) {
+  const { action } = args;
+  if (!['on', 'off', 'status', 'read'].includes(action)) return { status: 'refused' };
+  const { BUILTIN_MODE_SLASH_COMMANDS } = await import('@oh-my-pi/pi-coding-agent/slash-commands/builtin-modes');
+  const handler = BUILTIN_MODE_SLASH_COMMANDS?.find(cmd => cmd.name === 'extended-context')?.handle;
+  if (!handler) return { status: 'unsupported', message: 'This OMP writer does not offer /extended-context.' };
+  const root = await verifiedRootSession(args);
+  if (!root.session.settings) return { status: 'unavailable' };
+  const native = async value => {
+    const output = extendedContextOutput(value);
+    await handler({ name: 'extended-context', args: value },
+      { session: root.session, settings: root.session.settings, output: output.accept });
+    if ((await verifiedRootSession(args)).session !== root.session) throw new Error('Root session changed.');
+    return output.confirm();
+  };
+  if (action === 'on' || action === 'off') {
+    if (!idleRoot(root)) return { status: 'refused', message: 'Wait for this chat to settle.' };
+    await native(action);
+  }
+  return { status: 'ready', enabled: await native('status') };
+}
 async function setComposerAdvisor(args) {
   const output = advisorOutput(args.enabled);
   const { BUILTIN_COLLABORATION_SLASH_COMMANDS } =
@@ -721,6 +742,14 @@ async function handle(message) {
         try { result = await nativeCodeReview(id, args, method === 'listCodeReviewTargets'); }
         finally { composerBusy = false; }
         if (!result) return;
+      }
+    } else if (method === 'composerExtendedContext') {
+      if (args.action === 'read') result = await composerExtendedContext(args);
+      else if (composerBusy) result = { status: 'refused' };
+      else {
+        composerBusy = true;
+        try { result = await composerExtendedContext(args); }
+        finally { composerBusy = false; }
       }
     } else if (method === 'setComposerAdvisor') {
       const refused = { status: 'refused', message: 'OMP did not confirm the Advisor change. Check this chat before retrying.' };

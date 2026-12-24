@@ -204,6 +204,9 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
   let search = '';
   let reloadPending = false;
   let loginSerial = 0;
+  // A prompt may be closed while its native start/cancel handshake is in flight.
+  // Close the dialog immediately, but serialize the next start with that handoff.
+  let loginHandoff = Promise.resolve();
   let activeLogin = null;
   let dialogState = null;
   let returnFocus = null;
@@ -391,7 +394,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
       state.setAttribute('role', 'alert');
       state.append(h('p', '', loadError));
       const retry = button('Retry', 'omp-providers-button omp-providers-retry');
-      retry.addEventListener('click', () => { void load(); });
+      retry.addEventListener('click', () => { void load({ refresh: true }); });
       state.append(retry);
       list.append(state);
       return;
@@ -410,14 +413,14 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     }
   }
 
-  async function load() {
+  async function load({ refresh = false } = {}) {
     if (loading) { reloadPending = true; return; }
     loading = true;
     loadError = null;
     refreshBtn.disabled = true;
     renderList();
     let result = null;
-    try { result = await api.providersList({}); }
+    try { result = await api.providersList(refresh ? { refresh: true } : {}); }
     catch { result = null; }
     loading = false;
     refreshBtn.disabled = false;
@@ -461,12 +464,13 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     return { body, close };
   }
 
-  function cancelLoginFireAndForget(loginId) {
+  async function cancelLogin(loginId) {
     if (!loginId || typeof api.providersLoginCancel !== 'function') return;
-    try {
-      const pending = api.providersLoginCancel({ loginId });
-      if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-    } catch { /* ignore */ }
+    try { await api.providersLoginCancel({ loginId }); } catch { /* host guards the next start */ }
+  }
+
+  function queueLoginCancel(loginId) {
+    loginHandoff = loginHandoff.then(() => cancelLogin(loginId));
   }
 
   function dismissDialogSilently() {
@@ -483,7 +487,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     const login = activeLogin;
     activeLogin = null;
     ++loginSerial;
-    if (login?.loginId) cancelLoginFireAndForget(login.loginId);
+    if (login?.loginId) queueLoginCancel(login.loginId);
     dialogState = null;
     if (dialog.open) dialog.close();
     dialog.replaceChildren();
@@ -799,7 +803,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
         acceptBtn.disabled = true;
         view.statusLine.hidden = false;
         view.statusText.textContent = 'Cancelling…';
-        cancelLoginFireAndForget(login.loginId);
+        queueLoginCancel(login.loginId);
       });
       acceptBtn.addEventListener('click', async () => {
         if (busy) return;
@@ -977,25 +981,31 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     if (activeLogin) {
       const previous = activeLogin.loginId;
       activeLogin = null;
-      cancelLoginFireAndForget(previous);
+      queueLoginCancel(previous);
     }
     ++loginSerial;
     const serial = loginSerial;
     const view = openLoginView(provider);
-    let started = null;
-    try { started = await api.providersLoginStart({ providerId: provider.id }); }
-    catch { started = null; }
-    if (serial !== loginSerial || dialogState?.type !== 'login' || dialogState.providerId !== provider.id) {
-      if (started?.status === 'started' && typeof started.loginId === 'string') cancelLoginFireAndForget(started.loginId);
-      return;
-    }
-    if (started?.status !== 'started' || typeof started.loginId !== 'string' || !started.loginId) {
-      showLoginErrorView(provider, startFailureMessage(started));
-      return;
-    }
-    activeLogin = {
-      loginId: started.loginId, providerId: provider.id, provider, promptId: null, view,
+    const isCurrent = () => serial === loginSerial && dialogState?.type === 'login' && dialogState.providerId === provider.id;
+    const start = async () => {
+      if (!isCurrent()) return;
+      let started = null;
+      try { started = await api.providersLoginStart({ providerId: provider.id }); }
+      catch { /* show the ordinary unavailable state */ }
+      if (!isCurrent()) {
+        if (started?.status === 'started') await cancelLogin(started.loginId);
+        return;
+      }
+      if (started?.status !== 'started' || typeof started.loginId !== 'string' || !started.loginId) {
+        showLoginErrorView(provider, startFailureMessage(started));
+        return;
+      }
+      activeLogin = {
+        loginId: started.loginId, providerId: provider.id, provider, promptId: null, view,
+      };
     };
+    loginHandoff = loginHandoff.then(start, start);
+    return loginHandoff;
   }
 
   function handleProviderEvent(event) {
@@ -1039,7 +1049,7 @@ window.createProvidersSettingsCard = function createProvidersSettingsCard({ api 
     search = searchInput.value;
     renderList();
   });
-  refreshBtn.addEventListener('click', () => { void load(); });
+  refreshBtn.addEventListener('click', () => { void load({ refresh: true }); });
   renderList();
 
   return {

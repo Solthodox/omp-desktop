@@ -287,6 +287,7 @@ function ensureBackgroundHosts() {
 
 // Each retained workspace keeps its own catalog, generation, OMP child and
 // IPC handlers. Changing the foreground view does not transfer a lease.
+let providerInventoryRevision = 0; // Cross-window invalidation, never credential data.
 function createWorkspace(initialTarget) {
   let navigation = initialTarget;
   let requestedJournal = initialTarget?.id ? initialTarget : null;
@@ -501,7 +502,7 @@ function createWorkspace(initialTarget) {
   function nextGeneration() {
     if (connection) inlineHost.invalidate(connection);
     revokeWorkspace();
-    providersHost?.reset('This selection changed.');
+    providersHost?.reset('This selection changed.', { preserveRoster: true });
     subscriptionUsage?.reset();
     settingsAdapters.clear();
     if (management?.sender === contents) management.abort();
@@ -966,14 +967,21 @@ function createWorkspace(initialTarget) {
     if (providersHost) return providersHost;
     providersHost = createProvidersHost({
       resolveScope: async profile => {
+        const owner = generation, writer = connection;
         profileArgs(profile);
         const scope = await resolveSettingsScope('global', profile);
+        if (generation !== owner || writer !== connection || switching || setupProcess) return null;
+        // A chat gets a fresh auth owner. A finished read-only roster can survive
+        // a chat change only if the actual native provider discovery scope agrees.
+        const rosterKey = JSON.stringify([scope.executable, scope.version, scope.cwd, scope.agentDir,
+          scope.profileArgs, scope.effectiveProfile, scope.expectedConfigFiles, providerInventoryRevision]);
         return { executable: scope.executable, cwd: scope.cwd, args: scope.profileArgs,
-          env: { ...process.env }, scopeKey: JSON.stringify([generation, scope.token]) };
+          env: { ...process.env }, scopeKey: scope.token, rosterKey };
       },
       extensionPath: unpacked('providers', 'providers-bridge.mjs'),
       openExternal: url => shell.openExternal(url),
       onAuthChanged: (profile, providerId) => {
+        providerInventoryRevision++;
         subscriptionUsage?.reset();
         // The always-visible meter must discard any prior account snapshot immediately.
         // Notify only the trusted workspace, with no credential or provider identity.
@@ -2392,6 +2400,15 @@ function createWorkspace(initialTarget) {
       },
       helper:unpacked('plugins','plugins-bridge.mjs'),
       confirm:async details => {
+        if(details.action==='codex-mcp'){
+          const result=await workspaceMessageBox({type:'warning',title:'Add vendor MCP connection',
+            message:'Add '+details.id+' vendor connection to OMP?',
+            detail:'Source: '+details.source+'\nEndpoint: '+details.endpoint+'\nScope: '+(details.scope==='project'?'This project':'Selected profile')+
+              '\n\n'+details.authNote+
+              '\n\nThe generated connection starts disabled. Enable it separately in OMP and authorize access through the vendor. No Codex applications, credentials, or account authorizations are imported.',
+            buttons:['Cancel','Add disabled connection'],defaultId:0,cancelId:0,noLink:true});
+          return result.response===1;
+        }
         if(details.action==='codex'){
           const result=await workspaceMessageBox({type:'warning',title:'Adapt Codex plugin',
             message:'Install portable skills from '+details.id+'?',
@@ -2435,13 +2452,23 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:plugins-install', async(event,request)=>{
       trusted(event);
       const input=providersRequest(request,['profile','id','scope']);
-      return input ? pluginsHost.mutate(input.profile,'install',{id:input.id,scope:input.scope}) : {status:'unavailable'};
+      if (!input) return {status:'unavailable'};
+      const result = await pluginsHost.mutate(input.profile,'install',{id:input.id,scope:input.scope});
+      // A native package can register a provider extension in this or another window.
+      if (result.status === 'saved' || result.status === 'unverified') providerInventoryRevision++;
+      return result;
     });
     ipcMain.handle('omp:providers-list', async (event, request) => {
       trusted(event);
-      const input = providersRequest(request, ['profile']);
-      if (!input) return providersUnavailable;
-      try { return await getProvidersHost().list(input.profile); }
+      const keys = request && Object.hasOwn(request, 'refresh') ? ['profile', 'refresh'] : ['profile'];
+      const input = providersRequest(request, keys);
+      if (!input || (keys.length === 2 && typeof input.refresh !== 'boolean')) return providersUnavailable;
+      const owner = generation, revision = providerInventoryRevision;
+      try {
+        const result = await getProvidersHost().list(input.profile, input.refresh === true);
+        return owner === generation && revision === providerInventoryRevision && !switching && !setupProcess ?
+          result : providersUnavailable;
+      }
       catch { return providersUnavailable; }
     });
     ipcMain.handle('omp:providers-login-start', async (event, request) => {
@@ -3327,6 +3354,9 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:start-code-review', (event, owner, kind, target, ...extra) =>
       withChatWriter(event, owner, writer => extra.length || writer.surface !== 'interactive' ||
         typeof writer.startCodeReview !== 'function' ? stale() : writer.startCodeReview(kind, target)));
+    ipcMain.handle('omp:composer-extended-context', (event, owner, action, ...extra) =>
+      withChatWriter(event, owner, writer => extra.length || !['read', 'status', 'on', 'off'].includes(action)
+        ? stale() : writer.composerExtendedContext(action)));
     ipcMain.handle('omp:set-composer-advisor', (event, owner, enabled, ...extra) =>
       withChatWriter(event, owner, writer => extra.length ? stale() : writer.setComposerAdvisor(enabled)));
     ipcMain.handle('omp:compact-composer-context', (event, owner, ...extra) =>

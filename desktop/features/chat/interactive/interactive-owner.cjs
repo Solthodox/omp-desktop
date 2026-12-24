@@ -697,6 +697,19 @@ function createInteractiveOwner({
       return result;
     });
   }
+  async function composerExtendedContext(action) {
+    if (!supportsNativeDesktopFeatures(version) || !['read', 'status', 'on', 'off'].includes(action))
+      return { status: 'unavailable' };
+    const perform = async expected => {
+      const result = await request('composerExtendedContext', { ...expected, action });
+      await requireVerified();
+      if (sessionId !== expected.sessionId || sessionFile !== expected.sessionFile) return { status: 'unavailable' };
+      return result;
+    };
+    if (action !== 'read') return withComposerAction(perform);
+    await requireVerified();
+    return perform({ sessionId, sessionFile, cwd });
+  }
   async function setComposerAdvisor(enabled) {
     if (typeof enabled !== 'boolean') throw new Error('Choose Advisor on or Advisor off.');
     return withComposerAction(async expected => {
@@ -913,7 +926,7 @@ function createInteractiveOwner({
       return activeTurn || question ? request('abortTurn') : { status: 'idle' };
     },
     start, send, steer, autoresearch, recoverQuestion, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
-    settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listComposerSkills, invokeComposerSkill, setComposerAdvisor,
+    settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listComposerSkills, invokeComposerSkill, setComposerAdvisor, composerExtendedContext,
     compactComposerContext, listComposerMcp, listCodeReviewTargets, startCodeReview, btwAsk, btwCancel, btwHistory,
     get settingsEnabled() {
       return started && !closed && isOwner() && Boolean(identity) &&

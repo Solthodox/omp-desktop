@@ -7,7 +7,11 @@
       "skills/expo-api-routes/SKILL.md": "85cb198652e603fe9cf707355a582ad398ae017a",
       "skills/expo-tailwind-setup/SKILL.md": "d37fe3298bd003ee44df6636dc8ebc970a4f1b65",
       "skills/native-data-fetching/SKILL.md": "d59cb38e6add6b3bb2fbd1562fbd27d1d2d2304f",
-      "skills/native-data-fetching/references/expo-router-loaders.md": "ca3942c4e1291f1cf9c65dc1a1762fef71280056"
+      "skills/native-data-fetching/references/expo-router-loaders.md": "ca3942c4e1291f1cf9c65dc1a1762fef71280056",
+      "skills/expo-dev-client/SKILL.md": "84a1cf0132c7f0921441202e3d1c45068fc0f407",
+      "skills/expo-ui-jetpack-compose/SKILL.md": "877e9b4231906f183ad8f0e34a41e2af9dfa3728",
+      "skills/expo-ui-swift-ui/SKILL.md": "b5ca16e1ef9bed532494ec20e92cc5561ba7aa0d",
+      "skills/use-dom/SKILL.md": "b11eafafaeea3e289cfae47c0fbfb36dd0f9032a"
     },
     "superpowers": {
       "LICENSE": "abf0390320aa14406af7a520b9b0739fdda9bf08",
@@ -51,6 +55,10 @@
       "skills/supabase-postgres-best-practices/references/security-privileges.md": "448ec345fab6c5a0116c584d65638b86d758c558",
       "skills/supabase-postgres-best-practices/references/security-rls-basics.md": "c61e1a8503de113be0981759b82f5e37090f344c",
       "skills/supabase-postgres-best-practices/references/security-rls-performance.md": "c3c7c416d57d9a46a9993f4e0c20f772fb64483d"
+    },
+    "openai-developers": {
+      "skills/chatgpt-app-submission/SKILL.md": "b6bcc4437c0776564f8076b90c13a3b11d156a7d",
+      "skills/chatgpt-app-submission/LICENSE.txt": "145d9443e3e7da910ac0b1e7c8afda86cfefde3a"
     }
   },
   "surfaces": {
@@ -333,5 +341,118 @@
     "zotero": [
       "Skills"
     ]
+  },
+  "connections": {
+    "granola": {
+      "blob": "2c4c348607697ddaa6d139dc534ac78a58942e63",
+      "url": "https://mcp.granola.ai/mcp",
+      "docs": "https://docs.granola.ai/help-center/sharing/integrations/mcp",
+      "note": "Requires a supported Granola workspace and its authorization. Meeting notes can contain private information."
+    },
+    "higgsfield": {
+      "blob": "52573ee5b28f2378a511654ccec05ebef47065a4",
+      "url": "https://mcp.higgsfield.ai/mcp",
+      "docs": "https://higgsfield.ai/creator-hub/help-center/integrations/what-is-higgsfield-mcp",
+      "note": "Requires Higgsfield authorization. Generation can spend credits."
+    },
+    "linear": {
+      "blob": "c1c906cccb68f4818f544b9bd51e4a1c212be0a5",
+      "url": "https://mcp.linear.app/mcp",
+      "docs": "https://linear.app/docs/mcp",
+      "note": "Requires Linear authorization. Review workspace and scopes before granting access."
+    },
+    "notion": {
+      "blob": "843c641200c8698c55a83115690a46709aba2e71",
+      "url": "https://mcp.notion.com/mcp",
+      "docs": "https://developers.notion.com/guides/mcp/get-started-with-mcp",
+      "note": "Requires Notion workspace authorization. Allowed tools may read and change workspace data."
+    },
+    "posthog": {
+      "blob": "c520e6077556ca8f80b49642841913a689a00ae4",
+      "url": "https://mcp.posthog.com/mcp",
+      "docs": "https://posthog.com/docs/model-context-protocol",
+      "note": "Requires PostHog authorization. Review organization, project and analytics-data access."
+    },
+    "sentry": {
+      "blob": "9918d4c7dc318f84f8efbbeaf10859218ccd6ece",
+      "url": "https://mcp.sentry.dev/mcp",
+      "docs": "https://mcp.sentry.dev/",
+      "note": "Requires Sentry authorization. Choose the narrowest organization and project scope available."
+    },
+    "clickup": {
+      "blob": "f8e4b2eabcf2a77ff1b19f983a0d243947f48c6f",
+      "url": "https://mcp.clickup.com/mcp",
+      "docs": "https://help.clickup.com/hc/en-us/articles/33335772678423-What-is-ClickUp-MCP",
+      "note": "Requires ClickUp authorization for a workspace. Review permissions before granting access."
+    },
+    "monday-com": {
+      "blob": "e63aa1a667f49880e59d8c8750c3aadcd0c86ad7",
+      "url": "https://mcp.monday.com/mcp",
+      "docs": "https://developer.monday.com/api-reference/docs/integrate-with-monday-mcp",
+      "note": "Requires monday.com authorization. Access can include changes to boards."
+    },
+    "datadog": {
+      "blob": "aca9b4fa2b6c4ae61530c753a7a9c022ee08c1a5",
+      "url": "https://mcp.datadoghq.com/v1/mcp",
+      "docs": "https://docs.datadoghq.com/mcp_server/setup/",
+      "note": "US1 only. Requires Datadog authorization; do not use this endpoint for organizations in other regions."
+    }
+  },
+  "licenses": {
+    "openai-developers": "Apache-2.0"
+  },
+  "setupGuides": {
+    "google-drive": {
+      "docs": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "note": "Google requires an OAuth client registered for AI agents, suitable scopes and any necessary workspace-admin approval. A Codex login is not reusable."
+    },
+    "gmail": {
+      "docs": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "note": "Google requires an OAuth client registered for AI agents, suitable scopes and any necessary workspace-admin approval. A Codex login is not reusable."
+    },
+    "google-calendar": {
+      "docs": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+      "note": "Google requires an OAuth client registered for AI agents, suitable scopes and any necessary workspace-admin approval. A Codex login is not reusable."
+    },
+    "slack": {
+      "docs": "https://docs.slack.dev/ai/slack-mcp-server/",
+      "note": "Slack requires registration of your own approved Slack app; it does not accept generic dynamic client registration."
+    },
+    "dropbox": {
+      "docs": "https://help.dropbox.com/integrations/connect-dropbox-mcp-server",
+      "note": "Dropbox restricts which clients may register. Obtain independent client approval first."
+    },
+    "figma": {
+      "docs": "https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/",
+      "note": "Figma may require approval for new MCP clients. OMP access has not been verified."
+    },
+    "canva": {
+      "docs": "https://www.canva.dev/blog/developers/canva-mcp-ga/",
+      "note": "Register your own Canva developer app and OAuth callback; the vendor developer endpoint differs from this Codex manifest."
+    },
+    "github": {
+      "docs": "https://docs.github.com/en/copilot/how-tos/copilot-in-your-ide/customize-copilot/extend-copilot-with-tools-and-context/set-up-the-github-mcp-server",
+      "note": "Use a separately approved GitHub client or a vendor-supported credential in OMP. Review repository and organization access."
+    },
+    "zoom": {
+      "docs": "https://developers.zoom.us/docs/mcp/servers/",
+      "note": "The vendor-documented address differs from this catalog pin. An independently registered Zoom app and OAuth are required."
+    },
+    "vercel": {
+      "docs": "https://vercel.com/docs/agent-resources/vercel-mcp",
+      "note": "Vercel requires client registration or supported client identity. OMP access has not been verified."
+    },
+    "stripe": {
+      "docs": "https://docs.stripe.com/mcp",
+      "note": "Stripe can affect payment data. Choose the account, mode, and restrictions in the vendor\u2019s own setup flow."
+    },
+    "cloudflare": {
+      "docs": "https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/",
+      "note": "Cloudflare\u2019s API server can change account resources. Review token scope, account and tooling before connecting manually."
+    },
+    "atlassian-rovo": {
+      "docs": "https://developer.atlassian.com/cloud/rovo-mcp/",
+      "note": "The vendor now documents a different endpoint from the pinned plugin. Check the current setup and site permissions."
+    }
   }
 }

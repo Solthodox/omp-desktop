@@ -137,6 +137,14 @@ function createProvidersHost({
   let disposed = false;
   let seq = 0;
   let scopeQueue = Promise.resolve();
+  let epoch = 0;
+  let rosterKey = null;
+  let snapshot = null;
+  let discovery = null;
+  const unavailable = () => ({ status: 'unavailable', message: UNAVAILABLE });
+
+  // Only sanitized rows live beyond an operation. No TTL, watcher or background poll.
+  const invalidateRoster = () => { snapshot = null; discovery = null; };
 
   const emitLogin = (login, event) => {
     try { login.onEvent?.({ ...event, loginId: login.loginId, providerId: login.providerId }); }
@@ -152,8 +160,8 @@ function createProvidersHost({
     if (login.timedOut) {
       event = { type: 'error', message: TIMEOUT_MESSAGE };
     } else if (result?.status === 'ok') {
-      const provider = login.worker?.providersById?.get(login.providerId);
-      event = { type: 'done', identity: sanitizeIdentity(result.identity), notice: provider?.notice ?? null };
+      invalidateRoster();
+      event = { type: 'done', identity: sanitizeIdentity(result.identity), notice: login.notice };
     } else if (result?.status === 'cancelled') {
       event = { type: 'cancelled' };
     } else if (result?.status === 'error') {
@@ -162,7 +170,9 @@ function createProvidersHost({
       event = { type: 'error', message: cleanText(result?.message, 2000) || (result?.status === 'unavailable' ? UNAVAILABLE : 'Sign-in failed.') };
     }
     if (typeof event.message === 'string') event.message = event.message.slice(0, 2000);
+    releaseWhenIdle(login.worker);
     emitLogin(login, event);
+    login.release();
     if (event.type === 'done') {
       try { void Promise.resolve(onAuthChanged(login.profile, login.providerId)).catch(() => {}); }
       catch { /* ignore listener failure */ }
@@ -206,6 +216,18 @@ function createProvidersHost({
       markDead(worker, { message: reason });
       worker.killTimer = killChild(worker.child);
     }
+  };
+
+  // Wait one event-loop turn so a reply handler can attach its next request or
+  // claim the worker for OAuth. Never reap a pending RPC or an active dialog.
+  const releaseWhenIdle = worker => {
+    if (!worker || worker.dead || worker.releaseScheduled) return;
+    worker.releaseScheduled = true;
+    setImmediate(() => {
+      worker.releaseScheduled = false;
+      if (current === worker && !worker.pending.size && activeLogin?.worker !== worker)
+        stopWorker(worker);
+    });
   };
 
   const handleFrame = (worker, frame) => {
@@ -256,6 +278,7 @@ function createProvidersHost({
     clearTimeout(pending.timer);
     pending.resolve(frame.result && typeof frame.result === 'object' && !Array.isArray(frame.result)
       ? frame.result : { status: 'unavailable' });
+    releaseWhenIdle(worker);
   };
 
   const handleOutput = (worker, chunk) => {
@@ -289,7 +312,7 @@ function createProvidersHost({
     });
     const worker = {
       child, profile: scope.profile, scopeKey: String(scope.scopeKey), pending: new Map(), buffer: '',
-      providersById: null, dead: false, killTimer: null,
+      releaseScheduled: false, dead: false, killTimer: null,
     };
     child.on('error', () => markDead(worker, { message: WORKER_CLOSED }));
     child.on('exit', () => {
@@ -309,26 +332,35 @@ function createProvidersHost({
     return worker;
   };
 
-  const ensureWorkerNow = async profile => {
-    if (disposed) throw new Error(UNAVAILABLE);
-    const scope = await resolveScope(profile);
-    if (!scope || typeof scope.executable !== 'string' || typeof scope.cwd !== 'string' || scope.scopeKey === undefined)
-      throw new Error(UNAVAILABLE);
-    const key = String(scope.scopeKey);
-    if (current && !current.dead && current.scopeKey === key &&
-        current.child.exitCode === null && current.child.signalCode === null) return current;
-    if (current) stopWorker(current, WORKER_CLOSED);
-    if (disposed) throw new Error(UNAVAILABLE);
-    const worker = spawnWorker(scope);
-    current = worker;
-    return worker;
+  // Serialize owner validation and admission, not long-running list/auth work.
+  const withScope = (profile, action) => {
+    const owner = epoch;
+    const task = scopeQueue.then(async () => {
+      if (disposed || owner !== epoch) throw new Error(UNAVAILABLE);
+      const scope = await resolveScope(profile);
+      if (disposed || owner !== epoch || !scope || typeof scope.executable !== 'string' ||
+          typeof scope.cwd !== 'string' || scope.scopeKey === undefined) throw new Error(UNAVAILABLE);
+      const key = String(scope.rosterKey ?? scope.scopeKey);
+      if (rosterKey !== key) {
+        invalidateRoster();
+        rosterKey = key;
+      }
+      if (current && current.scopeKey !== String(scope.scopeKey))
+        stopWorker(current);
+      return { result: action(scope) };
+    });
+    scopeQueue = task.then(() => {}, () => {});
+    return task.then(({ result }) => result);
   };
 
-  const ensureWorker = profile => {
-    const task = scopeQueue.then(() => ensureWorkerNow(profile));
-    scopeQueue = task.catch(() => {});
-    return task;
+  const workerFor = scope => {
+    if (current && !current.dead && current.child.exitCode === null && current.child.signalCode === null)
+      return current;
+    if (current) stopWorker(current);
+    current = spawnWorker(scope);
+    return current;
   };
+  const ensureWorker = profile => withScope(profile, workerFor);
 
   const sendRequest = (worker, operation, payload = {}, timeoutMs = 30_000) => {
     if (!worker || worker.dead || !worker.input) return Promise.resolve({ status: 'unavailable' });
@@ -338,6 +370,7 @@ function createProvidersHost({
     return new Promise(resolve => {
       const timer = setTimeout(() => {
         if (!worker.pending.delete(id)) return;
+        releaseWhenIdle(worker);
         resolve({ status: 'unavailable' });
       }, timeoutMs);
       timer.unref?.();
@@ -351,28 +384,34 @@ function createProvidersHost({
     });
   };
 
-  const loadProviders = async profile => {
-    if (disposed) return { status: 'unavailable', message: UNAVAILABLE };
-    let worker;
-    try { worker = await ensureWorker(profile); }
-    catch { return { status: 'unavailable', message: UNAVAILABLE }; }
-    const result = await sendRequest(worker, 'list', {}, 30_000);
-    if (result?.status !== 'ok' || !Array.isArray(result.providers)) {
-      return { status: 'unavailable', message: UNAVAILABLE };
-    }
-    const providers = [];
-    for (const raw of result.providers) {
-      if (providers.length >= 300) break;
-      const provider = sanitizeProvider(raw);
-      if (provider) providers.push(provider);
-    }
-    worker.providersById = new Map(providers.map(provider => [provider.id, provider]));
-    return { status: 'ok', providers };
-  };
+  const loadProviders = (profile, refresh = false) => withScope(profile, scope => {
+    if (discovery) return discovery.result;
+    if (snapshot && !refresh) return snapshot;
+    snapshot = null;
+    const worker = workerFor(scope);
+    const job = {};
+    discovery = job;
+    job.result = sendRequest(worker, 'list', {}, 30_000).then(result => {
+      if (discovery !== job || result?.status !== 'ok' || !Array.isArray(result.providers))
+        return unavailable();
+      const providers = [];
+      for (const raw of result.providers) {
+        if (providers.length >= 300) break;
+        const provider = sanitizeProvider(raw);
+        if (provider) providers.push(provider);
+      }
+      snapshot = { status: 'ok', providers };
+      return snapshot;
+    }).finally(() => {
+      if (discovery === job) discovery = null;
+      releaseWhenIdle(worker);
+    });
+    return job.result;
+  });
 
-  const list = async profile => {
-    try { return await loadProviders(profile); }
-    catch { return { status: 'unavailable', message: UNAVAILABLE }; }
+  const list = async (profile, refresh = false) => {
+    try { return structuredClone(await loadProviders(profile, refresh)); }
+    catch { return unavailable(); }
   };
 
   const scopeMatches = async (profile, login) => {
@@ -389,14 +428,16 @@ function createProvidersHost({
     let worker;
     try { worker = await ensureWorker(profile); }
     catch { return { status: 'unavailable', message: UNAVAILABLE }; }
-    if (disposed) return { status: 'unavailable', message: UNAVAILABLE };
+    if (disposed || worker.dead || current !== worker) return unavailable();
     if (activeLogin) return { status: 'busy' };
     const loginId = randomUUID();
     const login = {
       loginId, providerId, profile, worker, scopeKey: worker.scopeKey, onEvent,
+      notice: snapshot?.providers.find(p => p.id === providerId)?.notice ?? null,
       url: null, opened: false, promptId: null, sent: false, timedOut: false,
       timer: null, cancelTimer: null,
     };
+    login.released = new Promise(resolve => { login.release = resolve; });
     activeLogin = login;
     login.timer = setTimeout(() => {
       if (activeLogin !== login) return;
@@ -438,14 +479,22 @@ function createProvidersHost({
     if (!await scopeMatches(profile, activeLogin) || !activeLogin || activeLogin.loginId !== loginId) return { status: 'stale' };
     const login = activeLogin;
     const worker = login.worker;
-    clearTimeout(login.cancelTimer);
-    login.cancelTimer = setTimeout(() => {
-      if (activeLogin !== login) return;
+    if (!login.sent) {
       finishLogin(login, { status: 'cancelled' });
-      stopWorker(worker, WORKER_CLOSED);
-    }, 5000);
-    login.cancelTimer.unref?.();
-    void sendRequest(worker, 'login.cancel', { loginId }, 5000);
+    } else if (!login.cancelling) {
+      login.cancelling = true;
+      clearTimeout(login.cancelTimer);
+      login.cancelTimer = setTimeout(() => {
+        if (activeLogin !== login) return;
+        finishLogin(login, { status: 'cancelled' });
+        stopWorker(worker, WORKER_CLOSED);
+      }, 5000);
+      login.cancelTimer.unref?.();
+      void sendRequest(worker, 'login.cancel', { loginId }, 5000);
+    }
+    // Receipt of login.cancel is not completion of login.start. A user can
+    // begin another flow immediately after Close; do not race the old owner.
+    await login.released;
     return { status: 'ok' };
   };
 
@@ -468,9 +517,11 @@ function createProvidersHost({
     try { worker = await ensureWorker(profile); }
     catch { return { status: 'unavailable', message: UNAVAILABLE }; }
     if (activeLogin) return { status: 'busy' };
+    if (disposed || worker.dead || current !== worker) return unavailable();
     const result = await sendRequest(worker, 'logout', { providerId, credentialId, action }, 60_000);
+    releaseWhenIdle(worker);
     if (result?.status === 'ok') {
-      if (!worker.dead) worker.providersById = null;
+      if (!worker.dead) invalidateRoster();
       try { void Promise.resolve(onAuthChanged(profile, providerId)).catch(() => {}); }
       catch { /* ignore listener failure */ }
       const remainingSource = clean(result.remainingSource, 400);
@@ -487,16 +538,12 @@ function createProvidersHost({
   const openLink = async (profile, providerId, kind) => {
     if (typeof providerId !== 'string' || !PROVIDER_ID.test(providerId) || (kind !== 'key' && kind !== 'manage'))
       return { status: 'unavailable' };
-    let worker;
-    try { worker = await ensureWorker(profile); }
+    const owner = epoch;
+    let loaded;
+    try { loaded = await loadProviders(profile); }
     catch { return { status: 'unavailable' }; }
-    if (!worker.providersById) {
-      const loaded = await loadProviders(profile);
-      if (loaded.status !== 'ok') return { status: 'unavailable' };
-      worker = current;
-      if (!worker || worker.dead) return { status: 'unavailable' };
-    }
-    const provider = worker.providersById?.get(providerId);
+    if (disposed || epoch !== owner || snapshot !== loaded) return { status: 'unavailable' };
+    const provider = loaded.providers.find(item => item.id === providerId);
     if (!provider) return { status: 'unavailable' };
     const url = safeUrl(kind === 'key' ? provider.keyPageUrl : provider.manage?.url);
     if (!url) return { status: 'unavailable' };
@@ -504,11 +551,16 @@ function createProvidersHost({
     catch { return { status: 'unavailable' }; }
   };
 
-  const reset = reason => {
+  const reset = (reason, { preserveRoster = false } = {}) => {
+    epoch++;
+    discovery = null;
+    // Never carry metadata across a cancelled/uncertain authentication write.
+    if (!preserveRoster || activeLogin || current?.pending.size) invalidateRoster();
     const login = activeLogin;
     if (login) {
       login.timedOut = false;
       activeLogin = null;
+      login.release();
       clearTimeout(login.timer);
       clearTimeout(login.cancelTimer);
       const message = cleanText(reason, 400);
@@ -522,9 +574,12 @@ function createProvidersHost({
 
   const dispose = () => {
     disposed = true;
+    epoch++;
+    invalidateRoster();
     const login = activeLogin;
     activeLogin = null;
     if (login) {
+      login.release();
       clearTimeout(login.timer);
       clearTimeout(login.cancelTimer);
     }

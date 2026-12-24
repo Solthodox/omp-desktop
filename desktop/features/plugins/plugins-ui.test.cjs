@@ -111,7 +111,7 @@ test('Codex catalog: URL shortcut, pinned compatibility preview, cancel, explici
   fs.copyFileSync(path.join(fixture.agent,'models.yml'),path.join(agent,'models.yml'));
   fs.writeFileSync(path.join(agent,'config.yml'),fs.readFileSync(path.join(fixture.agent,'config.yml'),'utf8')+'\nsetupVersion: 3\nstartup:\n  setupWizard: false\n');
   const desktop=path.resolve(__dirname,'../..'), bootstrap=path.join(fixture.root,'codex-fixture.cjs');
-  const revision='a'.repeat(40),marker=path.join(fixture.root,'codex-source-calls');
+  const revision=require('./codex-portable-pin.json').revision,marker=path.join(fixture.root,'codex-source-calls');
   const files=[{path:'skills/demo/SKILL.md',text:'---\nname: demo\ndescription: Local fixture skill\n---\n# Fixture\nSynthetic content only.\n'},
     {path:'LICENSE',text:'MIT License\n\nCopyright 2026 Fixture\n'}];
   fs.writeFileSync(bootstrap,`
@@ -120,8 +120,9 @@ const host=require(${JSON.stringify(path.join(__dirname,'plugins-host.cjs'))}), 
 const revision=${JSON.stringify(revision)};
 const log=op=>fs.appendFileSync(${JSON.stringify(marker)},op+'\\n');
 const codexSource={
-  catalog:async()=>{log('catalog');return {revision,plugins:[{id:'superpowers',name:'Portable fixture',category:'Developer tools',supported:true},{id:'figma',name:'Connector fixture',category:'Design',supported:false}]};},
+  catalog:async()=>{log('catalog');return {revision,plugins:[{id:'superpowers',name:'Portable fixture',category:'Developer tools',supported:true},{id:'figma',name:'Connector fixture',category:'Design',supported:false},{id:'higgsfield',name:'Vendor fixture',category:'Tools',compatibility:'Vendor MCP available',supported:true}]};},
   inspect:async(id)=>{log('inspect:'+id);return {id,name:id==='superpowers'?'Portable fixture':'Connector fixture',revision,sourceUrl:'https://github.com/openai/plugins/tree/'+revision+'/plugins/'+id,
+      ...(id==='higgsfield'&&{kind:'public-mcp',endpoint:'https://mcp.higgsfield.ai/mcp',authNote:'Generation may spend credits.'}),
       files:id==='superpowers'?${JSON.stringify(files)}:[],excluded:['Codex connector <not-markup>'],reason:id==='superpowers'?'Review the listed portable files.':'Requires a Codex-only connector.',portable:id==='superpowers'};}
 };
 host.createPluginsHost=options=>original({...options,codexSource});
@@ -140,14 +141,14 @@ require(${JSON.stringify(path.join(desktop,'main.cjs'))});
   await click('#plugins-add');
   await read("document.querySelector('#plugins-source').value='https://github.com/openai/plugins'");
   await click('#plugins-add-dialog button[value=add]');
-  await until(()=>read("document.querySelector('#plugins-status').textContent.includes('2 Codex plugins')"));
+  await until(()=>read("document.querySelector('#plugins-status').textContent.includes('3 Codex plugins')"));
   assert.equal(await read("document.querySelector('#plugins-codex').getAttribute('aria-pressed')"),'true');
   const view='#plugins-results';
-  assert.equal(await read("document.querySelectorAll('#plugins-results .plugins-card').length"),2);
+  assert.equal(await read("document.querySelectorAll('#plugins-results .plugins-card').length"),3);
   assert.equal(await read("document.querySelector('#plugins-results img')===null"),true);
   assert.equal(fs.readFileSync(marker,'utf8'),'catalog\n');
   await click('.plugins-codex-filter input');
-  assert.equal(await read("document.querySelectorAll('#plugins-results .plugins-card').length"),1);
+  assert.equal(await read("document.querySelectorAll('#plugins-results .plugins-card').length"),2);
   assert.match(await text(view),/Portable fixture/);
   await click('.plugins-codex-filter input');
   await read("document.querySelector('#plugins-scope').value='project';document.querySelector('#plugins-scope').dispatchEvent(new Event('change'))");
@@ -179,6 +180,16 @@ require(${JSON.stringify(path.join(desktop,'main.cjs'))});
   await until(()=>read("document.querySelector('#plugins-installed').getAttribute('aria-pressed')==='true'&&document.querySelector('#plugins-status').textContent.includes('installed in this project')"),35000);
   assert.match(await text(view),/superpowers/i);
   assert.match(await text(view),/This project/);
+  await click('#plugins-codex');await click('[aria-label="Preview Vendor fixture"]');
+  await until(()=>read("document.querySelector('#plugins-detail-content').textContent.includes('Vendor connection available')"));
+  assert.match(await text('#plugins-detail-content'),/Generation may spend credits/);
+  assert.match(await text('#plugins-detail-content'),/mcp\.higgsfield\.ai/);
+  await click('#plugins-detail-actions button');await display.button(win.pid,'Add vendor MCP connection','Cancel');
+  await until(()=>read("document.querySelector('#plugins-status').textContent.includes('Nothing was installed')"));
+  await click('[aria-label="Preview Vendor fixture"]');await until(()=>read("!!document.querySelector('#plugins-detail-actions button')"));
+  await click('#plugins-detail-actions button');await display.button(win.pid,'Add vendor MCP connection','Add disabled connection');
+  await until(()=>read("document.querySelector('#plugins-status').textContent.includes('No account was connected')"),35000);
+  assert.match(await text(view),/higgsfield/i);
   await click('#plugins-close');
   assert.equal(await read("document.querySelector('#prompt-text').value"),'unchanged draft');
 });

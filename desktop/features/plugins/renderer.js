@@ -101,7 +101,7 @@
     function renderCodex(){
       const intro=el('section',undefined,'plugins-codex-intro');
       const heading=el('div');heading.append(el('h2','OpenAI plugins'),el('span','Codex catalog','plugins-origin'));
-      intro.append(heading,el('p','Browse openai/plugins and adapt portable skills for OMP. Preview a plugin to see what transfers and what stays in Codex.'));
+      intro.append(heading,el('p','Browse the pinned OpenAI catalog. Add reviewed skills or an independent vendor connection to OMP. Each preview shows what stays in Codex.'));
       list.append(intro);
       if(!codexData){
         list.append(el('div',codexLoading?'Loading catalog…':'Catalog unavailable. Use Refresh to retry.','plugins-empty'));return;
@@ -110,7 +110,7 @@
       if(hasCompatibility){
         const filter=el('label',undefined,'plugins-codex-filter'), toggle=el('input');
         toggle.type='checkbox';toggle.checked=portableOnly;
-        filter.append(toggle,el('span','Portable candidates only ('+sourceRows.filter(row=>row.supported).length+')'));intro.append(filter);
+        filter.append(toggle,el('span','OMP adapters only ('+sourceRows.filter(row=>row.supported).length+')'));intro.append(filter);
         toggle.addEventListener('change',()=>{portableOnly=toggle.checked;render();list.querySelector('.plugins-codex-filter input')?.focus();});
       }
       const query=search.value.trim().toLowerCase();
@@ -126,7 +126,7 @@
         name.setAttribute('aria-label','Preview compatibility for '+row.name);title.append(name);
         const category=el('p',row.category||'Codex plugin','plugins-category');
         body.append(title,category);
-        if(hasCompatibility)body.append(el('p',row.supported?'Portable candidate':'Codex only','plugins-meta'));
+        if(hasCompatibility)body.append(el('p',row.compatibility||(row.supported?'Portable candidate':'Not adapted'),'plugins-meta'));
         if(row.description)body.append(el('p',row.description,'plugins-description'));
         const actions=el('div',undefined,'plugins-card-actions'), preview=el('button','Preview');preview.type='button';
         preview.setAttribute('aria-label','Preview '+row.name);actions.append(preview);
@@ -154,26 +154,29 @@
         !Array.isArray(result.files)||!Array.isArray(result.excluded)||!result.revision||result.revision!==codexData?.revision){
         progress.textContent=result?.message||'Could not verify this catalog revision. Close the preview and refresh before retrying.';return;
       }
-      const portable=result.portable===true&&result.files.length>0;
+      const portable=result.portable===true&&result.files.length>0, mcp=result.kind==='public-mcp'&&!!result.endpoint;
       const outcome=el('section',undefined,'plugins-compatibility');
-      outcome.dataset.portable=String(portable);outcome.setAttribute('role','status');
-      outcome.append(el('strong',portable?'Portable skills available':'Not available in OMP'),
+      outcome.dataset.portable=String(portable||mcp);outcome.setAttribute('role','status');
+      outcome.append(el('strong',mcp?'Vendor connection available':portable?'Portable skills available':'Not available in OMP'),
         el('p',result.reason||(portable?'Only the listed files will be adapted for OMP.':'This plugin does not offer compatible portable skills.')));
       detailContent.replaceChildren(outcome);
+      if(mcp){
+        detailContent.append(el('p',result.authNote),el('p','This saves a disabled HTTP MCP definition only. To connect later, start a new OMP session, use /mcp enable codex-'+result.id+':vendor and review the vendor’s authorization. OMP controls tool permissions. No login or live service check happens here.','plugins-meta'));
+      }
       if(result.files.length)detailContent.append(fileList('Portable files',result.files));
       if(result.excluded.length)detailContent.append(fileList('Not imported',result.excluded));
       detailContent.append(el('p','Codex apps, connectors and authentication are not brought into OMP. A skill may still need tools that OMP does not provide.','plugins-meta'));
       const fields=el('dl',undefined,'plugins-detail-fields');
-      for(const [label,value] of [['Source',result.sourceUrl||'github.com/openai/plugins'],['Revision',result.revision],['Install to',scopeName(chosenScope)]]){
+      for(const [label,value] of [['Source',result.sourceUrl||'github.com/openai/plugins'],...(mcp?[['Server',result.endpoint]]:[]),...(result.docs?[['Vendor setup guide',result.docs]]:[]),['Revision',result.revision],['Install to',scopeName(chosenScope)]]){
         fields.append(el('dt',label),el('dd',value));
       }
       detailContent.append(fields);
-      if(!portable){detailActions.append(el('p','Nothing will be installed.','plugins-meta'));return;}
+      if(!portable&&!mcp){detailActions.append(el('p','Nothing will be installed.','plugins-meta'));return;}
       if(data?.installed.some(p=>p.id==='codex-'+row.id+'@openai-portable'&&p.scope===chosenScope)){
-        detailActions.append(el('p','Already listed by OMP in '+scopeName(chosenScope)+'.','plugins-meta'));return;
+        detailActions.append(el('p','Already listed by OMP in '+scopeName(chosenScope)+'. Desktop does not replace previously installed versions. To adopt a revised subset, review and uninstall the old adapter in OMP first.','plugins-meta'));return;
       }
-      const install=el('button','Review installation…','primary');install.type='button';
-      detailActions.append(el('p','Install only if you trust these instructions. You’ll confirm in a separate window.','plugins-meta'),install);
+      const install=el('button',mcp?'Review connection…':'Review installation…','primary');install.type='button';
+      detailActions.append(el('p',mcp?'You’ll confirm the exact endpoint and scope in a separate window.':'Install only if you trust these instructions. You’ll confirm in a separate window.','plugins-meta'),install);
       install.addEventListener('click',async()=>{
         if(!currentPreview()||codexInstalling)return;
         codexInstalling=true;install.disabled=true;detail.close();
@@ -183,9 +186,9 @@
         if(!active||seq!==previewRequest||key()!==selectionKey)return;
         codexInstalling=false;
         if(saved?.status==='ready'||saved?.status==='saved'){
-          tab='installed';await load('Portable skills installed in '+scopeName(chosenScope)+'. Start a new session to load them.');
+          tab='installed';await load(mcp?'Disabled vendor connection added in '+scopeName(chosenScope)+'. No account was connected.':'Portable skills installed in '+scopeName(chosenScope)+'. Start a new session to load them.');
         }else{
-          notice(saved?.status==='cancelled'?'Cancelled. Nothing was installed.':saved?.message||'Installation was not confirmed. Refresh before retrying.');
+          notice(saved?.status==='cancelled'?'Cancelled. Nothing was installed.':saved?.status==='incompatible'?'No change: this adapter requires verified disabled-server support in OMP 19.6.1 and no prior force-enable for the same server.':saved?.message||'Installation was not confirmed. Refresh before retrying.');
           render();
         }
       });

@@ -162,7 +162,9 @@ function createPluginsHost({ resolveScope, confirm, helper, run = detachedPlugin
       if(op!==epoch||!await current(scope,profile)())return {status:'stale'};
       if(plan.id!==input.id||plan.revision!==catalog.data.revision||!HASH.test(plan.revision)||
         (plan.portable&&!validateSet(plan)))return {status:'invalid'};
-      if(plan.portable)previewState={token:scope.token,scope:input.scope,plan,fingerprint:hash(plan.files)};
+      const isMcp=plan.kind==='public-mcp';
+      if(isMcp&&(plan.portable||plan.files.length||typeof plan.endpoint!=='string'||typeof plan.authNote!=='string'))return {status:'invalid'};
+      if(plan.portable||isMcp)previewState={token:scope.token,scope:input.scope,plan,fingerprint:hash(isMcp?[plan.id,plan.revision,plan.endpoint]:plan.files)};
       return {status:'ready',...plan,scope:input.scope,files:plan.files.map(f=>f.path)};
     } catch {return {status:'unavailable',message:'Could not verify all pinned files. Nothing was installed.'};}
   }
@@ -177,13 +179,15 @@ function createPluginsHost({ resolveScope, confirm, helper, run = detachedPlugin
         input.scope!==review.scope||input.revision!==review.plan.revision||
         (input.scope==='project'&&scope.cwd===scope.home))return {status:'stale'};
       const {plan,fingerprint}=review,isCurrent=current(scope,profile);
-      if(!await confirm({action:'codex',id:plan.id,scope:input.scope,source:plan.sourceUrl,
+      const mcp=plan.kind==='public-mcp', binding=mcp?[plan.id,plan.revision,plan.endpoint]:plan.files;
+      if(!await confirm({action:mcp?'codex-mcp':'codex',id:plan.id,scope:input.scope,source:plan.sourceUrl,
+        ...(mcp&&{endpoint:plan.endpoint,authNote:plan.authNote}),
         revision:plan.revision,files:plan.files.map(f=>f.path)}))return {status:'cancelled'};
-      if(!await isCurrent()||hash(plan.files)!==fingerprint)return {status:'stale'};
+      if(!await isCurrent()||hash(binding)!==fingerprint)return {status:'stale'};
       snapshot=undefined;
-      const result=await run(scope,'codex-install',{id:plan.id,scope:input.scope,revision:plan.revision,files:plan.files,fingerprint},helper,isCurrent);
+      const result=await run(scope,'codex-install',{id:plan.id,scope:input.scope,revision:plan.revision,files:plan.files,fingerprint,...(mcp&&{kind:'public-mcp',endpoint:plan.endpoint})},helper,isCurrent);
       if(!await isCurrent())return {status:'stale'};
-      return {status:['saved','invalid','unverified','stale','already-installed'].includes(result?.status)?result.status:'unverified'};
+      return {status:['saved','invalid','unverified','stale','already-installed','incompatible'].includes(result?.status)?result.status:'unverified'};
     } catch {return {status:'unverified'};} finally {busy=false;}
   }
   return { inventory, mutate, codexCatalog, codexPreview, codexInstall };

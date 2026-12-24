@@ -10,6 +10,8 @@
     { text: '/effort', label: 'Effort', action: 'effort', description: 'Choose this model’s reasoning effort' },
     { text: '/advisor on', label: 'Advisor on', action: 'advisor', enabled: true, description: 'Enable Advisor for this chat' },
     { text: '/advisor off', label: 'Advisor off', action: 'advisor', enabled: false, description: 'Disable Advisor for this chat' },
+    { text: '/extended-context on', label: 'Extended context on', action: 'extended-context', value: 'on', description: 'Allow larger windows where supported; premium pricing may apply' },
+    { text: '/extended-context off', label: 'Extended context off', action: 'extended-context', value: 'off', description: 'Use OMP’s default context-window policy' },
     { text: '/compact', label: 'Compact', action: 'compact', description: 'Compact the current context' },
     { text: '/mcp', label: 'MCP', action: 'mcp', description: 'Show MCP server connection status' },
   ];
@@ -23,6 +25,8 @@
     const normalized = lower(draft).replace(/[^\S\r\n]+/gu, ' ');
     const builtin = builtins.find(row => row.text === (normalized === '/mcp list' ? '/mcp' : normalized));
     if (builtin) return builtin;
+    if (normalized === '/extended-context status') return { action: 'extended-context', value: 'status' };
+    if (/^\/extended-context(?:\s|$)/iu.test(draft)) return { message: 'Choose /extended-context on or /extended-context off. Use /extended-context status to check.' };
     const research = /^\/autoresearch(?:\s+([\s\S]*))?$/iu.exec(draft);
     if (research) return research[1]?.trim() === 'off' ? { action: 'autoresearch', stop: true } : { action: 'autoresearch', objective: research[1]?.trim() };
     const guidedMatch = /^\/guided-goal(?:\s+([\s\S]*))?$/iu.exec(draft);

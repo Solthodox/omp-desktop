@@ -56,7 +56,22 @@ async function operation(request) {
     marketplacesCacheDir: marketplace.getMarketplacesCacheDir(), pluginsCacheDir: marketplace.getPluginsCacheDir(),
   };
   const manager = new marketplace.MarketplaceManager(nativeOptions);
-  if(action==='codex-install')return adoption.installAdoption({payload,scope,manager,marketplace,nativeOptions});
+  if(action==='codex-install'){
+    // Do not silently publish a remote definition to an older OMP that may
+    // ignore enabled:false. Existing force-enables also defeat that guarantee.
+    const connectionGate=async name=>{
+      try{
+        const utils=await import('@oh-my-pi/pi-utils');
+        if(utils.VERSION!=='19.6.1')return false;
+        const {readMCPConfigFile}=await import('@oh-my-pi/pi-coding-agent/mcp/config-writer');
+        const {isMcpServerEnabled,mcpServerOverrideLists}=await import('@oh-my-pi/pi-coding-agent/mcp/config');
+        const cfg=await readMCPConfigFile(utils.getMCPConfigPath('user',scope.cwd));
+        const lists=mcpServerOverrideLists(cfg);
+        return [name,'vendor'].every(n=>!lists.enabledServers.has(n)&&!isMcpServerEnabled(n,{enabled:false},lists));
+      }catch{return false;}
+    };
+    return adoption.installAdoption({payload,scope,manager,marketplace,nativeOptions,connectionGate});
+  }
   if (action === 'inventory') {
     const npm = await new PluginManager(scope.cwd).list();
     const installed = await manager.listInstalledPlugins();

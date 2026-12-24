@@ -18,7 +18,7 @@ const { expectedModel, historyPager } = require('../sessions/session-history.cjs
 const { advisorNotes } = require('./advisor-notes.cjs');
 const { normalizeBtwRecord, formatBtwWithFiles } = require('./btw-state.cjs');
 const { extractTodoPhasesFromToolEnd } = require('./todo-state.cjs');
-const { projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, compactError } = require('./composer-commands.cjs');
+const { projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } = require('./composer-commands.cjs');
 const { authoredSkill, skillTurn } = require('../sessions/authored-skill.cjs');
 const { readSessionBranch, inclusiveForkPrefix } = require('../sessions/session-branch.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
@@ -712,6 +712,10 @@ class RpcConnection {
     if (!frame || typeof frame !== 'object' || typeof frame.type !== 'string') {
       this.fail('OMP returned an invalid protocol frame.');
       void this.stop();
+      return;
+    }
+    if (frame.type === 'command_output' && this.extendedContextReply) {
+      this.extendedContextReply(frame.text);
       return;
     }
     if (frame.type === 'command_output' && this.composerAdvisorOutput) {
@@ -1664,6 +1668,48 @@ class RpcConnection {
           !result.commands.some(command => command?.source === 'skill' && command.name === SKILL_PREFIX + name))
         throw new Error('This skill is no longer offered in this chat. Reopen the command picker and choose again.');
       return this.#submitPrompt('skill', { message, images: validatedImages, skill: name });
+    });
+  }
+
+  async composerExtendedContext(action) {
+    if (!supportsNativeDesktopFeatures(this.version) || !this.hasVerifiedProject()) return { status: 'unavailable' };
+    if (action === 'read') {
+      // Passive reads never send a prompt or lock the writer. Text-only mode
+      // has no extension pipe; only display that writer's last verified state.
+      const target = this.target, revision = this.revision;
+      if (!this.settingsEnabled) return target.id === this.contextPolicy?.id && target.path === this.contextPolicy?.path
+        ? { status: 'ready', enabled: this.contextPolicy.enabled } : { status: 'unknown' };
+      const result = await this.#requestBridge('readComposerContextPolicy', {
+        cwd: this.cwd, sessionId: target.id, sessionFile: target.path,
+      });
+      if (!this.hasVerifiedProject() || target !== this.target || revision !== this.revision) return { status: 'unavailable' };
+      return result?.status === 'ready' && typeof result.enabled === 'boolean'
+        ? { status: 'ready', enabled: result.enabled } : { status: 'unavailable' };
+    }
+    if (!['on', 'off', 'status'].includes(action)) return { status: 'refused' };
+    return this.#withComposerAction(async (verify, gate) => {
+      await verify();
+      const offers = await this.#command('get_available_commands', {}, 'OMP could not verify Extended context.');
+      gate();
+      if (!Array.isArray(offers?.commands) ||
+          !offers.commands.some(c => c?.source === 'builtin' && c.name === 'extended-context'))
+        return { status: 'unsupported', message: 'This OMP writer does not offer /extended-context.' };
+      const native = async value => {
+        const output = extendedContextOutput(value);
+        this.extendedContextReply = output.accept;
+        try {
+          const data = await this.#command('prompt', { message: '/extended-context ' + value },
+            'OMP refused the Extended context command.', undefined, 10000);
+          if (data?.agentInvoked !== false) throw this.#uncertainInput();
+          gate();
+          return output.confirm();
+        } finally { this.extendedContextReply = undefined; }
+      };
+      this.contextPolicy = undefined;
+      if (action !== 'status') await native(action);
+      const enabled = await native('status');
+      this.contextPolicy = { id: this.target.id, path: this.target.path, enabled };
+      return { status: 'ready', enabled };
     });
   }
 

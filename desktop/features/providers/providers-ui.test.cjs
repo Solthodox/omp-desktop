@@ -43,7 +43,7 @@ test('bundled provider marks are passive local SVGs with license and attribution
 const uiOptions = {
   skip: !omp || process.env.OMP_DESKTOP_UI_TEST !== '1' || process.platform !== 'linux', timeout: 180000,
 };
-async function openProvidersFixture(t) {
+async function openProvidersFixture(t, { traceWorkers = false } = {}) {
   const fixture = await createResumeFixture(omp);
   let display, win;
   t.after(async () => {
@@ -58,7 +58,28 @@ async function openProvidersFixture(t) {
   // Synthetic credentials only; keep OMP's test store independent of desktop keyrings.
   config += `${config.endsWith('\n') ? '' : '\n'}setupVersion: 3\nstartup:\n  setupWizard: false\nauth:\n  encrypt: false\n`;
   fs.writeFileSync(path.join(agent, 'config.yml'), config);
-  configureProviderFixture(agent, path.join(agent, 'config.yml'));
+  const extension = configureProviderFixture(agent, path.join(agent, 'config.yml'));
+  // Register only PIDs of providers-bridge invocations of the real CLI in THIS fixture.
+  // No process table scan, credential reads or command-line logging.
+  const pidFile = path.join(fixture.root, 'provider-pids');
+  const externalProvider = path.join(agent, 'provider-added-externally.mjs');
+  const addExternalProvider = () => {
+    fs.writeFileSync(externalProvider, `export default function(pi) {
+      pi.registerProvider('fixture-external', { oauth: { name: 'Fixture external', login: async () => 'unused' } });
+    }`, { mode: 0o600 });
+    fs.appendFileSync(path.join(agent, 'config.yml'), '  - ' + JSON.stringify(externalProvider) + '\n');
+  };
+  if (traceWorkers) {
+    fs.writeFileSync(pidFile, '', { mode: 0o600 });
+    fs.appendFileSync(extension, `
+import { readFileSync, appendFileSync } from 'node:fs';
+if (readFileSync('/proc/self/cmdline','utf8').split('\\0').some(arg => arg.endsWith('/providers-bridge.mjs'))) {
+  appendFileSync(${JSON.stringify(pidFile)}, process.pid + '\\n');
+}
+`);
+  }
+  const workerPids = () => [...new Set(fs.readFileSync(pidFile, 'utf8').split(/\s+/).filter(Boolean).map(Number))];
+  const allReaped = () => workerPids().every(pid => !fs.existsSync(`/proc/${pid}`));
 
   display = await privateDisplay(fixture.root, fixture.env);
   const env = pinnedCliEnvironment(fixture.root, omp, fixture.env);
@@ -81,7 +102,11 @@ async function openProvidersFixture(t) {
   const dialogClosed = () => until(() => read('!document.querySelector(".omp-provider-dialog[open]")'), 15000);
 
   await until(() => read('cliReady && !busy && !setupPurpose'), 35000);
-  await read('(async()=>{if(connected) await disconnectChat();})()');
+  if (traceWorkers) {
+    // Before visiting Settings, the selected scope gets a single non-persistent discovery.
+    await until(() => workerPids().length && allReaped(), 40000);
+    assert.equal(workerPids().length, 1, 'exactly one provider worker at startup');
+  } else await read('(async()=>{if(connected) await disconnectChat();})()');
   await read('openSettings("providers")');
 
   await until(() => read(`(() => {
@@ -99,8 +124,29 @@ async function openProvidersFixture(t) {
   assert.ok(await read('!!document.querySelector(\'[data-provider-id="fixture-key"]\')'));
   assert.ok(await read('!!document.querySelector(\'[data-provider-id="fixture-oauth"]\')'));
 
-  return { win, read, clickByText, dialogClosed };
+  return { win, read, clickByText, dialogClosed, workerPids, allReaped, addExternalProvider };
 }
+
+test('startup discovers once; reopening Providers uses the cached roster and manual refresh reaps its worker', uiOptions, async t => {
+  const { read, workerPids, allReaped, addExternalProvider } = await openProvidersFixture(t, { traceWorkers: true });
+  assert.equal(workerPids().length, 1, 'first visit must reuse launch discovery');
+  addExternalProvider();
+  await read('loadSessions(undefined, { background: true })');
+  assert.ok(!(await read(`!!document.querySelector('[data-provider-id="fixture-external"]')`)));
+  for (let i = 0; i < 2; i++) {
+    await read('closeFullSettings(); openSettings("providers")');
+    await until(() => read(`!!document.querySelector('[data-provider-id="fixture-key"]')`), 10000);
+    assert.equal(workerPids().length, 1);
+  }
+  await read('document.querySelector(".omp-providers-refresh").click()');
+  await until(() => workerPids().length > 1 && allReaped(), 30000);
+  await until(() => read(`!!document.querySelector('[data-provider-id="fixture-key"]')`), 10000);
+  assert.ok(await read(`!!document.querySelector('[data-provider-id="fixture-external"]')`),
+    'a native rescan must pick up changes made outside Desktop');
+  assert.equal(workerPids().length, 2, 'one new worker for explicit refresh only');
+  assert.equal((await read('makeSettingsApi().providersList({})')).status, 'ok');
+  assert.equal(workerPids().length, 2);
+});
 
 test('native provider roster, grouped methods and dialogs show local SVGs and distinct custom marks', uiOptions, async t => {
   const { win, read, dialogClosed } = await openProvidersFixture(t);
@@ -143,7 +189,7 @@ test('native provider roster, grouped methods and dialogs show local SVGs and di
   await dialogClosed();
 });
 
-test('workspace Providers settings: lazy load, filters, API-key and OAuth sign-in, logout and cancellation', uiOptions, async t => {
+test('workspace Providers settings: filters, API-key and OAuth sign-in, logout and cancellation', uiOptions, async t => {
   const { win, read, clickByText, dialogClosed } = await openProvidersFixture(t);
   // Search and filters.
   await read(`(() => {
@@ -231,7 +277,12 @@ test('workspace Providers settings: lazy load, filters, API-key and OAuth sign-i
 
   // Built-in DeepSeek API-key provider: prompt and key page link, closing stores nothing.
   await read('document.querySelector(\'[data-provider-id="deepseek"]\').click()');
-  await until(() => read(`!!document.querySelector('.omp-provider-dialog[open] #omp-provider-prompt-input')`), 20000);
+  const nextSignIn = await until(() => read(`(() => {
+    const dialog = document.querySelector('.omp-provider-dialog[open]');
+    return dialog?.querySelector('#omp-provider-prompt-input') ? 'prompt' :
+      dialog?.querySelector('[role="alert"]')?.textContent;
+  })()`), 20000);
+  assert.equal(nextSignIn, 'prompt', 'the next sign-in must be admitted after cancellation');
   const deepseekDialog = await read('document.querySelector(".omp-provider-dialog").textContent');
   assert.match(deepseekDialog, /Paste your DeepSeek API key/);
   assert.match(deepseekDialog, /Open API key page/);

@@ -971,6 +971,19 @@ const workspaceCliSettings = document.getElementById('workspace-cli-settings');
 const archivedChatsSettings = document.getElementById('archived-chats-settings');
 let fullSettingsPage, modelsSettingsPage, settingsReturnFocus;
 
+// The host owns the sanitized roster and deduplicates the startup read with Settings.
+// Do not turn session-catalog refreshes into a discovery loop, even on failure.
+let lastPrimedProviderScope;
+function primeProvidersForSelection(selectionKey) {
+  if (!cliReady || !project || setupPurpose || !cliSupports('19.4.7') ||
+      selectionKey !== subscriptionUsage.selectionKey() || selectionKey === lastPrimedProviderScope ||
+      typeof window.ompDesktop.providersList !== 'function') return;
+  lastPrimedProviderScope = selectionKey;
+  void window.ompDesktop.providersList({ profile: currentProfile() }).catch(() => {
+    // Opening Settings or clicking Refresh can retry; never block the workspace.
+  });
+}
+
 function makeSettingsApi() {
   return {
     listSettings: request => window.ompDesktop.listSettings({ ...request, profile: currentProfile() }),
@@ -1145,6 +1158,7 @@ if (browserPanelEl) {
 function closeFullSettings() {
   if (settingsView.hidden) return;
   settingsView.hidden = true;
+  refreshContextChip();
   workspaceLayout.hidden = false;
   codexDot?.resumeSurface();
   settingsReturnFocus?.focus();
@@ -1901,6 +1915,33 @@ let profileAdvisorEnabled = false;
 let advisorOverriddenForChat = false;
 let advisorState = { enabled: false, noModel: false };
 let queuedModeAction = null;
+const contextChip = document.getElementById('extended-context-chip');
+const clearContextChip = document.getElementById('clear-extended-context-chip');
+let contextPolicyKey, contextReadEpoch = 0;
+function liveContextKey() {
+  return connected && owner !== undefined && !identityBlocked && !selectionProblem && cliSupports('19.4.7')
+    ? JSON.stringify([owner, document.getElementById('connection-session').textContent, draftScope(), writerModel, interactive]) : undefined;
+}
+// Event driven: at most one passive read per writer/model, no timers or discovery.
+function bindContextChip() {
+  const key = liveContextKey();
+  if (key === contextPolicyKey) return;
+  contextPolicyKey = key;
+  const epoch = ++contextReadEpoch;
+  contextChip.hidden = true;
+  if (!key) return;
+  void window.ompDesktop.composerExtendedContext(owner, 'read').then(result => {
+    if (epoch === contextReadEpoch && key === liveContextKey())
+      contextChip.hidden = result?.status !== 'ready' || result.enabled !== true;
+  }).catch(() => {});
+}
+function refreshContextChip() {
+  contextPolicyKey = undefined;
+  bindContextChip();
+}
+clearContextChip.addEventListener('click', () => {
+  void runComposerCommand({ action: 'extended-context', value: 'off', keepDraft: true });
+});
 
 async function refreshProfileAdvisor() {
   if (!cliReady) return;
@@ -2051,13 +2092,15 @@ function controls() {
   workspacePanels.setSideChatAvailable(btwAvailable);
   selectionActions.refresh();
   renderAdvisorChip();
+  bindContextChip();
+  clearContextChip.disabled = !nativeCommands;
   composerCommands.bind(commandScope, commandScope && JSON.stringify([
     draftScope(), draftKey, commandScope, document.getElementById('connection-session').textContent,
   ]), { plan: !modeBlocked, vibe: !modeBlocked, goal: !modeBlocked, 'guided-goal': !modeBlocked,
     autoresearch: !modeBlocked && !researchBusy(),
     btw: btwAvailable && Boolean(commandScope) && !busy && !compaction && !setupPurpose,
     model: commandReady, effort: commandReady,
-    advisor: nativeCommands, skill: nativeCommands, compact: nativeCommands, mcp: nativeCommands && connected });
+    advisor: nativeCommands, 'extended-context': nativeCommands, skill: nativeCommands, compact: nativeCommands, mcp: nativeCommands && connected });
   composerSkill.setDisabled(promptText.disabled);
   const hasInput = Boolean(composerSkill.name() || promptText.value.trim() || imageComposer.count() || imageComposer.busy());
   const showStop = connected && turnBusy && !compaction;
@@ -2378,6 +2421,7 @@ async function loadSessions(cursor, { background = false } = {}) {
         return;
       }
       subscriptionUsage.scopeReady(usageScope);
+      primeProvidersForSelection(usageScope);
       sessionNavigator.setPinsAvailable(result.pinsAvailable);
       for (const row of result.sessions) {
         seenIds.add(row.id);
@@ -5719,7 +5763,7 @@ async function runComposerCommand(command) {
     }
     return;
   }
-  if (['skill', 'advisor', 'compact', 'mcp'].includes(action) && !cliSupports('19.4.7'))
+  if (['skill', 'advisor', 'extended-context', 'compact', 'mcp'].includes(action) && !cliSupports('19.4.7'))
     return composerStatus('This installed OMP version cannot verify that command.');
   if (action === 'mcp' && !connected) return composerStatus('MCP status is only available in a connected chat.');
   if (action === 'skill') {
@@ -5762,6 +5806,21 @@ async function runComposerCommand(command) {
       replaceText('');
       composerStatus(status, false);
     }
+    if (action === 'extended-context') {
+      const key = liveContextKey();
+      ++contextReadEpoch;
+      const result = await window.ompDesktop.composerExtendedContext(current, command.value);
+      if (current !== owner || key !== liveContextKey()) return;
+      ++contextReadEpoch;
+      contextChip.hidden = result?.status !== 'ready' || result.enabled !== true;
+      if (result?.status !== 'ready' || typeof result.enabled !== 'boolean')
+        return composerStatus(result?.message || 'OMP did not confirm Extended context. Your draft was kept.');
+      if (!command.keepDraft) replaceText('');
+      const state = result.enabled ? 'on' : 'off';
+      composerStatus(command.value !== 'status' && command.value !== state
+        ? 'OMP reports Extended context is still ' + state + '. A higher-priority setting may override your choice.'
+        : 'Extended context is ' + state + (result.enabled ? ' where the model supports it.' : '.'), false);
+    }
     if (action === 'compact') await compactContext(current, () => replaceText(''), text);
     if (action === 'mcp') {
       const result = await window.ompDesktop.listComposerMcp(current);
@@ -5775,7 +5834,7 @@ async function runComposerCommand(command) {
     }
   } catch { composerStatus('OMP could not confirm this command. Your draft was kept.'); }
   finally { busy = false; controls(); }
-  if (action === 'advisor' && current === owner && connected) promptText.focus();
+  if (['advisor', 'extended-context'].includes(action) && current === owner && connected) promptText.focus();
   if ((action === 'model' || action === 'effort') && current !== undefined && current === owner && unchanged())
     modelOptions.openView(action, () => { if (current === owner) replaceText(''); });
 }

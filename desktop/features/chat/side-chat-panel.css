@@ -397,7 +397,7 @@
 }
 
 /* Composer Advisor ON chip */
-.advisor-chip {
+.advisor-chip, .extended-context-chip {
   display: inline-flex;
   align-items: center;
   gap: 0.32rem;
@@ -412,7 +412,14 @@
   white-space: nowrap;
 }
 
-.advisor-chip[hidden] {
+.extended-context-chip {
+  color: var(--accent-strong);
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--edge));
+}
+.extended-context-chip .icon { width: 1rem; height: 1rem; }
+.extended-context-chip button:disabled { opacity: .4; cursor: default; }
+.advisor-chip[hidden], .extended-context-chip[hidden] {
   display: none;
 }
 
