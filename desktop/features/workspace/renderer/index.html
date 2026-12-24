@@ -34,6 +34,7 @@
   <link rel="stylesheet" href="../../computer-use/renderer.css">
   <link rel="stylesheet" href="../../live-assistant/workspace.css">
   <link rel="stylesheet" href="../../codex-dot/renderer.css">
+  <link rel="stylesheet" href="../../review/renderer.css">
   <script defer src="../../chat/message-copy.js"></script>
   <script defer src="../../chat/vendor/marked.umd.js"></script>
   <script defer src="../../chat/render-markdown.js"></script>
@@ -90,6 +91,7 @@
   <script defer src="../../sessions/session-load-status.js"></script>
   <script defer src="../../live-assistant/inline-dictation.js"></script>
   <script defer src="../../codex-dot/renderer.js"></script>
+  <script defer src="../../review/renderer.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -274,6 +276,9 @@
           <span id="codex-dot-nav-badge" class="codex-dot-nav-status" hidden aria-hidden="true"></span>
         </button>
         <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
+        <button id="code-review-nav" type="button" disabled aria-haspopup="dialog">
+          <svg class="icon" aria-hidden="true"><use href="#i-git"/></svg>Code Review
+        </button>
         <button id="plugins-nav" class="codex-dot-nav" type="button"><svg class="icon" aria-hidden="true"><use href="#i-plugins"/></svg>Plugins</button>
         <button id="return-to-other-chat" type="button" hidden aria-hidden="true"></button>
         <section id="unsent-section" aria-labelledby="unsent-heading" hidden>
@@ -1018,6 +1023,36 @@
       </template>
     </aside>
   </main>
+  <dialog id="code-review-dialog" class="code-review-dialog" aria-labelledby="code-review-title">
+    <div class="code-review-title-row">
+      <span class="code-review-title-icon"><svg class="icon" aria-hidden="true"><use href="#i-git"/></svg></span>
+      <div><h2 id="code-review-title">Code Review</h2><p class="scope-note">Powered by your installed OMP</p></div>
+    </div>
+    <div class="code-review-location"><small>Workspace</small><strong id="code-review-workspace"></strong></div>
+    <fieldset class="code-review-targets">
+      <legend>What would you like to review?</legend>
+      <label class="code-review-target">
+        <input type="radio" name="code-review-target" value="uncommitted" checked>
+        <span><strong>Uncommitted changes</strong><small>Review staged and unstaged changes in the working tree.</small></span>
+      </label>
+      <label class="code-review-target">
+        <input type="radio" name="code-review-target" value="base">
+        <span><strong>Compare with a base branch</strong><small>PR-style review of changes since the common ancestor.</small></span>
+      </label>
+      <label class="code-review-target">
+        <input type="radio" name="code-review-target" value="commit">
+        <span><strong>Review a commit</strong><small>Choose a recent commit offered by OMP.</small></span>
+      </label>
+    </fieldset>
+    <label id="code-review-choice-row" hidden><span id="code-review-choice-label"></span>
+      <select id="code-review-choice" aria-labelledby="code-review-choice-label"></select>
+    </label>
+    <p class="scope-note">Reviews open in a separate chat using your configured OMP models and tool policy. The existing chat and its draft are kept.</p>
+    <p id="code-review-status" role="status" aria-live="polite"></p>
+    <div class="code-review-actions"><button id="code-review-close" type="button">Cancel</button>
+      <button id="code-review-action" class="primary" type="button">Prepare review</button></div>
+  </dialog>
+
   <dialog id="llama-prompt-dialog" class="llama-prompt-dialog" aria-labelledby="llama-prompt-heading" aria-describedby="llama-prompt-message">
     <div class="llama-prompt-head">
       <span id="llama-prompt-icon" class="llama-prompt-icon" aria-hidden="true"><svg class="icon"><use href="#i-llama"/></svg></span>

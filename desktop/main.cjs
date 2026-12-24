@@ -3295,6 +3295,12 @@ function createWorkspace(initialTarget) {
       }));
     ipcMain.handle('omp:invoke-composer-skill', (event, owner, name, args, images, ...extra) =>
       withChatWriter(event, owner, writer => extra.length ? stale() : writer.invokeComposerSkill(name, args, images)));
+    ipcMain.handle('omp:list-code-review-targets', (event, owner, kind, ...extra) =>
+      withChatWriter(event, owner, writer => extra.length || writer.surface !== 'interactive' ||
+        typeof writer.listCodeReviewTargets !== 'function' ? stale() : writer.listCodeReviewTargets(kind)));
+    ipcMain.handle('omp:start-code-review', (event, owner, kind, target, ...extra) =>
+      withChatWriter(event, owner, writer => extra.length || writer.surface !== 'interactive' ||
+        typeof writer.startCodeReview !== 'function' ? stale() : writer.startCodeReview(kind, target)));
     ipcMain.handle('omp:set-composer-advisor', (event, owner, enabled, ...extra) =>
       withChatWriter(event, owner, writer => extra.length ? stale() : writer.setComposerAdvisor(enabled)));
     ipcMain.handle('omp:compact-composer-context', (event, owner, ...extra) =>

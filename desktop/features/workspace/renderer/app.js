@@ -750,6 +750,43 @@ returnToOtherChat.addEventListener('click', async () => {
   } finally { returnToOtherChat.disabled = false; }
 });
 const planReviewPending = () => !document.getElementById('plan-review-card').hidden;
+function canOpenCodeReview() {
+  return Boolean(cliReady && cliSupports('19.4.7') && project && chatMode.value === 'tools' &&
+    !cannotSwitch() && !catalogBusy && !backgroundSubagentsBusy && !planReviewPending() && !selectionProblem);
+}
+async function prepareCodeReview(kind, scope) {
+  const refused = { status: 'refused', message: 'The workspace or active chat changed. Check the workspace and try again.' };
+  if (!canOpenCodeReview() || project !== scope) return refused;
+  const previous = draftKey;
+  // Use the existing new-chat navigation/parking path rather than opening
+  // a review against a stale saved chat or copying its journal.
+  await navigate(undefined, undefined, undefined, undefined, true);
+  if (!connected || project !== scope || writerProject !== scope || selected?.cwd !== scope ||
+      draftKey === previous || identityBlocked || selectionProblem) return refused;
+  busy = true;
+  controls();
+  try {
+    if (!await ensureInteractive('tools') || identityBlocked || selectionProblem ||
+        project !== scope || writerProject !== scope) return refused;
+    const current = owner;
+    const result = await window.ompDesktop.listCodeReviewTargets(current, kind);
+    if (owner !== current || project !== scope || writerProject !== scope) return refused;
+    return result?.status === 'ready' ? { ...result, owner: current, scope } : result;
+  } finally { busy = false; controls(); }
+}
+async function runCodeReview(prepared, kind, target) {
+  if (!connected || !interactive || prepared.owner !== owner || project !== prepared.scope ||
+      writerProject !== prepared.scope || !canOpenCodeReview())
+    return { status: 'refused', message: 'The review chat changed. Close this dialog and prepare a new review.' };
+  const text = kind === 'uncommitted' ? 'Code review · Uncommitted changes' :
+    'Code review · ' + (kind === 'base' ? 'Base branch: ' : 'Commit: ') + target;
+  // Reuse ordinary turn admission and rendering without submitting the draft,
+  // synthesizing a provider prompt, or inventing a separate review history.
+  return submitSnapshot(prepared.owner, { text, images: [] }, { review: { kind, target } });
+}
+window.createCodeReview?.({ canOpen: canOpenCodeReview, scope: () => project,
+  prepare: prepareCodeReview, run: runCodeReview });
+
 const canNavigate = () => {
   const retainedWork = connected && (turnBusy || dialogWaiting || backgroundSubagentsBusy || planReviewPending()) &&
     !busy && !accepting && !admitting && !aborting && !changingOptions && !researchBusy() &&
@@ -1912,6 +1949,7 @@ function cliSupports(minVersion) {
 }
 
 function controls() {
+  document.getElementById('code-review-nav').disabled = !canOpenCodeReview();
   inlineController?.contextChanged();
   rescan.disabled = locate.disabled = profileMode.disabled = profileName.disabled =
     busy || connected || Boolean(setupPurpose);
@@ -3737,6 +3775,7 @@ function createHistoryEntryRenderer({
     }
     renderAttachments(content.parentElement, entry, 'Saved image');
     if (entry.role === 'user') {
+      window.renderCodeReviewRequest?.(content, entry.text);
       attachMessageFooter(content.parentElement, entry.text, entry.at);
       groupStart = groupEnd = entry.at;
       targetActivity.start(content.parentElement, { startedAt: entry.at });
@@ -4727,7 +4766,7 @@ function submitDraft(current, skill) {
   return submitSnapshot(current, admission.snapshot, { didAdmit: admission.commit, skill });
 }
 
-async function submitSnapshot(current, { text, images, files = [] }, { row, steer = false, didAdmit, skill } = {}) {
+async function submitSnapshot(current, { text, images, files = [] }, { row, steer = false, didAdmit, skill, review } = {}) {
   if (!connected || current !== owner || identityBlocked || selectionProblem || dialogWaiting || admitting ||
       compaction || (steer ? !canSteer() : turnBusy)) return;
   const activeCwd = selected?.cwd || writerProject || project || '';
@@ -4772,7 +4811,9 @@ async function submitSnapshot(current, { text, images, files = [] }, { row, stee
   const uncertain = { status: 'uncertain', message: 'OMP did not confirm admission. Check the chat before sending again.' };
   try {
     const payload = imageComposer.payload(images);
-    if (skill) {
+    if (review) {
+      result = await window.ompDesktop.startCodeReview(current, review.kind, review.target);
+    } else if (skill) {
       const skillArgs = files.length && typeof window.formatAttachedFilesPrompt === 'function'
         ? window.formatAttachedFilesPrompt(skill.args || '', files, activeCwd) : skill.args;
       result = await window.ompDesktop.invokeComposerSkill(current, skill.name, skillArgs, payload);
@@ -4818,6 +4859,7 @@ async function submitSnapshot(current, { text, images, files = [] }, { row, stee
   adoptWriterDraftKey(pendingDraftKey);
   pendingDraftKey = undefined;
   controls();
+  return result;
 }
 
 function steerFollowUp(row) {

@@ -95,6 +95,8 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   completeProjectFiles: request => ipcRenderer.invoke('omp:complete-project-files', request),
   completeMentions: request => ipcRenderer.invoke('omp:complete-mentions', request),
   listComposerSkills: scope => ipcRenderer.invoke('omp:list-composer-skills', scope),
+  listCodeReviewTargets: (owner, kind) => ipcRenderer.invoke('omp:list-code-review-targets', owner, kind),
+  startCodeReview: (owner, kind, target) => ipcRenderer.invoke('omp:start-code-review', owner, kind, target),
   invokeComposerSkill: (owner, name, args, images) => ipcRenderer.invoke('omp:invoke-composer-skill', owner, name, args, images),
   setComposerAdvisor: (owner, enabled) => ipcRenderer.invoke('omp:set-composer-advisor', owner, enabled),
   compactComposerContext: owner => ipcRenderer.invoke('omp:compact-composer-context', owner),

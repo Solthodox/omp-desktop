@@ -15,6 +15,7 @@ module.exports = {
     'desktop/features/sessions/omp-pin.mjs',
     'desktop/features/chat/interactive/pty-broker.py',
     'desktop/features/chat/interactive/bridge.mjs',
+    'desktop/features/review/native-review.mjs',
     'desktop/features/chat/interactive/ask-form-bridge.mjs',
     'desktop/features/chat/interactive/async-jobs.cjs',
     'desktop/features/chat/interactive/vibe-state.cjs',
