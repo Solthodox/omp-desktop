@@ -252,9 +252,10 @@ const workspaceBrowserPanel = window.createWorkspaceBrowserPanel(window.ompDeskt
   },
 });
 const sideChatPanel = window.createSideChatPanel({
-  onAsk: async req => {
+  onAsk: async (req, stillCurrent = () => true) => {
+    const scope = draftScope(), id = selected?.id;
     const current = connected ? owner : await openControlWriter(true);
-    if (current === undefined || current !== owner) {
+    if (!stillCurrent() || current === undefined || current !== owner || scope !== draftScope() || id !== selected?.id || identityBlocked || selectionProblem) {
       return { status: 'error', message: 'Could not connect to this chat for Side chat.' };
     }
     return window.ompDesktop.btwAsk(current, req);
@@ -279,6 +280,37 @@ const sideChatPanel = window.createSideChatPanel({
   },
   onCopy: text => void window.ompDesktop.copyChatText?.(text),
 });
+// Selection actions operate only on the currently bound structured transcript.
+const selectionActions = window.createChatSelectionActions({
+  turns,
+  getContext() {
+    if (!composerScope() || !draftKey || busy || accepting || identityBlocked || selectionProblem ||
+        closingWriter || setupPurpose || dialogWaiting || !document.getElementById('app-boot-splash').hidden ||
+        document.querySelector('dialog[open]')) return undefined;
+    return JSON.stringify([draftScope(), draftKey, selected?.id, selected?.handle, owner, activeLeafId]);
+  },
+  canAsk: () => cliSupports('19.4.7') && !compaction && !setupPurpose && sideChatPanel.canStageQuote(),
+  addToChat(excerpt) {
+    if (promptText.disabled || pendingPlanLabel || composerSkill.name() || /^[\/!$^?]/u.test(promptText.value.trimStart()))
+      return { message: 'Finish the current command or unlock the composer before adding a quote.' };
+    const result = window.quoteChatSelectionDraft(promptText.value, excerpt, promptText.maxLength);
+    if (result.message) return result;
+    promptText.value = result.value;
+    promptText.setSelectionRange(result.value.length, result.value.length);
+    promptText.dispatchEvent(new Event('input', { bubbles: true }));
+    promptText.focus();
+    return result;
+  },
+  askInSideChat(excerpt) {
+    if (!cliSupports('19.4.7') || compaction || setupPurpose) return { message: 'Side chat is unavailable here.' };
+    const result = sideChatPanel.stageQuote(excerpt);
+    if (result.message) return result;
+    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
+    workspacePanels.openSideChat();
+    return result;
+  },
+});
+
 let auditServerState = { running: false, url: '', port: null };
 const auditPanel = window.createAuditPanel ? window.createAuditPanel({
   panel: document.getElementById('audit-panel'),
@@ -1958,6 +1990,7 @@ function controls() {
   const btwAvailable = hasConversation && cliSupports('19.4.7');
   sideChatPanel.setAvailable(btwAvailable);
   workspacePanels.setSideChatAvailable(btwAvailable);
+  selectionActions.refresh();
   renderAdvisorChip();
   composerCommands.bind(commandScope, commandScope && JSON.stringify([
     draftScope(), draftKey, commandScope, document.getElementById('connection-session').textContent,
@@ -2226,6 +2259,7 @@ document.getElementById('add-workspace')?.addEventListener('click', async () => 
 
 function setSelected(row, problem = '') {
   if (row?.id !== selected?.id) {
+    selectionActions.dismiss({ clearSelection: true });
     advisorOverriddenForChat = false;
     advisorState = { enabled: profileAdvisorEnabled, noModel: false };
     queuedModeAction = null;
@@ -3797,6 +3831,7 @@ function loadOlderHistoryChunk() {
 function installHistory(history, match, leafId, parentLink) {
   closeChatForkMenu();
   renderChatParent(parentLink);
+  selectionActions.dismiss({ clearSelection: true });
   historyChunkEpoch++;
   loadingOlderChunk = false;
   cancelBrowserReply();
