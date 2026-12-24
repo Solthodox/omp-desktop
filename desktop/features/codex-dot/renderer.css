@@ -121,33 +121,34 @@ body.codex-dot-active:has(#toggle-sessions[aria-expanded="false"]) .codex-dot-he
   letter-spacing: -.01em;
   box-shadow: none;
   white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--fast, 120ms) var(--ease, ease),
-    border-color var(--fast, 120ms) var(--ease, ease),
-    color var(--fast, 120ms) var(--ease, ease);
 }
 
-.codex-dot-pc-btn:hover {
-  background: rgba(255, 255, 255, .08);
-  border-color: var(--edge, #55555b);
+.codex-dot-chat-toggle {
+  min-height: 29px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong, #414145);
+  border-radius: 7px;
+  background: var(--surface-soft, #222224);
   color: var(--ink, #f2f2f3);
+  font-size: 12.5px;
+  font-weight: 550;
+  white-space: nowrap;
 }
 
-.codex-dot-pc-btn[aria-expanded="true"] {
+.codex-dot-chat-toggle:hover:not(:disabled) {
   background: var(--active, #39393d);
-  border-color: var(--edge, #55555b);
-  color: var(--ink, #f2f2f3);
+}
+
+.codex-dot-chat-toggle:focus-visible,
+.codex-dot-connection-details summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
 }
 
 .codex-dot-pc-btn.is-connected {
   border-color: color-mix(in srgb, var(--positive, #8dcaac) 38%, transparent);
   background: color-mix(in srgb, var(--positive, #8dcaac) 11%, transparent);
   color: var(--ink, #f2f2f3);
-}
-
-.codex-dot-pc-btn.is-connected:hover {
-  border-color: color-mix(in srgb, var(--positive, #8dcaac) 56%, transparent);
-  background: color-mix(in srgb, var(--positive, #8dcaac) 16%, transparent);
 }
 
 .codex-dot-pc-btn.is-pending {
@@ -205,13 +206,15 @@ body.codex-dot-active:has(#toggle-sessions[aria-expanded="false"]) .codex-dot-he
 }
 
 .codex-dot-pc-drawer {
-  padding: 28px 24px;
+  padding: clamp(24px, 5vh, 52px) clamp(14px, 3vw, 38px);
   background: var(--canvas, #1c1c1e);
   overflow: auto;
   flex: 1 1 auto;
 }
 
-.codex-dot-pc-drawer[hidden] {
+.codex-dot-pc-drawer[hidden],
+.codex-dot-stage[hidden],
+.codex-dot-pc-btn[hidden] {
   display: none;
 }
 
@@ -219,6 +222,44 @@ body.codex-dot-active:has(#toggle-sessions[aria-expanded="false"]) .codex-dot-he
   max-width: 40rem;
   margin: 0 auto;
 }
+
+.codex-dot-chat-error {
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--line, #303033);
+  color: var(--warning, #d9b574);
+  font-size: 13px;
+}
+
+.codex-dot-overview { margin-bottom: 22px; }
+.codex-dot-overview h3 {
+  margin: 5px 0 7px;
+  color: var(--ink, #f2f2f3);
+  font-size: clamp(22px, 2.7vw, 30px);
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: -.035em;
+}
+.codex-dot-overview p:not(.codex-dot-eyebrow) {
+  margin: 0;
+  color: var(--secondary, #c8c8cf);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.codex-dot-eyebrow {
+  margin: 0;
+  color: var(--muted, #a0a0a8);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.codex-dot-pc-drawer-title-row .icon { width: 17px; height: 17px; }
+.codex-dot-pc-current { margin: 0; font-size: 13px; font-weight: 550; }
+.codex-dot-pc-status:empty { display: none; }
+.codex-dot-connection-details { font-size: 12px; color: var(--muted, #a0a0a8); }
+.codex-dot-connection-details summary { cursor: pointer; width: fit-content; }
+.codex-dot-connection-details[open] > dl { margin-top: 10px; }
 
 .codex-dot-pc-card {
   display: flex;
@@ -368,13 +409,12 @@ body.codex-dot-active:has(#toggle-sessions[aria-expanded="false"]) .codex-dot-he
 
 .codex-dot-computer-section {
   margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  gap: 8px;
 }
 
 .codex-dot-computer-section h4 {
-  margin: 0 0 6px;
-  font-size: 13px;
+  margin: 0;
+  font-size: 14px;
   font-weight: 600;
 }
 
@@ -450,4 +490,11 @@ body.codex-dot-active:has(#toggle-sessions[aria-expanded="false"]) .codex-dot-he
   body.codex-dot-active .codex-dot-header {
     padding-left: 14px;
   }
+}
+
+@media (max-width: 620px) {
+  .codex-dot-header { gap: 4px; }
+  .codex-dot-toolbar, .codex-dot-icon-group { gap: 1px; }
+  .codex-dot-pc-card { padding: 16px; }
+  .codex-dot-pc-btn { display: none; }
 }

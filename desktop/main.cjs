@@ -1303,6 +1303,7 @@ function createWorkspace(initialTarget) {
     contents = view.webContents;
     allWorkspaceViews.add(view);
     contents.once('destroyed', () => {
+      codexDotHost?.releaseWorkspace(contents);
       subscriptionUsage?.reset();
       if (connection) {
         inlineHost.invalidate(connection);
@@ -1374,6 +1375,10 @@ function createWorkspace(initialTarget) {
         chatWindows.drain(stopOwner(writer));
       }
     };
+    contents.on('did-start-navigation', details => {
+      if (details?.isMainFrame && !details.isSameDocument) codexDotHost?.releaseWorkspace(contents);
+    });
+    contents.on('render-process-gone', () => codexDotHost?.releaseWorkspace(contents));
     contents.on('did-start-navigation', discardDocument);
     if (!initialTarget?.executable) {
       contents.once('did-start-navigation', details => {
@@ -2262,14 +2267,15 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:codex-dot-open', async (event, ...extra) => {
       trusted(event);
-      if (extra.length || !codexDotHost) return stale();
+      if (extra.length || !codexDotHost || chatWindows.active !== view) return stale();
       workspaceShells?.suspend(contents);
       workspaceBrowsers?.suspend(contents);
-      return codexDotHost.open();
+      return codexDotHost.open(contents);
     });
     ipcMain.handle('omp:codex-dot-hide', (event, deactivate = false, ...extra) => {
       trusted(event);
       if (extra.length || typeof deactivate !== 'boolean' || !codexDotHost) return stale();
+      if (!codexDotHost.ownsWorkspace(contents)) return { status: 'hidden' };
       const result = codexDotHost.hide({ deactivate });
       if (deactivate && !nativeOverlays) {
         workspaceShells?.relayout(contents);
@@ -2280,6 +2286,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:codex-dot-layout', async (event, bounds, ...extra) => {
       trusted(event);
       if (extra.length || !codexDotHost) return stale();
+      if (!codexDotHost.ownsWorkspace(contents) || chatWindows.active !== view) return { status: 'hidden' };
       if (nativeOverlays || compatibilityShown || setupProcess) {
         codexDotHost.hide({ deactivate: false });
         return { status: 'hidden' };
@@ -2289,6 +2296,7 @@ function createWorkspace(initialTarget) {
     ipcMain.handle('omp:codex-dot-control', async (event, action, ...extra) => {
       trusted(event);
       if (extra.length || typeof action !== 'string' || !codexDotHost) return stale();
+      if (!codexDotHost.ownsWorkspace(contents) || chatWindows.active !== view) return stale();
       return codexDotHost.control(action);
     });
     ipcMain.handle('omp:codex-dot-clear-session', async (event, ...extra) => {

@@ -420,37 +420,39 @@
           <h2 id="codex-dot-title">Dot</h2>
         </div>
         <div class="codex-dot-toolbar">
-          <button id="codex-dot-pc-toggle" class="codex-dot-pc-btn" type="button" aria-expanded="false" aria-controls="codex-dot-pc-drawer" title="Manage local PC connection">
+          <span id="codex-dot-pc-toggle" class="codex-dot-pc-btn" title="PC connection status" hidden>
             <span class="codex-dot-pc-dot" aria-hidden="true"></span>
-            <span id="codex-dot-pc-label">Connect PC</span>
-          </button>
-          <span class="codex-dot-divider" aria-hidden="true"></span>
+            <span id="codex-dot-pc-label">Checking PC…</span>
+          </span>
+          <button id="codex-dot-chat-toggle" class="codex-dot-chat-toggle" type="button" aria-controls="codex-dot-stage" aria-expanded="false" disabled>Open chat</button>
           <div class="codex-dot-icon-group" role="group" aria-label="Dot view controls">
             <button id="codex-dot-back" class="icon-button" type="button" title="Back" aria-label="Back" hidden disabled><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
-            <button id="codex-dot-reload" class="icon-button" type="button" title="Reload" aria-label="Reload"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
-            <button id="codex-dot-home" class="icon-button" type="button" title="Go to Dot home" aria-label="Go to Dot home"><svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg></button>
-            <button id="codex-dot-external" class="icon-button" type="button" title="Open in browser" aria-label="Open in browser"><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></button>
+            <button id="codex-dot-reload" class="icon-button" hidden type="button" title="Reload" aria-label="Reload"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
+            <button id="codex-dot-home" class="icon-button" hidden type="button" title="Go to Dot home" aria-label="Go to Dot home"><svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg></button>
+            <button id="codex-dot-external" class="icon-button" hidden type="button" title="Open in browser" aria-label="Open in browser"><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></button>
             <button id="codex-dot-settings" class="icon-button" type="button" title="Codex Dot settings" aria-label="Codex Dot settings"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg></button>
             <button id="codex-dot-return" class="icon-button" type="button" title="Return to OMP chat" aria-label="Return to OMP chat"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
           </div>
         </div>
       </header>
+      <p id="codex-dot-chat-error" class="codex-dot-chat-error" role="status" hidden></p>
       <section id="codex-dot-pc-drawer" class="codex-dot-pc-drawer" aria-label="Local PC Dot connection" hidden>
         <div class="codex-dot-pc-drawer-inner">
+          <div class="codex-dot-overview">
+            <p class="codex-dot-eyebrow">Dot workspace</p>
+            <h3>This computer</h3>
+            <p>Connect your PC here. The chat browser loads only when you choose <strong>Open chat</strong>.</p>
+          </div>
           <div class="codex-dot-pc-card">
             <div class="codex-dot-pc-drawer-head">
               <div class="codex-dot-pc-drawer-title-row">
-                <h3 id="codex-dot-pc-drawer-title">Connect this PC to Dot</h3>
+                <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
+                <h3 id="codex-dot-pc-drawer-title">PC connection</h3>
                 <span id="codex-dot-pc-drawer-badge" class="codex-dot-pc-state-badge">Disconnected</span>
               </div>
-              <button id="codex-dot-pc-close" class="icon-button" type="button" title="Close panel" aria-label="Close panel"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
             </div>
-            <p class="codex-dot-pc-intro">Runs your unmodified installed <code>codex exec-server</code> while connected so your Dot can reach this Linux PC from desktop or phone without opening Codex Desktop. Reads <code>~/.codex/auth.json</code> read-only and stops when you disconnect or close OMP Desktop.</p>
-            <dl class="codex-dot-pc-dl">
-              <div class="codex-dot-pc-dl-row"><dt>Codex sign-in</dt><dd id="codex-dot-pc-auth">Checking…</dd></div>
-              <div class="codex-dot-pc-dl-row"><dt>Installed CLI</dt><dd id="codex-dot-pc-cli">Checking…</dd></div>
-              <div class="codex-dot-pc-dl-row"><dt>This PC</dt><dd id="codex-dot-pc-daemon">Checking…</dd></div>
-            </dl>
+            <p class="codex-dot-pc-intro">Make this PC available to Dot wherever you chat. Closing the chat leaves the connection alone; disconnect here or quit OMP Desktop to stop it.</p>
+            <p id="codex-dot-pc-daemon" class="codex-dot-pc-current">Checking this PC…</p>
             <p id="codex-dot-pc-message" class="codex-dot-pc-status" role="status"></p>
             <div class="codex-dot-pc-actions">
               <button id="codex-dot-pc-start" class="primary" type="button" disabled>Connect this PC</button>
@@ -458,33 +460,40 @@
               <button id="codex-dot-pc-detach" class="quiet codex-dot-danger-btn" type="button" disabled>Detach from Dot</button>
               <button id="codex-dot-pc-refresh" class="quiet" type="button">Refresh</button>
             </div>
-            <section class="codex-dot-computer-section" aria-labelledby="codex-dot-computer-heading">
-              <h4 id="codex-dot-computer-heading">Let Dot control this PC</h4>
-              <p class="codex-dot-pc-intro">Separate from Connect this PC. Private desktop uses its own X11 display, window manager, DBus session, and browser profile, but shares your user account’s files and network.</p>
-              <div class="codex-dot-computer-controls">
-                <label class="codex-dot-computer-field">
-                  <span>Target</span>
-                  <select id="codex-dot-computer-target">
-                    <option value="current">Current desktop</option>
-                    <option value="private">Private desktop (works while locked)</option>
-                  </select>
-                </label>
-                <label class="codex-dot-computer-field">
-                  <span>Duration</span>
-                  <select id="codex-dot-computer-mode">
-                    <option value="session">Until disconnected or stopped</option>
-                    <option value="always">Always for this Dot</option>
-                  </select>
-                </label>
-              </div>
-              <p id="codex-dot-computer-status" class="codex-dot-pc-status" role="status">Off.</p>
-              <div class="codex-dot-pc-actions">
-                <button id="codex-dot-computer-apply" class="primary" type="button" disabled>Grant access…</button>
-                <button id="codex-dot-computer-revoke" class="quiet codex-dot-danger-btn" type="button" disabled>Revoke access</button>
-                <button id="codex-dot-computer-preview" class="quiet" type="button" disabled>Preview private desktop</button>
-              </div>
-            </section>
+            <details class="codex-dot-connection-details">
+              <summary>Connection details</summary>
+              <dl class="codex-dot-pc-dl">
+                <div class="codex-dot-pc-dl-row"><dt>Codex sign-in</dt><dd id="codex-dot-pc-auth">Checking…</dd></div>
+                <div class="codex-dot-pc-dl-row"><dt>Installed CLI</dt><dd id="codex-dot-pc-cli">Checking…</dd></div>
+              </dl>
+            </details>
           </div>
+          <section class="codex-dot-pc-card codex-dot-computer-section" aria-labelledby="codex-dot-computer-heading">
+            <h4 id="codex-dot-computer-heading">Let Dot control this PC</h4>
+            <p class="codex-dot-pc-intro">Separate from Connect this PC. Private desktop uses its own X11 display, window manager, DBus session, and browser profile, but shares your user account’s files and network.</p>
+            <div class="codex-dot-computer-controls">
+              <label class="codex-dot-computer-field">
+                <span>Target</span>
+                <select id="codex-dot-computer-target">
+                  <option value="current">Current desktop</option>
+                  <option value="private">Private desktop (works while locked)</option>
+                </select>
+              </label>
+              <label class="codex-dot-computer-field">
+                <span>Duration</span>
+                <select id="codex-dot-computer-mode">
+                  <option value="session">Until disconnected or stopped</option>
+                  <option value="always">Always for this Dot</option>
+                </select>
+              </label>
+            </div>
+            <p id="codex-dot-computer-status" class="codex-dot-pc-status" role="status">Off.</p>
+            <div class="codex-dot-pc-actions">
+              <button id="codex-dot-computer-apply" class="primary" type="button" disabled>Grant access…</button>
+              <button id="codex-dot-computer-revoke" class="quiet codex-dot-danger-btn" type="button" disabled>Revoke access</button>
+              <button id="codex-dot-computer-preview" class="quiet" type="button" disabled>Preview private desktop</button>
+            </div>
+          </section>
         </div>
       </section>
       <dialog id="codex-dot-computer-preview-dialog" class="codex-dot-preview-dialog" aria-labelledby="codex-dot-computer-preview-title">
@@ -495,7 +504,7 @@
         <p id="codex-dot-computer-preview-status" class="codex-dot-pc-status" role="status"></p>
         <img id="codex-dot-computer-preview-image" class="codex-dot-preview-image" alt="Private desktop preview">
       </dialog>
-      <div id="codex-dot-stage" class="codex-dot-stage">
+      <div id="codex-dot-stage" class="codex-dot-stage" hidden>
         <p id="codex-dot-stage-message" class="codex-dot-stage-message" role="status">Loading…</p>
       </div>
     </section>

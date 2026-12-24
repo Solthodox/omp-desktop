@@ -114,7 +114,7 @@ function createDotSurface({
             mediaGranted = true;
             emit({ mediaGranted: true });
           }
-          return allowed === true;
+          return !disposed && allowed === true;
         })
         .catch(() => false)
         .finally(() => { mediaPromptPending = null; });

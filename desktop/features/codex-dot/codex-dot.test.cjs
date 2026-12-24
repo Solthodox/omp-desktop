@@ -585,6 +585,10 @@ test('dot-host enforces opt-in gating, zoom-scaled bounds, native confirmation d
     confirm: async opts => { confirms.push(opts); return approveNext; },
     clearSessionData: async () => { clearedCount += 1; },
     remoteHost: fakeRemote,
+    computerHost: {
+      status: () => ({ canControl: false, binding: running && attached ? 'synthetic' : '' }),
+      setRemoteState: async () => {},
+    },
     surfaceFactory: opts => {
       surfaceInstances += 1;
       let shownBounds = null;
@@ -611,9 +615,32 @@ test('dot-host enforces opt-in gating, zoom-scaled bounds, native confirmation d
   assert.equal((await host.remoteAction('start')).status, 'disabled');
   assert.equal(surfaceInstances, 0);
 
-  // Enable and open: creates surface and applies zoom-scaled DIP bounds.
+  // Merely opening the Dot tab, measuring it, or navigating cannot allocate any guest.
   await host.setEnabled(true);
-  assert.equal((await host.open()).status, 'ready');
+  assert.equal((await host.control('open-chat')).status, 'unavailable');
+  assert.equal((await host.open()).chatOpen, false);
+  const bounds = { x: 200, y: 40, width: 600, height: 400, focus: true };
+  assert.equal((await host.layout(fakeDoc, bounds)).status, 'hidden');
+  for (const action of ['back', 'home', 'reload']) assert.equal((await host.control(action)).status, 'unavailable');
+  assert.equal((await host.remoteStatus()).status, 'ready');
+  assert.equal(surfaceInstances, 0);
+
+  // Remote start: decline leaves executor stopped; confirmation discloses currently attached computer
+  approveNext = false;
+  assert.equal((await host.remoteAction('start')).status, 'canceled');
+  assert.equal(running, false);
+  assert.match(confirms.at(-1).detail, /Old-Laptop \(offline\)/);
+  approveNext = true;
+  assert.equal((await host.remoteAction('start')).status, 'started');
+  assert.equal(running, true);
+  assert.equal(attached, true);
+  assert.equal((await host.status()).dotName, 'Xabiero');
+
+  assert.equal(surfaceInstances, 0, 'Connecting and attaching the PC must not allocate a chat');
+  const computerBeforeChat = (await host.status()).computer;
+  const [firstOpen, secondOpen] = await Promise.all([host.control('open-chat'), host.control('open-chat')]);
+  assert.equal(firstOpen.chatOpen, true);
+  assert.equal(secondOpen.chatOpen, true);
   assert.equal(surfaceInstances, 1);
   assert.equal((await host.layout(fakeDoc, { x: 200, y: 40, width: 600, height: 400, focus: true })).status, 'shown');
   assert.deepEqual(lastSurface.getShownBounds(), { x: 250, y: 50, width: 750, height: 500, focus: true });
@@ -630,16 +657,27 @@ test('dot-host enforces opt-in gating, zoom-scaled bounds, native confirmation d
   approveNext = true;
   assert.equal(await lastSurface.opts.confirmMediaAccess('https://chatgpt.com'), true);
 
-  // Remote start: decline leaves executor stopped; confirmation discloses currently attached computer
-  approveNext = false;
-  assert.equal((await host.remoteAction('start')).status, 'canceled');
-  assert.equal(running, false);
-  assert.match(confirms.at(-1).detail, /Old-Laptop \(offline\)/);
-  approveNext = true;
-  assert.equal((await host.remoteAction('start')).status, 'started');
-  assert.equal(running, true);
-  assert.equal(attached, true);
-  assert.equal((await host.status()).dotName, 'Xabiero');
+  // Temporary overlay preserves the view. Closing it destroys it, not the connection or PC grant.
+  host.hide({ deactivate: false });
+  assert.equal((await host.status()).chatOpen, true);
+  assert.equal(lastSurface.isDisposed(), false);
+  assert.equal((await host.control('close-chat')).chatOpen, false);
+  assert.equal(lastSurface.isDisposed(), true);
+  host.relayout();
+  assert.equal((await host.layout(fakeDoc, bounds)).status, 'hidden');
+  assert.equal((await host.control('reload')).status, 'unavailable');
+  assert.equal(surfaceInstances, 1);
+  assert.equal(running && attached, true);
+  assert.deepEqual((await host.status()).computer, computerBeforeChat);
+  assert.equal((await host.control('open-chat')).chatOpen, true);
+  host.hide({ deactivate: true });
+  assert.equal(lastSurface.isDisposed(), true);
+  assert.equal((await host.control('open-chat')).status, 'unavailable');
+  assert.equal((await host.open()).chatOpen, false);
+  assert.equal(surfaceInstances, 2);
+  assert.equal(running && attached, true);
+  assert.equal((await host.control('open-chat')).chatOpen, true);
+  assert.equal((await host.layout(fakeDoc, bounds)).status, 'shown');
 
   // Clear session: decline preserves surface and dotName; approve clears storage and resets dotName
   approveNext = false;
@@ -660,6 +698,57 @@ test('dot-host enforces opt-in gating, zoom-scaled bounds, native confirmation d
   host.dispose();
   assert.equal(disposedRemote, true);
   assert.ok(confirms.length >= 4);
+});
+
+test('dot-host never resurrects a closed chat or accepts its late media decision', async t => {
+  const dir = await makeTempDir(t);
+  const enteredClear = Promise.withResolvers();
+  const continueClear = Promise.withResolvers();
+  const media = Promise.withResolvers();
+  const guests = [];
+  const host = createCodexDotHost({
+    window: { getContentBounds: () => ({ width: 500, height: 400 }) },
+    userDataDir: dir,
+    remoteHost: {},
+    computerHost: { status: () => ({}) },
+    confirm: async ({ title }) => title.includes('microphone') ? media.promise : true,
+    clearSessionData: async () => { enteredClear.resolve(); await continueClear.promise; },
+    surfaceFactory: opts => {
+      guests.push(opts);
+      return { show: () => true, hide() {}, dispose() {}, control: () => true };
+    },
+  });
+  t.after(() => host.dispose());
+  await host.setEnabled(true);
+  await host.open();
+  await host.control('open-chat');
+  const [first] = guests;
+  const decision = first.confirmMediaAccess('https://chatgpt.com');
+  const bounds = { x: 10, y: 10, width: 300, height: 200 };
+  await host.layout({}, bounds);
+  const clearing = host.clearSession();
+  await enteredClear.promise;
+  assert.equal((await host.control('close-chat')).chatOpen, false);
+  continueClear.resolve();
+  assert.equal((await clearing).chatOpen, false);
+  first.onState({ title: 'stale title' });
+  assert.equal((await host.status()).dotName, '');
+  assert.equal((await host.layout({}, bounds)).status, 'hidden');
+  assert.equal(guests.length, 1);
+  await host.control('open-chat');
+  media.resolve(true);
+  assert.equal(await decision, false, 'permission approved for a destroyed view must not reach its replacement');
+  assert.equal((await host.status()).chatOpen, true);
+
+  const firstWorkspace = {}, secondWorkspace = {};
+  await host.open(firstWorkspace);
+  await host.control('open-chat');
+  assert.equal((await host.open(secondWorkspace)).chatOpen, false, 'a new workspace never inherits the prior guest');
+  await host.control('open-chat');
+  host.releaseWorkspace(firstWorkspace);
+  assert.equal((await host.status()).chatOpen, true, 'a late teardown from a different document has no effect');
+  host.releaseWorkspace(secondWorkspace);
+  assert.equal((await host.status()).chatOpen, false, 'renderer loss releases its guest without reopening');
 });
 
 test('shared session-permissions keeps workspace browser tabs deny-all while routing Dot permissions', () => {

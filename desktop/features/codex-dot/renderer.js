@@ -44,7 +44,6 @@
     pcToggleBtn,
     pcStatusLabel,
     pcDrawer,
-    pcDrawerTitle,
     pcDrawerBadge,
     pcAuthState,
     pcCliState,
@@ -54,7 +53,6 @@
     pcStartBtn,
     pcStopBtn,
     pcDetachBtn,
-    pcCloseBtn,
     computerTargetSelect,
     computerModeSelect,
     computerStatus,
@@ -86,7 +84,12 @@
     let enabled = false;
     let active = false;
     let paused = false;
-    let pcDrawerOpen = false;
+    const chatToggle = view.querySelector('#codex-dot-chat-toggle');
+    const chatError = view.querySelector('#codex-dot-chat-error');
+    let workspaceReady = false;
+    let chatOpen = false;
+    let chatBusy = false;
+    let generation = 0;
     let pcBusy = false;
     let computerBusy = false;
     let computerEditing = false;
@@ -160,7 +163,6 @@
       const label = dotDisplayName || 'Dot';
       if (navLabel) navLabel.textContent = label;
       if (headerTitle) headerTitle.textContent = label;
-      if (pcDrawerTitle) pcDrawerTitle.textContent = `Connect this PC to ${label}`;
       if (homeBtn) {
         homeBtn.title = `Go to ${label} home`;
         homeBtn.setAttribute('aria-label', `Go to ${label} home`);
@@ -176,12 +178,29 @@
       }
     }
 
+    function renderChatMode() {
+      const showingChat = active && chatOpen;
+      stage.hidden = !showingChat;
+      if (pcDrawer) pcDrawer.hidden = !active || showingChat;
+      if (pcToggleBtn) pcToggleBtn.hidden = !showingChat;
+      for (const button of [reloadBtn, homeBtn, externalBtn]) {
+        if (button) button.hidden = !showingChat;
+      }
+      if (backBtn && !showingChat) backBtn.hidden = true;
+      if (chatToggle) {
+        chatToggle.textContent = showingChat ? 'Close chat' : 'Open chat';
+        chatToggle.title = showingChat ? 'Unload the chat browser without disconnecting this PC' : 'Load the embedded Dot chat';
+        chatToggle.disabled = !workspaceReady || chatBusy;
+        chatToggle.setAttribute('aria-expanded', String(showingChat));
+      }
+    }
+
     function updateSurfaceUi(surface) {
       if (!surface) return;
       if (backBtn) {
         const canGoBack = Boolean(surface.canGoBack);
         backBtn.disabled = !canGoBack;
-        backBtn.hidden = !canGoBack;
+        backBtn.hidden = !chatOpen || !canGoBack;
       }
       if (stageMessage) {
         if (surface.error) {
@@ -211,12 +230,13 @@
       const isPending = executor.state === 'connecting' || executor.state === 'reconnecting' ||
         (isConnected && executor.dotAttached === false);
 
-      let pillText = 'Connect PC';
+      let pillText = 'PC disconnected';
       if (isAttached) pillText = 'PC connected';
       else if (isConnected && executor.dotAttached === false) pillText = 'Attach PC';
       else if (isConnected) pillText = 'PC online';
       else if (executor.state === 'connecting') pillText = 'Connecting…';
       else if (executor.state === 'reconnecting') pillText = 'Reconnecting…';
+      else if (!snapshot) pillText = 'Checking PC…';
       else if (!cli.available) pillText = 'CLI missing';
       else if (!cli.execServerSupported) pillText = 'Update CLI';
       else if (!auth.available) pillText = 'Sign in CLI';
@@ -298,19 +318,25 @@
       if (!state || typeof state !== 'object') return;
       setNavVisible(state.enabled === true);
       if (typeof state.dotName === 'string') applyDotName(state.dotName);
+      if (active && state.active === true && typeof state.chatOpen === 'boolean' && chatOpen !== state.chatOpen) {
+        chatOpen = state.chatOpen;
+        renderChatMode();
+        syncBounds();
+      }
       if (state.surface) updateSurfaceUi(state.surface);
       if (state.remote && !pcBusy) renderRemoteSnapshot(state.remote);
       if (state.computer && !computerBusy) renderComputerSnapshot(state.computer);
     }
 
     function shouldShowSurface() {
-      if (!enabled || !active || paused || pcDrawerOpen || view.hidden) return false;
+      if (!enabled || !active || !chatOpen || paused || view.hidden) return false;
       const rect = stage.getBoundingClientRect();
       return rect.width >= 32 && rect.height >= 32;
     }
 
     function flushBounds(focus = false) {
       layoutRaf = 0;
+      if (!chatOpen) return;
       if (!shouldShowSurface()) {
         void api.codexDotHide?.();
         return;
@@ -327,7 +353,7 @@
     }
 
     function syncBounds(focus = false) {
-      if (!active) return;
+      if (!active || !chatOpen) return;
       if (!shouldShowSurface()) {
         if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
         void api.codexDotHide?.();
@@ -353,10 +379,12 @@
       const run = (async () => {
         try {
           const result = await api.codexDotRemoteStatus(includeDot);
-          if (refreshInFlight === run) pcBusy = false;
+          if (refreshInFlight !== run) return;
+          pcBusy = false;
           renderRemoteSnapshot(result, statusOverride);
         } catch {
-          if (refreshInFlight === run) pcBusy = false;
+          if (refreshInFlight !== run) return;
+          pcBusy = false;
           renderRemoteSnapshot(null, 'Could not inspect the local PC Dot connector.');
         } finally {
           if (refreshInFlight === run) {
@@ -369,18 +397,31 @@
       return run;
     }
 
-    function setPcDrawerOpen(next) {
-      const want = Boolean(next) && active;
-      if (want === pcDrawerOpen) return;
-      pcDrawerOpen = want;
-      if (pcDrawer) pcDrawer.hidden = !want;
-      if (pcToggleBtn) pcToggleBtn.setAttribute('aria-expanded', String(want));
-      if (want) {
-        void api.codexDotHide?.();
-        void refreshRemote({ includeDot: true });
-      } else {
-        closePreviewDialog();
-        syncBounds(false);
+    async function toggleChat() {
+      if (!active || !workspaceReady || chatBusy) return;
+      const epoch = generation;
+      const wantOpen = !chatOpen;
+      chatBusy = true;
+      if (chatError) { chatError.textContent = ''; chatError.hidden = true; }
+      renderChatMode();
+      try {
+        const res = await api.codexDotControl(wantOpen ? 'open-chat' : 'close-chat');
+        if (epoch !== generation) return;
+        if (res?.status !== 'ok' || res.chatOpen !== wantOpen) {
+          throw new Error('Chat transition unavailable');
+        }
+        applyState(res);
+        if (wantOpen) syncBounds(true);
+      } catch {
+        if (epoch !== generation) return;
+        const text = wantOpen ? 'Could not open the chat browser. Try Open chat again.' : 'Could not close the chat browser. Try Close chat again.';
+        if (chatError) { chatError.textContent = text; chatError.hidden = false; }
+        syncBounds();
+      } finally {
+        if (epoch === generation) {
+          chatBusy = false;
+          renderChatMode();
+        }
       }
     }
 
@@ -408,15 +449,15 @@
     async function activate() {
       if (!enabled) return;
       if (active) {
-        setPcDrawerOpen(false);
-        syncBounds(true);
+        if (chatOpen) syncBounds(true);
         return;
       }
       active = true;
       paused = false;
-      pcDrawerOpen = false;
-      if (pcDrawer) pcDrawer.hidden = true;
-      if (pcToggleBtn) pcToggleBtn.setAttribute('aria-expanded', 'false');
+      const epoch = ++generation;
+      workspaceReady = chatBusy = chatOpen = false;
+      if (chatError) { chatError.textContent = ''; chatError.hidden = true; }
+      renderChatMode();
       document.body.classList.add('codex-dot-active');
       view.hidden = false;
       navButton.classList.add('is-active');
@@ -424,37 +465,43 @@
       onActivate();
       try {
         const res = await api.codexDotOpen?.();
+        if (epoch !== generation) return;
         if (res?.status === 'disabled') {
           await deactivate({ notify: true });
           return;
         }
-        if (typeof res?.dotName === 'string') applyDotName(res.dotName);
-        if (res?.surface) updateSurfaceUi(res.surface);
-        if (res?.remote) renderRemoteSnapshot(res.remote);
-      } catch { /* ignore */ }
-      syncBounds(true);
+        workspaceReady = res?.status === 'ready';
+        applyState(res);
+      } catch { /* PC controls retain their independent status. */ }
+      if (epoch !== generation) return;
+      renderChatMode();
+      if (!workspaceReady && chatError) {
+        chatError.textContent = 'Chat is unavailable. Reopen the Dot tab to retry.';
+        chatError.hidden = false;
+      }
       void refreshRemote({ includeDot: true });
     }
 
     async function deactivate({ notify = false } = {}) {
       if (!active && view.hidden) return;
       active = false;
-      pcDrawerOpen = false;
+      const epoch = ++generation;
+      workspaceReady = chatBusy = chatOpen = false;
+      closePreviewDialog();
       if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
-      if (pcDrawer) pcDrawer.hidden = true;
-      if (pcToggleBtn) pcToggleBtn.setAttribute('aria-expanded', 'false');
+      renderChatMode();
       document.body.classList.remove('codex-dot-active');
       view.hidden = true;
       navButton.classList.remove('is-active');
       navButton.removeAttribute('aria-current');
       try { await api.codexDotHide?.(true); } catch { /* ignore */ }
-      if (notify) onDeactivate();
+      if (notify && epoch === generation) onDeactivate();
     }
 
     function pauseSurface() {
       paused = true;
       if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
-      if (active) void api.codexDotHide?.(false);
+      if (active && chatOpen) void api.codexDotHide?.(false);
     }
 
     function resumeSurface() {
@@ -469,8 +516,7 @@
     externalBtn?.addEventListener('click', () => { void api.codexDotControl?.('external'); });
     settingsBtn?.addEventListener('click', () => { onOpenSettings('codex-dot', settingsBtn); });
     returnBtn?.addEventListener('click', () => { void deactivate({ notify: true }); });
-    pcToggleBtn?.addEventListener('click', () => setPcDrawerOpen(!pcDrawerOpen));
-    pcCloseBtn?.addEventListener('click', () => setPcDrawerOpen(false));
+    chatToggle?.addEventListener('click', () => { void toggleChat(); });
 
     if (computerTargetSelect) {
       computerTargetSelect.addEventListener('focus', () => { computerEditing = true; });
@@ -523,10 +569,15 @@
       computerPreviewBtn.addEventListener('click', async () => {
         if (computerBusy || typeof api.codexDotComputerPreview !== 'function') return;
         computerBusy = true;
+        const epoch = generation;
         renderComputerSnapshot(latestComputer, 'Preparing private desktop…');
         try {
           const res = await api.codexDotComputerPreview();
           computerBusy = false;
+          if (epoch !== generation || !active || chatOpen) {
+            renderComputerSnapshot(res?.computer || latestComputer);
+            return;
+          }
           if (res?.status === 'ready' && res?.image?.data) {
             if (computerPreviewImage) {
               computerPreviewImage.src = `data:${res.image.mimeType || 'image/png'};base64,${res.image.data}`;
@@ -691,7 +742,7 @@
           persistRow.toggle.disabled = false;
           const dotLabel = st.dotName || 'Dot';
           enableStatus.textContent = st.enabled
-            ? `${dotLabel} is shown in the left sidebar. Click ${dotLabel} there to open your single persistent assistant, Live voice call, cloud computer, or Connect PC controls.`
+            ? `${dotLabel} is shown in the left sidebar. Open the tab to connect this PC. Choose Open chat only when you want the embedded browser.`
             : 'Disabled. OMP Desktop remains completely independent of Codex until you opt in.';
           onStateChange(st);
         }
