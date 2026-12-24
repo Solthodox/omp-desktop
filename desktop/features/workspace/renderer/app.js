@@ -25,6 +25,13 @@ const sendPrompt = document.getElementById('send-prompt');
 const stopPrompt = document.getElementById('stop-prompt');
 const modelTrigger = document.getElementById('model-options-trigger');
 const usageTrigger = document.getElementById('session-usage');
+const subscriptionUsage = window.bindSubscriptionUsage({
+  currentProfile, currentProject: () => project, currentCli: () => [executable.textContent, version.textContent],
+  canRead: () => cliReady && !!project && !setupPurpose && firstRun.hidden,
+  canPrefetch: () => !busy && !catalogBusy && !closingWriter,
+  read: request => window.ompDesktop.getSubscriptionUsage(request),
+});
+window.ompDesktop.onSubscriptionUsageInvalidated?.(() => subscriptionUsage.authChanged());
 const newChatDialog = document.getElementById('new-chat-workspace');
 const turnStatus = document.getElementById('turn-status');
 const retryReply = document.getElementById('retry-reply');
@@ -1323,6 +1330,7 @@ async function renderProfileSwitcher() {
 }
 
 function updateProfileFooter() {
+  subscriptionUsage.refreshReadiness();
   const mode = profileMode.value;
   const name = mode === 'named' && profileName.value.trim()
     ? profileName.value.trim()
@@ -1773,6 +1781,7 @@ function cannotSwitch() {
 
 function showProject(path) {
   project = path;
+  subscriptionUsage.scopeChanged();
   projectFolder.textContent = path.slice(path.lastIndexOf('/') + 1) || '/';
   projectFolder.title = path;
 }
@@ -2261,6 +2270,7 @@ async function loadSessions(cursor, { background = false } = {}) {
     const seenProjects = new Set();
     let pages = 0;
     do {
+      const usageScope = subscriptionUsage.selectionKey();
       const readPage = () => window.ompDesktop.listSessions({ profile: currentProfile(), cursor });
       const result = checkSelection && !target.handle
         ? await sessionLoadStatus.track('Locating saved chat…', readPage) : await readPage();
@@ -2272,6 +2282,7 @@ async function loadSessions(cursor, { background = false } = {}) {
         if (refresh && target?.handle && target === selected) setSelected(target, message);
         return;
       }
+      subscriptionUsage.scopeReady(usageScope);
       sessionNavigator.setPinsAvailable(result.pinsAvailable);
       for (const row of result.sessions) {
         seenIds.add(row.id);
