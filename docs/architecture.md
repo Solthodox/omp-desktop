@@ -8,7 +8,7 @@ A **feature is a durable user capability**, not a PR, an upstream command, a pla
 | --- | --- | --- |
 | [installation](../desktop/features/installation/) | Discover and verify the user's existing `omp`; never install it on launch | Executable detection and its failure cases |
 | [workspace](../desktop/features/workspace/) | Project/profile selection, window layout and shell composition, binding Git and Files to the active chat | Sidebar sizing, keyboard navigation between panes, cross-panel integration |
-| [sessions](../desktop/features/sessions/) | Catalog, navigator, read-only transcript, journal identity, resume, archive and delete | `desktop-session-nav`, `shared-preview`, `session-ownership`, `session-delete` |
+| [sessions](../desktop/features/sessions/) | Catalog, navigator, profile-scoped connected-chat filter, read-only transcript, journal identity, resume, archive and delete | `desktop-session-nav`, `shared-preview`, `session-ownership`, `session-delete` |
 | [chat](../desktop/features/chat/) | Writer process, RPC framing, turn admission/settlement and message rendering | `host-rpc-connection`, `host-rpc-text-turn`, `host-rpc-v2` |
 | [models](../desktop/features/models/) | Model and reasoning-effort menus and validation of OMP's advertised choices | Search, per-model levels, RPC confirmation |
 | [llama](../desktop/features/llama/) | Local llama.cpp model discovery, loopback serving controls, footer serving chip and the model-picker serve/switch prompt | Local `llm` script adapter, one-model-at-a-time serving and Workspace Llama panel |
@@ -17,6 +17,7 @@ A **feature is a durable user capability**, not a PR, an upstream command, a pla
 | [live-assistant](../desktop/features/live-assistant/) | Floating OMP Live call bar, task-scoped voice writer adapter, separate Dictation draft capture, bounded notes/captions and click-through screen ink | `media-voice` / `media-dictation` candidate, Stop/End controls, native confirmations and honest audio/macOS limits |
 | [attachments](../desktop/features/attachments/) | Composer image selection and validated PNG input/output | `desktop-live-png-attachments`, `desktop-input-images` |
 | [tools](../desktop/features/tools/) | Tool feed, host-side dialog projection and native approval decisions | `desktop-tool-feed`, per-call approve/deny |
+| [mission-control](../desktop/features/mission-control/) | In-memory, profile-scoped aggregation of existing Desktop-owned OMP work, decisions and outcomes; owner-validated reveal to the native chat | `desktop-mission-control`: no new writer, polling or approval authority |
 | [autoresearch](../desktop/features/autoresearch/) | OMP experiment controls and read-only iteration history, metrics, logs and retained diffs | `autoresearch-experiment` |
 | [review](../desktop/features/review/) | Code Review sidebar, bundled OMP local target selection and separate verified review turn | [Candidate QA](qa/code-review.md), no Desktop-generated review prompt |
 | [git](../desktop/features/git/) | Read-only worktree changes and staged/unstaged diffs | `desktop-git-panel` |

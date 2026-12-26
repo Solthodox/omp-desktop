@@ -7,6 +7,8 @@ const path = require('node:path');
 const { createPtyTransport } = require('../chat/interactive/pty-transport.cjs');
 const { createTerminalSurface } = require('../chat/interactive/terminal-surface.cjs');
 
+const { toSurfaceBounds } = require('./surface-bounds.cjs');
+
 const noWorkspace = 'This chat’s terminal workspace is unavailable.';
 const unsupported = 'Workspace terminals are available on Linux only.';
 const unavailable = (message = noWorkspace) => ({ status: 'unavailable', state: 'unavailable', message });
@@ -301,11 +303,12 @@ function createWorkspaceShellHost({ window, drain, createSurface = createTermina
     const binding = bound(document, lease), shell = binding?.entry.shell;
     if (!shell || shell.instance !== instance) return unavailable();
     if (bounds === null) { hide(binding); return { status: 'hidden' }; }
-    if (binding.closeOnly || !binding.canShow() || binding.entry.active !== 'terminal' || shell.disposed || shell.confirmingClose ||
-        !bounds || typeof bounds !== 'object' || Object.keys(bounds).some(key => !['x', 'y', 'width', 'height', 'focus'].includes(key)) ||
-        (bounds.focus !== undefined && typeof bounds.focus !== 'boolean')) return unavailable();
+    if (binding.closeOnly || !binding.canShow() || binding.entry.active !== 'terminal' || shell.disposed || shell.confirmingClose)
+      return unavailable();
+    const surfaceBounds = toSurfaceBounds(binding.document, bounds, window.contentView.getBounds());
+    if (!surfaceBounds) { hide(binding); return unavailable(); }
     if (visible?.binding !== binding || visible.shell !== shell) hide();
-    if (!shell.surface?.show(bounds, { focus: bounds.focus === true && shell.state === 'running' })) {
+    if (!shell.surface?.show(surfaceBounds, { focus: bounds.focus === true && shell.state === 'running' })) {
       hide(binding);
       return unavailable();
     }

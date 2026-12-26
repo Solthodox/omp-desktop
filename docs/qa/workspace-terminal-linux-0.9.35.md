@@ -52,3 +52,38 @@ Added `TERM=xterm-256color` and `COLORTERM=truecolor` to `shellLaunch()`, enable
 ## Human recipe reference
 
 For reproducing the Linux walkthrough on a disposable fixture, see the [Workspace tabs and Linux shell recipe](../../CONTRIBUTE.md#test-workspace-tabs-and-the-linux-shell). macOS and Windows remain pending.
+
+## 2026-12-24 follow-up: workspace zoom (scripted, not a new human sign-off)
+
+On Linux amd64 with OMP 19.6.1, Node 24.18.0 and Electron 45.6.1, the
+`desktop-terminal-panel` fixture uses a disposable profile, private Xvfb/D-Bus,
+and a real Bash PTY. Run from the source tree:
+
+```sh
+OMP_DESKTOP_UI_TEST=1 OMP_DESKTOP_TEST_CLI="$(command -v omp)" \
+  node --test --test-name-pattern='stays inside the slot' desktop/features/workspace/workspace-terminal.test.cjs
+```
+
+The previous host passed CSS pixels directly to a native view; the fixture
+failed at Ctrl+- before the fix. The fixed host uses the owning workspace
+renderer’s page zoom (not the monitor’s pixel scale), as the browser panel
+does. The test checks native dimensions and physical pointer hits on either
+side of the left and top edges, including after rail resizing and zooming while
+the terminal is hidden. It checks that hidden input is refused and that the
+same shell PID and variable survive reopening. No real profile or provider is
+used. For a manual retest, open **Workspace → Terminal**, run `echo $$`, zoom
+the workspace out and in, drag the divider and switch away and back. The prompt
+should stay inside the panel, accept input there, and return the same PID.
+
+The same zoom regression passed in the inspected Debian amd64 build
+`dist/terminal-zoom-fix/omp-desktop-1.0.0-amd64.deb` (10.7 seconds; SHA-256
+`d18e07c25948ae064ff7cfa41d01086ef7e2bdac731fcbb3c66301daa6e691b8`).
+The package was not installed for this test.
+
+Wider source check: 9/11 passed (browser layout, workspace regressions and
+terminal UI). Two failures predate this change: the existing new-chat modal
+assertion also failed in the preceding active-filter build, and the shell
+clear-marker check timed out at the same assertion on pristine source
+`861b54e`. The clear/shortcuts test passed in both the preceding and new
+packaged binaries. The zoom, rail resize, saved and retained shell cases passed.
+Syntax, diff, parity and all 40 offline roadmap checks passed.

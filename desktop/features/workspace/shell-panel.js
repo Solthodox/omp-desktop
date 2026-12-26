@@ -52,6 +52,8 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
     }
     schedule();
   }
+  // A zoom change can change native bounds even if the integer CSS rect compares equal.
+  function viewportChanged() { sent = undefined; schedule(); }
   const observer = new ResizeObserver(geometryChanged);
   const mutations = new MutationObserver(schedule);
   let observing = false;
@@ -61,7 +63,8 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
     observing = true;
     observer.observe(slot);
     observer.observe(rail);
-    window.addEventListener('resize', geometryChanged);
+    window.addEventListener('resize', viewportChanged);
+    window.visualViewport?.addEventListener('resize', viewportChanged);
     window.addEventListener('scroll', schedule, true);
     document.addEventListener('toggle', schedule, true);
     mutations.observe(document.body, {
@@ -75,7 +78,8 @@ window.createWorkspaceShellPanel = function createWorkspaceShellPanel(api, { ref
     observing = false;
     observer.disconnect();
     mutations.disconnect();
-    window.removeEventListener('resize', geometryChanged);
+    window.removeEventListener('resize', viewportChanged);
+    window.visualViewport?.removeEventListener('resize', viewportChanged);
     window.removeEventListener('scroll', schedule, true);
     document.removeEventListener('toggle', schedule, true);
   }

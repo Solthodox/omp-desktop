@@ -151,6 +151,24 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     try {
       await until(() => read('!document.querySelector("#plan-review-card").hidden && document.querySelector("#plan-review-content").textContent.includes("PLAN-UI-ORIGINAL")'), 20000);
     } catch { throw new Error(`Native plan review not projected: ${await read('JSON.stringify({turn:document.querySelector("#turn-status").textContent,card:document.querySelector("#plan-review-content").textContent})')}; requests=${provider.requests.length}`); }
+    // Mission Control is only a navigation surface for the live OMP review.
+    const pendingPlan = await until(async () => {
+      const rows = await read('window.ompDesktop.missionSnapshot().then(s=>s.rows.filter(r=>r.kind==="decision" && r.source==="plan"))');
+      return rows.length === 1 && rows[0];
+    }, 10000);
+    const reviewOwner = await read('owner'), reviewCalls = provider.requests.length;
+    const reviewText = await read('document.querySelector("#plan-review-content").textContent');
+    await read('document.querySelector("#mission-nav").click()');
+    const planAction = '[data-mc-row=' + JSON.stringify(pendingPlan.id) + '] [data-mc-action=reveal]';
+    await until(() => read('missionRoot.checkVisibility() && document.querySelector(' + JSON.stringify(planAction) + ')?.checkVisibility()'), 10000);
+    assert.doesNotMatch(await read('missionRoot.innerText'), /PLAN-UI-ORIGINAL/);
+    await read('document.querySelector(' + JSON.stringify(planAction) + ').click()');
+    await until(() => read(`!missionRoot.checkVisibility() && document.querySelector("#plan-review-card").checkVisibility() &&
+      document.querySelector("#plan-review-content").textContent.includes("PLAN-UI-ORIGINAL")`), 10000);
+    assert.equal(await read('owner'), reviewOwner, 'reveal preserves native review owner');
+    assert.equal(await read('document.querySelector("#plan-review-content").textContent'), reviewText);
+    assert.equal(provider.requests.length, reviewCalls, 'reveal did not choose or execute the plan');
+    assert.deepEqual(await read('window.ompDesktop.missionSnapshot().then(s=>s.rows.filter(r=>r.source==="plan" && r.kind==="decision"))'), [pendingPlan]);
     await until(() => read(`[...document.querySelectorAll('#turns [data-plan-receipt]')].some(row =>
       row.querySelector('summary span')?.textContent.includes('proposed implementation'))`), 15000);
     assert.equal(await read(`document.querySelectorAll('#turns [data-plan-receipt]').length`), 1);
@@ -237,6 +255,7 @@ test('actual desktop plan Markdown review renders, stays readable, and accepts f
     await until(() => read(`[...document.querySelectorAll('#turns [data-plan-receipt][data-role=user]')].some(row =>
       row.querySelector('.message-body')?.textContent === 'Yes, implement it')`), 15000);
     await until(() => read('document.querySelector("#plan-review-card").hidden && document.querySelector("#turns").textContent.includes("PLAN-UI-EXECUTED")'), 20000);
+    await until(() => read('window.ompDesktop.missionSnapshot().then(s=>!s.rows.some(r=>r.source==="plan" && r.kind==="decision"))'), 10000);
     assert.equal(await read('document.querySelector("#active-mode").hidden'), true, 'approved execution left Plan mode');
     assert.equal(await read('document.querySelector("#prompt-text").placeholder'), 'Message…');
     await until(() => read(`document.querySelector('#connection-session').textContent !== ${JSON.stringify(original)}`), 10000);

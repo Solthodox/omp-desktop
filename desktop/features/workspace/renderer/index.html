@@ -22,6 +22,7 @@
   <link rel="stylesheet" href="../../settings/renderer.css">
   <link rel="stylesheet" href="../../providers/subscription-usage.css">
   <link rel="stylesheet" href="../../plugins/renderer.css">
+  <link rel="stylesheet" href="../../mission-control/renderer.css">
   <link rel="stylesheet" href="../../providers/renderer.css">
   <link rel="stylesheet" href="../../tools/rpc-ask.css">
   <link rel="stylesheet" href="../../browser/browser-panel.css">
@@ -48,6 +49,7 @@
   <script defer src="../../settings/renderer.js"></script>
   <script defer src="../../providers/subscription-usage.js"></script>
   <script defer src="../../plugins/renderer.js"></script>
+  <script defer src="../../mission-control/renderer.js"></script>
   <script defer src="../../providers/renderer.js"></script>
   <script defer src="../../subagents/renderer.js"></script>
   <script defer src="../rails.js"></script>
@@ -113,6 +115,7 @@
     <symbol id="i-skill" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></symbol>
     <symbol id="i-sessions" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/></symbol>
     <symbol id="i-workspace" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M15 4v16"/></symbol>
+    <symbol id="i-mission" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M10 9v11M14 13h3M14 16h2"/></symbol>
     <symbol id="i-plugins" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M17.5 14v7M14 17.5h7"/></symbol>
     <symbol id="i-settings" viewBox="0 0 24 24"><path d="M3 7h4m6 0h8M3 17h10m6 0h2"/><circle cx="10" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></symbol>
     <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8m-3 3 3 3m-6 0 2 2"/></symbol>
@@ -140,6 +143,7 @@
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
     <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+    <symbol id="i-active-filter" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/><circle cx="19" cy="6" r="2.5" fill="currentColor" stroke="none"/></symbol>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></symbol>
     <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1z"/></symbol>
     <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4"/></symbol>
@@ -256,6 +260,7 @@
       <div class="rail-heading">
         <h2 id="sessions-heading">Sessions</h2>
         <div class="rail-heading-actions">
+          <button id="active-chats-filter" class="icon-button" type="button" aria-pressed="false" aria-label="Active chats only" title="Show active chats only"><svg class="icon" aria-hidden="true"><use href="#i-active-filter"/></svg></button>
           <button id="search-chats" class="icon-button" type="button" aria-expanded="false" aria-controls="sessions-search" aria-label="Search saved chats" title="Search saved chats" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg></button>
           <button id="refresh-sessions" class="icon-button" type="button" aria-label="Refresh sessions" title="Refresh sessions" disabled><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
         </div>
@@ -273,6 +278,7 @@
         </section>
         <div class="workspace-primary-nav" role="group" aria-label="Workspace navigation">
           <button id="new-chat" type="button" disabled><svg class="icon" aria-hidden="true"><use href="#i-new"/></svg>New chat</button>
+          <button id="mission-nav" type="button" aria-controls="mission-view"><svg class="icon" aria-hidden="true"><use href="#i-mission"/></svg>Mission Control<span id="mission-nav-badge" hidden></span></button>
           <button id="codex-dot-nav" class="codex-dot-nav" type="button" hidden>
             <svg class="icon" aria-hidden="true"><use href="#i-dot"/></svg>
             <span id="codex-dot-nav-label" class="codex-dot-nav-label">Dot</span>
@@ -297,6 +303,7 @@
           <h3 class="section-label">Projects</h3>
           <button id="add-workspace" class="icon-button section-label-action" type="button" title="Add workspace folder" aria-label="Add workspace folder"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
         </div>
+        <p id="active-chats-status" class="active-chats-status" role="status" hidden></p>
         <p id="session-list-status" role="status">Looking for saved chats…</p>
         <ul id="sessions" aria-label="Saved chats by project"></ul>
         <button id="more-sessions" type="button" hidden>Load more</button>
@@ -385,6 +392,7 @@
       </div>
     </nav>
     <div id="resize-sessions" class="rail-divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Sessions width" aria-controls="sessions-rail" title="Drag to resize Sessions, or use the arrow keys"></div>
+    <section id="mission-view" aria-label="Mission Control" tabindex="-1" hidden></section>
     <section id="plugins-view" aria-label="OMP Plugins" hidden>
       <div class="plugins-shell">
         <header class="plugins-heading">

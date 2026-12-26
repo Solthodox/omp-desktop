@@ -246,3 +246,41 @@ test('a late roster snapshot cannot replace a push and unverified scope suspends
   await flush();
   assert.deepEqual(calls, []);
 });
+
+test('revealing an existing native child token selects precisely that child and rejects rotated or retired tokens', async () => {
+  const { createView } = setup(), opened = [];
+  const children = [
+    { key:'first', token:'token-1', name:'Scout', status:'running' },
+    { key:'second', token:'token-2', name:'Scout', status:'running' },
+  ];
+  const view = createView({ listChildren:async () => children, onOpenChild:child => opened.push(child),
+    readChild:assert.fail, steerChild:assert.fail, stopChild:assert.fail });
+  view.setScope(scope,true); await flush();
+  assert.equal(view.reveal('token-2'),true); assert.equal(opened[0].key,'second');
+  view.update([{...children[1], token:'token-3'}],scope);
+  assert.equal(view.reveal('token-2'),false);
+  assert.equal(view.reveal('token-1'),false);
+  assert.equal(view.reveal('token-3'),true);
+  view.setScope(undefined,false);
+  assert.equal(view.reveal('token-3'),false);
+  assert.deepEqual(opened.map(x=>x.key),['second','second']);
+});
+
+test('first-turn native roster reveal is read-only before journal materialization and never crosses writer generations', () => {
+  const { createView } = setup(), opened = [], panel = new Element();
+  const view = createView({ listChildren:assert.fail, readChild:assert.fail, steerChild:assert.fail, stopChild:assert.fail,
+    onOpenChild:child => opened.push(child) });
+  const initial = { sessionId:'new-1', owner:22 };
+  const rows = [{ key:'exact', token:'fresh-token', name:'Scout', task:'The selected task', status:'running',
+    canSteer:true, canStop:true, transcriptAvailable:true }];
+  view.setScope(initial,false);
+  view.update(rows,{...initial, owner:21}); assert.equal(view.reveal('fresh-token'), false);
+  view.update(rows,initial); assert.equal(view.reveal('fresh-token'),true);
+  const detail = view.createDetail(opened[0].key,panel); detail.show();
+  assert.match(panel.textContent,/The selected task/);
+  assert.match(panel.textContent,/Transcript and controls require a verified chat/);
+  assert.equal(panel.querySelector('.subagent-stop').hidden,true);
+  assert.equal(panel.querySelector('.subagent-steer-form').hidden,true);
+  view.setScope({...initial,owner:23},false); assert.equal(view.reveal('fresh-token'),false);
+  detail.dispose();
+});
