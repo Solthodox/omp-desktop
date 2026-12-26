@@ -84,23 +84,87 @@ async function setup(t) {
     async function clickNativeTerminal() {
       await until(() => evaluate(`${node('#workspace-terminal-slot')}.checkVisibility() && !${node('#workspace-new-tab')}.disabled`));
       await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-      const env = { ...fixture.env, PATH: process.env.PATH, DISPLAY: display.DISPLAY, XAUTHORITY: display.XAUTHORITY };
-      const id = execFileSync('xdotool', ['search', '--onlyvisible', '--pid', String(ui.pid),
-        '--name', '^OMP desktop$'], { env, encoding: 'utf8' }).trim();
-      assert.match(id, /^\d+$/);
-      execFileSync('xdotool', ['windowfocus', '--sync', id], { env, timeout: 5000 });
+      nativeArgs('windowfocus', '--sync', 'WINDOW');
       const { x, y } = await evaluate(`(() => {
         const rect = ${node('#workspace-terminal-slot')}.getBoundingClientRect();
-        return { x:Math.round(rect.left + rect.width / 2), y:Math.round(rect.top + rect.height / 2) };
+        return { x: Math.round((rect.left + rect.width / 2) * devicePixelRatio),
+          y: Math.round((rect.top + rect.height / 2) * devicePixelRatio) };
       })()`);
-      execFileSync('xdotool', ['mousemove', '--window', id, String(x), String(y), 'click', '1'], { env, timeout: 5000 });
+      nativeArgs('mousemove', '--window', 'WINDOW', x, y, 'click', '1');
+    }
+    // Send real display input only to this fixture's private X server and exact window.
+    const env = { ...fixture.env, PATH: process.env.PATH, DISPLAY: display.DISPLAY, XAUTHORITY: display.XAUTHORITY };
+    function nativeArgs(...args) {
+      const id = execFileSync('xdotool', ['search', '--onlyvisible', '--all', '--pid', String(ui.pid),
+        '--name', '^OMP desktop$'], { env, encoding: 'utf8' }).trim();
+      assert.match(id, /^\d+$/);
+      execFileSync('xdotool', args.map(a => a === 'WINDOW' ? id : String(a)), { env, timeout: 5000 });
     }
     await until(() => evaluate(`${node('#prompt-text')} && !${node('#prompt-text')}.disabled && !${node('#workspace-new-tab')}.disabled`));
     return { ...ui, visible, click, preview, openTool, attachedShell, targets, status, confirm,
-      native: (title, label) => display.button(ui.pid, title, label), clickNativeTerminal };
+      nativeArgs, native: (title, label) => display.button(ui.pid, title, label), clickNativeTerminal };
   }
   return { fixture, launch, cwd, picker };
 }
+
+test('workspace terminal stays inside the slot across page zoom, rail resize and reopen', options, async t => {
+  const { fixture: f, launch } = await setup(t);
+  const ui = await launch();
+  await ui.openTool('terminal'); await ui.status('Shell running');
+  const shell = await ui.attachedShell();
+  const before = path.join(f.root, 'before zoom'), after = path.join(f.root, 'after zoom');
+  await line(shell.cdp, `held=zoom; echo "$$" > ${q(before)}`);
+  const pid = await until(() => read(before));
+  const initialRatio = await ui.evaluate('devicePixelRatio');
+  const slot = () => ui.evaluate(`(() => {
+    const r = ${node('#workspace-terminal-slot')}.getBoundingClientRect(), scale = devicePixelRatio;
+    return { left: r.left * scale, top: r.top * scale, width: r.width * scale, height: r.height * scale };
+  })()`);
+  const size = () => termEval(shell.cdp, '[innerWidth * devicePixelRatio, innerHeight * devicePixelRatio]');
+  async function aligned() {
+    // Check actual native hit-testing on both sides of the seam, not just CSS geometry.
+    let r, actual;
+    try {
+      await until(async () => {
+        r = await slot(); actual = await size();
+        return Math.abs(actual[0] - r.width) <= 4 && Math.abs(actual[1] - r.height) <= 4;
+      }, 3000);
+    } catch { assert.fail(`native terminal ${actual} vs slot ${JSON.stringify(r)}`); }
+    const xMid = r.left + r.width / 2, yMid = r.top + r.height / 2;
+    for (const [x, y, foreground] of [[r.left - 5, yMid, false], [r.left + 5, yMid, true],
+      [xMid, r.top - 5, false], [xMid, r.top + 5, true]]) {
+      const received = foreground ? code => termEval(shell.cdp, code) : ui.evaluate;
+      await received('globalThis.__zoomProbe = false; document.addEventListener("mousemove", () => { globalThis.__zoomProbe = true; }, { once:true, capture:true })');
+      ui.nativeArgs('mousemove', '--window', 'WINDOW', Math.round(x), Math.round(y));
+      await until(() => received('globalThis.__zoomProbe'));
+    }
+  }
+  async function zoom(accelerator, changed) {
+    // Focus the workspace, not xterm: xterm deliberately consumes its own shortcuts.
+    ui.nativeArgs('windowfocus', '--sync', 'WINDOW', 'mousemove', '--window', 'WINDOW', 50, 20, 'click', '1');
+    await ui.evaluate(`${node('#prompt-text')}.focus()`);
+    ui.nativeArgs('key', '--clearmodifiers', accelerator);
+    await until(async () => changed(await ui.evaluate('devicePixelRatio')));
+    await ui.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+  }
+  await aligned();
+  await zoom('ctrl+minus', v => v < initialRatio * .99); await aligned();
+  const previousWidth = (await slot()).width;
+  await ui.evaluate(`${node('#resize-workspace')}.focus()`);
+  await key(ui.cdp, { key: 'End', code: 'End', windowsVirtualKeyCode: 35 });
+  await until(async () => (await slot()).width > previousWidth); await aligned();
+  await ui.openTool('files');
+  await zoom('ctrl+0', v => Math.abs(v - initialRatio) < .01);
+  await zoom('ctrl+plus', v => v > initialRatio * 1.01);
+  const blocked = path.join(f.root, 'hidden zoom input');
+  await line(shell.cdp, `echo hidden > ${q(blocked)}`);
+  await ui.openTool('terminal'); await ui.status('Shell running');
+  await aligned();
+  await line(shell.cdp, `printf '%s:%s' "$$" "$held" > ${q(after)}`);
+  assert.equal(await until(() => read(after)), `${pid}:zoom`);
+  assert.equal(await read(blocked), '');
+  assert.deepEqual((await ui.targets()).map(v => v.id), [shell.id]);
+});
 
 test('saved preview keeps its real shell, output and jobs across rail and same-cwd chat switches', options, async t => {
   const { fixture: f, launch, cwd } = await setup(t);
