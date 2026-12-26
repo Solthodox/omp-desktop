@@ -2224,10 +2224,11 @@ function controls() {
   const activeBusy = Boolean(connected && (turnBusy || backgroundSubagentsBusy));
   const activeId = selected?.id || '';
   const activeTitle = chatTitle?.textContent?.trim() || 'OMP chat';
-  if (activeBusy !== lastReportedBusy || activeId !== lastReportedSessionId || activeTitle !== lastReportedTitle) {
+  if (activeBusy !== lastReportedBusy || connected !== lastReportedConnected || activeId !== lastReportedSessionId || activeTitle !== lastReportedTitle) {
     const wasBusySameChat = lastReportedBusy && !activeBusy && (!lastReportedSessionId || lastReportedSessionId === activeId);
     if (!lastReportedBusy && activeBusy) lastLiveReplyText = '';
     lastReportedBusy = activeBusy;
+    lastReportedConnected = connected;
     lastReportedSessionId = activeId;
     lastReportedTitle = activeTitle;
     const workspaceName = folderName?.textContent?.trim() || '';
@@ -2588,7 +2589,7 @@ async function loadSessions(cursor, { background = false } = {}) {
   }
 }
 
-let lastReportedBusy = false, lastReportedSessionId = '', lastReportedTitle = '', lastLiveReplyText = '';
+let lastReportedBusy = false, lastReportedConnected = false, lastReportedSessionId = '', lastReportedTitle = '', lastLiveReplyText = '';
 chatMode.addEventListener('change', controls);
 
 cancelSwitch.addEventListener('click', () => discardDialog.close('cancel'));

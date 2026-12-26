@@ -19,8 +19,13 @@ function createChatWindows(limit = 8) {
       if (info.busy && info.sessionId) busyIds.push(info.sessionId);
     }
     const payload = { busyIds, unreadIds: [...unreadSessions] };
-    for (const view of entries.keys()) if (!view.webContents.isDestroyed())
-      view.webContents.send('omp:chat-activity-state', payload);
+    // Only native, currently owned targets are eligible. Each receiving view
+    // projects them against its own verified catalog (never another profile's handles).
+    const targets = [...entries.values()].map(entry => entry.profileLifecycle?.activeTarget?.()).filter(Boolean);
+    for (const [view, entry] of entries) if (!view.webContents.isDestroyed())
+      view.webContents.send('omp:chat-activity-state', {
+        ...payload, activeSessions: entry.profileLifecycle?.projectActiveTargets?.(targets) || [],
+      });
   }
   function reportActivity(view, sessionId, busy) {
     if (!entries.has(view)) return;
@@ -259,7 +264,7 @@ function createChatWindows(limit = 8) {
     }
   }
   return {
-    register, route, activateExisting, back, leaveProfile, closeAll, shutdown, drain, resize, waitForActive, reportActivity, markSeen,
+    register, route, activateExisting, back, leaveProfile, closeAll, shutdown, drain, resize, waitForActive, reportActivity, markSeen, broadcastActivity,
     get active() { return active; },
     get size() { return entries.size; },
   };

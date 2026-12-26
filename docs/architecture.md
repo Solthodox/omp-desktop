@@ -8,7 +8,7 @@ A **feature is a durable user capability**, not a PR, an upstream command, a pla
 | --- | --- | --- |
 | [installation](../desktop/features/installation/) | Discover and verify the user's existing `omp`; never install it on launch | Executable detection and its failure cases |
 | [workspace](../desktop/features/workspace/) | Project/profile selection, window layout and shell composition, binding Git and Files to the active chat | Sidebar sizing, keyboard navigation between panes, cross-panel integration |
-| [sessions](../desktop/features/sessions/) | Catalog, navigator, read-only transcript, journal identity, resume, archive and delete | `desktop-session-nav`, `shared-preview`, `session-ownership`, `session-delete` |
+| [sessions](../desktop/features/sessions/) | Catalog, navigator, profile-scoped connected-chat filter, read-only transcript, journal identity, resume, archive and delete | `desktop-session-nav`, `shared-preview`, `session-ownership`, `session-delete` |
 | [chat](../desktop/features/chat/) | Writer process, RPC framing, turn admission/settlement and message rendering | `host-rpc-connection`, `host-rpc-text-turn`, `host-rpc-v2` |
 | [models](../desktop/features/models/) | Model and reasoning-effort menus and validation of OMP's advertised choices | Search, per-model levels, RPC confirmation |
 | [llama](../desktop/features/llama/) | Local llama.cpp model discovery, loopback serving controls, footer serving chip and the model-picker serve/switch prompt | Local `llm` script adapter, one-model-at-a-time serving and Workspace Llama panel |

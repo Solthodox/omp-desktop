@@ -174,6 +174,7 @@ const busyChatViews = new Set();
 const allWorkspaceViews = new Set();
 const { createMissionControlRegistry } = require('./features/mission-control/registry.cjs');
 const { createWriterEvents, scopeKey: missionScopeKey, revealWithinDeadline } = require('./features/mission-control/writer-events.cjs');
+const { projectActiveTargets } = require('./features/sessions/active-sessions.cjs');
 const missionOwners = new WeakMap(), missionViews = new WeakMap(), missionChanged = new Map();
 let missionTick;
 const mission = createMissionControlRegistry({ onChange(key, revision) {
@@ -1569,7 +1570,21 @@ function createWorkspace(initialTarget) {
         terminalSurface.hide();
         contents.send('omp:terminal-layout', { generation });
       }
-    }, { key: profileKey, missionKey, release: releaseProfile });
+    }, { key: profileKey, missionKey, release: releaseProfile,
+      activeTarget() {
+        const writer = connection, target = writer?.target, key = missionKey();
+        if (!key || !target?.id || !target.cwd || !target.path || writer.stopping || writer.closed ||
+            writer.failure || writer.proposed) return undefined;
+        // The selected native writer, not the renderer's selected preview or busy flag.
+        return { key, id: target.id, cwd: target.cwd, path: target.path, identity: target.identity };
+      },
+      projectActiveTargets(targets) {
+        const snapshot = catalog.currentScope();
+        const key = missionScopeKey(selectedExecutable, snapshot?.scope);
+        if (!key || releasingProfile || switching) return [];
+        return projectActiveTargets(snapshot, key, targets);
+      },
+    });
     registerHandlers(contents.ipc);
     void contents.loadFile(page).catch(error => {
       initialDetection = null;
@@ -2896,7 +2911,7 @@ function createWorkspace(initialTarget) {
       return catalog.list({
         cwd: project, profile: selection?.profile, cursor: selection?.cursor,
         version: selectedVersion, env: process.env,
-      }).then(result => { missionScopeChanged(); return result; });
+      }).then(result => { missionScopeChanged(); chatWindows.broadcastActivity(); return result; });
     });
     ipcMain.handle('omp:search-sessions', async (event, request, ...extra) => {
       trusted(event);

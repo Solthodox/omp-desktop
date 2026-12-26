@@ -205,3 +205,23 @@
 @media (forced-colors: active) {
   .rail li button:is([aria-current="true"], [aria-pressed="true"]) { border-color: Highlight; }
 }
+
+/* Active-only is a view preference; it never changes the saved session list. */
+#active-chats-filter[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--line-strong);
+}
+#active-chats-status { color: var(--muted); font-size: 12px; margin: 0 8px 8px; line-height: 1.45; }
+#more-sessions.active-filter-hidden { display: none; }
+
+/* Connected idle stays visually distinct from the existing running spinner and unread dot. */
+[data-session-id][data-connected="true"][data-busy="false"][data-unread="false"] .session-title-row::after {
+  content: "";
+  flex: none;
+  width: .45rem;
+  height: .45rem;
+  margin-right: .25rem;
+  border-radius: 50%;
+  background: var(--positive, #65b88a);
+}

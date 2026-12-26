@@ -10,6 +10,78 @@ window.createSessionNavigator = function ({
   const pinnedSection = document.getElementById('pinned-section');
   const pinnedRows = document.getElementById('pinned-sessions');
   const status = document.getElementById('session-list-status');
+  const filter = document.getElementById('active-chats-filter');
+  const activeStatus = document.getElementById('active-chats-status');
+  const filterKey = 'omp-desktop:active-chats-only';
+  let activeOnly = false, activeSessions = [], activeHandles = new Set(), catalogReady = false;
+  try { activeOnly = localStorage.getItem(filterKey) === 'true'; } catch {}
+  filter.addEventListener('click', () => {
+    activeOnly = !activeOnly;
+    try { localStorage.setItem(filterKey, String(activeOnly)); } catch {}
+    materializeActive(); syncFilter();
+  });
+  window.addEventListener('storage', event => {
+    if (event.key !== filterKey) return;
+    activeOnly = event.newValue === 'true';
+    materializeActive(); syncFilter();
+  });
+  function syncFilter() {
+    filter.setAttribute('aria-pressed', String(activeOnly));
+    filter.title = activeOnly ? 'Show all chats' : 'Show active chats only';
+    activeStatus.hidden = !activeOnly || !catalogReady;
+    status.hidden = activeOnly && catalogReady;
+    more.classList.toggle('active-filter-hidden', activeOnly);
+    let count = 0, visiblePins = 0;
+    const visibleProjects = new Set(), pinnedProjects = new Set(), ordinaryProjects = new Set();
+    for (const [handle, entry] of listed) {
+      const visible = activeHandles.has(handle);
+      if (entry.button.dataset.connected !== String(visible)) entry.button.dataset.connected = String(visible);
+      entry.item.hidden = activeOnly ? !visible : entry.extra;
+      if (!entry.item.hidden) {
+        visibleProjects.add(entry.cwd);
+        if (entry.pinned) { pinnedProjects.add(entry.cwd); ++visiblePins; }
+        else ordinaryProjects.add(entry.cwd);
+      }
+      if (visible) ++count;
+    }
+    const unlisted = activeSessions.filter(row => !row.handle);
+    const unlistedProjects = new Set(unlisted.map(row => row.cwd));
+    for (const cwd of unlistedProjects) if (activeOnly) visibleProjects.add(cwd);
+    for (const [cwd, item] of groupItems) {
+      const meta = groupMeta.get(cwd);
+      const expanded = activeOnly ? activeExpandedGroups.get(cwd) ?? true : expandedGroups.get(cwd) ?? meta.defaultExpanded;
+      meta.list.hidden = !expanded;
+      meta.toggle.setAttribute('aria-expanded', String(expanded));
+      syncGroupIndicator(cwd);
+      item.hidden = !visibleProjects.has(cwd) && (activeOnly || meta.transient);
+      const empty = emptyNotes.get(cwd);
+      if (empty) empty.hidden = activeOnly || meta.transient || ordinaryProjects.has(cwd);
+      if (meta.activeNote) meta.activeNote.hidden = !activeOnly || !unlistedProjects.has(cwd);
+      if (meta.pinnedNote) meta.pinnedNote.hidden = !pinnedProjects.has(cwd) || ordinaryProjects.has(cwd);
+    }
+    pinnedSection.hidden = !visiblePins;
+    const total = count + unlisted.length;
+    activeStatus.textContent = !catalogReady ? 'Checking connected chats…' : !total
+      ? 'No connected chats. Turn off the filter to see saved chats.'
+      : total + ' active ' + (total === 1 ? 'chat' : 'chats') +
+        (unlisted.length ? ' · ' + unlisted.length + ' not yet listed.' : '.');
+  }
+
+  function materializeActive() {
+    if (!catalogReady || !activeOnly) return;
+    for (const row of activeSessions) {
+      if (row.handle) addRow(row, row.cwd, true);
+      else {
+        ensureWorkspace(row.cwd, row.cwd, { transient: true });
+        const meta = groupMeta.get(row.cwd);
+        if (meta && !meta.activeNote) {
+          meta.activeNote = text('pinned-note', 'Connected chat not yet listed.');
+          meta.list.append(meta.activeNote);
+        }
+      }
+    }
+  }
+
   const renameDialog = document.getElementById('rename-chat');
   const renameTitle = document.getElementById('rename-title');
   const renameSave = document.getElementById('rename-save');
@@ -19,11 +91,12 @@ window.createSessionNavigator = function ({
   const groupMeta = new Map();
   const projectLabels = new Map();
   const emptyNotes = new Map();
-  const expandedGroups = new Map();
+  const expandedGroups = new Map(), activeExpandedGroups = new Map();
   const listed = new Map();
   let selectedButton, rowsLocked, pinsAvailable = false;
   let busyIds = new Set(), unreadIds = new Set();
   const busyGroups = new Set();
+  syncFilter();
 
   refresh.addEventListener('click', () => onRefresh());
   more.addEventListener('click', () => onMore());
@@ -46,6 +119,8 @@ window.createSessionNavigator = function ({
   }
 
   function clearRows() {
+    catalogReady = false;
+    activeSessions = []; activeHandles.clear();
     selectedButton = undefined;
     groups.clear();
     groupItems.clear();
@@ -59,6 +134,7 @@ window.createSessionNavigator = function ({
     pinnedSection.hidden = true;
     pinsAvailable = false;
     more.hidden = true;
+    syncFilter();
   }
 
   function labelProject(toggle, cwd) {
@@ -153,13 +229,6 @@ window.createSessionNavigator = function ({
     return { line, actions };
   }
 
-  function rebuildBusyGroups() {
-    busyGroups.clear();
-    for (const entry of listed.values()) {
-      if (busyIds.has(entry.id)) busyGroups.add(entry.cwd);
-    }
-  }
-
   function syncGroupIndicator(cwd) {
     const meta = groupMeta.get(cwd);
     if (!meta) return;
@@ -181,7 +250,9 @@ window.createSessionNavigator = function ({
     if (entry.button.dataset.unread !== nextUnread) entry.button.dataset.unread = nextUnread;
   }
 
-  function addRow(row, activeProject) {
+  function addRow(row, activeProject, extra = false) {
+    const prior = listed.get(row.handle);
+    if (prior) { if (!extra) { prior.extra = false; groupMeta.get(prior.cwd).transient = false; } return; }
     const cwd = row.cwd || '';
     let list = groups.get(cwd);
     if (!list) {
@@ -206,17 +277,18 @@ window.createSessionNavigator = function ({
       toggle.setAttribute('aria-expanded', String(!list.hidden));
       toggle.addEventListener('click', () => {
         list.hidden = !list.hidden;
-        expandedGroups.set(cwd, !list.hidden);
+        (activeOnly ? activeExpandedGroups : expandedGroups).set(cwd, !list.hidden);
         toggle.setAttribute('aria-expanded', String(!list.hidden));
         syncGroupIndicator(cwd);
       });
       groups.set(cwd, list);
       groupItems.set(cwd, item);
-      groupMeta.set(cwd, { toggle, list, spinner: groupSpinner });
+      groupMeta.set(cwd, { toggle, list, spinner: groupSpinner, pinnedNote, transient: extra, defaultExpanded: cwd === activeProject });
       item.append(sessionItem(toggle, row, 'workspace').line, list);
       rows.append(item);
       sortWorkspaces();
     }
+    if (!extra) groupMeta.get(cwd).transient = false;
     const item = document.createElement('li');
     const button = document.createElement('button');
     button.type = 'button';
@@ -242,18 +314,11 @@ window.createSessionNavigator = function ({
     button.disabled = rowsLocked;
     button.addEventListener('click', () => onNavigate(row));
     const { line, actions } = sessionItem(button, row, 'session');
-    const entry = { id: row.id, cwd, button, actions, spinner, unreadDot };
-    const previous = listed.get(row.handle);
+    const entry = { id: row.id, cwd, button, actions, spinner, unreadDot, item, pinned: Boolean(row.pinned), extra };
     listed.set(row.handle, entry);
     applyActivityToRow(entry);
-    if (previous) {
-      rebuildBusyGroups();
-      syncGroupIndicator(previous.cwd);
-      if (previous.cwd !== cwd) syncGroupIndicator(cwd);
-    } else {
-      if (busyIds.has(entry.id)) busyGroups.add(cwd);
-      syncGroupIndicator(cwd);
-    }
+    if (busyIds.has(entry.id)) busyGroups.add(cwd);
+    syncGroupIndicator(cwd);
     item.append(line);
     if (row.pinned) {
       pinnedRows.append(item);
@@ -264,12 +329,15 @@ window.createSessionNavigator = function ({
     }
   }
 
-  function ensureWorkspace(cwd, activeProject, { onRemove, emptyMessage } = {}) {
+  function ensureWorkspace(cwd, activeProject, { onRemove, emptyMessage, transient = false } = {}) {
     if (typeof cwd !== 'string' || !cwd.trim()) return;
     const clean = cwd.trim();
     if (groups.has(clean)) {
+      const meta = groupMeta.get(clean);
+      if (!transient && meta) meta.transient = false;
       const note = emptyNotes.get(clean);
-      if (note && emptyMessage) note.textContent = emptyMessage;
+      if (note && emptyMessage && !transient) note.textContent = emptyMessage;
+      if (!transient) syncFilter();
       return;
     }
     const item = document.createElement('li');
@@ -289,11 +357,17 @@ window.createSessionNavigator = function ({
     toggle.setAttribute('aria-expanded', String(!list.hidden));
     toggle.addEventListener('click', () => {
       list.hidden = !list.hidden;
-      expandedGroups.set(clean, !list.hidden);
+      (activeOnly ? activeExpandedGroups : expandedGroups).set(clean, !list.hidden);
+      syncGroupIndicator(clean);
       toggle.setAttribute('aria-expanded', String(!list.hidden));
     });
     groups.set(clean, list);
     groupItems.set(clean, item);
+    const spinner = document.createElement('span'); spinner.className = 'session-spinner workspace-spinner'; spinner.hidden = true;
+    toggle.append(spinner);
+    const activeNote = text('pinned-note', 'Connected chat not yet listed.'); activeNote.hidden = true;
+    list.append(activeNote);
+    groupMeta.set(clean, { toggle, list, spinner, transient, activeNote, defaultExpanded: clean === activeProject });
     const line = document.createElement('div');
     line.className = 'session-line';
     const actions = document.createElement('div');
@@ -310,6 +384,7 @@ window.createSessionNavigator = function ({
     item.append(line, list);
     rows.append(item);
     sortWorkspaces();
+    syncFilter();
   }
 
   return {
@@ -319,6 +394,9 @@ window.createSessionNavigator = function ({
     clearRows,
     setPinsAvailable(available) { pinsAvailable = available; },
     setActivityState(state) {
+      activeSessions = Array.isArray(state?.activeSessions) ? state.activeSessions : [];
+      activeHandles = new Set(activeSessions.map(row => row.handle).filter(Boolean));
+      materializeActive();
       busyIds = new Set(Array.isArray(state?.busyIds) ? state.busyIds : []);
       unreadIds = new Set(Array.isArray(state?.unreadIds) ? state.unreadIds : []);
       busyGroups.clear();
@@ -327,9 +405,11 @@ window.createSessionNavigator = function ({
         if (busyIds.has(entry.id)) busyGroups.add(entry.cwd);
       }
       for (const cwd of groupMeta.keys()) syncGroupIndicator(cwd);
+      syncFilter();
     },
     reset() {
-      expandedGroups.clear();
+      expandedGroups.clear(); activeExpandedGroups.clear();
+      activeSessions = []; activeHandles.clear();
       clearRows();
       management.textContent = '';
       status.textContent = 'Refresh to list sessions in this profile.';
@@ -362,10 +442,12 @@ window.createSessionNavigator = function ({
         for (const button of list.querySelectorAll('.row-action-btn')) button.disabled = locked;
       }
     },
-    setStatus(message) { status.textContent = message; },
+    setStatus(message) { status.textContent = message; status.hidden = false; },
     showCount(hasMore = false) {
-      status.textContent = listed.size
-        ? `${listed.size} saved ${listed.size === 1 ? 'chat' : 'chats'}${hasMore ? ' shown. Load more for older chats.' : '.'}`
+      catalogReady = true; materializeActive(); syncFilter();
+      const count = [...listed.values()].filter(entry => !entry.extra).length;
+      status.textContent = count
+        ? `${count} saved ${count === 1 ? 'chat' : 'chats'}${hasMore ? ' shown. Load more for older chats.' : '.'}`
         : 'No saved sessions in this profile.';
     },
     showActionResult(message, error) {
