@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto');
 const { constants } = require('node:fs');
 const fs = require('node:fs/promises');
 const { userInfo } = require('node:os');
+const { StringDecoder } = require('node:string_decoder');
 const { setTimeout: delay } = require('node:timers/promises');
 const path = require('node:path');
 const { createPtyTransport } = require('../chat/interactive/pty-transport.cjs');
@@ -15,6 +16,52 @@ const unavailable = (message = noWorkspace) => ({ status: 'unavailable', state: 
 const unsafeKernel = 'Workspace terminals need Linux pidfds and Python pidfd support to close shell jobs safely.';
 const tools = new Set(['new', 'git', 'changes', 'files', 'subagents', 'terminal', 'browser', 'side-chat', 'audit', 'autoresearch', 'llama']);
 const isLive = shell => shell?.state === 'starting' || shell?.state === 'running';
+const MAX_ASSISTANT_BUFFER = 64 * 1024;
+
+// Stateful stream stripper for ANSI/VT escape sequences (including sequences split across chunks)
+// and disallowed control characters, keeping printable text plus \n and \t.
+function createAnsiStripper() {
+  let mode = 'text'; // 'text' | 'esc' | 'csi' | 'osc' | 'osc_esc' | 'str' | 'str_esc'
+  return function strip(chunk) {
+    let out = '';
+    for (let i = 0; i < chunk.length; i++) {
+      const code = chunk.charCodeAt(i);
+      if (mode === 'text') {
+        if (code === 0x1b) { mode = 'esc'; continue; }
+        if (code === 0x9b) { mode = 'csi'; continue; }
+        if (code === 0x9d) { mode = 'osc'; continue; }
+        if (code === 0x90 || code === 0x98 || code === 0x9e || code === 0x9f) { mode = 'str'; continue; }
+        if (code === 0x0d) continue; // normalize CRLF -> LF
+        if (code === 0x0a || code === 0x09 || (code >= 0x20 && code !== 0x7f && (code < 0x80 || code >= 0xa0))) {
+          out += chunk[i];
+        }
+      } else if (mode === 'esc') {
+        if (code === 0x5b) { mode = 'csi'; continue; } // '['
+        if (code === 0x5d) { mode = 'osc'; continue; } // ']'
+        if (code === 0x50 || code === 0x58 || code === 0x5e || code === 0x5f) { mode = 'str'; continue; } // P, X, ^, _
+        if (code >= 0x20 && code <= 0x2f) continue; // intermediate bytes
+        mode = 'text';
+      } else if (mode === 'csi') {
+        if (code >= 0x40 && code <= 0x7e) mode = 'text';
+      } else if (mode === 'osc') {
+        if (code === 0x07 || code === 0x9c) mode = 'text';
+        else if (code === 0x1b) mode = 'osc_esc';
+      } else if (mode === 'osc_esc') {
+        if (code === 0x5c) mode = 'text'; // '\\'
+        else if (code === 0x1b) mode = 'osc_esc';
+        else mode = 'osc';
+      } else if (mode === 'str') {
+        if (code === 0x9c) mode = 'text';
+        else if (code === 0x1b) mode = 'str_esc';
+      } else if (mode === 'str_esc') {
+        if (code === 0x5c) mode = 'text';
+        else if (code === 0x1b) mode = 'str_esc';
+        else mode = 'str';
+      }
+    }
+    return out;
+  };
+}
 const descriptorId = ({ kind, key }) => (kind === 'child' || kind === 'vibe-worker') ? `${kind}:${key}` : kind;
 
 function normalizeTabs(tabs, active) {
@@ -52,7 +99,7 @@ async function executableFile(file) {
   } catch { return false; }
 }
 
-async function shellLaunch(cwd) {
+async function shellLaunch(cwd, { assistant = false } = {}) {
   const user = userInfo();
   let executable;
   for (const file of [process.env.SHELL, user.shell, '/bin/sh']) {
@@ -65,11 +112,14 @@ async function shellLaunch(cwd) {
     USER: user.username,
     LOGNAME: user.username,
     SHELL: executable,
-    TERM: 'xterm-256color',
-    COLORTERM: 'truecolor',
+    TERM: assistant ? 'dumb' : 'xterm-256color',
+    ...(assistant ? {} : { COLORTERM: 'truecolor' }),
   };
+  const allowPattern = assistant
+    ? /^(?:PATH|LANG|LANGUAGE|LC_[A-Z_]+|TZ|TMPDIR|XDG_(?:(?:CONFIG|CACHE|DATA|STATE)_HOME|(?:CONFIG|DATA)_DIRS))$/
+    : /^(?:PATH|LANG|LANGUAGE|LC_[A-Z_]+|TZ|TMPDIR|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|DESKTOP_SESSION|XDG_(?:RUNTIME_DIR|CURRENT_DESKTOP|SESSION_TYPE|SESSION_DESKTOP|SESSION_ID|(?:CONFIG|CACHE|DATA|STATE)_HOME|(?:CONFIG|DATA)_DIRS)|SSH_AUTH_SOCK)$/;
   for (const [key, value] of Object.entries(process.env)) {
-    if (/^(?:PATH|LANG|LANGUAGE|LC_[A-Z_]+|TZ|TMPDIR|DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|DESKTOP_SESSION|XDG_(?:RUNTIME_DIR|CURRENT_DESKTOP|SESSION_TYPE|SESSION_DESKTOP|SESSION_ID|(?:CONFIG|CACHE|DATA|STATE)_HOME|(?:CONFIG|DATA)_DIRS)|SSH_AUTH_SOCK)$/.test(key)) env[key] = value;
+    if (allowPattern.test(key)) env[key] = value;
   }
   return { executable, cwd, env };
 }
@@ -113,22 +163,39 @@ function createWorkspaceShellHost({ window, drain, createSurface = createTermina
     drain(shell.closing);
     return shell.closing;
   }
+  function disposeAssistantShell(shell) {
+    if (!shell || shell.disposed) return shell?.closing;
+    shell.disposed = true;
+    shell.closing = (async () => {
+      const initialTransport = shell.transport;
+      await Promise.allSettled([shell.starting, initialTransport?.close()]);
+      if (shell.transport && shell.transport !== initialTransport) {
+        await shell.transport.close().catch(() => {});
+      }
+      liveShells.delete(shell);
+    })();
+    drain(shell.closing);
+    return shell.closing;
+  }
   function drop(key) {
     const entry = entries.get(key);
     if (!entry) return;
     entries.delete(key);
     for (const [document, binding] of bindings) if (binding.entry === entry) invalidate(document);
-    if (entry.shell) return disposeShell(entry.shell);
+    const work = [];
+    if (entry.shell) work.push(disposeShell(entry.shell));
+    if (entry.assistantShell) work.push(disposeAssistantShell(entry.assistantShell));
+    return work.length ? Promise.allSettled(work) : undefined;
   }
   function touch(key, entry) {
     entries.delete(key);
     entries.set(key, entry);
     const attached = new Set([...bindings.values()].map(binding => binding.entry));
     let idle = 0;
-    for (const value of entries.values()) if (!attached.has(value) && !isLive(value.shell)) ++idle;
+    for (const value of entries.values()) if (!attached.has(value) && !isLive(value.shell) && !isLive(value.assistantShell)) ++idle;
     if (idle <= 32) return;
     for (const [oldKey, value] of entries) {
-      if (attached.has(value) || isLive(value.shell)) continue;
+      if (attached.has(value) || isLive(value.shell) || isLive(value.assistantShell)) continue;
       drop(oldKey);
       if (--idle <= 32) break;
     }
@@ -331,8 +398,229 @@ function createWorkspaceShellHost({ window, drain, createSurface = createTermina
       if (binding.entry.shell === shell) notify(binding, { type: 'layout' });
     }
   }
+  async function openAssistantShell(workspaceKey, cwd, verify) {
+    if (shutdown || !workspaceKey || !cwd) return unavailable();
+    if (process.platform !== 'linux') return unavailable(unsupported);
+    let entry = entries.get(workspaceKey);
+    if (!entry) {
+      entry = { key: workspaceKey, workspaceKey: randomUUID(), tabs: [{ kind: 'new' }], active: 'new' };
+      entries.set(workspaceKey, entry);
+      touch(workspaceKey, entry);
+    }
+    const existing = entry.assistantShell;
+    if (existing && !existing.disposed && (existing.state === 'running' || existing.state === 'starting')) {
+      if (existing.state === 'starting') await existing.starting.catch(() => {});
+      if (!existing.disposed && existing.state === 'running') {
+        if (typeof verify === 'function' && await verify() !== entry.key) {
+          await disposeAssistantShell(existing);
+          if (entry.assistantShell === existing) entry.assistantShell = undefined;
+          return unavailable();
+        }
+        return { status: 'ready', terminalId: existing.instance, state: existing.state, message: existing.message };
+      }
+    }
+    if (liveShells.size >= 8) {
+      return { status: 'limit', state: 'failed', message: 'Close another terminal before opening a new one.' };
+    }
+    if (existing) {
+      await disposeAssistantShell(existing);
+      if (entry.assistantShell === existing) entry.assistantShell = undefined;
+    }
+    const shell = {
+      instance: randomUUID(),
+      state: 'starting',
+      message: 'Starting assistant shell…',
+      buffer: '',
+      startOffset: 0,
+      endOffset: 0,
+      truncated: false,
+      exitCode: null,
+      exitSignal: null,
+      disposed: false,
+      transport: null,
+      starting: null,
+    };
+    entry.assistantShell = shell;
+    liveShells.add(shell);
+
+    const decoder = new StringDecoder('utf8');
+    const stripAnsi = createAnsiStripper();
+    const appendOutput = text => {
+      if (!text) return;
+      shell.buffer += text;
+      shell.endOffset += text.length;
+      if (shell.buffer.length > MAX_ASSISTANT_BUFFER) {
+        const dropCount = shell.buffer.length - MAX_ASSISTANT_BUFFER;
+        shell.buffer = shell.buffer.slice(dropCount);
+        shell.startOffset += dropCount;
+        shell.truncated = true;
+      }
+    };
+
+    shell.starting = (async () => {
+      try {
+        if (typeof verify === 'function' && await verify() !== entry.key) throw new Error(noWorkspace);
+        const options = await shellLaunch(cwd, { assistant: true });
+        if (shell.disposed || shutdown) throw new Error(noWorkspace);
+        const transport = await createTransport({ ...options, cols: 120, rows: 32, mode: 'shell' });
+        if (shell.disposed || shutdown) {
+          await transport.close().catch(() => {});
+          return;
+        }
+        shell.transport = transport;
+        const startup = await transport.started;
+        if (!startup.started) {
+          await transport.close().catch(() => {});
+          throw new Error(startup.error === 'PTY_PIDFD_UNAVAILABLE' ? unsafeKernel : 'Could not execute the workspace shell.');
+        }
+        if (typeof verify === 'function' && await verify() !== entry.key) {
+          await transport.close().catch(() => {});
+          throw new Error(noWorkspace);
+        }
+        transport.stdout.on('data', chunk => {
+          if (shell.disposed) return;
+          appendOutput(stripAnsi(decoder.write(chunk)));
+        });
+        transport.stderr.resume();
+        shell.state = 'running';
+        shell.message = 'Shell running';
+        void transport.exited.then(({ code, signal, error }) => {
+          liveShells.delete(shell);
+          if (shell.disposed) return;
+          const tail = decoder.end();
+          if (tail) appendOutput(stripAnsi(tail));
+          const failed = Boolean(error);
+          shell.state = failed ? 'failed' : 'exited';
+          shell.exitCode = code ?? null;
+          shell.exitSignal = signal ?? null;
+          shell.message = failed ? 'Could not start the workspace shell.' :
+            signal ? `Shell exited (${signal}).` : `Shell exited with status ${code}.`;
+        });
+      } catch (error) {
+        liveShells.delete(shell);
+        if (!shell.disposed) {
+          await shell.transport?.close?.().catch(() => {});
+          shell.state = 'failed';
+          shell.message = [noWorkspace, unsafeKernel, 'No executable local shell was found. Check SHELL or your account shell.',
+            'Workspace terminals require /usr/bin/python3.'].includes(error.message)
+            ? error.message
+            : 'Could not start the workspace shell.';
+        }
+      }
+    })();
+
+    await shell.starting;
+    if (shell.disposed || shell.state !== 'running') {
+      return { status: 'unavailable', state: shell.state, message: shell.message };
+    }
+    return { status: 'ready', terminalId: shell.instance, state: shell.state, message: shell.message };
+  }
+
+  function getAssistantShell(workspaceKey, terminalId) {
+    const entry = entries.get(workspaceKey);
+    const shell = entry?.assistantShell;
+    if (!shell || shell.disposed || (terminalId && shell.instance !== terminalId)) return null;
+    return { entry, shell };
+  }
+
+  function writeAssistantShell(workspaceKey, terminalId, text) {
+    const found = getAssistantShell(workspaceKey, terminalId);
+    if (!found) return { status: 'stale', message: 'Terminal instance is no longer available.' };
+    const { shell } = found;
+    if (shell.state !== 'running' || !shell.transport) {
+      return { status: 'unavailable', state: shell.state, message: shell.message || 'Shell is not running.' };
+    }
+    try {
+      const ok = shell.transport.write(text);
+      if (ok === false) return { status: 'unavailable', message: 'Terminal input backpressure; wait and retry.' };
+      return { status: 'accepted', terminalId: shell.instance };
+    } catch {
+      return { status: 'unavailable', message: 'Could not write to the assistant terminal.' };
+    }
+  }
+
+  function readAssistantShell(workspaceKey, terminalId, cursor = 0) {
+    const found = getAssistantShell(workspaceKey, terminalId);
+    if (!found) return { status: 'stale', message: 'Terminal instance is no longer available.' };
+    const { shell } = found;
+    const requested = Number.isInteger(cursor) && cursor >= 0 ? cursor : 0;
+    const truncated = requested < shell.startOffset || (requested === 0 && shell.truncated);
+    const effectiveStart = Math.max(requested, shell.startOffset);
+    const sliceFrom = Math.max(0, effectiveStart - shell.startOffset);
+    const output = sliceFrom < shell.buffer.length ? shell.buffer.slice(sliceFrom) : '';
+    return {
+      status: 'ready',
+      terminalId: shell.instance,
+      state: shell.state,
+      output,
+      cursor: shell.endOffset,
+      truncated,
+      ...(shell.state !== 'running' ? { exitCode: shell.exitCode, exitSignal: shell.exitSignal, message: shell.message } : {}),
+    };
+  }
+
+  function interruptAssistantShell(workspaceKey, terminalId) {
+    const found = getAssistantShell(workspaceKey, terminalId);
+    if (!found) return { status: 'stale', message: 'Terminal instance is no longer available.' };
+    const { shell } = found;
+    if (shell.state !== 'running' || !shell.transport) {
+      return { status: 'unavailable', state: shell.state, message: shell.message || 'Shell is not running.' };
+    }
+    try {
+      shell.transport.write('\x03');
+      return { status: 'accepted', terminalId: shell.instance };
+    } catch {
+      return { status: 'unavailable', message: 'Could not interrupt the assistant terminal.' };
+    }
+  }
+
+  async function closeAssistantShell(workspaceKey, terminalId) {
+    const found = getAssistantShell(workspaceKey, terminalId);
+    if (!found) return { status: 'stale', message: 'Terminal instance is no longer available.' };
+    const { entry, shell } = found;
+    entry.assistantShell = undefined;
+    await disposeAssistantShell(shell);
+    return { status: 'closed', terminalId: shell.instance };
+  }
+
+  function getAssistantShellSnapshot(workspaceKey) {
+    const found = getAssistantShell(workspaceKey, '');
+    if (!found) return { open: false };
+    const { shell } = found;
+    return {
+      open: true,
+      terminalId: shell.instance,
+      state: shell.state,
+      output: shell.buffer,
+      cursor: shell.endOffset,
+      truncated: shell.truncated,
+      exitCode: shell.exitCode,
+      exitSignal: shell.exitSignal,
+      message: shell.message,
+    };
+  }
+
+  async function dropAllAssistantShells() {
+    const work = [];
+    for (const entry of entries.values()) {
+      if (entry.assistantShell) {
+        const shell = entry.assistantShell;
+        entry.assistantShell = undefined;
+        work.push(disposeAssistantShell(shell));
+      }
+    }
+    await Promise.allSettled(work);
+  }
+
   return {
     bind, invalidate, migrate, drop, save, open, layout, close,
+    openAssistantShell,
+    writeAssistantShell,
+    readAssistantShell,
+    interruptAssistantShell,
+    closeAssistantShell,
+    getAssistantShellSnapshot,
+    dropAllAssistantShells,
     suspend(document) { const binding = bindings.get(document); if (binding) hide(binding); },
     relayout(document) {
       const binding = bindings.get(document);
@@ -347,4 +635,4 @@ function createWorkspaceShellHost({ window, drain, createSurface = createTermina
   };
 }
 
-module.exports = { createWorkspaceShellHost, journalMatch, savedWorkspaceKey, projectWorkspaceKey };
+module.exports = { createWorkspaceShellHost, journalMatch, savedWorkspaceKey, projectWorkspaceKey, createAnsiStripper, shellLaunch };

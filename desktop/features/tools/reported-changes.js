@@ -1,23 +1,28 @@
 // Only completed, allowlisted OMP tool projections are eligible. Git changes
 // are a separate worktree view; this never watches or opens arbitrary paths.
-window.createReportedChanges = function createReportedChanges({ icon }) {
+function eligibleReportedChanges(card) {
+  if (!card || card.state !== 'completed') return [];
+  if (card.name === 'edit' && card.editChanges?.kind === 'applied')
+    return (card.editChanges.files || []).filter(file => file?.path && typeof file.diff === 'string')
+      .map((file, i, files) => ({ path: file.path, diff: file.diff, type: 'Edit',
+        limited: i === files.length - 1 && !!card.editChanges.truncated }));
+  if (card.name === 'write' && typeof card.primaryTarget === 'string' && card.primaryTarget.length > 0 && card.primaryTarget.length <= 160)
+    return [{ path: card.primaryTarget, type: 'Write' }];
+  return [];
+}
+
+if (typeof module === 'object' && module.exports) {
+  module.exports = { eligible: eligibleReportedChanges };
+}
+
+if (typeof window === 'object') window.createReportedChanges = function createReportedChanges({ icon }) {
   const list = document.getElementById('reported-changes-list');
   const status = document.getElementById('reported-changes-status');
   let scopeKey, available = false;
   let records = new Map();
   const views = new Map();
   const { reportedPatch, tokensFor, appendCode } = window.ompDiffPreview;
-
-  function eligible(card) {
-    if (!card || card.state !== 'completed') return [];
-    if (card.name === 'edit' && card.editChanges?.kind === 'applied')
-      return (card.editChanges.files || []).filter(file => file?.path && typeof file.diff === 'string')
-        .map((file, i, files) => ({ path: file.path, diff: file.diff, type: 'Edit',
-          limited: i === files.length - 1 && !!card.editChanges.truncated }));
-    if (card.name === 'write' && typeof card.primaryTarget === 'string' && card.primaryTarget.length > 0 && card.primaryTarget.length <= 160)
-      return [{ path: card.primaryTarget, type: 'Write' }];
-    return [];
-  }
+  const eligible = eligibleReportedChanges;
 
   function makeView(change) {
     const li = document.createElement('li');

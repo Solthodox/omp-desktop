@@ -20,6 +20,31 @@ function page(title, message, detail, buttons, replies) {
 }
 
 // Structured extension questions and HTML-backed ask-tool forms use separate OMP wire shapes.
+function validateAskAnswers(questions, answers) {
+  if (!Array.isArray(questions) || !Array.isArray(answers) || answers.length !== questions.length) {
+    return null;
+  }
+  const normalized = [];
+  for (let index = 0; index < questions.length; index++) {
+    const question = questions[index];
+    const answer = answers[index];
+    if (!answer || typeof answer !== 'object' || Array.isArray(answer) || answer.id !== question.id) return null;
+    if (!Array.isArray(answer.selectedOptions) || answer.selectedOptions.length > question.options.length ||
+        new Set(answer.selectedOptions).size !== answer.selectedOptions.length ||
+        !answer.selectedOptions.every(value => question.options.some(option => option.label === value))) return null;
+    if (answer.customInput !== undefined && (typeof answer.customInput !== 'string' ||
+        answer.customInput.length > MAX_ASK_INPUT)) return null;
+    if (!question.multi && (answer.selectedOptions.length > 1 ||
+        (answer.selectedOptions.length > 0 && Boolean(answer.customInput?.trim())))) return null;
+    normalized.push({
+      id: answer.id,
+      selectedOptions: answer.selectedOptions,
+      ...(typeof answer.customInput === 'string' && answer.customInput.length ? { customInput: answer.customInput } : {}),
+    });
+  }
+  return normalized;
+}
+
 function projectAsk(questions) {
   if (!Array.isArray(questions) || !questions.length || questions.length > 32) return null;
   const projected = [];
@@ -202,21 +227,11 @@ class RpcDialogs {
           const result = await this.showAsk({ questions: decision.ask, signal: controller.signal });
           if (!controller.signal.aborted && this.isOwner()) {
             if (result?.cancelled === true) reply = CANCEL;
-            else if (Array.isArray(result?.answers) && result.answers.length === decision.ask.length &&
-                result.answers.every((answer, index) => answer && answer.id === decision.ask[index].id &&
-                  Array.isArray(answer.selectedOptions) && answer.selectedOptions.length <= decision.ask[index].options.length &&
-                  new Set(answer.selectedOptions).size === answer.selectedOptions.length &&
-                  answer.selectedOptions.every(value => decision.ask[index].options.some(option => option.label === value)) &&
-                  (answer.customInput === undefined || typeof answer.customInput === 'string' &&
-                    answer.customInput.length <= MAX_ASK_INPUT) &&
-                  (decision.ask[index].multi || answer.selectedOptions.length <= 1 &&
-                    !(answer.selectedOptions.length && answer.customInput?.trim())))) {
-              reply = { answers: result.answers.map(answer => ({
-                id: answer.id, selectedOptions: answer.selectedOptions,
-                ...(typeof answer.customInput === 'string' && answer.customInput.length ?
-                  { customInput: answer.customInput } : {}),
-              })) };
-            } else limitation = UNSUPPORTED;
+            else {
+              const valid = validateAskAnswers(decision.ask, result?.answers);
+              if (valid) reply = { answers: valid };
+              else limitation = UNSUPPORTED;
+            }
           }
         } catch { limitation = UNSUPPORTED; }
         finally { this.#wait(false); }
@@ -266,4 +281,4 @@ class RpcDialogs {
   }
 }
 
-module.exports = { projectAsk, projectDialog, RpcDialogs };
+module.exports = { projectAsk, projectDialog, RpcDialogs, validateAskAnswers };

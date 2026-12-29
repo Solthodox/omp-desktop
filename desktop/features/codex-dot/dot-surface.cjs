@@ -104,7 +104,7 @@ function createDotSurface({
   }
 
   async function requestMediaGrant(origin) {
-    if (disposed || !isTrustedDotOrigin(origin, env)) return false;
+    if (disposed || !shown || !isTrustedDotOrigin(origin, env)) return false;
     if (mediaGranted) return true;
     if (!mediaPromptPending) {
       mediaPromptPending = Promise.resolve()
@@ -136,6 +136,10 @@ function createDotSurface({
         return;
       }
       if (permission === 'media') {
+        if (!shown) {
+          callback(false);
+          return;
+        }
         const types = Array.isArray(details?.mediaTypes) ? details.mediaTypes : [];
         if (types.length && !types.every(t => t === 'audio' || t === 'video')) {
           callback(false);
@@ -204,7 +208,7 @@ function createDotSurface({
   }
 
   function windowOpenResponse(targetUrl) {
-    if (disposed || contents.isDestroyed() || !isAllowedPopupUrl(targetUrl, env)) {
+    if (disposed || !shown || contents.isDestroyed() || !isAllowedPopupUrl(targetUrl, env)) {
       return { action: 'deny' };
     }
     return {
@@ -266,11 +270,11 @@ function createDotSurface({
   function show(bounds) {
     if (disposed || window.isDestroyed() || contents.isDestroyed() || !validBounds(bounds)) return false;
     ensureLoaded();
+    view.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height });
     if (!shown) {
       window.contentView.addChildView(view);
       shown = true;
     }
-    view.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height });
     if (bounds.focus === true) contents.focus();
     return true;
   }
@@ -303,6 +307,15 @@ function createDotSurface({
     return false;
   }
 
+  function closePopups() {
+    for (const popup of [...popups]) {
+      popups.delete(popup);
+      if (!popup.isDestroyed()) {
+        try { popup.destroy(); } catch { /* ignore */ }
+      }
+    }
+  }
+
   function revokeMediaGrant() {
     mediaGranted = false;
     emit({ mediaGranted: false });
@@ -315,12 +328,7 @@ function createDotSurface({
       try { window.contentView.removeChildView(view); } catch { /* ignore */ }
     }
     shown = false;
-    for (const popup of [...popups]) {
-      popups.delete(popup);
-      if (!popup.isDestroyed()) {
-        try { popup.destroy(); } catch { /* ignore */ }
-      }
-    }
+    closePopups();
     try { unregisterPermissions(); } catch { /* ignore */ }
     if (!contents.isDestroyed()) {
       try { contents.close({ waitForBeforeUnload: false }); } catch { /* ignore */ }
@@ -330,6 +338,7 @@ function createDotSurface({
   return {
     show,
     hide,
+    closePopups,
     control,
     revokeMediaGrant,
     dispose,

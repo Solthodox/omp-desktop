@@ -263,6 +263,9 @@ function createCodexRemoteHost({
   let ready = false;
   let retrying = false;
   let readySince = null;
+  let readySpanId = 0;
+  let mutationEpoch = 0;
+  let verifiedAttachment = null;
   let restartFailures = 0;
   let restartTimer = null;
   let startPromise = null;
@@ -271,6 +274,7 @@ function createCodexRemoteHost({
   let environmentId = null;
   let displayName = '';
   let lastError = '';
+  let lastLookupNote = '';
   let dotInfo = {
     dotId: null,
     threadId: '',
@@ -310,37 +314,70 @@ function createCodexRemoteHost({
     }
   }
 
+  function clearVerifiedAttachment() {
+    verifiedAttachment = null;
+  }
+
+  function setVerifiedAttachment(dotId) {
+    if (child && ready && !dotInfo.adminBlocked && lastAuthSummary.available === true && accountIdentityHash && dotId) {
+      verifiedAttachment = { spanId: readySpanId, accountIdentityHash, dotId };
+    } else {
+      verifiedAttachment = null;
+    }
+  }
+
+  function isAttachmentVerified() {
+    return Boolean(
+      child &&
+      ready &&
+      !dotInfo.adminBlocked &&
+      lastAuthSummary.available === true &&
+      dotInfo.dotAttached === true &&
+      verifiedAttachment &&
+      verifiedAttachment.spanId === readySpanId &&
+      accountIdentityHash &&
+      verifiedAttachment.accountIdentityHash === accountIdentityHash &&
+      dotInfo.dotId &&
+      verifiedAttachment.dotId === dotInfo.dotId,
+    );
+  }
+
   function computeExecutorSnapshot() {
     const running = Boolean(child);
+    const attachmentVerified = isAttachmentVerified();
     let state = 'disconnected';
-    if (!lastCliSummary.available || !lastCliSummary.execServerSupported) {
-      state = 'unavailable';
-    } else if (running && ready) {
+    if (running && ready) {
       state = 'connected';
     } else if (running && retrying) {
       state = 'reconnecting';
     } else if (running || (wantConnected && restartTimer)) {
       state = restartTimer ? 'reconnecting' : 'connecting';
+    } else if (!lastCliSummary.available || !lastCliSummary.execServerSupported) {
+      state = 'unavailable';
     }
 
     let message = lastError;
     if (!message) {
-      if (!lastCliSummary.available) {
+      if (state === 'unavailable' && !lastCliSummary.available) {
         message = 'No installed `codex` CLI was found. Install Codex CLI (`codex login`) to connect this PC to Dot without Codex Desktop.';
-      } else if (!lastCliSummary.execServerSupported) {
+      } else if (state === 'unavailable' && !lastCliSummary.execServerSupported) {
         message = 'Your installed `codex` CLI does not support `exec-server --remote`. Update `codex` CLI to connect this PC to Dot.';
       } else if (!lastAuthSummary.available) {
         message = lastAuthSummary.message || 'Sign in with `codex login` or Codex Desktop before connecting this PC to Dot.';
       } else if (dotInfo.adminBlocked) {
         message = 'Local computer access for Dot is disabled by your workspace administrator.';
-      } else if (state === 'connected' && dotInfo.dotAttached === true) {
-        message = `Connected to ${dotInfo.dotName || 'Dot'} as ${displayName || 'this PC'}. Dot can reach this PC from desktop or phone while OMP Desktop stays open — no Codex Desktop app needed.`;
+      } else if (state === 'connected' && attachmentVerified) {
+        message = lastLookupNote
+          ? `Connected to ${dotInfo.dotName || 'Dot'} as ${displayName || 'this PC'}. ${lastLookupNote}`
+          : `Connected to ${dotInfo.dotName || 'Dot'} as ${displayName || 'this PC'}. Dot can reach this PC from desktop or phone while OMP Desktop stays open — no Codex Desktop app needed.`;
       } else if (state === 'connected' && dotInfo.dotAttached === false) {
         message = dotInfo.otherAttachedName
           ? `This PC is online, while ${dotInfo.dotName || 'Dot'} is attached to ${dotInfo.otherAttachedName}${dotInfo.otherAttachedStatus ? ` (${dotInfo.otherAttachedStatus})` : ''}. Click Attach to Dot to switch.`
           : `This PC is online in Codex Cloud Environments, but not attached to ${dotInfo.dotName || 'Dot'} yet. Click Attach to Dot.`;
       } else if (state === 'connected') {
-        message = `This PC (${displayName || 'local executor'}) is online in Codex Cloud Environments. Open Dot to verify or click Refresh status.`;
+        message = lastLookupNote
+          ? `This PC (${displayName || 'local executor'}) is online in Codex Cloud Environments. ${lastLookupNote}`
+          : `This PC (${displayName || 'local executor'}) is online in Codex Cloud Environments. Open Dot to verify or click Refresh status.`;
       } else if (state === 'connecting') {
         message = 'Connecting this PC to Codex Cloud Environments…';
       } else if (state === 'reconnecting') {
@@ -360,6 +397,7 @@ function createCodexRemoteHost({
         running,
         ready,
         retrying,
+        attachmentVerified,
         displayName,
         dotName: dotInfo.dotName || '',
         dotAttached: dotInfo.dotAttached,
@@ -403,13 +441,14 @@ function createCodexRemoteHost({
     };
   }
 
-  async function probeAuthAndCli() {
+  async function probeAuthAndCli({ commitGuard = null } = {}) {
+    const canCommit = () => !disposed && (!commitGuard || commitGuard());
     const auth = await readCodexAuth({ env });
-    accountIdentityHash = auth.available && typeof auth.accountId === 'string' && auth.accountId.trim()
+    const nextAccountHash = auth.available && typeof auth.accountId === 'string' && auth.accountId.trim()
       ? crypto.createHash('sha256').update(`account:${auth.accountId.trim()}`).digest('hex')
       : '';
     // Never forward tokens, account IDs, or raw file paths to the renderer.
-    lastAuthSummary = {
+    const nextAuthSummary = {
       available: auth.available === true,
       status: auth.available ? 'ready' : (auth.reason || 'error'),
       planType: auth.available && auth.planType ? auth.planType : null,
@@ -419,32 +458,41 @@ function createCodexRemoteHost({
     };
 
     const cli = await findCodexExecutable({ env, fallbackPath });
-    if (!cli) {
-      lastCliSummary = { available: false, source: null, version: '', execServerSupported: false };
-      return { auth, cli: null };
+    let nextCliSummary = { available: false, source: null, version: '', execServerSupported: false };
+    if (cli) {
+      const [versionProbe, helpProbe] = await Promise.all([
+        runner(cli.path, ['--version'], { env, timeoutMs: CLI_PROBE_TIMEOUT_MS }),
+        runner(cli.path, ['exec-server', '--help'], { env, timeoutMs: CLI_PROBE_TIMEOUT_MS }),
+      ]);
+
+      const cliVersion = sanitizeVersion(versionProbe.ok ? versionProbe.stdout.split(/\r?\n/)[0] : '');
+      const helpText = `${helpProbe.stdout}\n${helpProbe.stderr}`;
+      const execServerSupported = helpProbe.ok &&
+        helpText.includes('--remote') &&
+        helpText.includes('--environment-id');
+
+      nextCliSummary = {
+        available: true,
+        source: cli.source,
+        version: cliVersion,
+        execServerSupported,
+      };
     }
 
-    const [versionProbe, helpProbe] = await Promise.all([
-      runner(cli.path, ['--version'], { env, timeoutMs: CLI_PROBE_TIMEOUT_MS }),
-      runner(cli.path, ['exec-server', '--help'], { env, timeoutMs: CLI_PROBE_TIMEOUT_MS }),
-    ]);
-
-    const cliVersion = sanitizeVersion(versionProbe.ok ? versionProbe.stdout.split(/\r?\n/)[0] : '');
-    const helpText = `${helpProbe.stdout}\n${helpProbe.stderr}`;
-    const execServerSupported = helpProbe.ok &&
-      helpText.includes('--remote') &&
-      helpText.includes('--environment-id');
-
-    lastCliSummary = {
-      available: true,
-      source: cli.source,
-      version: cliVersion,
-      execServerSupported,
-    };
+    if (!canCommit()) {
+      return { auth, cli, stale: true };
+    }
+    if (!auth.available || !nextAccountHash || (accountIdentityHash && nextAccountHash !== accountIdentityHash)) {
+      clearVerifiedAttachment();
+    }
+    accountIdentityHash = nextAccountHash;
+    lastAuthSummary = nextAuthSummary;
+    lastCliSummary = nextCliSummary;
     return { auth, cli };
   }
 
-  async function queryDotComputers(auth) {
+  async function queryDotComputers(auth, { commitGuard = null } = {}) {
+    const canCommit = () => !disposed && (!commitGuard || commitGuard());
     let apiBase;
     try {
       apiBase = resolveApiBase(env);
@@ -452,8 +500,23 @@ function createCodexRemoteHost({
       return null;
     }
     const headers = buildAuthHeaders(auth, { noCache: true });
-    const listRes = await requestJson(`${apiBase}/tbo?limit=10&include_room_preview=false`, { headers });
+    let listRes;
+    try {
+      listRes = await requestJson(`${apiBase}/tbo?limit=10&include_room_preview=false`, { headers });
+    } catch {
+      if (canCommit()) lastLookupNote = 'Status check could not reach Dot.';
+      return { errorStatus: 0, cfMitigated: false };
+    }
+    if (!canCommit()) return { stale: true };
     if (!listRes.ok || !Array.isArray(listRes.data?.items)) {
+      if ((listRes.status === 401 || listRes.status === 403) && !listRes.cfMitigated) {
+        clearVerifiedAttachment();
+        lastLookupNote = '';
+      } else {
+        lastLookupNote = listRes.cfMitigated
+          ? 'Status check hit a Cloudflare challenge.'
+          : (listRes.status ? `Status check could not reach Dot (HTTP ${listRes.status}).` : 'Status check could not reach Dot.');
+      }
       return { errorStatus: listRes.status, cfMitigated: listRes.cfMitigated };
     }
     const items = listRes.data.items;
@@ -461,6 +524,8 @@ function createCodexRemoteHost({
       items.find(item => item?.status === 'active') ||
       items[0];
     if (!primary || typeof primary.id !== 'string' || !primary.id) {
+      clearVerifiedAttachment();
+      lastLookupNote = '';
       dotInfo = {
         dotId: null,
         threadId: '',
@@ -478,14 +543,35 @@ function createCodexRemoteHost({
       '';
     const dotName = sanitizeLabel(primary.display_name || 'Dot', 64) || 'Dot';
     const query = threadId ? `?expected_thread_id=${encodeURIComponent(threadId)}` : '';
-    const compRes = await requestJson(`${apiBase}/tbo/${encodeURIComponent(dotId)}/computers${query}`, { headers });
-    if (!compRes.ok || !compRes.data || typeof compRes.data !== 'object') {
-      dotInfo = { ...dotInfo, dotId, threadId, dotName };
+    let compRes;
+    try {
+      compRes = await requestJson(`${apiBase}/tbo/${encodeURIComponent(dotId)}/computers${query}`, { headers });
+    } catch {
+      if (canCommit()) {
+        if (dotInfo.dotId && dotInfo.dotId !== dotId) clearVerifiedAttachment();
+        lastLookupNote = 'Status check could not read Dot’s computers list.';
+        dotInfo = { ...dotInfo, dotId, threadId, dotName };
+      }
       return { found: true, dotId, threadId, dotName, computersUnavailable: true };
+    }
+    if (!canCommit()) return { stale: true };
+    if (!compRes.ok || !compRes.data || typeof compRes.data !== 'object') {
+      if ((compRes.status === 401 || compRes.status === 403) && !compRes.cfMitigated) {
+        clearVerifiedAttachment();
+        lastLookupNote = '';
+      } else {
+        if (dotInfo.dotId && dotInfo.dotId !== dotId) clearVerifiedAttachment();
+        lastLookupNote = compRes.cfMitigated
+          ? 'Status check hit a Cloudflare challenge.'
+          : (compRes.status ? `Status check could not read Dot’s computers list (HTTP ${compRes.status}).` : 'Status check could not read Dot’s computers list.');
+      }
+      dotInfo = { ...dotInfo, dotId, threadId, dotName };
+      return { found: true, dotId, threadId, dotName, computersUnavailable: true, errorStatus: compRes.status, cfMitigated: compRes.cfMitigated };
     }
     const computers = Array.isArray(compRes.data.computers) ? compRes.data.computers : [];
     const userComputers = computers.filter(item => item && item.kind === 'user' && typeof item.environment_id === 'string');
     const installId = installationIdValue || await getInstallationId().catch(() => null);
+    if (!canCommit()) return { stale: true };
     const ours = userComputers.find(item =>
       (environmentId && item.environment_id === environmentId) ||
       (installId && item.installation_id === installId)
@@ -500,6 +586,7 @@ function createCodexRemoteHost({
       item.is_attached === true && (!ours || item.environment_id !== ours.environment_id)
     ) || null;
 
+    lastLookupNote = '';
     dotInfo = {
       dotId,
       threadId: typeof compRes.data.thread_id === 'string' && compRes.data.thread_id ? compRes.data.thread_id : threadId,
@@ -509,6 +596,11 @@ function createCodexRemoteHost({
       otherAttachedStatus: otherAttached && typeof otherAttached.status === 'string' ? sanitizeLabel(otherAttached.status, 32) : '',
       adminBlocked: compRes.data.local_computer_access_disabled_by_admin === true,
     };
+    if (!dotInfo.adminBlocked && dotInfo.dotAttached === true) {
+      setVerifiedAttachment(dotId);
+    } else {
+      clearVerifiedAttachment();
+    }
     return { found: true, dotId, threadId: dotInfo.threadId, dotName, ours, otherAttached };
   }
 
@@ -612,12 +704,14 @@ function createCodexRemoteHost({
           : `This PC is online, but attaching it to ${dotInfo.dotName || 'Dot'} failed (HTTP ${attachRes.status}).`,
       };
     }
+    lastLookupNote = '';
     dotInfo = {
       ...dotInfo,
       dotAttached: true,
       otherAttachedName: '',
       otherAttachedStatus: '',
     };
+    setVerifiedAttachment(dotInfo.dotId);
     return {
       attached: true,
       message: `Connected to ${dotInfo.dotName || 'Dot'} as ${displayName}. Dot can now use this PC without opening Codex Desktop.`,
@@ -666,13 +760,31 @@ function createCodexRemoteHost({
     restartTimer.unref?.();
   }
 
-  async function spawnAndWaitForRendezvous(cli, auth, envId) {
+  async function verifyReconnectedAttachment(proc, spanId) {
+    const guard = () => !disposed && child === proc && ready && readySpanId === spanId;
+    if (!guard()) return;
+    try {
+      const { auth, stale } = await probeAuthAndCli({ commitGuard: guard });
+      if (stale || !guard() || !auth?.available) return;
+      await queryDotComputers(auth, { commitGuard: guard }).catch(() => {
+        if (guard()) lastLookupNote = 'Status check could not reach Dot.';
+      });
+      if (guard()) emitChange();
+    } catch { /* ignore */ }
+  }
+
+  async function spawnAndWaitForRendezvous(cli, auth, envId, { isRestart = false, maySpawn = null, onSpawn = null } = {}) {
     const registryBase = resolveRegistryBase(env);
     const currentAttempt = ++attempt;
     activeAttempt = currentAttempt;
+    mutationEpoch += 1;
+    readySpanId += 1;
+    clearVerifiedAttachment();
+    lastLookupNote = '';
     ready = false;
     retrying = false;
     lastError = '';
+    let hadReadyBefore = Boolean(isRestart);
 
     const homeDir = (typeof env?.HOME === 'string' && env.HOME) ? env.HOME : os.homedir();
     const existingRustLog = typeof env?.RUST_LOG === 'string' ? env.RUST_LOG.trim() : '';
@@ -703,6 +815,7 @@ function createCodexRemoteHost({
       }
     }
 
+    if (maySpawn && !await maySpawn()) return { ok: false };
     const proc = spawner(cli.path, [
       '-c', 'forced_login_method="chatgpt"',
       ...extraArgs,
@@ -717,6 +830,7 @@ function createCodexRemoteHost({
       windowsHide: true,
     });
     child = proc;
+    onSpawn?.(proc);
     emitChange();
 
     let resolveInitial;
@@ -734,13 +848,32 @@ function createCodexRemoteHost({
       if (!event) return;
       if (event.outcome === 'ok') {
         const wasReady = ready;
-        ready = true;
         retrying = false;
         lastError = '';
-        if (!wasReady) readySince = Date.now();
-        settleInitial({ ok: true });
-        emitChange();
+        if (!wasReady) {
+          mutationEpoch += 1;
+          readySpanId += 1;
+          const spanForVerify = readySpanId;
+          clearVerifiedAttachment();
+          lastLookupNote = '';
+          ready = true;
+          readySince = Date.now();
+          settleInitial({ ok: true });
+          emitChange();
+          if (hadReadyBefore) {
+            void verifyReconnectedAttachment(proc, spanForVerify);
+          }
+          hadReadyBefore = true;
+        } else {
+          settleInitial({ ok: true });
+          emitChange();
+        }
       } else {
+        if (ready) hadReadyBefore = true;
+        mutationEpoch += 1;
+        readySpanId += 1;
+        clearVerifiedAttachment();
+        lastLookupNote = '';
         ready = false;
         retrying = true;
         readySince = null;
@@ -757,6 +890,10 @@ function createCodexRemoteHost({
       stdoutReader.flush();
       stderrReader.flush();
       if (child !== proc) return;
+      mutationEpoch += 1;
+      readySpanId += 1;
+      clearVerifiedAttachment();
+      lastLookupNote = '';
       child = null;
       activeAttempt = null;
       ready = false;
@@ -773,6 +910,10 @@ function createCodexRemoteHost({
       if (child !== proc) return;
       const livedReadyMs = readySince ? Date.now() - readySince : 0;
       if (livedReadyMs >= READY_RESET_MS) restartFailures = 0;
+      mutationEpoch += 1;
+      readySpanId += 1;
+      clearVerifiedAttachment();
+      lastLookupNote = '';
       child = null;
       activeAttempt = null;
       ready = false;
@@ -809,6 +950,10 @@ function createCodexRemoteHost({
     if (outcome.timedOut && child === proc && !disposed) {
       const regStatus = await checkRegistryStatus(auth, envId);
       if (regStatus === 'connected' && child === proc) {
+        mutationEpoch += 1;
+        readySpanId += 1;
+        clearVerifiedAttachment();
+        lastLookupNote = '';
         ready = true;
         retrying = false;
         readySince = Date.now();
@@ -822,6 +967,7 @@ function createCodexRemoteHost({
   }
 
   async function startInternal({ allowRestart = false } = {}) {
+    mutationEpoch += 1;
     clearRestartTimer();
     const { auth, cli } = await probeAuthAndCli();
     if (!cli) {
@@ -881,7 +1027,7 @@ function createCodexRemoteHost({
       return { status: 'stopped', message: 'Local PC connection was canceled.', snapshot: computeExecutorSnapshot() };
     }
 
-    const rendezvous = await spawnAndWaitForRendezvous(cli, auth, envId);
+    const rendezvous = await spawnAndWaitForRendezvous(cli, auth, envId, { isRestart: allowRestart });
     if (!rendezvous.ok) {
       if (rendezvous.timedOut && child) {
         const snapshot = computeExecutorSnapshot();
@@ -912,19 +1058,87 @@ function createCodexRemoteHost({
   }
 
   async function inspect({ includeDot = false } = {}) {
-    const { auth } = await probeAuthAndCli();
+    const obsMutation = mutationEpoch;
+    const obsSpan = readySpanId;
+    const obsChild = child;
+    const commitGuard = () => !disposed && mutationEpoch === obsMutation && readySpanId === obsSpan && child === obsChild;
+    const { auth, stale } = await probeAuthAndCli({ commitGuard });
+    if (stale || !commitGuard()) return computeExecutorSnapshot();
     if (auth.available && includeDot) {
-      await queryDotComputers(auth).catch(() => {});
+      await queryDotComputers(auth, { commitGuard }).catch(() => {
+        if (commitGuard()) lastLookupNote = 'Status check could not reach Dot.';
+      });
+      if (!commitGuard()) return computeExecutorSnapshot();
       if (child && environmentId && !ready) {
         const regStatus = await checkRegistryStatus(auth, environmentId);
-        if (regStatus === 'connected' && child) {
+        if (regStatus === 'connected' && commitGuard() && child) {
+          readySpanId += 1;
           ready = true;
           retrying = false;
           readySince = readySince || Date.now();
+          if (dotInfo.dotAttached === true && !dotInfo.adminBlocked && dotInfo.dotId) {
+            setVerifiedAttachment(dotInfo.dotId);
+          }
         }
       }
     }
     return computeExecutorSnapshot();
+  }
+
+  // Startup is not a replay of Connect: it must never register, attach, replace another PC,
+  // or fall through to the manual reconnect policy. Only resume an existing server attachment.
+  async function resumeAttached(binding, signal) {
+    const denied = (forget = false) => ({ status: 'not-resumed', forget, snapshot: computeExecutorSnapshot() });
+    if (!/^[0-9a-f]{64}$/u.test(binding || '') || !signal || signal.aborted || disposed || child || startPromise) return denied();
+    const run = async () => {
+      let owned = null;
+      const current = () => !disposed && !signal.aborted && (owned ? child === owned : !child);
+      const stopOwned = () => { if (owned && child === owned) void stop(); };
+      signal.addEventListener('abort', stopOwned, { once: true });
+      try {
+        const { auth, cli, stale } = await probeAuthAndCli({ commitGuard: current });
+        if (!current() || stale || !cli || !lastCliSummary.execServerSupported) return denied();
+        if (!auth.available || !accountIdentityHash) return denied(['missing', 'unsupported'].includes(auth.reason));
+        const found = await queryDotComputers(auth, { commitGuard: current });
+        if (!current() || !found || found.stale) return denied();
+        if (found.computersUnavailable || Object.hasOwn(found, 'errorStatus')) {
+          return denied(!found.cfMitigated && [401, 403].includes(found.errorStatus));
+        }
+        const install = await getInstallationId();
+        const matches = () => Boolean(found.found && found.ours?.installation_id === install &&
+          found.ours.is_attached === true && !found.otherAttached && !dotInfo.adminBlocked);
+        if (!current()) return denied();
+        if (!matches() || await getBindingKey() !== binding) return denied(true);
+        if (!current()) return denied();
+        const envId = found.ours.environment_id;
+        // The executor reads its own credentials at spawn. Recheck after async MCP preparation too.
+        const maySpawn = async () => {
+          const fresh = await readCodexAuth({ env });
+          return current() && fresh.available && fresh.accountId === auth.accountId && dotInfo.dotId === found.dotId &&
+            dotInfo.dotAttached === true && !dotInfo.adminBlocked && environmentId === envId;
+        };
+        const outcome = await spawnAndWaitForRendezvous(cli, auth, envId, { maySpawn, onSpawn: proc => { owned = proc; } });
+        if (!current() || !outcome.ok) { stopOwned(); return denied(); }
+        // A fresh server read in this ready span is mandatory before granting tool access.
+        const again = await queryDotComputers(auth, { commitGuard: current });
+        if (!current() || !again?.ours || again.dotId !== found.dotId || again.ours.environment_id !== envId ||
+            again.ours.installation_id !== install || again.ours.is_attached !== true ||
+            again.otherAttached || !isAttachmentVerified() || await getBindingKey() !== binding) {
+          stopOwned(); return denied();
+        }
+        if (!current()) { stopOwned(); return denied(); }
+        emitChange();
+        return { status: 'resumed', snapshot: computeExecutorSnapshot() };
+      } catch {
+        stopOwned(); return denied();
+      } finally {
+        signal.removeEventListener('abort', stopOwned);
+      }
+    };
+    const operation = run();
+    startPromise = operation;
+    try { return await operation; }
+    finally { if (startPromise === operation) startPromise = null; }
   }
 
   function start() {
@@ -940,6 +1154,7 @@ function createCodexRemoteHost({
   }
 
   async function attach() {
+    mutationEpoch += 1;
     const { auth, cli } = await probeAuthAndCli();
     if (!cli || !lastCliSummary.execServerSupported) {
       const snapshot = computeExecutorSnapshot();
@@ -962,6 +1177,10 @@ function createCodexRemoteHost({
   }
 
   async function stop() {
+    mutationEpoch += 1;
+    readySpanId += 1;
+    clearVerifiedAttachment();
+    lastLookupNote = '';
     wantConnected = false;
     clearRestartTimer();
     const proc = child;
@@ -982,6 +1201,10 @@ function createCodexRemoteHost({
   }
 
   async function detach() {
+    mutationEpoch += 1;
+    readySpanId += 1;
+    clearVerifiedAttachment();
+    lastLookupNote = '';
     wantConnected = false;
     clearRestartTimer();
     const proc = child;
@@ -1046,6 +1269,10 @@ function createCodexRemoteHost({
   function dispose() {
     if (disposed) return;
     disposed = true;
+    mutationEpoch += 1;
+    readySpanId += 1;
+    clearVerifiedAttachment();
+    lastLookupNote = '';
     wantConnected = false;
     clearRestartTimer();
     const proc = child;
@@ -1071,6 +1298,7 @@ function createCodexRemoteHost({
 
   return {
     inspect,
+    resumeAttached,
     start,
     attach,
     stop,

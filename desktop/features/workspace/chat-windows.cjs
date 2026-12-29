@@ -4,6 +4,7 @@
 // Modal/dialog and preview BrowserWindows are deliberately outside this set.
 function createChatWindows(limit = 8) {
   const entries = new Map();
+  const neverPresented = new Set();
   const closing = new Set();
   const activationWaiters = new Map();
   const viewActivity = new Map();
@@ -42,8 +43,12 @@ function createChatWindows(limit = 8) {
   }
 
   function announce() {
+    let presented = 0;
+    for (const view of entries.keys()) {
+      if (!neverPresented.has(view)) presented += 1;
+    }
     for (const view of entries.keys()) if (!view.webContents.isDestroyed())
-      view.webContents.send('omp:retained-workspaces', { available: entries.size > 1 });
+      view.webContents.send('omp:retained-workspaces', { available: presented > 1 });
     broadcastActivity();
   }
   function settleActivation(view, error) {
@@ -106,6 +111,7 @@ function createChatWindows(limit = 8) {
     view.webContents.on('did-finish-load', announce);
     view.webContents.once('destroyed', () => {
       entries.delete(view);
+      neverPresented.delete(view);
       viewActivity.delete(view);
       if (active === view) active = undefined;
       if (!entries.size) host = undefined;
@@ -141,6 +147,7 @@ function createChatWindows(limit = 8) {
     if (request !== activationRequest || !entries.has(view) || quitting || leaving || host?.isDestroyed() || guard && !guard())
       return { status: 'unavailable' };
     const changed = active !== view;
+    neverPresented.delete(view);
     if (changed) {
       entries.delete(view);
       entries.set(view, entry);
@@ -171,7 +178,7 @@ function createChatWindows(limit = 8) {
   // Reveal is only a navigation to an already retained, same-scope owner. Unlike route(),
   // it must never create or restore a chat on a miss. The row may have expired during ready.
   async function activateExisting(from, to, expectedProfileKey, stillCurrent, signal) {
-    const sameScope = view => entries.get(view)?.profileLifecycle?.missionKey?.() === expectedProfileKey;
+    const sameScope = view => entries.get(view)?.profileLifecycle?.profileScopeKey?.() === expectedProfileKey;
     const valid = () => Boolean(!signal?.aborted && expectedProfileKey && !quitting && !leaving && host && !host.isDestroyed() &&
       entries.has(from) && entries.has(to) && !from.webContents.isDestroyed() && !to.webContents.isDestroyed() &&
       sameScope(from) && sameScope(to) && stillCurrent());
@@ -181,8 +188,48 @@ function createChatWindows(limit = 8) {
   }
   function back(from) {
     if (!entries.has(from) || active !== from || quitting || leaving) return { status: 'unavailable' };
-    const previous = [...entries.keys()].findLast(view => view !== from);
+    const previous = [...entries.keys()].findLast(view => view !== from && !neverPresented.has(view));
     return previous ? activate(previous) : { status: 'unavailable' };
+  }
+  function retainBackground(target, create) {
+    if (quitting || leaving || !host || host.isDestroyed() || !active) {
+      return { status: 'unavailable', message: 'No active workspace window is available.' };
+    }
+    if (target?.id) {
+      for (const [view, entry] of entries) {
+        if (entry.matches(target)) {
+          return { status: 'existing', view, ready: entry.ready };
+        }
+      }
+    }
+    if (entries.size >= limit) {
+      return {
+        status: 'limit',
+        message: 'Workspace limit reached (8 views). Release an unused assistant chat with omp_release or close a chat before opening another.',
+      };
+    }
+    const view = create(target);
+    if (!view || !entries.has(view)) {
+      return { status: 'unavailable', message: 'Could not register background workspace.' };
+    }
+    if (view !== active) neverPresented.add(view);
+    announce();
+    return { status: 'created', view, ready: entries.get(view)?.ready };
+  }
+  function releaseBackground(view) {
+    const entry = entries.get(view);
+    if (!entry) return { status: 'missing' };
+    if (view === active || !neverPresented.has(view)) {
+      return { status: 'detached' };
+    }
+    neverPresented.delete(view);
+    entries.delete(view);
+    viewActivity.delete(view);
+    entry.stop();
+    if (host && !host.isDestroyed()) host.contentView.removeChildView(view);
+    if (!view.webContents.isDestroyed()) view.webContents.close();
+    announce();
+    return { status: 'released' };
   }
   function route(from, target, retain, create) {
     if (!entries.has(from) || active !== from || quitting || leaving)
@@ -264,7 +311,9 @@ function createChatWindows(limit = 8) {
     }
   }
   return {
-    register, route, activateExisting, back, leaveProfile, closeAll, shutdown, drain, resize, waitForActive, reportActivity, markSeen, broadcastActivity,
+    register, route, retainBackground, releaseBackground, activateExisting, back, leaveProfile, closeAll, shutdown, drain, resize, waitForActive, reportActivity, markSeen, broadcastActivity,
+    isNeverPresented: view => neverPresented.has(view),
+    hasView: view => entries.has(view),
     get active() { return active; },
     get size() { return entries.size; },
   };

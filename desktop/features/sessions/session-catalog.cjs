@@ -56,6 +56,7 @@ function listFailure(error) {
 class SessionCatalog {
   #generation = 0;
   #snapshot;
+  #refreshReuse;
   #searchState;
   #previewCache = new Map();
   #filesystemSerial = Promise.resolve();
@@ -74,18 +75,31 @@ class SessionCatalog {
     this.#searchState = undefined;
     this.#previewCache.clear();
     this.#snapshot = undefined;
+    this.#refreshReuse = undefined;
   }
 
   // Trusted host only. Object identity fences dialogs and maintenance workers.
   currentScope() { return this.#snapshot; }
 
   list(options = {}) {
-    const previous = this.#snapshot;
     const refresh = options.cursor === undefined;
-    if (!refresh) return this.#list(options, previous, this.#generation, false);
+    if (!refresh) return this.#list(options, this.#snapshot, this.#generation, false);
+    // A second background refresh can supersede the first while #snapshot is
+    // intentionally unavailable. Preserve the earlier, complete same-request
+    // snapshot solely as a handle-reuse candidate; it is not a current catalog,
+    // page, or source of authority. #list still re-reads and verifies every
+    // journal, storage root and unavailable/duplicate flag before reuse.
+    let key;
+    try { key = JSON.stringify(requestScope(options)); } catch { /* #list reports the invalid request */ }
+    const candidate = this.#snapshot || this.#refreshReuse;
+    const previous = key && candidate?.key === key ? candidate : undefined;
     this.clear();
+    this.#refreshReuse = previous;
     const generation = this.#generation;
-    const run = this.#filesystemSerial.then(() => this.#list(options, previous, generation, true));
+    const run = this.#filesystemSerial.then(() => this.#list(options, previous, generation, true))
+      .finally(() => {
+        if (this.#generation === generation) this.#refreshReuse = undefined;
+      });
     this.#filesystemSerial = run.catch(() => {});
     return run;
   }

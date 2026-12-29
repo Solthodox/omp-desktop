@@ -98,7 +98,11 @@ function createBrowserBridge({ dispatch }) {
           }
           try {
             const workspaceKey = entry.getWorkspaceKey();
-            const result = await dispatch(workspaceKey, payload, readOnly);
+            const isAssistant = typeof entry.assistant === 'function' ? Boolean(entry.assistant()) : entry.assistant === true;
+            const result = await dispatch(workspaceKey, payload, readOnly, {
+              assistant: isAssistant,
+              ...(isAssistant && { current: entry.assistantCurrent, onNavigationAsk: entry.onAssistantNavigationAsk }),
+            });
             res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify(result ?? { status: 'ok' }));
           } catch (error) {
@@ -119,10 +123,10 @@ function createBrowserBridge({ dispatch }) {
   }
 
   return {
-    async issueSession(getWorkspaceKey, { readOnly = false } = {}) {
+    async issueSession(getWorkspaceKey, { readOnly = false, assistant = false, assistantCurrent, onAssistantNavigationAsk } = {}) {
       const url = await ensureStarted();
       const token = randomBytes(32).toString('hex');
-      sessions.set(token, { getWorkspaceKey, readOnly });
+      sessions.set(token, { getWorkspaceKey, readOnly, assistant, assistantCurrent, onAssistantNavigationAsk });
       return {
         url,
         token,

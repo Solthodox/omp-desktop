@@ -591,7 +591,7 @@ function createInteractiveOwner({
     if (record(result) && result.status === 'admitted') projectUserMessage(validated.text, { images: validated.images });
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm Plan mode.' };
   }
-  async function setMode(mode, action, objective, tokenBudget) {
+  async function setMode(mode, action, objective, tokenBudget, admission = null) {
     await requireVerified();
     const needsObjective = mode === 'goal' && (action === 'enter' || action === 'edit');
     const parsedBudget = mode === 'goal' ? parseTokenBudget(tokenBudget) : undefined;
@@ -602,6 +602,7 @@ function createInteractiveOwner({
       return { status: 'refused', message: 'That OMP mode change is unavailable.' };
     if ((action === 'enter' || action === 'edit') && (pendingReview || reviewBusy))
       return { status: 'refused', message: 'Resolve the current plan review before changing modes.' };
+    if (admission && !admission()) return {status:'stale'};
     const result = await request('setMode', {
       mode, action,
       ...(needsObjective ? { objective: objective.trim() } : {}),
@@ -636,6 +637,13 @@ function createInteractiveOwner({
     const result = await request('getChatOptions', { query });
     await requireVerified();
     return sessionId === expected ? result : { status: 'unavailable', message: 'The chat changed. Reopen the picker.' };
+  }
+  async function listAssistantCommands(page) {
+    await requireVerified();
+    const expected = { sessionId, sessionFile, cwd };
+    const result = await request('listAssistantCommands', { ...expected, page });
+    await requireVerified();
+    return sessionId === expected.sessionId && sessionFile === expected.sessionFile ? result : { status: 'unavailable' };
   }
   async function listComposerSkills() {
     if (!supportsNativeDesktopFeatures(version)) return { status: 'unavailable' };
@@ -697,10 +705,11 @@ function createInteractiveOwner({
       return result;
     });
   }
-  async function composerExtendedContext(action) {
+  async function composerExtendedContext(action, admission = null) {
     if (!supportsNativeDesktopFeatures(version) || !['read', 'status', 'on', 'off'].includes(action))
       return { status: 'unavailable' };
     const perform = async expected => {
+      if (admission && !admission()) return {status:'stale'};
       const result = await request('composerExtendedContext', { ...expected, action });
       await requireVerified();
       if (sessionId !== expected.sessionId || sessionFile !== expected.sessionFile) return { status: 'unavailable' };
@@ -710,15 +719,17 @@ function createInteractiveOwner({
     await requireVerified();
     return perform({ sessionId, sessionFile, cwd });
   }
-  async function setComposerAdvisor(enabled) {
+  async function setComposerAdvisor(enabled, admission = null) {
     if (typeof enabled !== 'boolean') throw new Error('Choose Advisor on or Advisor off.');
     return withComposerAction(async expected => {
+      if (admission && !admission()) return { status: 'stale' };
       try { return await request('setComposerAdvisor', { ...expected, enabled }); }
       catch { return { status: 'uncertain', message: 'OMP did not confirm the Advisor change. Check this chat before retrying.' }; }
     });
   }
-  function compactComposerContext() {
+  function compactComposerContext(admission = null) {
     return withComposerAction(async expected => {
+      if (admission && !admission()) return {status:'stale'};
       let result;
       try { result = await request('compactComposerContext', expected, 120000); }
       catch { return { status: 'uncertain', message: 'OMP did not confirm compaction. Check the chat before retrying.' }; }
@@ -792,13 +803,14 @@ function createInteractiveOwner({
     await requireVerified();
     return identity.identity ? sessionFile : undefined;
   }
-  async function setChatOption(choice) {
+  async function setChatOption(choice, admission = null) {
     await requireVerified();
     if (pendingReview || reviewBusy) throw new Error('Resolve the current plan review before changing model options.');
     if (question || composerBusy) throw new Error('Wait for the current question or command to settle.');
     composerBusy = true;
     try {
       const expected = { sessionId, sessionFile, cwd };
+      if (admission && !admission()) return { status: 'stale' };
       const result = await request('setChatOption', { choice, ...expected });
       await requireVerified();
       if (sessionId !== expected.sessionId || sessionFile !== expected.sessionFile)
@@ -926,7 +938,7 @@ function createInteractiveOwner({
       return activeTurn || question ? request('abortTurn') : { status: 'idle' };
     },
     start, send, steer, autoresearch, recoverQuestion, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
-    settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listComposerSkills, invokeComposerSkill, setComposerAdvisor, composerExtendedContext,
+    settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listAssistantCommands, listComposerSkills, invokeComposerSkill, setComposerAdvisor, composerExtendedContext,
     compactComposerContext, listComposerMcp, listCodeReviewTargets, startCodeReview, btwAsk, btwCancel, btwHistory,
     get settingsEnabled() {
       return started && !closed && isOwner() && Boolean(identity) &&

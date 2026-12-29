@@ -220,7 +220,11 @@ test('startup rejects with fixed sanitized reasons and closes the socket', async
   }
 });
 
-test('setup times out with a fixed reason', async () => {
+test('setup times out with a fixed reason', { timeout: 1000 }, async t => {
+  // A real WebSocket keeps the event loop alive, but FakeSocket has no handle.
+  // Keep this test alive while exercising the production unref()'d timer.
+  const keepAlive = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(keepAlive));
   const context = create({ setupTimeoutMs: 10 });
   const started = context.live.start();
   const socket = context.fake.sockets[0];

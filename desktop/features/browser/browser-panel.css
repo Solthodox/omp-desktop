@@ -100,9 +100,41 @@
   animation: omp-browser-pulse 1.6s ease-in-out infinite;
 }
 
+.browser-agent-badge[data-driver="dot"] {
+  background: #9f1239;
+  border-color: #ff334f;
+  color: #ffffff;
+}
+
+.browser-agent-badge[data-driver="dot"]::before {
+  background: #ff334f;
+}
+
+#browser-panel[data-driver="dot"] .browser-toolbar,
+#browser-panel[data-driver="dot"] .browser-stage {
+  border-color: #e11d48;
+}
+
+#tab-browser[data-driver="dot"]::after {
+  content: '';
+  display: inline-block;
+  width: .4rem;
+  height: .4rem;
+  margin-left: .35rem;
+  border-radius: 999px;
+  background: #ff334f;
+  vertical-align: middle;
+}
+
 @keyframes omp-browser-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .browser-agent-badge::before {
+    animation: none;
+  }
 }
 
 .browser-progress {

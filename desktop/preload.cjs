@@ -122,7 +122,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   prompt: (generation, message, images) => ipcRenderer.invoke('omp:prompt', generation, message, images),
   abortTurn: generation => ipcRenderer.invoke('omp:abort-turn', generation),
   steer: (owner, message, images) => ipcRenderer.invoke('omp:steer', owner, message, images),
-  switchInteractive: owner => ipcRenderer.invoke('omp:switch-interactive', owner),
+  switchInteractive: (owner, assistantTicket) => ipcRenderer.invoke('omp:switch-interactive', owner, assistantTicket),
   newPlanChat: owner => ipcRenderer.invoke('omp:new-plan-chat', owner),
   showInteractive: (owner, bounds) => ipcRenderer.invoke('omp:show-interactive', owner, bounds),
   hideInteractive: owner => ipcRenderer.invoke('omp:hide-interactive', owner),
@@ -158,18 +158,6 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   getMascotState: () => ipcRenderer.invoke('omp:get-mascot-state'),
   onMascotState: callback => ipcRenderer.on('omp:mascot-state', (_event, state) => callback(state)),
   onMascotFollowUp: callback => ipcRenderer.on('omp:mascot-follow-up', (_event, text) => callback(text)),
-  missionSnapshot: () => ipcRenderer.invoke('omp:mission-snapshot'),
-  missionReveal: request => ipcRenderer.invoke('omp:mission-reveal', request),
-  onMissionChanged: callback => {
-    const listener = (_event, revision) => callback(revision);
-    ipcRenderer.on('omp:mission-changed', listener);
-    return () => ipcRenderer.removeListener('omp:mission-changed', listener);
-  },
-  onMissionReveal: callback => {
-    const listener = (_event, source) => callback(source);
-    ipcRenderer.on('omp:mission-reveal-source', listener);
-    return () => ipcRenderer.removeListener('omp:mission-reveal-source', listener);
-  },
   onChatActivityState: callback => ipcRenderer.on('omp:chat-activity-state', (_event, state) => callback(state)),
   onPreviewContextReady: callback => ipcRenderer.on('omp:preview-context-ready', (_event, update) => callback(update)),
   openWorkspaceBrowser: lease => ipcRenderer.invoke('omp:workspace-browser-open', lease),
@@ -194,6 +182,33 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   codexDotComputerAction: (action, payload = null) => ipcRenderer.invoke('omp:codex-dot-computer-action', action, payload),
   codexDotComputerPreview: () => ipcRenderer.invoke('omp:codex-dot-computer-preview'),
   onCodexDotState: callback => ipcRenderer.on('omp:codex-dot-state', (_event, state) => callback(state)),
+  assistantSnapshot: () => ipcRenderer.invoke('omp:assistant-snapshot'),
+  assistantGrant: request => ipcRenderer.invoke('omp:assistant-grant', request),
+  assistantRevoke: () => ipcRenderer.invoke('omp:assistant-revoke'),
+  assistantReveal: request => ipcRenderer.invoke('omp:assistant-reveal', request),
+  assistantStop: request => ipcRenderer.invoke('omp:assistant-stop', request),
+  assistantPrepared: reply => ipcRenderer.invoke('omp:assistant-prepared', reply),
+  assistantReady: () => ipcRenderer.invoke('omp:assistant-ready'),
+  assistantResourceSnapshot: request => ipcRenderer.invoke('omp:assistant-resource-snapshot', request),
+  assistantBrowserLayout: request => ipcRenderer.invoke('omp:assistant-browser-layout', request),
+  assistantBrowserInput: input => ipcRenderer.send('omp:assistant-browser-input', input),
+  onAssistantBrowserFrame: callback => ipcRenderer.on('omp:assistant-browser-frame', (_event, jpeg) => callback(jpeg)),
+  assistantSyncCustomWorkspaces: dirs => ipcRenderer.invoke('omp:assistant-sync-custom-workspaces', dirs),
+  onAssistantChanged: callback => {
+    const listener = (_event, revision) => callback(revision);
+    ipcRenderer.on('omp:assistant-changed', listener);
+    return () => ipcRenderer.removeListener('omp:assistant-changed', listener);
+  },
+  onAssistantPrepare: callback => {
+    const listener = (_event, request) => callback(request);
+    ipcRenderer.on('omp:assistant-prepare', listener);
+    return () => ipcRenderer.removeListener('omp:assistant-prepare', listener);
+  },
+  onAssistantRevealSurface: callback => {
+    const listener = (_event, request) => callback(request);
+    ipcRenderer.on('omp:assistant-reveal-surface', listener);
+    return () => ipcRenderer.removeListener('omp:assistant-reveal-surface', listener);
+  },
   getBrowserPrefs: () => ipcRenderer.invoke('omp:browser-prefs'),
   updateBrowserPrefs: patch => ipcRenderer.invoke('omp:update-browser-prefs', patch),
   computerUseStatus: () => ipcRenderer.invoke('omp:computer-use-status'),

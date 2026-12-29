@@ -245,6 +245,44 @@ test('refresh cannot silently rebind a selected handle to a replacement with the
   assert.equal((await catalog.resolve(replacement.handle)).status, 'unavailable');
 });
 
+test('overlapping same-scope catalog refreshes reuse only freshly reverified journal handles', async t => {
+  const root = scratch(t), opts = { ...scope(root), sessionDir: 'flat' };
+  const dir = path.join(root, 'flat'), catalog = new SessionCatalog();
+  const original = journal(dir, root, 'original');
+  const [row] = await rows(catalog, opts);
+  const first = catalog.list(opts), latest = catalog.list(opts);
+  assert.equal((await catalog.resolve(row.handle)).status, 'unavailable', 'no current catalog during refresh');
+  assert.equal((await first).status, 'unavailable');
+  const after = await latest;
+  assert.equal(after.status, 'ready');
+  assert.equal(after.sessions[0].handle, row.handle, 'same journal retained selected handle through overlap');
+  assert.equal((await catalog.resolve(row.handle)).status, 'ready');
+
+  // A replacement is never accepted, even when several refreshes overlap.
+  fs.renameSync(original.file, original.file + '.bak');
+  journal(dir, root, 'replacement', { id: original.id });
+  const a = catalog.list(opts), b = catalog.list(opts);
+  await a;
+  const [replacement] = (await b).sessions;
+  assert.notEqual(replacement.handle, row.handle);
+  assert.equal((await catalog.resolve(row.handle)).status, 'unavailable');
+
+  // Changing scope or explicitly clearing between refreshes must discard
+  // reuse candidates, even if a later scan returns an old same-ID journal.
+  const oldScope = catalog.list(opts);
+  const otherScope = catalog.list({ ...opts, profile: { mode: 'default' } });
+  const returnScope = catalog.list(opts);
+  await Promise.all([oldScope, otherScope]);
+  const [returned] = (await returnScope).sessions;
+  assert.notEqual(returned.handle, replacement.handle);
+  assert.equal((await catalog.resolve(replacement.handle)).status, 'unavailable');
+  const pending = catalog.list(opts);
+  catalog.clear();
+  await pending;
+  const [cleared] = await rows(catalog, opts);
+  assert.notEqual(cleared.handle, returned.handle);
+});
+
 test('50-row stable snapshots, path tie-breaks and opaque scope-bound continuation', async t => {
   const root = scratch(t), opts = { ...scope(root), sessionDir: 'flat' }, catalog = new SessionCatalog();
   const dir = path.join(root, 'flat'), expected = [];

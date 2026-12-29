@@ -1,5 +1,6 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const { getCodexDotPrefs, updateCodexDotPrefs, sanitizeDotName, DEFAULTS } = require('./preferences.cjs');
 const { isSafeExternalUrl, resolveDotHomeUrl } = require('./dot-url.cjs');
 const { createCodexRemoteHost } = require('./remote-host.cjs');
@@ -41,10 +42,10 @@ function toSurfaceBounds(document, bounds, contentBounds) {
   }
   const zoom = typeof document?.getZoomFactor === 'function' ? document.getZoomFactor() : 1;
   if (!Number.isFinite(zoom) || zoom <= 0) return null;
-  const x = Math.max(0, Math.floor(bounds.x * zoom));
-  const y = Math.max(0, Math.floor(bounds.y * zoom));
-  const right = Math.min(contentBounds.width, Math.ceil((bounds.x + bounds.width) * zoom));
-  const bottom = Math.min(contentBounds.height, Math.ceil((bounds.y + bounds.height) * zoom));
+  const x = Math.max(0, Math.ceil(bounds.x * zoom));
+  const y = Math.max(0, Math.ceil(bounds.y * zoom));
+  const right = Math.min(contentBounds.width, Math.floor((bounds.x + bounds.width) * zoom));
+  const bottom = Math.min(contentBounds.height, Math.floor((bounds.y + bounds.height) * zoom));
   if (right <= x || bottom <= y) return null;
   return { x, y, width: right - x, height: bottom - y, ...(bounds.focus === true ? { focus: true } : {}) };
 }
@@ -73,6 +74,7 @@ function createCodexDotHost({
   computerHost,
   computerHostFactory,
   computerEnabled = () => true,
+  assistantHost = null,
   onState = () => {},
 }) {
   if (!userDataDir) throw new TypeError('userDataDir is required');
@@ -81,6 +83,7 @@ function createCodexDotHost({
   let pendingPrefs = null;
   let surface = null;
   let surfaceGeneration = 0;
+  let presentationGeneration = 0;
   let active = false;
   let workspaceOwner = null;
   let visible = false;
@@ -88,6 +91,110 @@ function createCodexDotHost({
   let suspendedBounds = null;
   let disposed = false;
   let latestRemoteSnapshot = null;
+  let startupScope = '', startupEpoch = 0, startupAttempted = false, startupController = null;
+  let startupOwned = false, startupNote = '', startupRestore = null, startupPreferenceBusy = false, startupClearFailed = false;
+
+  function cancelStartup() {
+    ++startupEpoch;
+    startupController?.abort();
+    startupController = null;
+  }
+
+  // Losing an explicit grant must win over queued verification, UI confirmation and shutdown.
+  async function forgetStartup(note = '') {
+    cancelStartup();
+    startupNote = note;
+    if (prefs.startupConnection || startupClearFailed) {
+      // Fail closed in memory immediately; an unwritable disk must never block Disconnect.
+      prefs = { ...prefs, startupConnection: null };
+      try {
+        prefs = await updateCodexDotPrefs(userDataDir, { startupConnection: null });
+        startupClearFailed = false;
+      } catch {
+        startupClearFailed = true;
+        startupNote = 'Startup is blocked for this run, but the saved choice could not be cleared. Fix preference storage and turn it off before restarting.';
+      }
+    }
+    broadcast();
+  }
+
+  function setStartupScope(key) {
+    const next = typeof key === 'string' && key
+      ? createHash('sha256').update('omp-dot-startup-profile-v1\0').update(key).digest('hex') : '';
+    if (disposed || startupScope === next) return startupRestore;
+    cancelStartup();
+    startupScope = next;
+    if (startupOwned) {
+      startupNote = 'The startup connection ended because the active profile changed.';
+      startupOwned = false;
+      void executorHost.stop().catch(() => {});
+    }
+    broadcast();
+    if (!next || startupAttempted) return startupRestore;
+    const epoch = startupEpoch;
+    const ready = () => !disposed && epoch === startupEpoch && startupScope === next;
+    startupRestore = (async () => {
+      await ensurePrefs();
+      if (!ready() || startupAttempted) return;
+      startupAttempted = true; // Exactly once on a resolved launch scope. No polling / retry.
+      const saved = prefs.startupConnection;
+      if (startupClearFailed || !prefs.enabled || !saved || saved.scope !== next) { broadcast(); return; }
+      const controller = new AbortController();
+      startupController = controller;
+      startupNote = 'Verifying the saved PC connection…';
+      broadcast();
+      const result = await executorHost.resumeAttached(saved.binding, controller.signal);
+      if (!ready() || controller.signal.aborted) return;
+      if (result.status === 'resumed') {
+        startupOwned = true;
+        startupNote = 'PC reconnected at startup.';
+        if (result.snapshot) await syncComputerRemote(result.snapshot);
+      } else if (result.forget) {
+        await forgetStartup('Startup connection turned off: the account, Dot or attachment is no longer authorized.');
+      } else {
+        startupNote = 'Could not verify the saved connection. Use Connect this PC to retry manually.';
+      }
+    })().catch(() => { if (ready()) startupNote = 'Could not restore or update the saved connection. Check Settings.'; })
+      .finally(() => { if (ready()) startupController = null; broadcast(); });
+    return startupRestore;
+  }
+
+  async function startupPreference(action) {
+    if (startupPreferenceBusy) return { status: 'busy', ...snapshot() };
+    startupPreferenceBusy = true;
+    try {
+      if (action === 'startup-off') {
+        await forgetStartup('Automatic connection is off. A current connection stays open.');
+        return { status: 'ready', ...snapshot() };
+      }
+      if (!startupScope || !prefs.enabled) return { status: 'unavailable', ...snapshot() };
+      cancelStartup();
+      const epoch = startupEpoch;
+      const scope = startupScope;
+      const current = () => !disposed && epoch === startupEpoch && prefs.enabled && startupScope === scope;
+      const verifiedBinding = async () => {
+        const info = await executorHost.inspect({ includeDot: true });
+        if (!current() || !isSnapshotAttached(info) || info.executor.attachmentVerified !== true) return '';
+        const binding = await executorHost.getBindingKey();
+        return current() && /^[0-9a-f]{64}$/u.test(binding) ? binding : '';
+      };
+      const binding = await verifiedBinding();
+      if (!binding) return { status: 'unavailable', message: 'Connect this PC to the intended Dot first.', ...snapshot() };
+      const ok = await confirm({ type: 'question', title: 'Reconnect this PC when OMP Desktop starts?',
+        message: 'Let this Dot run commands and access files on this PC after OMP Desktop starts in this profile?',
+        detail: 'Only the same account, Dot, installation and still-attached PC can reconnect. Computer Use and OMP chat access are separate choices. Disable this in Settings or disconnect this PC to forget it.',
+        confirmLabel: 'Reconnect on startup' });
+      if (!ok) return { status: 'canceled', ...snapshot() };
+      if (startupClearFailed || !current() || await verifiedBinding() !== binding || !current()) return { status: 'stale', ...snapshot() };
+      prefs = await updateCodexDotPrefs(userDataDir, { startupConnection: { binding, scope } });
+      if (!current()) { await forgetStartup(); return { status: 'stale', ...snapshot() }; }
+      startupNote = 'This PC will reconnect when OMP Desktop starts in this profile.';
+      broadcast();
+      return { status: 'ready', ...snapshot() };
+    } catch {
+      return { status: 'unavailable', message: 'Could not save the PC startup preference.', ...snapshot() };
+    } finally { startupPreferenceBusy = false; }
+  }
 
   const homeUrl = resolveDotHomeUrl(env);
   let surfaceState = {
@@ -100,8 +207,15 @@ function createCodexDotHost({
     crashed: false,
   };
 
+  const assistantTools = assistantHost ? {
+    instructions: assistantHost.instructions,
+    hasTool: name => typeof name === 'string' && name.startsWith('omp_'),
+    listTools: (providerId, meta) => assistantHost.listTools(providerId, meta),
+    call: (providerId, name, args, signal) => assistantHost.call(providerId, name, args, signal),
+  } : null;
+
   const dotComputerHost = computerHost || (computerHostFactory
-    ? computerHostFactory({ userDataDir, env, executablePath, confirm, isGlobalEnabled: () => computerEnabled?.() === true, onState: () => broadcast() })
+    ? computerHostFactory({ userDataDir, env, executablePath, confirm, isGlobalEnabled: () => computerEnabled?.() === true, onState: () => broadcast(), assistantTools })
     : createCodexDotComputerHost({
       userDataDir,
       env,
@@ -109,15 +223,77 @@ function createCodexDotHost({
       confirm,
       isGlobalEnabled: () => computerEnabled?.() === true,
       onState: () => broadcast(),
+      assistantTools,
     }));
 
   let computerSyncQueue = Promise.resolve();
-  function syncComputerRemote(remoteSnapshot) {
+  let remoteSyncEpoch = 0;
+  let inFlightRemoteStatus = null; // { includeDot: boolean, promise: Promise }
+  let queuedFullRemoteStatus = null; // Promise | null
+
+  function isSnapshotAttached(remoteSnapshot) {
+    const verified = remoteSnapshot?.executor?.attachmentVerified !== undefined
+      ? remoteSnapshot.executor.attachmentVerified === true
+      : remoteSnapshot?.executor?.dotAttached === true;
+    return Boolean(
+      prefs.enabled &&
+      remoteSnapshot?.executor?.state === 'connected' &&
+      remoteSnapshot?.executor?.running === true &&
+      remoteSnapshot?.executor?.ready === true &&
+      verified &&
+      remoteSnapshot?.auth?.available === true &&
+      !remoteSnapshot?.executor?.adminBlocked,
+    );
+  }
+
+  function syncComputerRemote(remoteSnapshot, { expectedEpoch = null } = {}) {
+    if (expectedEpoch !== null && expectedEpoch !== remoteSyncEpoch) {
+      return computerSyncQueue;
+    }
+    const syncEpoch = ++remoteSyncEpoch;
+    latestRemoteSnapshot = remoteSnapshot;
+    const attached = isSnapshotAttached(remoteSnapshot);
+    const dotName = typeof remoteSnapshot?.executor?.dotName === 'string'
+      ? remoteSnapshot.executor.dotName
+      : (prefs.dotName || '');
+    if (!attached) {
+      assistantHost?.setProviderState?.('dot', {
+        enabled: Boolean(prefs.enabled),
+        connected: false,
+        binding: '',
+        dotName,
+      });
+    }
     computerSyncQueue = computerSyncQueue.then(async () => {
       if (disposed || !remoteSnapshot) return;
       const binding = typeof executorHost.getBindingKey === 'function'
         ? await executorHost.getBindingKey().catch(() => '')
         : '';
+      if (disposed || syncEpoch !== remoteSyncEpoch) return;
+      const saved = prefs.startupConnection;
+      const lost = remoteSnapshot.auth?.available === false && ['missing', 'unsupported'].includes(remoteSnapshot.auth.status);
+      if (saved && (lost || remoteSnapshot.executor?.adminBlocked === true ||
+          remoteSnapshot.executor?.dotAttached === false || (binding && binding !== saved.binding))) {
+        const owned = startupOwned; startupOwned = false;
+        await forgetStartup('Startup connection turned off: the account, Dot or attachment changed.');
+        if (owned) await executorHost.stop();
+        if (disposed || syncEpoch !== remoteSyncEpoch) return;
+      }
+      if (attached && binding) {
+        assistantHost?.setProviderState?.('dot', {
+          enabled: Boolean(prefs.enabled),
+          connected: true,
+          binding,
+          dotName,
+        });
+      } else {
+        assistantHost?.setProviderState?.('dot', {
+          enabled: Boolean(prefs.enabled),
+          connected: false,
+          binding: '',
+          dotName,
+        });
+      }
       await dotComputerHost.setRemoteState(remoteSnapshot, binding);
     }).catch(() => {});
     return computerSyncQueue;
@@ -127,6 +303,12 @@ function createCodexDotHost({
     return {
       enabled: prefs.enabled,
       persistSession: prefs.persistSession,
+      startupConnection: {
+        enabled: Boolean(prefs.startupConnection) || startupClearFailed,
+        matchingScope: Boolean(startupScope && prefs.startupConnection?.scope === startupScope),
+        canEnable: Boolean(startupScope && isSnapshotAttached(latestRemoteSnapshot)),
+        message: startupNote,
+      },
       dotName: prefs.dotName || '',
       active: prefs.enabled && active,
       visible: prefs.enabled && visible,
@@ -160,7 +342,6 @@ function createCodexDotHost({
     ...(fetchImpl ? { fetchImpl } : {}),
     prepareCodexConnection: () => dotComputerHost.codexConnection(),
     onChange: nextRemote => {
-      latestRemoteSnapshot = nextRemote;
       if (nextRemote?.executor?.dotName) {
         rememberDotName(nextRemote.executor.dotName, { authoritative: true });
       }
@@ -174,6 +355,7 @@ function createCodexDotHost({
     pendingPrefs ||= getCodexDotPrefs(userDataDir).then(value => {
       prefs = value;
       prefsLoaded = true;
+      assistantHost?.setProviderState?.('dot', { enabled: Boolean(prefs.enabled), dotName: prefs.dotName || '' });
       return prefs;
     }).finally(() => { pendingPrefs = null; });
     return pendingPrefs;
@@ -208,17 +390,24 @@ function createCodexDotHost({
       persist: prefs.persistSession,
       env,
       confirmMediaAccess: async origin => {
-        if (disposed || !prefs.enabled || generation !== surfaceGeneration) return false;
+        const owner = workspaceOwner;
+        const presGen = presentationGeneration;
+        if (disposed || !prefs.enabled || !active || !visible || generation !== surfaceGeneration) {
+          return false;
+        }
         let host = 'chatgpt.com';
         try { host = new URL(origin).host || host; } catch { /* ignore */ }
         const approved = Boolean(await confirm({
           type: 'question',
           title: 'Allow microphone for Codex Dot?',
           message: `Allow ${host} to use your microphone for a live call with Dot?`,
-          detail: 'Audio is sent directly to OpenAI’s ChatGPT Dot voice service inside this isolated view. This grant ends when this embedded chat is closed, you leave the Dot tab, or its session is cleared. Closing the chat does not disconnect the PC. OMP chats and local tools are not granted microphone access.',
+          detail: 'Audio is sent directly to OpenAI’s ChatGPT Dot voice service inside this isolated view. An approved call can continue when you switch chats. End the call in Dot or close the embedded chat to stop it. Closing the chat does not disconnect the PC. OMP chats and local tools are not granted microphone access.',
           confirmLabel: 'Allow microphone',
         }));
-        return approved && !disposed && generation === surfaceGeneration;
+        return approved && !disposed && prefs.enabled && active &&
+          workspaceOwner === owner &&
+          presentationGeneration === presGen &&
+          generation === surfaceGeneration;
       },
       onState: next => {
         if (disposed || generation !== surfaceGeneration) return;
@@ -242,15 +431,21 @@ function createCodexDotHost({
   async function setEnabled(enabled) {
     if (typeof enabled !== 'boolean') return { status: 'invalid' };
     await ensurePrefs();
-    prefs = await updateCodexDotPrefs(userDataDir, { enabled });
+    if (!enabled) { cancelStartup(); startupOwned = false; startupNote = ''; }
+    prefs = await updateCodexDotPrefs(userDataDir, { enabled, ...(!enabled ? { startupConnection: null } : {}) });
     if (!enabled) {
+      ++remoteSyncEpoch;
       active = false;
       workspaceOwner = null;
+      ++presentationGeneration;
       disposeSurface();
+      assistantHost?.setProviderState?.('dot', { enabled: false, connected: false, binding: '' });
       await dotComputerHost.disable?.().catch(() => {});
       if (typeof executorHost.stop === 'function' && executorHost.isRunning?.()) {
         await executorHost.stop().catch(() => {});
       }
+    } else {
+      assistantHost?.setProviderState?.('dot', { enabled: true, dotName: prefs.dotName || '' });
     }
     broadcast();
     return { status: 'ready', ...snapshot() };
@@ -278,14 +473,18 @@ function createCodexDotHost({
   }
 
   async function open(owner = null) {
-    // Different workspace renderers share one main window, never a chat guest.
-    if (workspaceOwner !== owner) disposeSurface();
-    workspaceOwner = owner;
+    if (workspaceOwner !== owner || !active) {
+      workspaceOwner = owner;
+      ++presentationGeneration;
+    }
+    const presGen = presentationGeneration;
     const generation = surfaceGeneration;
     if (!prefsLoaded) await ensurePrefs();
-    if (generation !== surfaceGeneration) return { status: 'unavailable' };
+    if (presGen !== presentationGeneration || generation !== surfaceGeneration || workspaceOwner !== owner) {
+      return { status: 'unavailable' };
+    }
     if (!prefs.enabled) {
-      return { status: 'disabled', message: 'Enable Codex Dot in Settings → Integrations → Codex Dot first.' };
+      return { status: 'disabled', message: 'Enable AI Assistant in Settings → Integrations → AI Assistant first.' };
     }
     if (disposed) return { status: 'unavailable' };
     active = true;
@@ -297,7 +496,8 @@ function createCodexDotHost({
     if (deactivate) {
       active = false;
       workspaceOwner = null;
-      disposeSurface();
+      ++presentationGeneration;
+      surface?.closePopups?.();
     }
     visible = false;
     lastBounds = null;
@@ -305,6 +505,15 @@ function createCodexDotHost({
     surface?.hide();
     broadcast();
     return { status: 'ready', ...snapshot() };
+  }
+
+  function resetProfile() {
+    if (disposed) return;
+    active = false;
+    workspaceOwner = null;
+    ++presentationGeneration;
+    disposeSurface();
+    broadcast();
   }
 
   function ownsWorkspace(owner) {
@@ -334,9 +543,13 @@ function createCodexDotHost({
   }
 
   async function layout(document, bounds) {
+    const presGen = presentationGeneration;
     const generation = surfaceGeneration;
+    const owner = workspaceOwner;
     if (!prefsLoaded) await ensurePrefs();
-    if (generation !== surfaceGeneration) return { status: 'hidden' };
+    if (presGen !== presentationGeneration || generation !== surfaceGeneration || workspaceOwner !== owner) {
+      return { status: 'hidden' };
+    }
     if (disposed || !prefs.enabled || !active) {
       surface?.hide();
       visible = false;
@@ -360,9 +573,13 @@ function createCodexDotHost({
   }
 
   async function control(action) {
+    const presGen = presentationGeneration;
     const generation = surfaceGeneration;
+    const owner = workspaceOwner;
     if (!prefsLoaded) await ensurePrefs();
-    if (generation !== surfaceGeneration) return { status: 'unavailable' };
+    if (presGen !== presentationGeneration || generation !== surfaceGeneration || workspaceOwner !== owner) {
+      return { status: 'unavailable' };
+    }
     if (!prefs.enabled) return { status: 'disabled' };
     if (disposed) return { status: 'unavailable' };
     if (action === 'open-chat') {
@@ -409,6 +626,9 @@ function createCodexDotHost({
       confirmLabel: 'Clear Dot session',
     }));
     if (!approved) return { status: 'canceled', ...snapshot() };
+    await forgetStartup();
+    if (startupOwned) { startupOwned = false; await executorHost.stop(); }
+    await dotComputerHost.revoke?.('Dot session was cleared.');
     const wasOpen = Boolean(surface);
     const wasVisible = visible;
     const prevBounds = lastBounds;
@@ -423,6 +643,7 @@ function createCodexDotHost({
     if (prefs.dotName) {
       prefs = await updateCodexDotPrefs(userDataDir, { dotName: '' }).catch(() => ({ ...prefs, dotName: '' }));
     }
+    await assistantHost?.revoke?.('Codex Dot session was cleared.', { forget: true }).catch(() => {});
     if (wasOpen && prefs.enabled && active && generation === surfaceGeneration) {
       const next = ensureSurface();
       if (wasVisible && prevBounds && next?.show(prevBounds)) {
@@ -434,16 +655,28 @@ function createCodexDotHost({
     return { status: 'cleared', message: 'Codex Dot session cleared.', ...snapshot() };
   }
 
-  async function remoteStatus({ includeDot = false } = {}) {
-    await ensurePrefs();
+  function formatRemoteStatusResult(info) {
+    return {
+      status: 'ready',
+      ...info,
+      dotName: prefs.dotName || info?.executor?.dotName || '',
+      computer: dotComputerHost.status(),
+    };
+  }
+
+  async function runRemoteStatusOnce(includeDot) {
+    const startEpoch = remoteSyncEpoch;
     try {
       const info = await executorHost.inspect({ includeDot: Boolean(includeDot) });
-      latestRemoteSnapshot = info;
+      if (disposed || startEpoch !== remoteSyncEpoch) {
+        const current = latestRemoteSnapshot || info;
+        return formatRemoteStatusResult(current);
+      }
       if (info?.executor?.dotName) {
         rememberDotName(info.executor.dotName, { authoritative: true });
       }
-      await syncComputerRemote(info);
-      return { status: 'ready', ...info, dotName: prefs.dotName || info?.executor?.dotName || '', computer: dotComputerHost.status() };
+      await syncComputerRemote(info, { expectedEpoch: startEpoch });
+      return formatRemoteStatusResult(latestRemoteSnapshot || info);
     } catch {
       return {
         status: 'unavailable',
@@ -454,6 +687,7 @@ function createCodexDotHost({
           running: false,
           ready: false,
           retrying: false,
+          attachmentVerified: false,
           displayName: '',
           dotName: '',
           dotAttached: null,
@@ -466,11 +700,36 @@ function createCodexDotHost({
     }
   }
 
+  async function remoteStatus({ includeDot = false } = {}) {
+    await ensurePrefs();
+    const wantFull = Boolean(includeDot);
+    if (inFlightRemoteStatus) {
+      if (!wantFull || inFlightRemoteStatus.includeDot) {
+        return inFlightRemoteStatus.promise;
+      }
+      if (!queuedFullRemoteStatus) {
+        const prior = inFlightRemoteStatus.promise;
+        queuedFullRemoteStatus = prior.catch(() => {}).then(() => {
+          queuedFullRemoteStatus = null;
+          return remoteStatus({ includeDot: true });
+        });
+      }
+      return queuedFullRemoteStatus;
+    }
+    const promise = runRemoteStatusOnce(wantFull).finally(() => {
+      if (inFlightRemoteStatus?.promise === promise) inFlightRemoteStatus = null;
+    });
+    inFlightRemoteStatus = { includeDot: wantFull, promise };
+    return promise;
+  }
+
   async function remoteAction(action) {
     await ensurePrefs();
     if (!prefs.enabled) {
-      return { status: 'disabled', message: 'Enable Codex Dot in Settings → Integrations → Codex Dot first.' };
+      return { status: 'disabled', message: 'Enable AI Assistant in Settings → Integrations → AI Assistant first.' };
     }
+    if (action === 'startup-on' || action === 'startup-off') return startupPreference(action);
+    if (startupController && ['start', 'attach'].includes(action)) return { status: 'busy', message: 'Checking the saved startup connection.' };
     if (!['start', 'stop', 'attach', 'detach'].includes(action)) return { status: 'invalid' };
     if (action === 'start') {
       const current = await executorHost.inspect({ includeDot: true });
@@ -484,7 +743,10 @@ function createCodexDotHost({
       if (current.executor.adminBlocked) {
         return { status: 'error', message: current.executor.message, snapshot: current };
       }
-      if (current.executor.running && current.executor.ready && current.executor.dotAttached === true) {
+      const currentVerified = current.executor.attachmentVerified !== undefined
+        ? current.executor.attachmentVerified === true
+        : current.executor.dotAttached === true;
+      if (current.executor.running && current.executor.ready && currentVerified) {
         return { status: 'already-running', message: current.executor.message, snapshot: current };
       }
       const otherNote = current.executor.otherAttachedName
@@ -542,6 +804,7 @@ function createCodexDotHost({
       const current = await executorHost.inspect({ includeDot: false });
       latestRemoteSnapshot = current;
       if (!current.executor.running) {
+        await forgetStartup(); startupOwned = false;
         return { status: 'stopped', message: 'This PC is already disconnected.', snapshot: current };
       }
       const approved = Boolean(await confirm({
@@ -552,6 +815,7 @@ function createCodexDotHost({
         confirmLabel: 'Disconnect',
       }));
       if (!approved) return { status: 'canceled', snapshot: current };
+      await forgetStartup(); startupOwned = false;
       const res = await executorHost.stop();
       if (res?.snapshot) {
         latestRemoteSnapshot = res.snapshot;
@@ -572,6 +836,7 @@ function createCodexDotHost({
       confirmLabel: 'Detach from Dot',
     }));
     if (!approved) return { status: 'canceled', snapshot: current };
+    await forgetStartup(); startupOwned = false;
     const res = await executorHost.detach();
     if (res?.snapshot) {
       latestRemoteSnapshot = res.snapshot;
@@ -595,6 +860,9 @@ function createCodexDotHost({
   }
 
   async function computerPowerEvent(event) {
+    if (event === 'suspend') { ++remoteSyncEpoch; cancelStartup(); }
+    if (event === 'suspend' || event === 'resume') await assistantHost?.powerEvent?.(event);
+    if (event === 'resume' && assistantHost && prefs.enabled) void remoteStatus({ includeDot: true });
     return dotComputerHost.computerPowerEvent(event);
   }
 
@@ -605,9 +873,11 @@ function createCodexDotHost({
   async function shutdown() {
     if (disposed) return;
     disposed = true;
+    ++remoteSyncEpoch;
     active = false;
     workspaceOwner = null;
     disposeSurface();
+    assistantHost?.setProviderState?.('dot', { connected: false, binding: '' });
     await dotComputerHost.shutdown?.().catch(() => {});
     executorHost.dispose?.();
   }
@@ -615,9 +885,11 @@ function createCodexDotHost({
   function dispose() {
     if (disposed) return;
     disposed = true;
+    ++remoteSyncEpoch;
     active = false;
     workspaceOwner = null;
     disposeSurface();
+    assistantHost?.setProviderState?.('dot', { connected: false, binding: '' });
     dotComputerHost.dispose?.();
     executorHost.dispose?.();
   }
@@ -625,10 +897,12 @@ function createCodexDotHost({
   return {
     status,
     setEnabled,
+    setStartupScope,
     setPersistSession,
     open,
     ownsWorkspace,
     releaseWorkspace,
+    resetProfile,
     hide,
     suspend,
     relayout,

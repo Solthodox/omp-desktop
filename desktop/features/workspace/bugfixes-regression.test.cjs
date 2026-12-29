@@ -67,7 +67,7 @@ test('shell-host close awaits transport.close() and dispose-during-start closes 
   await host.shutdown();
 });
 
-test('workspace panels Delete key works from close button and refuses to close New tab', async () => {
+test('workspace panels Delete, default Browser reveal, and explicit New tab selection', async () => {
   const source = fs.readFileSync(path.join(__dirname, 'panels.js'), 'utf8');
   function makeEl(tag) {
     const listeners = new Map();
@@ -195,6 +195,36 @@ test('workspace panels Delete key works from close button and refuses to close N
   await new Promise(setImmediate);
   assert.equal(tabsEl.children.length, 1);
   assert.ok(saved !== undefined);
+
+  // First live Browser discovery replaces the lone default New tab, whether
+  // discovered on bind after a background action or by a foreground update.
+  const selection = () => tabsEl.children.map(g => [g.children[0].id, g.children[0].getAttribute('aria-selected')]);
+  panels.bind({
+    status: 'ready', workspaceKey: 'wk-3', lease: 'lease-3',
+    tabs: [{ kind: 'new' }], active: 'new',
+    browserState: { instance: 'already-open', url: 'https://example.test/' },
+  });
+  assert.deepEqual(selection(), [['tab-browser', 'true']]);
+  panels.bind({status: 'ready', workspaceKey: 'wk-4', lease: 'lease-4', tabs: [{kind:'new'}], active: 'new'});
+  panels.ensureBrowserTab();
+  assert.deepEqual(selection(), [['tab-browser', 'true']]);
+  elements['workspace-new-tab'].dispatchEvent({ type: 'click' });
+  assert.deepEqual(selection(), [['tab-browser', 'false'], ['tab-new', 'true']]);
+  panels.ensureBrowserTab();
+  assert.deepEqual(selection(), [['tab-browser', 'false'], ['tab-new', 'true']]);
+  panels.bind({
+    status: 'ready', workspaceKey: 'wk-4', lease: 'lease-5',
+    tabs: [{ kind: 'browser' }, { kind: 'new' }], active: 'new',
+    browserState: { instance: 'already-open', url: 'https://example.test/' },
+  });
+  assert.deepEqual(selection(), [['tab-browser', 'false'], ['tab-new', 'true']]);
+  let reveals = 0;
+  panels.revealBrowser({showRail: () => reveals++});
+  assert.equal(reveals, 0);
+  assert.deepEqual(selection(), [['tab-browser', 'false'], ['tab-new', 'true']]);
+  panels.revealBrowser({explicit: true, showRail: () => reveals++});
+  assert.equal(reveals, 1);
+  assert.deepEqual(selection(), [['tab-browser', 'true'], ['tab-new', 'false']]);
 });
 
 test('plan-card renders reopened pending plan with enabled actions and forwards reopened: true on click', async () => {

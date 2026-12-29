@@ -2,7 +2,7 @@
 
 window.createSettingsPage = function createSettingsPage({
   api, container, onClose = () => {}, onSelectSection = null, initialSection = 'all', initialScopeKey = '',
-  settingsManifest = [], mode = 'full', workspacePanel = null, archivePanel = null,
+  settingsManifest = [], mode = 'full', workspacePanel = null, archivePanel = null, assistantControls = null,
 }) {
   if (!api || !container) throw new TypeError('Settings page requires an API and container.');
   const isModelsModal = mode === 'models';
@@ -91,8 +91,8 @@ window.createSettingsPage = function createSettingsPage({
   const computerUseAvailable = typeof api.computerUseStatus === 'function' &&
     typeof api.checkComputerUse === 'function' && typeof api.setComputerUseEnabled === 'function' &&
     typeof api.stopComputerUse === 'function' && typeof window.createComputerUseSettingsCard === 'function';
-  const codexDotAvailable = typeof api.codexDotStatus === 'function' &&
-    typeof api.codexDotSetEnabled === 'function' && typeof window.createCodexDotSettingsCard === 'function';
+  const assistantAvailable = typeof api.codexDotStatus === 'function' &&
+    typeof api.codexDotSetEnabled === 'function' && typeof window.createAssistantSettingsCard === 'function';
   const providersAvailable = typeof api.providersList === 'function' &&
     typeof window.createProvidersSettingsCard === 'function';
 
@@ -121,7 +121,7 @@ window.createSettingsPage = function createSettingsPage({
         ['browser', 'Browser', 'globe'],
         ['dictation', 'Speech to text', 'mic'],
         ['live-assistant', 'Live assistant', 'mic'],
-        ...(codexDotAvailable ? [['codex-dot', 'Codex Dot', 'dot']] : []),
+        ...(assistantAvailable ? [['ai-assistant', 'AI Assistant', 'dot']] : []),
         ...(computerUseAvailable ? [['computer-use', 'Computer Use', 'computer']] : []),
         ['skills', 'Skills', 'skill'],
         ['mcp', 'MCP Servers', 'mcp'],
@@ -151,7 +151,7 @@ window.createSettingsPage = function createSettingsPage({
     browser: 'Browser',
     dictation: 'Speech to text',
     'live-assistant': 'Live assistant',
-    'codex-dot': 'Codex Dot',
+    'ai-assistant': 'AI Assistant',
     'computer-use': 'Computer Use',
     providers: 'Providers',
     skills: 'Skills',
@@ -656,10 +656,11 @@ window.createSettingsPage = function createSettingsPage({
   if (providersCard) providersCard.element.hidden = true;
 
   const computerUseCard = computerUseAvailable ? window.createComputerUseSettingsCard({ api }) : null;
-  const codexDotCard = codexDotAvailable
-    ? window.createCodexDotSettingsCard({
+  const assistantCard = assistantAvailable
+    ? window.createAssistantSettingsCard({
       api,
       makeToggleRow,
+      assistantControls,
       onStateChange: state => api.onCodexDotSettingsChange?.(state),
     })
     : null;
@@ -753,13 +754,14 @@ window.createSettingsPage = function createSettingsPage({
   const navButtons = new Map();
 
   let providersShown = false;
+  let assistantShown = false;
   function syncSectionVisibility() {
     sectionTitleEl.textContent = sectionTitles[selectedSection] || 'Settings';
     for (const [id, btn] of navButtons) btn.setAttribute('aria-pressed', String(id === selectedSection));
     const isList = isSettingsListSection(selectedSection);
     const isModels = selectedSection === 'models';
     const isBrowser = selectedSection === 'browser';
-    const isCodexDot = selectedSection === 'codex-dot';
+    const isAssistant = selectedSection === 'ai-assistant';
     const isComputerUse = selectedSection === 'computer-use';
     const isWorkspace = selectedSection === 'workspace';
     const isArchived = selectedSection === 'archived';
@@ -775,7 +777,13 @@ window.createSettingsPage = function createSettingsPage({
       if (!isProviders && providersShown) providersCard.close();
     }
     providersShown = isProviders;
-    if (codexDotCard) codexDotCard.element.hidden = !isCodexDot;
+    if (assistantCard) {
+      assistantCard.element.hidden = !isAssistant;
+      if (assistantShown !== isAssistant) {
+        api.onAssistantSettingsVisibility?.(isAssistant);
+      }
+    }
+    assistantShown = isAssistant;
     if (computerUseCard) computerUseCard.element.hidden = !isComputerUse;
     workspaceHost.hidden = !isWorkspace;
     archiveHost.hidden = !isArchived;
@@ -838,7 +846,7 @@ window.createSettingsPage = function createSettingsPage({
           if (selectedSection === 'providers') { void providersCard?.load(); return; }
           if (selectedSection === 'live-assistant') { void loadLivePrefs(); return; }
           if (selectedSection === 'browser') { void loadBrowserSkill(); return; }
-          if (selectedSection === 'codex-dot') { void codexDotCard?.load(); return; }
+          if (selectedSection === 'ai-assistant') { void assistantCard?.load(); return; }
           if (selectedSection === 'computer-use') { void computerUseCard?.load(); return; }
           if (selectedSection === 'skills') { void loadSkillsRoster(); invalidate(); void load(); return; }
           if (selectedSection === 'mcp') { void loadMcpRoster(); invalidate(); void load(); return; }
@@ -857,7 +865,7 @@ window.createSettingsPage = function createSettingsPage({
     const headerRow = document.createElement('header');
     headerRow.className = 'omp-settings-main-header';
     headerRow.append(sectionTitleEl, scopeSelect);
-    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, dictationCard, liveCard, ...(providersCard ? [providersCard.element] : []), ...(codexDotCard ? [codexDotCard.element] : []), ...(computerUseCard ? [computerUseCard.element] : []), skillsCard, mcpCard, archiveHost, body, more);
+    mainInner.append(headerRow, status, retry, workspaceHost, browserCard, dictationCard, liveCard, ...(providersCard ? [providersCard.element] : []), ...(assistantCard ? [assistantCard.element] : []), ...(computerUseCard ? [computerUseCard.element] : []), skillsCard, mcpCard, archiveHost, body, more);
     mainPane.append(mainInner);
     root.append(sidebar, mainPane);
   }
@@ -867,7 +875,7 @@ window.createSettingsPage = function createSettingsPage({
   if (!isModelsModal) {
     if (selectedSection === 'providers') void providersCard?.load();
     else if (selectedSection === 'live-assistant') void loadLivePrefs();
-    else if (selectedSection === 'codex-dot') void codexDotCard?.load();
+    else if (selectedSection === 'ai-assistant') void assistantCard?.load();
     else if (selectedSection === 'computer-use') void computerUseCard?.load();
     else if (selectedSection === 'browser') void loadBrowserSkill();
   }
@@ -1338,7 +1346,7 @@ window.createSettingsPage = function createSettingsPage({
     if (selectedSection === 'providers') return providersCard?.load();
     if (selectedSection === 'live-assistant') return loadLivePrefs();
     if (selectedSection === 'browser') return loadBrowserSkill();
-    if (selectedSection === 'codex-dot') return codexDotCard?.load();
+    if (selectedSection === 'ai-assistant') return assistantCard?.load();
     if (selectedSection === 'computer-use') return computerUseCard?.load();
     if (selectedSection === 'skills') { void loadSkillsRoster(); invalidate(); return load(true); }
     if (selectedSection === 'mcp') { void loadMcpRoster(); invalidate(); return load(true); }

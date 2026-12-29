@@ -83,4 +83,24 @@ function compactError(message) {
     'There’s nothing to compact in this chat yet.' : 'OMP could not compact this chat. Your draft was kept.';
 }
 
-module.exports = { SKILL_PREFIX, SKILLS_UNAVAILABLE, validSkillName, projectSkillCommands, skillInvocation, advisorOutput, extendedContextOutput, compactError };
+// Project the installed writer's own catalog. Never return source paths, markup,
+// executable handlers or extension-supplied arbitrary output to an assistant.
+function assistantCommandPage(commands, { query = '', offset = 0, exact = false } = {}) {
+  if (!Array.isArray(commands) || commands.length > 20000 || typeof query !== 'string' ||
+      query.length > 128 || !Number.isSafeInteger(offset) || offset < 0) return { status: 'unavailable' };
+  const token = s => typeof s === 'string' && s.length <= 128 && /^[\p{L}\p{N}][\p{L}\p{N}_.:-]*(?:\/[\p{L}\p{N}][\p{L}\p{N}_.:-]*)*$/u.test(s);
+  const matches = [];
+  const term = query.toLowerCase();
+  for (const c of commands) {
+    if (!token(c?.name)) continue;
+    const aliases = Array.isArray(c.aliases) ? c.aliases.filter(token).slice(0, 12) : [];
+    if (![c.name, ...aliases].some(x => exact ? x === query : x.toLowerCase().includes(term))) continue;
+    const source = ['builtin','tui','skill','extension','custom','mcp_prompt','file','prompt'].includes(c.source) ? c.source : 'other';
+    const verbs = Array.isArray(c.subcommands) ? c.subcommands.map(v => v?.name).filter(token).slice(0, 16) : [];
+    matches.push({ name: c.name, source, ...(aliases.length && { aliases }), ...(verbs.length && { verbs }) });
+  }
+  const items = matches.slice(offset, offset + 30);
+  return { status: 'ready', items, total: matches.length, nextOffset: offset + items.length < matches.length ? offset + items.length : null };
+}
+
+module.exports = { assistantCommandPage, SKILL_PREFIX, SKILLS_UNAVAILABLE, validSkillName, projectSkillCommands, skillInvocation, advisorOutput, extendedContextOutput, compactError };

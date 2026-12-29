@@ -1,6 +1,6 @@
 'use strict';
 
-window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, { onAgentOpen = () => {}, onSkillInstalled = () => {} } = {}) {
+window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, { onAgentOpen = () => {}, onBrowserAvailable = () => {}, onSkillInstalled = () => {} } = {}) {
   const panel = document.getElementById('browser-panel');
   const slot = document.getElementById('workspace-browser-slot');
   const rail = panel.closest('aside');
@@ -75,15 +75,42 @@ window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, {
     backBtn.disabled = !hasInstance || !browser?.canGoBack;
     forwardBtn.disabled = !hasInstance || !browser?.canGoForward;
     reloadBtn.disabled = !hasInstance || !hasUrl;
-    reloadBtn.setAttribute('aria-label', browser?.loading ? 'Stop loading' : 'Reload page');
-    reloadBtn.title = browser?.loading ? 'Stop loading' : 'Reload page';
-    reloadBtn.dataset.loading = browser?.loading ? 'true' : 'false';
+    const loading = Boolean(browser?.loading || browser?.networkLoading);
+    reloadBtn.setAttribute('aria-label', loading ? 'Stop loading' : 'Reload page');
+    reloadBtn.title = loading ? 'Stop loading' : 'Reload page';
+    reloadBtn.dataset.loading = loading ? 'true' : 'false';
     externalBtn.disabled = !hasInstance || !hasUrl;
     urlInput.disabled = !lease;
     if (document.activeElement !== urlInput && browser?.url !== undefined) {
       urlInput.value = browser.url;
     }
-    agentBadge.hidden = !browser?.agentActive;
+    const dotActive = Boolean(browser?.dotActive);
+    const agentActive = !dotActive && Boolean(browser?.agentActive);
+    agentBadge.hidden = !dotActive && !agentActive;
+    if (dotActive) {
+      agentBadge.textContent = 'Dot';
+      agentBadge.title = 'Dot is using this browser';
+      agentBadge.setAttribute('aria-label', 'Dot is using this browser');
+      agentBadge.dataset.driver = 'dot';
+      panel.dataset.driver = 'dot';
+    } else if (agentActive) {
+      agentBadge.textContent = 'Agent';
+      agentBadge.title = 'Agent is using this browser';
+      agentBadge.setAttribute('aria-label', 'Agent is using this browser');
+      agentBadge.dataset.driver = 'agent';
+      panel.dataset.driver = 'agent';
+    } else {
+      agentBadge.textContent = 'Agent';
+      agentBadge.removeAttribute('title');
+      agentBadge.removeAttribute('aria-label');
+      delete agentBadge.dataset.driver;
+      delete panel.dataset.driver;
+    }
+    const browserTab = document.getElementById('tab-browser');
+    if (browserTab) {
+      if (dotActive) browserTab.dataset.driver = 'dot';
+      else delete browserTab.dataset.driver;
+    }
     progress.hidden = !browser?.loading;
     empty.hidden = hasUrl || Boolean(browser?.loading);
     status.textContent = browser?.error || '';
@@ -194,6 +221,7 @@ window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, {
       const next = event.browserState;
       if (browser?.instance !== next?.instance) sent = undefined;
       browser = next;
+      if (next?.instance && (next.url || next.loading)) onBrowserAvailable();
       paint();
       schedule();
     }
@@ -249,7 +277,7 @@ window.createWorkspaceBrowserPanel = function createWorkspaceBrowserPanel(api, {
     if (lease && browser?.instance) void api.controlWorkspaceBrowser(lease, browser.instance, 'forward');
   });
   reloadBtn.addEventListener('click', () => {
-    if (lease && browser?.instance) void api.controlWorkspaceBrowser(lease, browser.instance, browser.loading ? 'stop' : 'reload');
+    if (lease && browser?.instance) void api.controlWorkspaceBrowser(lease, browser.instance, (browser.loading || browser.networkLoading) ? 'stop' : 'reload');
   });
   externalBtn.addEventListener('click', () => {
     if (lease && browser?.instance) void api.controlWorkspaceBrowser(lease, browser.instance, 'external');

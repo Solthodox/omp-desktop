@@ -10,6 +10,7 @@ const toolPrompts = new Map([
   ['fixture research notes', [['update_notes', { body: 'Measured two fixture iterations' }]]],
   ['fixture image', [['read', { path: 'fixture.png' }]]],
   ['fixture ask form', [['ask', { html: '<form><fieldset><legend>Choose a drink</legend><label><input type="radio" name="drink" value="tea" checked>Tea</label><label><input type="radio" name="drink" value="coffee">Coffee</label></fieldset><label>Cups <input type="number" name="cups" value="1"></label><img src="https://example.invalid/sample.png" alt="Optional example"></form>' }]]],
+  ['fixture assistant browser snapshot', [['desktop_browser', { action: 'snapshot' }]]],
   ['fixture read', [['read', { path: 'marker.txt' }]]],
   ['fixture write', [['write', { path: 'approved.txt', content: 'APPROVED\n' }]]],
   ['fixture edit feed', [['edit', { input: '*** Begin Patch\n*** Update File: change.txt\n@@\n-before\n+after\n*** End Patch' }]]],
@@ -445,7 +446,16 @@ function createServer(models = ['test-local']) {
         response.end('data: [DONE]\n\n');
         return;
       }
-      const specs = toolPrompts.get(prompt);
+      let specs = toolPrompts.get(prompt);
+      // Installed OMP versions may lazily expose the browser skill through the
+      // ordinary shell tool instead of advertising desktop_browser directly.
+      // Exercise its actual profile-scoped helper, not a fake snapshot.
+      if (prompt === 'fixture assistant browser snapshot' &&
+          !tools?.some(tool => tool.function?.name === 'desktop_browser')) {
+        const bash = tools?.find(tool => tool.function?.name === 'bash')?.function;
+        const commandKey = bash?.parameters?.properties?.command ? 'command' : 'cmd';
+        specs = [['bash', { [commandKey]: 'helper="$HOME/.omp/profiles/qa/agent/skills/browser-use/scripts/browser-use.cjs"; test -f "$helper" || helper="$HOME/.omp/agent/skills/browser-use/scripts/browser-use.cjs"; node "$helper" snapshot' }]];
+      }
       if (specs) {
         const end = () => response.end('data: [DONE]\n\n');
         const tail = messages.slice(lastUser + 1);
