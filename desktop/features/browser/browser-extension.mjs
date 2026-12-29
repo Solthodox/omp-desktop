@@ -97,7 +97,7 @@ export default function registerDesktopBrowser(pi) {
       try { data = JSON.parse(raw); } catch { data = { raw }; }
       const { screenshot, ariaTree, ...summary } = data && typeof data === 'object' ? data : { result: data };
       const textOut = typeof ariaTree === 'string'
-        ? `URL: ${summary.url || ''}\nTitle: ${summary.title || ''}\nViewport: ${summary.viewport?.width || 0}x${summary.viewport?.height || 0} (scrollY=${summary.scrollY || 0}, refs=${summary.refCount || 0})\n\n${ariaTree}`
+        ? `URL: ${summary.url || summary.origin || ''}\nTitle: ${summary.title || ''}\nViewport: ${summary.viewport?.width || 0}x${summary.viewport?.height || 0} (scrollY=${summary.scrollY || 0}, refs=${summary.refCount || 0})${summary.readOnly === true ? '\nRead-only shared page; interactive reference handles are not available.' : ''}\n\n${ariaTree}`
         : JSON.stringify(summary, null, 2);
       const content = [{ type: 'text', text: textOut }];
       if (typeof screenshot === 'string' && screenshot.length > 0) {

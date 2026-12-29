@@ -158,6 +158,25 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
     const item = existing ?? insert(descriptor, chooserIndex < 0 ? items.length : chooserIndex);
     select(item, true, explicit);
   }
+  // The lone New tab is the initial launcher, not an extra workspace tab.
+  // Once another real tab exists, New is a human's intentional selection.
+  function ensureBrowserTab() {
+    if (pending) return;
+    const existing = items.find(item => item.descriptor.kind === 'browser');
+    if (existing) return existing;
+    if (items.length === 1 && items[0].descriptor.kind === 'new') {
+      remove(0);
+      active = insert({ kind: 'browser' });
+      paint(false);
+      persist();
+      return active;
+    }
+    if (items.length >= 32) return;
+    const item = insert({ kind: 'browser' });
+    paint(false);
+    persist();
+    return item;
+  }
   add.addEventListener('click', () => open({ kind: 'new' }));
   for (const button of choices) button.addEventListener('click', () =>
     open({ kind: button.dataset.workspaceTool }, { replace: true, explicit: true }));
@@ -189,7 +208,17 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
       const different = state.workspaceKey !== workspaceKey || !state.workspaceKey;
       workspaceKey = state.workspaceKey;
       if (different) while (items.length) remove(items.length - 1);
-      const restored = state.tabs ?? [{ kind: 'new' }];
+      const restored = state.tabs ? [...state.tabs] : [{ kind: 'new' }];
+      let restoredActive = state.active, addedBrowser = false;
+      if (state.browserState?.instance && (state.browserState.url || state.browserState.loading) &&
+          !restored.some(descriptor => descriptor.kind === 'browser') && restored.length < 32) {
+        const placeholder = restored.length === 1 && restored[0].kind === 'new';
+        if (placeholder) {
+          restored.splice(0, 1, { kind: 'browser' });
+          restoredActive = 'browser';
+        } else restored.push({ kind: 'browser' });
+        addedBrowser = true;
+      }
       for (let i = items.length - 1; i >= 0; --i) {
         if (!restored.some(descriptor => id(descriptor) === id(items[i].descriptor))) remove(i);
       }
@@ -202,7 +231,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
           items.splice(index, 0, item);
         }
       }
-      const nextActive = items.find(item => id(item.descriptor) === state.active) ?? items[0];
+      const nextActive = items.find(item => id(item.descriptor) === restoredActive) ?? items[0];
       if (previousActive && previousActive !== nextActive && isNativeKind(previousActive.descriptor.kind)) {
         previousActive.view?.hide?.();
       }
@@ -211,6 +240,7 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
       browser?.bind(lease, state.browserState);
       paint(!different && focusOnBind && document.activeElement === document.body);
       focusOnBind = undefined;
+      if (addedBrowser) persist();
       const openOnBind = queuedOpen;
       queuedOpen = undefined;
       if (openOnBind) openOnBind();
@@ -225,6 +255,20 @@ window.createWorkspacePanels = function createWorkspacePanels({ git, files, chan
       const selectFiles = () => open({ kind: 'files' }, { replace: active?.descriptor.kind === 'new' });
       if (pending) queuedOpen = selectFiles;
       else selectFiles();
+    },
+    ensureBrowserTab,
+    // Assistant dashboard: normal chat reveal honors the current selection.
+    // The explicit Browser action selects the existing page without deleting
+    // any human-opened New tab or activating/reopening a browser guest.
+    revealBrowser({ explicit = false, showRail }) {
+      const reveal = () => {
+        const item = ensureBrowserTab();
+        if (!item) return;
+        if (explicit && active !== item) select(item, false);
+        if (active === item) showRail();
+      };
+      if (pending) queuedOpen = reveal;
+      else reveal();
     },
     openBrowser(url) {
       const selectBrowser = () => {

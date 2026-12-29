@@ -8,7 +8,7 @@ import { projectBridgeEvent } from './event-projection.cjs';
 import chatOptions from '../../models/chat-options.cjs';
 import { installAskFormBridge } from './ask-form-bridge.mjs';
 import { handleLiveSettingsRequest } from '../../settings/live-settings-bridge.mjs';
-import { projectSkillCommands, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } from '../composer-commands.cjs';
+import { assistantCommandPage, projectSkillCommands, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } from '../composer-commands.cjs';
 import { composerMcpStatus } from '../composer-mcp.mjs';
 import { MAX_LINE, MAX_IMAGE_LINE, sidebandReader, isImageRequest, validatePromptInput } from './sideband-frames.cjs';
 import { createRequire } from 'node:module';
@@ -723,6 +723,18 @@ async function handle(message) {
       result = await currentChatOptions(ctx, args.query || '');
     } else if (method === 'setChatOption') {
       result = await changeChatOption(await rootContextOf(), args);
+    } else if (method === 'listAssistantCommands') {
+      const { session } = await verifiedRootSession(args);
+      // getCommands() on the extension API omits builtins. Use the installed
+      // catalog, not a hard-coded slash list, and add TUI-only builtins.
+      const { buildAvailableSlashCommands } = await import('@oh-my-pi/pi-coding-agent/slash-commands/available-commands');
+      const { BUILTIN_SLASH_COMMANDS_INTERNAL } = await import('@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry');
+      const offers = await buildAvailableSlashCommands(session);
+      const tui = BUILTIN_SLASH_COMMANDS_INTERNAL.filter(c => !c.handle && c.handleTui).map(c => ({
+        name: c.name, aliases: c.aliases, source: 'tui', subcommands: c.subcommands,
+      }));
+      await verifiedRootSession(args);
+      result = assistantCommandPage([...offers, ...tui], args.page);
     } else if (method === 'listComposerSkills') {
       await verifiedRootSession(args);
       result = { status: 'ready', skills: projectSkillCommands(piRef.getCommands()) };

@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { createChatWindows } = require('./chat-windows.cjs');
-const { revealWithinDeadline } = require('../mission-control/writer-events.cjs');
+const { revealWithinDeadline } = require('./profile-reveal.cjs');
 
 function fixture() {
   const manager = createChatWindows(), children = [], visits = [];
@@ -16,7 +16,7 @@ function fixture() {
       send(){}, focus(){}, close(){this.dead=true;this.emit('destroyed');}});
     const view = {name,scope,webContents:contents,setVisible(){},setBounds(){}};
     manager.register(view,()=>false,()=>{},window,()=>visits.push(name),null,null,
-      {missionKey:()=>view.scope,key:()=>scope,release:async()=>{}});
+      {profileScopeKey:()=>view.scope,key:()=>scope,release:async()=>{}});
     if(ready)contents.emit('did-finish-load');
     return view;
   }

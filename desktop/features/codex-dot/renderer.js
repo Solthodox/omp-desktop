@@ -8,11 +8,17 @@
     return node;
   };
 
+  function isVerifiedAttachment(executor = {}) {
+    return executor.attachmentVerified !== undefined
+      ? executor.attachmentVerified === true
+      : executor.dotAttached === true;
+  }
+
   function formatExecutorStateText(executor = {}) {
     const nameNote = executor.displayName ? ` · ${executor.displayName}` : '';
     const dotLabel = executor.dotName || 'Dot';
     if (executor.state === 'connected') {
-      if (executor.dotAttached === true) return `Connected to ${dotLabel}${nameNote}`;
+      if (isVerifiedAttachment(executor)) return `Connected to ${dotLabel}${nameNote}`;
       if (executor.dotAttached === false) return `Online (not attached to ${dotLabel})${nameNote}`;
       return `Online in Codex Cloud${nameNote}`;
     }
@@ -28,11 +34,12 @@
 
   window.createCodexDotController = function createCodexDotController({
     api,
-    navButton,
-    navLabel,
-    navBadge,
     view,
     headerTitle,
+    chatToggle = null,
+    chatError = null,
+    landingView = null,
+    connectionSettingsBtn = null,
     stage,
     stageMessage,
     backBtn,
@@ -41,9 +48,9 @@
     externalBtn,
     settingsBtn,
     returnBtn,
+    micIndicator,
     pcToggleBtn,
     pcStatusLabel,
-    pcDrawer,
     pcDrawerBadge,
     pcAuthState,
     pcCliState,
@@ -51,6 +58,8 @@
     pcMessage,
     pcRefreshBtn,
     pcStartBtn,
+    pcStartupBtn,
+    pcStartupStatus,
     pcStopBtn,
     pcDetachBtn,
     computerTargetSelect,
@@ -63,11 +72,11 @@
     computerPreviewImage,
     computerPreviewStatus,
     computerPreviewCloseBtn,
-    onActivate = () => {},
-    onDeactivate = () => {},
+    onProviderState = () => {},
+    onReturn = () => {},
     onOpenSettings = () => {},
   }) {
-    if (!api || !navButton || !view || !stage) {
+    if (!api || !view || !stage) {
       return {
         init: async () => {},
         isActive: () => false,
@@ -78,19 +87,34 @@
         resumeSurface: () => {},
         syncBounds: () => {},
         applyState: () => {},
+        refreshSettings: async () => {},
+        setSettingsVisible: () => {},
       };
     }
 
     let enabled = false;
     let active = false;
     let paused = false;
-    const chatToggle = view.querySelector('#codex-dot-chat-toggle');
-    const chatError = view.querySelector('#codex-dot-chat-error');
+    let settingsVisible = false;
+    let settingsPresentationGen = 0;
+    const chatToggleEl = chatToggle || view.querySelector('#codex-dot-chat-toggle');
+    const chatErrorEl = chatError || view.querySelector('#codex-dot-chat-error');
     let workspaceReady = false;
+    let opening = false;
     let chatOpen = false;
     let chatBusy = false;
     let generation = 0;
     let pcBusy = false;
+    let startupAccess = {};
+    function renderStartup() {
+      if (!pcStartupBtn) return;
+      const on = startupAccess.enabled === true;
+      pcStartupBtn.setAttribute('aria-checked', String(on));
+      pcStartupBtn.disabled = pcBusy || (!on && !startupAccess.canEnable);
+      if (pcStartupStatus) pcStartupStatus.textContent = startupAccess.message ||
+        (on ? (startupAccess.matchingScope ? 'On for this Dot and profile.' : 'Saved for a different profile; not active here.')
+          : 'Off. Connect this PC first to enable. Computer Use and OMP access have separate permissions.');
+    }
     let computerBusy = false;
     let computerEditing = false;
     let latestComputer = null;
@@ -98,7 +122,20 @@
     let refreshInFlightDot = false;
     let latestRemote = null;
     let dotDisplayName = '';
+    let latestConnected = false;
+    let latestPending = false;
+    let latestMediaGranted = false;
     let layoutRaf = 0;
+
+    function emitProviderState() {
+      onProviderState({
+        enabled,
+        name: dotDisplayName || 'Dot',
+        connected: latestConnected,
+        pending: latestPending,
+        mediaGranted: latestMediaGranted,
+      });
+    }
 
     function formatComputerStatus(snapshot) {
       if (!snapshot || typeof snapshot !== 'object') return 'Off.';
@@ -157,46 +194,68 @@
       }
     }
 
+    function setSettingsVisible(nextVisible) {
+      const next = Boolean(nextVisible);
+      if (!next && settingsVisible) {
+        settingsPresentationGen += 1;
+        closePreviewDialog();
+      }
+      settingsVisible = next;
+    }
+
     function applyDotName(nextName) {
       const clean = typeof nextName === 'string' ? nextName.trim().slice(0, 64) : '';
       dotDisplayName = clean;
       const label = dotDisplayName || 'Dot';
-      if (navLabel) navLabel.textContent = label;
       if (headerTitle) headerTitle.textContent = label;
       if (homeBtn) {
         homeBtn.title = `Go to ${label} home`;
         homeBtn.setAttribute('aria-label', `Go to ${label} home`);
       }
       if (view) view.setAttribute('aria-label', label);
+      emitProviderState();
     }
 
     function setNavVisible(nextEnabled) {
       enabled = Boolean(nextEnabled);
-      navButton.hidden = !enabled;
+      emitProviderState();
       if (!enabled && active) {
         void deactivate({ notify: true });
       }
     }
 
     function renderChatMode() {
-      const showingChat = active && chatOpen;
-      stage.hidden = !showingChat;
-      if (pcDrawer) pcDrawer.hidden = !active || showingChat;
-      if (pcToggleBtn) pcToggleBtn.hidden = !showingChat;
-      for (const button of [reloadBtn, homeBtn, externalBtn]) {
-        if (button) button.hidden = !showingChat;
+      const showingStage = active && !opening && workspaceReady && chatOpen;
+      const showingLanding = active && !opening && !chatOpen;
+      stage.hidden = !showingStage;
+      if (landingView) landingView.hidden = !showingLanding;
+      if (pcToggleBtn) {
+        pcToggleBtn.hidden = !active || opening;
       }
-      if (backBtn && !showingChat) backBtn.hidden = true;
-      if (chatToggle) {
-        chatToggle.textContent = showingChat ? 'Close chat' : 'Open chat';
-        chatToggle.title = showingChat ? 'Unload the chat browser without disconnecting this PC' : 'Load the embedded Dot chat';
-        chatToggle.disabled = !workspaceReady || chatBusy;
-        chatToggle.setAttribute('aria-expanded', String(showingChat));
+      for (const button of [reloadBtn, homeBtn, externalBtn]) {
+        if (button) button.hidden = !showingStage;
+      }
+      if (backBtn && !showingStage) backBtn.hidden = true;
+      if (chatToggleEl) {
+        chatToggleEl.textContent = chatOpen ? 'Close chat' : 'Open chat';
+        chatToggleEl.title = chatOpen ? 'Unload the chat browser without disconnecting this PC' : 'Load the embedded Dot chat';
+        chatToggleEl.disabled = !workspaceReady || chatBusy || opening;
+        chatToggleEl.setAttribute('aria-expanded', String(chatOpen));
+        chatToggleEl.classList.toggle('primary', !chatOpen && latestConnected);
+      }
+      if (pcStartBtn) {
+        pcStartBtn.classList.toggle('primary', !latestConnected);
       }
     }
 
     function updateSurfaceUi(surface) {
       if (!surface) return;
+      const nextMedia = Boolean(surface.mediaGranted);
+      if (micIndicator) micIndicator.hidden = !nextMedia;
+      if (nextMedia !== latestMediaGranted) {
+        latestMediaGranted = nextMedia;
+        emitProviderState();
+      }
       if (backBtn) {
         const canGoBack = Boolean(surface.canGoBack);
         backBtn.disabled = !canGoBack;
@@ -226,7 +285,7 @@
       if (discoveredName) applyDotName(discoveredName);
 
       const isConnected = executor.state === 'connected';
-      const isAttached = isConnected && executor.dotAttached === true;
+      const isAttached = isConnected && isVerifiedAttachment(executor);
       const isPending = executor.state === 'connecting' || executor.state === 'reconnecting' ||
         (isConnected && executor.dotAttached === false);
 
@@ -243,8 +302,8 @@
 
       if (pcStatusLabel) pcStatusLabel.textContent = pillText;
       if (pcToggleBtn) {
-        pcToggleBtn.classList.toggle('is-connected', isAttached || (isConnected && executor.dotAttached !== false));
-        pcToggleBtn.classList.toggle('is-pending', isPending);
+        pcToggleBtn.classList.toggle('is-connected', isAttached);
+        pcToggleBtn.classList.toggle('is-pending', isPending || (isConnected && !isAttached));
       }
       if (pcDrawerBadge) {
         pcDrawerBadge.textContent = isAttached
@@ -258,15 +317,13 @@
                 : executor.state === 'unavailable'
                   ? 'Unavailable'
                   : 'Disconnected';
-        pcDrawerBadge.classList.toggle('is-connected', isAttached || (isConnected && executor.dotAttached !== false));
-        pcDrawerBadge.classList.toggle('is-pending', isPending);
+        pcDrawerBadge.classList.toggle('is-connected', isAttached);
+        pcDrawerBadge.classList.toggle('is-pending', isPending || (isConnected && !isAttached));
       }
-      if (navBadge) {
-        const showStatusDot = isConnected || isPending;
-        navBadge.hidden = !showStatusDot;
-        navBadge.classList.toggle('is-connected', isConnected && !isPending);
-        navBadge.classList.toggle('is-pending', isPending);
-      }
+      latestConnected = isAttached;
+      latestPending = isPending;
+      emitProviderState();
+      renderChatMode();
 
       if (pcAuthState) {
         pcAuthState.textContent = auth.available
@@ -311,57 +368,83 @@
         pcDetachBtn.disabled = !canDetach;
       }
       if (pcRefreshBtn) pcRefreshBtn.disabled = pcBusy;
+      renderStartup();
       if (snapshot?.computer && !computerBusy) renderComputerSnapshot(snapshot.computer);
     }
 
-    function applyState(state) {
+    function applyState(state, { fromOpen = false } = {}) {
       if (!state || typeof state !== 'object') return;
       setNavVisible(state.enabled === true);
+      if (state.startupConnection) { startupAccess = state.startupConnection; renderStartup(); }
       if (typeof state.dotName === 'string') applyDotName(state.dotName);
-      if (active && state.active === true && typeof state.chatOpen === 'boolean' && chatOpen !== state.chatOpen) {
+      if (typeof state.chatOpen === 'boolean') {
         chatOpen = state.chatOpen;
-        renderChatMode();
-        syncBounds();
       }
-      if (state.surface) updateSurfaceUi(state.surface);
+      if (state.surface) {
+        updateSurfaceUi(state.surface);
+      } else if (state.chatOpen === false && latestMediaGranted) {
+        latestMediaGranted = false;
+        if (micIndicator) micIndicator.hidden = true;
+        emitProviderState();
+      }
       if (state.remote && !pcBusy) renderRemoteSnapshot(state.remote);
       if (state.computer && !computerBusy) renderComputerSnapshot(state.computer);
+      if (active && !opening) {
+        renderChatMode();
+        if (workspaceReady && (fromOpen || state.active === true)) {
+          syncBounds(false);
+        }
+      }
     }
 
     function shouldShowSurface() {
-      if (!enabled || !active || !chatOpen || paused || view.hidden) return false;
+      if (!enabled || !active || opening || !workspaceReady || !chatOpen || paused || view.hidden) return false;
       const rect = stage.getBoundingClientRect();
-      return rect.width >= 32 && rect.height >= 32;
+      const x = Math.max(0, Math.ceil(rect.left));
+      const y = Math.max(0, Math.ceil(rect.top));
+      const right = Math.floor(rect.right);
+      const bottom = Math.floor(rect.bottom);
+      return (right - x) >= 32 && (bottom - y) >= 32;
     }
 
     function flushBounds(focus = false) {
       layoutRaf = 0;
-      if (!chatOpen) return;
+      if (!active || !workspaceReady || !chatOpen) return;
       if (!shouldShowSurface()) {
-        void api.codexDotHide?.();
+        void api.codexDotHide?.(false);
         return;
       }
       const rect = stage.getBoundingClientRect();
+      const x = Math.max(0, Math.ceil(rect.left));
+      const y = Math.max(0, Math.ceil(rect.top));
+      const right = Math.floor(rect.right);
+      const bottom = Math.floor(rect.bottom);
+      const width = right - x;
+      const height = bottom - y;
+      if (width < 32 || height < 32) {
+        void api.codexDotHide?.(false);
+        return;
+      }
       const bounds = {
-        x: Math.max(0, Math.round(rect.left)),
-        y: Math.max(0, Math.round(rect.top)),
-        width: Math.max(1, Math.round(rect.width)),
-        height: Math.max(1, Math.round(rect.height)),
+        x,
+        y,
+        width,
+        height,
         ...(focus ? { focus: true } : {}),
       };
       void api.codexDotLayout?.(bounds);
     }
 
-    function syncBounds(focus = false) {
-      if (!active || !chatOpen) return;
+    function syncBounds(focus = false, { immediate = false } = {}) {
+      if (!active || opening || !workspaceReady || !chatOpen) return;
       if (!shouldShowSurface()) {
         if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
-        void api.codexDotHide?.();
+        void api.codexDotHide?.(false);
         return;
       }
-      if (focus) {
+      if (focus || immediate) {
         if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
-        flushBounds(true);
+        flushBounds(Boolean(focus));
         return;
       }
       if (layoutRaf) return;
@@ -402,7 +485,7 @@
       const epoch = generation;
       const wantOpen = !chatOpen;
       chatBusy = true;
-      if (chatError) { chatError.textContent = ''; chatError.hidden = true; }
+      if (chatErrorEl) { chatErrorEl.textContent = ''; chatErrorEl.hidden = true; }
       renderChatMode();
       try {
         const res = await api.codexDotControl(wantOpen ? 'open-chat' : 'close-chat');
@@ -415,7 +498,7 @@
       } catch {
         if (epoch !== generation) return;
         const text = wantOpen ? 'Could not open the chat browser. Try Open chat again.' : 'Could not close the chat browser. Try Close chat again.';
-        if (chatError) { chatError.textContent = text; chatError.hidden = false; }
+        if (chatErrorEl) { chatErrorEl.textContent = text; chatErrorEl.hidden = false; }
         syncBounds();
       } finally {
         if (epoch === generation) {
@@ -430,13 +513,14 @@
       pcBusy = true;
       const targetName = dotDisplayName || 'Dot';
       renderRemoteSnapshot(latestRemote,
-        action === 'start' ? `Registering this PC and connecting to ${targetName}…`
+        action.startsWith('startup-') ? 'Updating startup preference…' : action === 'start' ? `Registering this PC and connecting to ${targetName}…`
           : action === 'attach' ? `Attaching this PC to ${targetName}…`
             : action === 'detach' ? `Disconnecting and detaching this PC from ${targetName}…`
               : `Disconnecting this PC from ${targetName}…`);
       try {
         const res = await api.codexDotRemoteAction(action);
         pcBusy = false;
+        if (res?.startupConnection) { startupAccess = res.startupConnection; renderStartup(); }
         renderRemoteSnapshot(res?.snapshot || latestRemote,
           res?.status === 'canceled' ? 'Action canceled.' : (res?.message || ''));
         if (res?.computer) renderComputerSnapshot(res.computer);
@@ -446,38 +530,43 @@
       }
     }
 
-    async function activate() {
+    async function activate({ reacquire = false } = {}) {
       if (!enabled) return;
-      if (active) {
-        if (chatOpen) syncBounds(true);
+      if (active && !reacquire) {
+        if (chatOpen && workspaceReady) syncBounds(true);
         return;
       }
       active = true;
       paused = false;
+      opening = true;
       const epoch = ++generation;
-      workspaceReady = chatBusy = chatOpen = false;
-      if (chatError) { chatError.textContent = ''; chatError.hidden = true; }
-      renderChatMode();
-      document.body.classList.add('codex-dot-active');
+      workspaceReady = false;
+      chatBusy = false;
+      if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
+      if (chatErrorEl) { chatErrorEl.textContent = ''; chatErrorEl.hidden = true; }
       view.hidden = false;
-      navButton.classList.add('is-active');
-      navButton.setAttribute('aria-current', 'page');
-      onActivate();
+      renderChatMode();
       try {
         const res = await api.codexDotOpen?.();
         if (epoch !== generation) return;
         if (res?.status === 'disabled') {
+          opening = false;
           await deactivate({ notify: true });
           return;
         }
         workspaceReady = res?.status === 'ready';
-        applyState(res);
-      } catch { /* PC controls retain their independent status. */ }
+        opening = false;
+        applyState(res, { fromOpen: true });
+      } catch {
+        if (epoch !== generation) return;
+        opening = false;
+      }
       if (epoch !== generation) return;
       renderChatMode();
-      if (!workspaceReady && chatError) {
-        chatError.textContent = 'Chat is unavailable. Reopen the Dot tab to retry.';
-        chatError.hidden = false;
+      if (workspaceReady && chatOpen) syncBounds(false);
+      if (!workspaceReady && chatErrorEl) {
+        chatErrorEl.textContent = 'Chat is unavailable. Reopen AI Assistant to retry.';
+        chatErrorEl.hidden = false;
       }
       void refreshRemote({ includeDot: true });
     }
@@ -485,17 +574,15 @@
     async function deactivate({ notify = false } = {}) {
       if (!active && view.hidden) return;
       active = false;
+      opening = false;
       const epoch = ++generation;
-      workspaceReady = chatBusy = chatOpen = false;
-      closePreviewDialog();
+      workspaceReady = false;
+      chatBusy = false;
       if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0; }
       renderChatMode();
-      document.body.classList.remove('codex-dot-active');
       view.hidden = true;
-      navButton.classList.remove('is-active');
-      navButton.removeAttribute('aria-current');
       try { await api.codexDotHide?.(true); } catch { /* ignore */ }
-      if (notify && epoch === generation) onDeactivate();
+      if (notify && epoch === generation) onReturn();
     }
 
     function pauseSurface() {
@@ -509,14 +596,15 @@
       if (active) syncBounds(false);
     }
 
-    navButton.addEventListener('click', () => { void activate(); });
     backBtn?.addEventListener('click', () => { void api.codexDotControl?.('back'); });
     reloadBtn?.addEventListener('click', () => { void api.codexDotControl?.('reload'); });
     homeBtn?.addEventListener('click', () => { void api.codexDotControl?.('home'); });
     externalBtn?.addEventListener('click', () => { void api.codexDotControl?.('external'); });
-    settingsBtn?.addEventListener('click', () => { onOpenSettings('codex-dot', settingsBtn); });
-    returnBtn?.addEventListener('click', () => { void deactivate({ notify: true }); });
-    chatToggle?.addEventListener('click', () => { void toggleChat(); });
+    settingsBtn?.addEventListener('click', () => { onOpenSettings('ai-assistant', settingsBtn); });
+    returnBtn?.addEventListener('click', () => { onReturn(); });
+    chatToggleEl?.addEventListener('click', () => { void toggleChat(); });
+    pcToggleBtn?.addEventListener('click', () => { onOpenSettings('ai-assistant', pcToggleBtn); });
+    connectionSettingsBtn?.addEventListener('click', () => { onOpenSettings('ai-assistant', connectionSettingsBtn); });
 
     if (computerTargetSelect) {
       computerTargetSelect.addEventListener('focus', () => { computerEditing = true; });
@@ -569,12 +657,12 @@
       computerPreviewBtn.addEventListener('click', async () => {
         if (computerBusy || typeof api.codexDotComputerPreview !== 'function') return;
         computerBusy = true;
-        const epoch = generation;
+        const presGen = settingsPresentationGen;
         renderComputerSnapshot(latestComputer, 'Preparing private desktop…');
         try {
           const res = await api.codexDotComputerPreview();
           computerBusy = false;
-          if (epoch !== generation || !active || chatOpen) {
+          if (!settingsVisible || presGen !== settingsPresentationGen) {
             renderComputerSnapshot(res?.computer || latestComputer);
             return;
           }
@@ -612,6 +700,7 @@
       const action = pcStartBtn.dataset.action === 'attach' ? 'attach' : 'start';
       void runRemoteAction(action);
     });
+    pcStartupBtn?.addEventListener('click', () => { void runRemoteAction(startupAccess.enabled ? 'startup-off' : 'startup-on'); });
     pcStopBtn?.addEventListener('click', () => { void runRemoteAction('stop'); });
     pcDetachBtn?.addEventListener('click', () => { void runRemoteAction('detach'); });
 
@@ -643,27 +732,44 @@
       resumeSurface,
       syncBounds,
       applyState,
+      refreshSettings: () => refreshRemote({ includeDot: false }),
+      setSettingsVisible,
     };
   };
 
-  window.createCodexDotSettingsCard = function createCodexDotSettingsCard({ api, makeToggleRow, onStateChange = () => {} }) {
-    const root = el('section', 'omp-settings-browser-card');
-    root.dataset.testid = 'codex-dot-settings-card';
+  window.createAssistantSettingsCard = function createAssistantSettingsCard({
+    api,
+    makeToggleRow,
+    assistantControls = null,
+    onStateChange = () => {},
+  }) {
+    const root = el('section', 'omp-settings-browser-card assistant-settings-page');
+    root.dataset.testid = 'ai-assistant-settings-card';
     root.hidden = true;
 
+    const overviewIntro = el('p', 'omp-settings-inline-status',
+      'Optional integration powered by Codex Dot. Manage app-owned connection, OMP access, and chat session preferences here; provider account settings stay with ChatGPT / Codex.');
     const enableRow = makeToggleRow(
       'settings-codex-dot-enable',
-      'Show Codex Dot in left sidebar',
-      'Optional integration for ChatGPT / Codex subscribers. Adds a single persistent Dot assistant entry in the left sidebar without changing OMP sessions or model providers.',
+      'Show AI Assistant in left sidebar',
+      'Adds the AI Assistant destination (backed by Dot) to the left sidebar without changing OMP sessions or model providers.',
       false,
     );
     const enableStatus = el('p', 'omp-settings-inline-status',
-      'Disabled by default. Enabling opens no network connection until you click Dot in the sidebar.');
+      'Disabled by default. Enabling opens no network connection until you open AI Assistant or connect this PC.');
     enableStatus.id = 'settings-codex-dot-status';
     enableStatus.setAttribute('role', 'status');
 
-    const enableCard = el('div', 'omp-settings-card');
-    enableCard.append(enableRow.row, enableStatus);
+    const overviewCard = el('div', 'omp-settings-card');
+    overviewCard.append(overviewIntro, enableRow.row, enableStatus);
+
+    const pcCard = el('div', 'omp-settings-card');
+    const pcGroup = assistantControls?.querySelector?.('[data-assistant-settings-group="pc"]');
+    if (pcGroup) pcCard.append(pcGroup);
+
+    const accessCard = el('div', 'omp-settings-card');
+    const accessGroup = assistantControls?.querySelector?.('[data-assistant-settings-group="access"]');
+    if (accessGroup) accessCard.append(accessGroup);
 
     const persistRow = makeToggleRow(
       'settings-codex-dot-persist',
@@ -683,57 +789,32 @@
     const sessionCard = el('div', 'omp-settings-card');
     sessionCard.append(persistRow.row, clearRow, sessionStatus);
 
-    const pcCard = el('div', 'omp-settings-card');
-    const pcIntro = el('p', 'omp-settings-inline-status',
-      'To connect this Linux PC to Dot without opening Codex Desktop, OMP Desktop checks `~/.codex/auth.json` read-only and spawns your unmodified installed `codex exec-server` on demand. No credentials are copied and the process stops when you disconnect or quit.');
-    const pcSummary = el('dl', 'codex-dot-settings-dl');
-    const authDd = el('dd', '', 'Checking…');
-    const cliDd = el('dd', '', 'Checking…');
-    const execDd = el('dd', '', 'Checking…');
-    for (const [label, dd] of [['Codex sign-in', authDd], ['Installed CLI', cliDd], ['This PC', execDd]]) {
-      const row = el('div', 'codex-dot-settings-dl-row');
-      row.append(el('dt', '', label), dd);
-      pcSummary.append(row);
-    }
-    const pcActions = el('div', 'codex-dot-settings-actions');
-    const recheckBtn = el('button', '', 'Recheck local Codex');
-    recheckBtn.id = 'settings-codex-dot-recheck';
-    recheckBtn.type = 'button';
-    const pcStatus = el('p', 'omp-settings-inline-status', '');
-    pcStatus.setAttribute('role', 'status');
-    pcActions.append(recheckBtn);
-    pcCard.append(pcIntro, pcSummary, pcActions, pcStatus);
+    const computerCard = el('div', 'omp-settings-card');
+    const computerGroup = assistantControls?.querySelector?.('[data-assistant-settings-group="computer"]');
+    if (computerGroup) computerCard.append(computerGroup);
 
     root.append(
-      el('h3', 'omp-settings-group-label', 'Codex Dot (experimental)'),
-      enableCard,
-      el('h3', 'omp-settings-group-label', 'Session & privacy'),
-      sessionCard,
-      el('h3', 'omp-settings-group-label', 'Local PC connection'),
+      el('h3', 'omp-settings-group-label', 'Overview'),
+      overviewCard,
+      el('h3', 'omp-settings-group-label', 'PC connection'),
       pcCard,
+      el('h3', 'omp-settings-group-label', 'OMP access'),
+      accessCard,
+      el('h3', 'omp-settings-group-label', 'Chat session & privacy'),
+      sessionCard,
+      el('h3', 'omp-settings-group-label', 'Advanced · Computer Use'),
+      computerCard,
     );
 
     let loading = false;
-
-    function applyRemote(remote) {
-      if (!remote) return;
-      authDd.textContent = remote.auth?.available
-        ? `Signed in${remote.auth.planType ? ` (${remote.auth.planType})` : ''} (read-only)`
-        : (remote.auth?.status === 'expired' ? 'Sign-in expired' : remote.auth?.status === 'missing' ? 'Not signed in' : 'Unavailable');
-      cliDd.textContent = remote.cli?.available
-        ? `${remote.cli.version || 'codex'}${remote.cli.source === 'codex-desktop' ? ' (Codex Desktop)' : ''}${remote.cli.execServerSupported ? ' · exec-server ready' : ' · update needed'}`
-        : 'Not found';
-      execDd.textContent = formatExecutorStateText(remote.executor || {});
-      pcStatus.textContent = remote.executor?.message || remote.auth?.message || '';
-    }
 
     async function load() {
       if (loading) return;
       loading = true;
       try {
-        const [st, remote] = await Promise.all([
+        const [st] = await Promise.all([
           api.codexDotStatus?.().catch(() => null),
-          api.codexDotRemoteStatus?.(false).catch(() => null),
+          api.refreshAssistantSettings?.().catch(() => null),
         ]);
         if (st && st.status === 'ready') {
           enableRow.toggle.checked = Boolean(st.enabled);
@@ -742,11 +823,10 @@
           persistRow.toggle.disabled = false;
           const dotLabel = st.dotName || 'Dot';
           enableStatus.textContent = st.enabled
-            ? `${dotLabel} is shown in the left sidebar. Open the tab to connect this PC. Choose Open chat only when you want the embedded browser.`
+            ? `AI Assistant (${dotLabel}) is shown in the left sidebar. Connect this PC and grant OMP access below, or open AI Assistant to start chatting.`
             : 'Disabled. OMP Desktop remains completely independent of Codex until you opt in.';
           onStateChange(st);
         }
-        applyRemote(remote);
       } finally {
         loading = false;
       }
@@ -755,22 +835,23 @@
     enableRow.toggle.addEventListener('change', async () => {
       const want = enableRow.toggle.checked;
       enableRow.toggle.disabled = true;
-      enableStatus.textContent = want ? 'Enabling Codex Dot…' : 'Disabling Codex Dot…';
+      enableStatus.textContent = want ? 'Enabling AI Assistant…' : 'Disabling AI Assistant…';
       try {
         const res = await api.codexDotSetEnabled?.(want);
         if (res?.status === 'ready') {
           enableRow.toggle.checked = Boolean(res.enabled);
           enableStatus.textContent = res.enabled
-            ? `${res.dotName || 'Dot'} is now available in the left sidebar.`
-            : 'Codex Dot removed from the left sidebar.';
+            ? `AI Assistant (${res.dotName || 'Dot'}) is now available in the left sidebar.`
+            : 'AI Assistant removed from the left sidebar.';
           onStateChange(res);
+          void api.refreshAssistantSettings?.().catch(() => null);
         } else {
           enableRow.toggle.checked = !want;
-          enableStatus.textContent = 'Could not update Codex Dot preference.';
+          enableStatus.textContent = 'Could not update AI Assistant preference.';
         }
       } catch {
         enableRow.toggle.checked = !want;
-        enableStatus.textContent = 'Could not update Codex Dot preference.';
+        enableStatus.textContent = 'Could not update AI Assistant preference.';
       } finally {
         enableRow.toggle.disabled = false;
       }
@@ -812,19 +893,6 @@
         sessionStatus.textContent = 'Could not clear Codex Dot session.';
       } finally {
         clearBtn.disabled = false;
-      }
-    });
-
-    recheckBtn.addEventListener('click', async () => {
-      recheckBtn.disabled = true;
-      pcStatus.textContent = 'Rechecking local Codex sign-in and CLI…';
-      try {
-        const remote = await api.codexDotRemoteStatus?.(false);
-        applyRemote(remote);
-      } catch {
-        pcStatus.textContent = 'Could not inspect the local PC Dot connector.';
-      } finally {
-        recheckBtn.disabled = false;
       }
     });
 

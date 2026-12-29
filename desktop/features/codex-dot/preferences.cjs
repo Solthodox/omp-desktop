@@ -2,6 +2,7 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 
 const FILE_NAME = 'codex-dot-preferences.json';
 
@@ -15,6 +16,7 @@ const DEFAULTS = Object.freeze({
   enabled: false,
   persistSession: true,
   dotName: '',
+  startupConnection: null,
   computerAccess: DEFAULT_COMPUTER_ACCESS,
 });
 
@@ -52,6 +54,10 @@ function normalizeCodexDotPrefs(raw) {
   const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   return {
     enabled: input.enabled === true,
+    startupConnection: input.enabled === true &&
+      typeof input.startupConnection?.scope === 'string' && /^[0-9a-f]{64}$/u.test(input.startupConnection.scope) &&
+      typeof input.startupConnection?.binding === 'string' && /^[0-9a-f]{64}$/u.test(input.startupConnection.binding)
+      ? { scope: input.startupConnection.scope, binding: input.startupConnection.binding } : null,
     persistSession: input.persistSession !== false,
     dotName: sanitizeDotName(input.dotName),
     computerAccess: normalizeComputerAccess(input.computerAccess),
@@ -67,7 +73,18 @@ async function getCodexDotPrefs(userDataDir) {
   }
 }
 
-async function updateCodexDotPrefs(userDataDir, patch) {
+const writes = new Map();
+
+function updateCodexDotPrefs(userDataDir, patch) {
+  const file = prefsPath(userDataDir);
+  const operation = (writes.get(file) || Promise.resolve()).then(() => writePrefs(userDataDir, file, patch));
+  const tail = operation.catch(() => {});
+  writes.set(file, tail);
+  void tail.then(() => { if (writes.get(file) === tail) writes.delete(file); });
+  return operation;
+}
+
+async function writePrefs(userDataDir, file, patch) {
   const current = await getCodexDotPrefs(userDataDir);
   const safePatch = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
   const mergedComputerAccess = safePatch.computerAccess && typeof safePatch.computerAccess === 'object' && !Array.isArray(safePatch.computerAccess)
@@ -78,11 +95,15 @@ async function updateCodexDotPrefs(userDataDir, patch) {
     ...safePatch,
     computerAccess: mergedComputerAccess,
   });
-  const file = prefsPath(userDataDir);
   await fs.mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeFile(temp, JSON.stringify(next, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
-  await fs.rename(temp, file);
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temp, JSON.stringify(next, null, 2) + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await fs.rename(temp, file);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {});
+    throw error;
+  }
   return next;
 }
 

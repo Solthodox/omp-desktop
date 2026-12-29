@@ -1,6 +1,6 @@
 window.createSessionNavigator = function ({
   icon, text, onRefresh, onMore, onNavigate, onManage, onRestore, onPin,
-  onNewChatInFolder, onContextMenu,
+  onNewChatInFolder, onContextMenu, onRevealAssistant, onMaterializeRefresh,
 }) {
   const refresh = document.getElementById('refresh-sessions');
   const more = document.getElementById('more-sessions');
@@ -13,7 +13,9 @@ window.createSessionNavigator = function ({
   const filter = document.getElementById('active-chats-filter');
   const activeStatus = document.getElementById('active-chats-status');
   const filterKey = 'omp-desktop:active-chats-only';
-  let activeOnly = false, activeSessions = [], activeHandles = new Set(), catalogReady = false;
+  let activeOnly = false, activeSessions = [], activeHandles = new Set(), activeMetaByHandle = new Map(), catalogReady = false;
+  const transientRows = new Map(); // cwd -> Map<key, li>
+  const knownUnlistedIds = new Set();
   try { activeOnly = localStorage.getItem(filterKey) === 'true'; } catch {}
   filter.addEventListener('click', () => {
     activeOnly = !activeOnly;
@@ -46,7 +48,8 @@ window.createSessionNavigator = function ({
     }
     const unlisted = activeSessions.filter(row => !row.handle);
     const unlistedProjects = new Set(unlisted.map(row => row.cwd));
-    for (const cwd of unlistedProjects) if (activeOnly) visibleProjects.add(cwd);
+    const plainUnlistedProjects = new Set(unlisted.filter(row => !row.revealId).map(row => row.cwd));
+    for (const cwd of unlistedProjects) if (activeOnly || unlisted.some(r => r.cwd === cwd && r.revealId)) visibleProjects.add(cwd);
     for (const [cwd, item] of groupItems) {
       const meta = groupMeta.get(cwd);
       const expanded = activeOnly ? activeExpandedGroups.get(cwd) ?? true : expandedGroups.get(cwd) ?? meta.defaultExpanded;
@@ -55,8 +58,8 @@ window.createSessionNavigator = function ({
       syncGroupIndicator(cwd);
       item.hidden = !visibleProjects.has(cwd) && (activeOnly || meta.transient);
       const empty = emptyNotes.get(cwd);
-      if (empty) empty.hidden = activeOnly || meta.transient || ordinaryProjects.has(cwd);
-      if (meta.activeNote) meta.activeNote.hidden = !activeOnly || !unlistedProjects.has(cwd);
+      if (empty) empty.hidden = activeOnly || meta.transient || ordinaryProjects.has(cwd) || unlistedProjects.has(cwd);
+      if (meta.activeNote) meta.activeNote.hidden = !activeOnly || !plainUnlistedProjects.has(cwd);
       if (meta.pinnedNote) meta.pinnedNote.hidden = !pinnedProjects.has(cwd) || ordinaryProjects.has(cwd);
     }
     pinnedSection.hidden = !visiblePins;
@@ -67,19 +70,54 @@ window.createSessionNavigator = function ({
         (unlisted.length ? ' · ' + unlisted.length + ' not yet listed.' : '.');
   }
 
+  function clearTransientRows() {
+    for (const map of transientRows.values()) {
+      for (const li of map.values()) li.remove();
+    }
+    transientRows.clear();
+  }
+
   function materializeActive() {
-    if (!catalogReady || !activeOnly) return;
+    if (!catalogReady) return;
+    clearTransientRows();
+    let materializedNew = false;
     for (const row of activeSessions) {
-      if (row.handle) addRow(row, row.cwd, true);
-      else {
-        ensureWorkspace(row.cwd, row.cwd, { transient: true });
-        const meta = groupMeta.get(row.cwd);
-        if (meta && !meta.activeNote) {
-          meta.activeNote = text('pinned-note', 'Connected chat not yet listed.');
-          meta.list.append(meta.activeNote);
+      if (row.handle) {
+        if (row.revealId && knownUnlistedIds.delete(row.revealId)) materializedNew = true;
+        if (activeOnly) addRow(row, row.cwd, true);
+      } else {
+        if (row.revealId) knownUnlistedIds.add(row.revealId);
+        if (row.revealId || activeOnly) {
+          ensureWorkspace(row.cwd, row.cwd, { transient: true });
+          const meta = groupMeta.get(row.cwd);
+          if (meta && row.revealId) {
+            let cwdMap = transientRows.get(row.cwd);
+            if (!cwdMap) { cwdMap = new Map(); transientRows.set(row.cwd, cwdMap); }
+            const key = row.revealId || row.id;
+            if (!cwdMap.has(key)) {
+              const li = document.createElement('li');
+              const btn = document.createElement('button');
+              btn.type = 'button';
+              btn.className = 'transient-active-row';
+              btn.dataset.revealId = row.revealId;
+              btn.dataset.sessionId = row.id || '';
+              btn.append(text('session-title', row.label || 'New chat'));
+              if (row.assistant) {
+                btn.append(text('session-assistant-badge', row.assistant === 'dot' ? 'Dot' : row.assistant));
+              }
+              btn.addEventListener('click', () => onRevealAssistant?.(row));
+              li.append(btn);
+              meta.list.append(li);
+              cwdMap.set(key, li);
+            }
+          } else if (meta && activeOnly && !meta.activeNote) {
+            meta.activeNote = text('pinned-note', 'Connected chat not yet listed.');
+            meta.list.append(meta.activeNote);
+          }
         }
       }
     }
+    if (materializedNew) onMaterializeRefresh?.();
   }
 
   const renameDialog = document.getElementById('rename-chat');
@@ -120,7 +158,8 @@ window.createSessionNavigator = function ({
 
   function clearRows() {
     catalogReady = false;
-    activeSessions = []; activeHandles.clear();
+    activeSessions = []; activeHandles.clear(); activeMetaByHandle.clear();
+    clearTransientRows();
     selectedButton = undefined;
     groups.clear();
     groupItems.clear();
@@ -248,6 +287,12 @@ window.createSessionNavigator = function ({
     const nextUnread = isUnread ? 'true' : 'false';
     if (entry.button.dataset.busy !== nextBusy) entry.button.dataset.busy = nextBusy;
     if (entry.button.dataset.unread !== nextUnread) entry.button.dataset.unread = nextUnread;
+    if (entry.assistantBadge) {
+      const meta = activeMetaByHandle.get(entry.handle);
+      const label = meta?.assistant ? (meta.assistant === 'dot' ? 'Dot' : meta.assistant) : '';
+      entry.assistantBadge.textContent = label;
+      entry.assistantBadge.hidden = !label;
+    }
   }
 
   function addRow(row, activeProject, extra = false) {
@@ -303,9 +348,11 @@ window.createSessionNavigator = function ({
     unreadDot.className = 'session-unread-dot';
     unreadDot.setAttribute('aria-label', 'New reply');
     unreadDot.hidden = true;
+    const assistantBadge = text('session-assistant-badge', '');
+    assistantBadge.hidden = true;
     const rawTitle = row.title || 'Untitled chat';
     const title = rawTitle.replace(/^[\u2500-\u27BF\u2800-\u28FF\uE000-\uF8FF\uFE0F\u{F0000}-\u{FFFFD}\s]+/u, '') || rawTitle;
-    titleRow.append(text('session-title', title), spinner, unreadDot);
+    titleRow.append(text('session-title', title), assistantBadge, spinner, unreadDot);
     button.append(titleRow);
     if (row.pinned) button.append(text('project-context pin-context', cwd));
     if (row.unavailableReason) button.append(text('entry-problem', row.unavailableReason));
@@ -314,7 +361,7 @@ window.createSessionNavigator = function ({
     button.disabled = rowsLocked;
     button.addEventListener('click', () => onNavigate(row));
     const { line, actions } = sessionItem(button, row, 'session');
-    const entry = { id: row.id, cwd, button, actions, spinner, unreadDot, item, pinned: Boolean(row.pinned), extra };
+    const entry = { handle: row.handle, id: row.id, cwd, button, actions, assistantBadge, spinner, unreadDot, item, pinned: Boolean(row.pinned), extra };
     listed.set(row.handle, entry);
     applyActivityToRow(entry);
     if (busyIds.has(entry.id)) busyGroups.add(cwd);
@@ -396,6 +443,7 @@ window.createSessionNavigator = function ({
     setActivityState(state) {
       activeSessions = Array.isArray(state?.activeSessions) ? state.activeSessions : [];
       activeHandles = new Set(activeSessions.map(row => row.handle).filter(Boolean));
+      activeMetaByHandle = new Map(activeSessions.filter(r => r.handle).map(r => [r.handle, r]));
       materializeActive();
       busyIds = new Set(Array.isArray(state?.busyIds) ? state.busyIds : []);
       unreadIds = new Set(Array.isArray(state?.unreadIds) ? state.unreadIds : []);

@@ -239,13 +239,19 @@ const vibeWorkerPanels = window.createVibeWorkerPanels({
   },
 });
 const workspaceShellPanel = window.createWorkspaceShellPanel(window.ompDesktop, {
-  refresh: () => void bindWorkspaceTabs(),
+  refresh: () => {
+    void bindWorkspaceTabs();
+    if (aiAssistant?.isActive?.()) void aiAssistant.reacquire?.();
+  },
   escape: () => workspacePanels.focusTerminalTab(),
 });
 const workspaceBrowserPanel = window.createWorkspaceBrowserPanel(window.ompDesktop, {
   onAgentOpen: () => {
     if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
     workspacePanels.openBrowser();
+  },
+  onBrowserAvailable: () => {
+    workspacePanels.ensureBrowserTab();
   },
   onSkillInstalled: () => {
     if (connected && !turnBusy && !closingWriter) void closeWriter(false);
@@ -732,6 +738,13 @@ const sessionNavigator = window.createSessionNavigator({
     else if (action === 'pin') void libraryMutation(() => window.ompDesktop.setSessionPinned({ handle: row.handle, pinned: !row.pinned }), row.handle);
     else if (['rename', 'archive', 'delete'].includes(action)) void manageSessions(action, scope, row);
   },
+  onRevealAssistant: row => {
+    if (!row?.revealId || !Number.isSafeInteger(row.revealRevision)) return;
+    void window.ompDesktop.assistantReveal?.({ id: row.revealId, revision: row.revealRevision, surface: 'chat' });
+  },
+  onMaterializeRefresh: () => queueMicrotask(() => {
+    if (cliReady && project && !catalogBusy && !busy) void loadSessions(undefined, { background: true });
+  }),
 });
 let latestBusyIds = new Set();
 window.ompDesktop.onChatActivityState?.(state => {
@@ -1024,7 +1037,12 @@ function makeSettingsApi() {
       codexDotSetPersist: persist => window.ompDesktop.codexDotSetPersist(persist),
       codexDotClearSession: () => window.ompDesktop.codexDotClearSession(),
       codexDotRemoteStatus: includeDot => window.ompDesktop.codexDotRemoteStatus(includeDot),
-      onCodexDotSettingsChange: state => codexDot?.applyState(state),
+      refreshAssistantSettings: () => Promise.all([
+        codexDot?.refreshSettings?.(),
+        aiAssistant?.refreshSnapshot?.(),
+      ]),
+      onAssistantSettingsVisibility: visible => codexDot?.setSettingsVisible?.(visible),
+      onCodexDotSettingsChange: state => aiAssistant?.applyProviderState('dot', state),
     } : {}),
     ...(/linux/i.test(navigator.platform || '') && typeof window.ompDesktop.computerUseStatus === 'function' ? {
       computerUseStatus: () => window.ompDesktop.computerUseStatus(),
@@ -1165,17 +1183,17 @@ if (browserPanelEl) {
 
 function closeFullSettings() {
   if (settingsView.hidden) return;
+  codexDot?.setSettingsVisible?.(false);
   settingsView.hidden = true;
   refreshContextChip();
   workspaceLayout.hidden = false;
-  codexDot?.resumeSurface();
+  aiAssistant?.resumeSurface();
   settingsReturnFocus?.focus();
   settingsReturnFocus = undefined;
 }
 
 async function openSettings(section, trigger) {
   if (setupPurpose) return;
-  closeMissionControl();
   pluginsExplorer?.close();
   if (browserFullscreen) setBrowserFullscreen(false);
   document.getElementById('profile-popover')?.hidePopover?.();
@@ -1188,7 +1206,7 @@ async function openSettings(section, trigger) {
   const settingsScopeKey = JSON.stringify([project, currentProfile(), connected, owner, selected?.id]);
   if (section === 'models') {
     if (!cliReady || !project) return;
-    codexDot?.pauseSurface();
+    aiAssistant?.pauseSurface();
     settingsDialog.showModal();
     if (!modelsSettingsPage) modelsSettingsPage = window.createSettingsPage({
       api: makeSettingsApi(),
@@ -1202,13 +1220,13 @@ async function openSettings(section, trigger) {
     else void modelsSettingsPage.openSection('models', settingsScopeKey);
     modelsSettingsPage.focus();
     settingsDialog.addEventListener('close', () => {
-      if (settingsView.hidden) codexDot?.resumeSurface();
+      if (settingsView.hidden) aiAssistant?.resumeSurface();
       trigger?.focus();
     }, { once: true });
     return;
   }
   settingsReturnFocus = trigger || document.activeElement;
-  codexDot?.pauseSurface();
+  aiAssistant?.pauseSurface();
   workspaceLayout.hidden = true;
   settingsView.hidden = false;
   if (!fullSettingsPage) fullSettingsPage = window.createSettingsPage({
@@ -1220,6 +1238,7 @@ async function openSettings(section, trigger) {
     settingsManifest: await settingsManifest,
     workspacePanel: workspaceCliSettings,
     archivePanel: archivedChatsSettings,
+    assistantControls: document.getElementById('assistant-settings-controls'),
     onSelectSection: active => { if (active === 'archived') void refreshArchivedChats(); },
     onClose: closeFullSettings,
   });
@@ -1231,25 +1250,27 @@ document.getElementById('model-settings-gear').addEventListener('click', event =
 
 // Profile footer & popover
 const profilePopover = document.getElementById('profile-popover');
+let aiAssistant = null;
 const codexDot = typeof window.createCodexDotController === 'function'
   ? window.createCodexDotController({
     api: window.ompDesktop,
-    navButton: document.getElementById('codex-dot-nav'),
-    navLabel: document.getElementById('codex-dot-nav-label'),
-    navBadge: document.getElementById('codex-dot-nav-badge'),
     view: document.getElementById('codex-dot-view'),
     headerTitle: document.getElementById('codex-dot-title'),
+    chatToggle: document.getElementById('codex-dot-chat-toggle'),
+    chatError: document.getElementById('codex-dot-chat-error'),
+    landingView: document.getElementById('codex-dot-landing'),
+    connectionSettingsBtn: document.getElementById('codex-dot-connection-settings'),
     stage: document.getElementById('codex-dot-stage'),
     stageMessage: document.getElementById('codex-dot-stage-message'),
     backBtn: document.getElementById('codex-dot-back'),
     reloadBtn: document.getElementById('codex-dot-reload'),
     homeBtn: document.getElementById('codex-dot-home'),
     externalBtn: document.getElementById('codex-dot-external'),
-    settingsBtn: document.getElementById('codex-dot-settings'),
+    settingsBtn: document.getElementById('assistant-settings'),
     returnBtn: document.getElementById('codex-dot-return'),
+    micIndicator: document.getElementById('codex-dot-mic-indicator'),
     pcToggleBtn: document.getElementById('codex-dot-pc-toggle'),
     pcStatusLabel: document.getElementById('codex-dot-pc-label'),
-    pcDrawer: document.getElementById('codex-dot-pc-drawer'),
     pcDrawerBadge: document.getElementById('codex-dot-pc-drawer-badge'),
     pcAuthState: document.getElementById('codex-dot-pc-auth'),
     pcCliState: document.getElementById('codex-dot-pc-cli'),
@@ -1257,6 +1278,8 @@ const codexDot = typeof window.createCodexDotController === 'function'
     pcMessage: document.getElementById('codex-dot-pc-message'),
     pcRefreshBtn: document.getElementById('codex-dot-pc-refresh'),
     pcStartBtn: document.getElementById('codex-dot-pc-start'),
+    pcStartupBtn: document.getElementById('codex-dot-pc-startup'),
+    pcStartupStatus: document.getElementById('codex-dot-pc-startup-status'),
     pcStopBtn: document.getElementById('codex-dot-pc-stop'),
     pcDetachBtn: document.getElementById('codex-dot-pc-detach'),
     computerTargetSelect: document.getElementById('codex-dot-computer-target'),
@@ -1269,8 +1292,50 @@ const codexDot = typeof window.createCodexDotController === 'function'
     computerPreviewImage: document.getElementById('codex-dot-computer-preview-image'),
     computerPreviewStatus: document.getElementById('codex-dot-computer-preview-status'),
     computerPreviewCloseBtn: document.getElementById('codex-dot-computer-preview-close'),
+    onProviderState: state => aiAssistant?.handleProviderState('dot', state),
+    onReturn: () => { void aiAssistant?.deactivate({ notify: true }); },
+    onOpenSettings: (section, trigger) => {
+      void openSettings(section, trigger);
+    },
+  })
+  : null;
+aiAssistant = typeof window.createAssistantController === 'function'
+  ? window.createAssistantController({
+    api: window.ompDesktop,
+    navButton: document.getElementById('assistant-nav'),
+    navBadge: document.getElementById('assistant-nav-badge'),
+    navMicBadge: document.getElementById('assistant-nav-mic'),
+    view: document.getElementById('assistant-view'),
+    rail: document.getElementById('assistant-rail'),
+    railToggle: document.getElementById('assistant-rail-toggle'),
+    railCloseBtn: document.getElementById('assistant-rail-close'),
+    railCountEl: document.getElementById('assistant-rail-count'),
+    railSearchInput: document.getElementById('assistant-rail-search'),
+    railSearchStatusEl: document.getElementById('assistant-rail-search-status'),
+    railStatusWrapEl: document.getElementById('assistant-rail-status-wrap'),
+    railStatusEl: document.getElementById('assistant-rail-status'),
+    railRetryBtn: document.getElementById('assistant-rail-retry'),
+    railOffCalloutEl: document.getElementById('assistant-rail-off-callout'),
+    railOffTextEl: document.getElementById('assistant-rail-off-text'),
+    railSettingsBtn: document.getElementById('assistant-rail-settings-btn'),
+    accessCardEl: document.getElementById('assistant-access-card'),
+    profileEl: document.getElementById('assistant-profile'),
+    accessStatusEl: document.getElementById('assistant-access-status'),
+    discoveredStatusEl: document.getElementById('assistant-discovered-status'),
+    lastEndReasonEl: document.getElementById('assistant-last-end-reason'),
+    accessInlineStatusEl: document.getElementById('assistant-access-inline-status'),
+    persistWarningEl: document.getElementById('assistant-persist-warning'),
+    grantBtn: document.getElementById('assistant-grant-btn'),
+    rememberCheckbox: document.getElementById('assistant-remember-checkbox'),
+    revokeBtn: document.getElementById('assistant-revoke-btn'),
+    emptyEl: document.getElementById('assistant-empty'),
+    listEl: document.getElementById('assistant-chat-list'),
+    providers: codexDot ? [{ id: 'dot', label: 'Dot', controller: codexDot }] : [],
+    getCustomWorkspaces: () => loadCustomWorkspaces(),
+    onOpenSettings: (section, trigger) => {
+      void openSettings(section, trigger);
+    },
     onActivate: () => {
-      closeMissionControl();
       pluginsExplorer?.close();
       if (browserFullscreen) setBrowserFullscreen(false);
       document.getElementById('profile-popover')?.hidePopover?.();
@@ -1282,9 +1347,6 @@ const codexDot = typeof window.createCodexDotController === 'function'
       }
       closeSessionsRail();
     },
-    onOpenSettings: (section, trigger) => {
-      void openSettings(section, trigger);
-    },
   })
   : null;
 const pluginsExplorer = window.createPluginsExplorer?.({
@@ -1292,8 +1354,7 @@ const pluginsExplorer = window.createPluginsExplorer?.({
   getProfile: currentProfile,
   getScope: () => project,
   onOpen: async () => {
-    closeMissionControl();
-    if (codexDot?.isActive()) await codexDot.deactivate();
+    if (aiAssistant?.isActive()) await aiAssistant.deactivate();
     if (browserFullscreen) setBrowserFullscreen(false);
     document.getElementById('profile-popover')?.hidePopover?.();
     const interactiveView = document.getElementById('close-interactive-view');
@@ -1304,111 +1365,16 @@ const pluginsExplorer = window.createPluginsExplorer?.({
     closeSessionsRail();
   },
 });
-// The feature owns its one revision subscription; the shell owns only navigation.
-// Never call navigate(), startWriter(), or a native answer/approval operation on reveal.
-const missionNav = document.getElementById('mission-nav');
-const missionRoot = document.getElementById('mission-view');
-let missionTransition = 0, missionScopePending = true;
-// Do not expose rows from a previously accepted host scope while the scope fields are being
-// edited, including when an old writer invalidates the badge before the new catalog is verified.
-const scopedMissionApi = {
-  missionSnapshot: () => missionScopePending ? Promise.resolve({revision: 0, rows: [], limited: false}) : window.ompDesktop.missionSnapshot(),
-  missionReveal: request => missionScopePending ? Promise.resolve({status: 'stale'}) : window.ompDesktop.missionReveal(request),
-  onMissionChanged: callback => window.ompDesktop.onMissionChanged?.(callback),
-};
-const missionControl = window.ompMissionControl?.create({
-  root: missionRoot, badge: document.getElementById('mission-nav-badge'), api: scopedMissionApi,
-  onReturn: () => closeMissionControl(true),
-  getProfileLabel: () => currentProfile().name || (currentProfile().mode === 'default' ? 'Default profile' : 'OMP profile'),
-});
-missionNav.disabled = !missionControl;
-function closeMissionControl(restoreFocus = false) {
-  ++missionTransition;
-  if (missionRoot.hidden) return;
-  missionControl?.close();
-  missionRoot.hidden = true;
-  missionNav.removeAttribute('aria-current');
-  document.body.classList.remove('mission-active');
-  if (restoreFocus) (promptText.checkVisibility() && !promptText.disabled ? promptText :
-    missionNav.checkVisibility() ? missionNav : document.getElementById('toggle-sessions')).focus({ preventScroll: true });
-}
-async function openMissionControl() {
-  if (!missionControl || !missionRoot.hidden || setupPurpose || !settingsView.hidden ||
-      settingsDialog.open || document.querySelector('dialog[open]')) return;
-  const ticket = ++missionTransition;
-  pluginsExplorer?.close();
-  if (codexDot?.isActive()) await codexDot.deactivate();
-  if (ticket !== missionTransition) return;
-  if (browserFullscreen) setBrowserFullscreen(false);
-  profilePopover?.hidePopover?.();
-  document.getElementById('model-options')?.hidePopover?.();
-  const closeInteractive = document.getElementById('close-interactive-view');
-  if (interactive && !closeInteractive.hidden) {
-    await window.ompDesktop.hideInteractive(owner);
-    if (ticket !== missionTransition) return;
-    closeInteractive.hidden = true;
-  }
-  missionRoot.hidden = false;
-  document.body.classList.add('mission-active');
-  missionNav.setAttribute('aria-current', 'page');
-  closeSessionsRail(missionRoot);
-  void missionControl.open();
-}
-missionNav.addEventListener('click', () => void openMissionControl());
-missionRoot.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && !event.defaultPrevented) {
-    event.preventDefault();
-    closeMissionControl(true);
-  }
-});
-const offMissionReveal = window.ompDesktop.onMissionReveal?.(async update => {
-  if (missionScopePending || !['question', 'form', 'approval', 'plan', 'chat', 'agent'].includes(update?.source)) return;
-  closeMissionControl();
-  const ticket = missionTransition, writer = owner, scope = draftScope();
-  pluginsExplorer?.close();
-  if (codexDot?.isActive()) await codexDot.deactivate();
-  if (ticket !== missionTransition || writer !== owner || scope !== draftScope() || missionScopePending) return;
-  if (!settingsView.hidden) closeFullSettings();
-  if (browserFullscreen) setBrowserFullscreen(false);
-  closeSessionsRail(promptText);
-  // Preserve any open modal; it is still the only place entitled to collect a decision.
-  const modal = document.querySelector('dialog[open]');
-  if (modal) {
-    if (!modal.contains(document.activeElement))
-      modal.querySelector('input:not([type=hidden]),button')?.focus({ preventScroll: true });
-    return;
-  }
-  if (update.source === 'agent' && connected) {
-    // Resolve the exact native row before selecting the roster (showing the roster refreshes it).
-    if (subagentsView.reveal(update.token)) return;
-    if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click();
-    workspacePanels.openTab('subagents');
-    return;
-  }
-  const target = update.source === 'plan' ? document.getElementById('plan-review-card') :
-    ['form','question'].includes(update.source) ? document.getElementById('question-notice') : null;
-  if (target && !target.hidden) {
-    target.tabIndex = -1; target.focus({ preventScroll: true }); target.scrollIntoView({ block: 'nearest' });
-  }
-});
-window.addEventListener('pagehide', () => {
-  offMissionReveal?.();
-  missionControl?.dispose();
-}, { once: true });
-document.getElementById('sessions-rail')?.addEventListener('click', event => {
-  if (!event.target.closest('#mission-nav, #toggle-sessions, #profile-trigger') &&
-      event.target.closest('button, a, [role=button]')) closeMissionControl();
-}, true);
 document.getElementById('sessions-rail')?.addEventListener('click', event => {
   if (!pluginsExplorer?.isActive() || event.target.closest('#plugins-nav, #toggle-sessions, #profile-trigger')) return;
   if (event.target.closest('button, a, [role=button]')) pluginsExplorer.close();
 }, true);
 profilePopover?.addEventListener('toggle', event => {
-  if (event.newState === 'open') codexDot?.pauseSurface();
-  else if (settingsView.hidden && !settingsDialog.open) codexDot?.resumeSurface();
+  if (event.newState === 'open') aiAssistant?.pauseSurface();
+  else if (settingsView.hidden && !settingsDialog.open) aiAssistant?.resumeSurface();
 });
 document.getElementById('toggle-sessions')?.addEventListener('click', () => {
-  requestAnimationFrame(() => codexDot?.syncBounds());
+  requestAnimationFrame(() => aiAssistant?.syncBounds());
 });
 const profileAvatar = document.getElementById('profile-avatar');
 const profilePopoverAvatar = document.getElementById('profile-popover-avatar');
@@ -1418,7 +1384,6 @@ const profilePopoverSub = document.getElementById('profile-popover-sub');
 const profileSwitcherList = document.getElementById('profile-switcher-list');
 
 async function switchToProfile(targetMode, targetName = '', { setupSecurity = false } = {}) {
-  closeMissionControl();
   pluginsExplorer?.close();
   profilePopover?.hidePopover?.();
   if (busy) return;
@@ -1992,11 +1957,6 @@ function cannotSwitch() {
 }
 
 function showProject(path) {
-  if (path !== project) {
-    closeMissionControl();
-    missionScopePending = true;
-    missionControl?.resetScope();
-  }
   project = path;
   subscriptionUsage.scopeChanged();
   projectFolder.textContent = path.slice(path.lastIndexOf('/') + 1) || '/';
@@ -2533,10 +2493,6 @@ async function loadSessions(cursor, { background = false } = {}) {
         if (refresh && target?.handle && target === selected) setSelected(target, message);
         return;
       }
-      if (missionScopePending && usageScope === subscriptionUsage.selectionKey()) {
-        missionScopePending = false;
-        missionControl?.invalidate();
-      }
       subscriptionUsage.scopeReady(usageScope);
       primeProvidersForSelection(usageScope);
       sessionNavigator.setPinsAvailable(result.pinsAvailable);
@@ -2681,9 +2637,6 @@ document.getElementById('open-workspace-settings').addEventListener('click', eve
 });
 
 function changedScope() {
-  closeMissionControl();
-  missionScopePending = true;
-  missionControl?.resetScope();
   resetSelection();
   rememberScope();
   profileNameField.hidden = profileMode.value !== 'named';
@@ -2783,12 +2736,26 @@ async function runCli(action) {
     busy = false;
     controls();
   }
+  if (target?.assistantBootstrap) {
+    if (target.assistantBootstrap.kind === 'new' && !target.id) {
+      void window.ompDesktop.assistantReady?.();
+      return;
+    }
+    await loadSessions();
+    if (target.id && selected?.handle) {
+      await openPreview(selected);
+    }
+    void window.ompDesktop.assistantReady?.();
+    return;
+  }
   if (target?.newChat) {
     await navigate(undefined, undefined, undefined, undefined, true);
     void loadSessions();
+    void window.ompDesktop.assistantReady?.();
     return;
   }
   await openProjectScope(autoConnect);
+  void window.ompDesktop.assistantReady?.();
 }
 
 rescan.addEventListener('click', () => runCli(() => window.ompDesktop.detect()));
@@ -4650,6 +4617,17 @@ function requestSettledHistory(current) {
 
 function applyTurn(update) {
   if (owner === undefined || update.generation !== owner) return;
+  if (update.kind === 'assistant-command-changed') {
+    if (['model', 'effort'].includes(update.name)) void modelOptions.refresh();
+    else if (update.name === 'extended-context') refreshContextChip();
+    else if (update.name === 'compact') sessionInfo.refresh(true);
+    else if (update.name === 'advisor' && ['enabled', 'disabled', 'no-model'].includes(update.advisor)) {
+      advisorOverriddenForChat = true;
+      advisorState = { enabled: update.advisor !== 'disabled', noModel: update.advisor === 'no-model' };
+      renderAdvisorChip();
+    }
+    return;
+  }
   if (update.kind === 'btw-delta') {
     sideChatPanel.ingestDelta(update.recordId, update.delta);
     return;
@@ -4737,11 +4715,18 @@ function applyTurn(update) {
     pendingOptimisticUser = null;
     activity.start(content.parentElement);
     activity.phase('waiting');
+  } else if (update.kind === 'assistant-origin') {
+    pendingAssistantOrigin = update.provider === 'dot' ? 'Dot' : (update.provider || 'Assistant');
   } else if (update.kind === 'user') {
     todoCard.setPaused(false);
     beginSettlementEpoch();
     const content = addTurnMessage('You', update.text);
     attachMessageFooter(content.parentElement, update.text, Date.now());
+    if (pendingAssistantOrigin) {
+      const originBadge = explorerText('assistant-origin-badge', pendingAssistantOrigin);
+      content.parentElement.firstElementChild.append(originBadge);
+      pendingAssistantOrigin = null;
+    }
     if (update.steered) {
       const badge = explorerText('steered-label', 'Steered');
       content.parentElement.firstElementChild.append(badge);
@@ -5220,10 +5205,12 @@ stopPrompt.addEventListener('click', async () => {
     controls();
   }
 });
-async function ensureInteractive(mode, { preservePlanCard = false, onPendingReview } = {}) {
+let pendingAssistantOrigin = null;
+
+async function ensureInteractive(mode, { preservePlanCard = false, onPendingReview, allowUnfiledFallback = true, assistantTicket } = {}) {
   if (interactive) return true;
-  let result = await window.ompDesktop.switchInteractive(owner);
-  if (result.reason === 'unfiled') {
+  let result = await window.ompDesktop.switchInteractive(owner, assistantTicket);
+  if (result.reason === 'unfiled' && allowUnfiledFallback) {
     result = await window.ompDesktop.newPlanChat(owner);
   }
   if (result.status !== 'ready') {
@@ -6168,15 +6155,16 @@ async function refreshWriterHistory(current) {
   return false;
 }
 
-async function startWriter(row, recovery) {
+async function startWriter(row, recovery, assistantTicket) {
   connectionStatus.textContent = row ? 'Checking the saved file and writer lease…' : 'Starting the installed OMP in this project…';
   sessionNavigator.setRowError(row?.handle);
   openingEvents = [];
   try {
-    const mode = chatMode.value;
+    const mode = assistantTicket ? 'tools' : chatMode.value;
+    const options = { mode, ...(recovery && { recovery }), ...(assistantTicket && { assistantTicket }) };
     const result = await sessionLoadStatus.track(row ? 'Resuming saved chat…' : 'Starting chat…', () => row
-      ? window.ompDesktop.resumeSession({ handle: row.handle, mode, ...(recovery && { recovery }) })
-      : window.ompDesktop.connect({ profile: currentProfile(), mode, newChat: true, ...(recovery && { recovery }) }));
+      ? window.ompDesktop.resumeSession({ handle: row.handle, ...options })
+      : window.ompDesktop.connect({ profile: currentProfile(), newChat: true, ...options }));
     if (result.status !== 'ready') {
       connectionStatus.className = 'error';
       connectionStatus.textContent = result.message;
@@ -6246,7 +6234,7 @@ async function startWriter(row, recovery) {
 
 function chooseNewChatWorkspace() {
   if (!canNavigate()) return;
-  if (codexDot?.isActive()) void codexDot.deactivate();
+  if (aiAssistant?.isActive()) void aiAssistant.deactivate();
   document.getElementById('new-chat-folder').textContent = project;
   newChatDialog.returnValue = '';
   newChatDialog.showModal();
@@ -6269,8 +6257,7 @@ newChatDialog.addEventListener('close', async () => {
 
 async function navigate(row, match, unsentKey, folder, localTarget = false, verifiedCatalogLink = false) {
   if (localTarget ? (!cliReady || !project || busy) : !canNavigate()) return;
-  closeMissionControl();
-  if (codexDot?.isActive()) await codexDot.deactivate();
+  if (aiAssistant?.isActive()) await aiAssistant.deactivate();
   if (row && !match && !verifiedCatalogLink && !sessionNavigator.has(row.handle)) return;
   const sameChat = row && selected?.handle === row.handle;
   if (!match && sameChat && !selectionProblem && (connected || highlightedHandle === row.handle)) {
@@ -6449,8 +6436,162 @@ function dismissBootSplash() {
   setTimeout(() => { splash.hidden = true; }, 230);
 }
 const bootSafetyTimer = setTimeout(dismissBootSplash, 3000);
+// Assistant preparation & reveal surface handlers (never mutate drafts or steal focus).
+const assistantResourceDialog = document.getElementById('assistant-resource-dialog');
+const assistantResourceTitle = document.getElementById('assistant-resource-title');
+const assistantResourceStatus = document.getElementById('assistant-resource-status');
+const assistantTerminalStream = document.getElementById('assistant-terminal-stream');
+const assistantBrowserSlot = document.getElementById('assistant-browser-slot');
+const assistantBrowserFrame = document.getElementById('assistant-browser-frame');
+window.ompDesktop.onAssistantBrowserFrame?.(jpeg => {
+  if (assistantGuestViewing !== 'browser' || !assistantResourceDialog.open) return;
+  assistantBrowserFrame.src = `data:image/jpeg;base64,${jpeg}`;
+});
+for (const kind of ['click', 'wheel']) {
+  assistantBrowserFrame.addEventListener(kind, event => {
+    if (!event.isTrusted || assistantGuestViewing !== 'browser') return;
+    event.preventDefault();
+    const rect = assistantBrowserFrame.getBoundingClientRect();
+    window.ompDesktop.assistantBrowserInput?.({
+      kind: kind === 'wheel' ? 'scroll' : 'click',
+      x: (event.clientX - rect.left) / rect.width,
+      y: (event.clientY - rect.top) / rect.height,
+      ...(kind === 'wheel' && { deltaY: event.deltaY }),
+    });
+  }, { passive: false });
+}
+assistantBrowserFrame.addEventListener('keydown', event => {
+  if (!event.isTrusted || assistantGuestViewing !== 'browser' || event.key === 'Escape' ||
+      event.ctrlKey || event.metaKey || event.altKey) return;
+  event.preventDefault();
+  window.ompDesktop.assistantBrowserInput?.({ kind: 'key', key: event.key });
+});
+let assistantGuestViewing = '';
+
+function hideAssistantGuest() {
+  if (!assistantGuestViewing) return;
+  const kind = assistantGuestViewing;
+  assistantGuestViewing = '';
+  assistantBrowserFrame.hidden = true;
+  assistantBrowserFrame.removeAttribute('src');
+  void window.ompDesktop.assistantBrowserLayout?.({ kind, bounds: null });
+}
+
+function closeAssistantResourceDialog() {
+  hideAssistantGuest();
+  if (assistantResourceDialog?.open) {
+    try { assistantResourceDialog.close(); } catch { /* ignore */ }
+  }
+}
+document.getElementById('assistant-resource-close')?.addEventListener('click', closeAssistantResourceDialog);
+assistantResourceDialog?.addEventListener('close', hideAssistantGuest);
+new ResizeObserver(() => {
+  const kind = assistantGuestViewing;
+  if (!kind || !assistantResourceDialog.open) return;
+  const rect = assistantBrowserSlot.getBoundingClientRect();
+  if (rect.width < 32 || rect.height < 32) return;
+  const bounds = { x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) };
+  void window.ompDesktop.assistantBrowserLayout?.({ kind, bounds }).then(result => {
+    if (assistantGuestViewing !== kind) return;
+    assistantResourceStatus.textContent = result?.status === 'shown'
+      ? (kind === 'browser' ? 'Remote browser input stopped.' : '')
+      : result?.status === 'busy' ? 'The browser is busy. Close and reopen this view after it settles.' : 'The guest cannot be displayed.';
+  }).catch(() => {});
+}).observe(assistantBrowserSlot);
+
+window.ompDesktop.onAssistantRevealSurface?.(async req => {
+  if (aiAssistant?.isActive()) await aiAssistant.deactivate();
+  if (!req?.surface) return;
+  hideAssistantGuest();
+  if (req.surface === 'chat') return;
+  if (req.surface === 'embedded-browser' || req.surface === 'embedded-browser-default') {
+    workspacePanels.revealBrowser({
+      explicit: req.surface === 'embedded-browser',
+      showRail: () => { if (workspaceToggle.ariaExpanded !== 'true') workspaceToggle.click(); },
+    });
+    return;
+  }
+  if (req.surface === 'audit' && assistantResourceDialog) {
+    assistantResourceTitle.textContent = 'Dot · Web3 Audit War Room';
+    assistantResourceStatus.textContent = '';
+    assistantTerminalStream.hidden = true;
+    assistantGuestViewing = 'audit';
+    assistantBrowserSlot.hidden = false;
+    if (!assistantResourceDialog.open) assistantResourceDialog.showModal();
+    return;
+  }
+  if (req.surface === 'terminal' && assistantResourceDialog) {
+    const res = await window.ompDesktop.assistantResourceSnapshot?.({ kind: 'terminal' }).catch(() => null);
+    assistantResourceTitle.textContent = 'Dot terminal (read-only view)';
+    assistantBrowserSlot.hidden = true;
+    assistantTerminalStream.hidden = false;
+    if (res?.status === 'ready' && res.terminal?.open) {
+      assistantResourceStatus.textContent = `State: ${res.terminal.state || 'running'}${res.terminal.truncated ? ' (rolling 64 KiB buffer truncated)' : ''}`;
+      assistantTerminalStream.textContent = res.terminal.output || '(no output yet)';
+    } else {
+      assistantResourceStatus.textContent = 'No active Dot terminal on this chat.';
+      assistantTerminalStream.textContent = '';
+    }
+    if (!assistantResourceDialog.open) assistantResourceDialog.showModal();
+    return;
+  }
+  if (req.surface === 'browser' && assistantResourceDialog) {
+    const res = await window.ompDesktop.assistantResourceSnapshot?.({ kind: 'browser' }).catch(() => null);
+    assistantResourceTitle.textContent = 'Dot browser (manual takeover)';
+    assistantTerminalStream.hidden = true;
+    assistantBrowserSlot.hidden = false;
+    assistantResourceStatus.textContent = res?.browser?.open ? '' : 'No active Dot browser on this chat.';
+    assistantGuestViewing = res?.browser?.open ? 'browser' : '';
+    assistantBrowserFrame.hidden = !assistantGuestViewing;
+    if (!assistantResourceDialog.open) assistantResourceDialog.showModal();
+    if (assistantGuestViewing) assistantBrowserFrame.focus();
+  }
+});
+
+window.ompDesktop.onAssistantPrepare?.(async req => {
+  if (!req?.ticket) return;
+  const reply = (status, message) => void window.ompDesktop.assistantPrepared?.({
+    ticket: req.ticket,
+    status,
+    ...(message ? { message } : {}),
+  });
+  const hasConflict = () => Boolean(
+    busy || setupPurpose || accepting || admitting || aborting || compaction ||
+    changingOptions || dialogWaiting || turnBusy || followUps.hasRows() ||
+    !document.getElementById('plan-review-card').hidden || selectionProblem ||
+    (connected && identityBlocked) || researchBusy(),
+  );
+  try {
+    if (req.action === 'probe') {
+      return reply(hasConflict() ? 'busy' : 'ready');
+    }
+    if (req.action === 'connect') {
+      if (hasConflict()) return reply('busy', 'Chat has active work or a conflicting state.');
+      if (connected && owner !== undefined) return reply('ready');
+      if (selected?.handle && highlightedHandle === selected.handle) {
+        const gen = await startWriter(selected, undefined, req.ticket);
+        return reply(gen !== undefined && connected ? 'ready' : 'unavailable', connectionStatus.textContent);
+      }
+      if (req.newChat !== true) return reply('unavailable', 'No verified chat selected.');
+      const gen = await startWriter(undefined, undefined, req.ticket);
+      return reply(gen !== undefined && connected ? 'ready' : 'unavailable', connectionStatus.textContent);
+    }
+    if (req.action === 'interactive') {
+      if (hasConflict() || !connected || interactive) {
+        return reply(interactive ? 'ready' : 'busy', 'Chat cannot hand off to interactive mode right now.');
+      }
+      const ok = await ensureInteractive('tools', { allowUnfiledFallback: false, assistantTicket: req.ticket });
+      return reply(ok && interactive ? 'ready' : 'unavailable', turnStatus.textContent);
+    }
+    reply('unavailable', 'Unknown assistant preparation action.');
+  } catch {
+    reply('unavailable', 'Assistant preparation failed.');
+  }
+});
+
 controls();
-void codexDot?.init();
+void window.ompDesktop.assistantSyncCustomWorkspaces?.(loadCustomWorkspaces()).catch(() => {});
+void aiAssistant?.init();
 void runCli(() => window.ompDesktop.detect()).finally(() => {
   clearTimeout(bootSafetyTimer);
   dismissBootSplash();

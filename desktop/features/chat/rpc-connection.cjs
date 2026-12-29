@@ -18,7 +18,7 @@ const { expectedModel, historyPager } = require('../sessions/session-history.cjs
 const { advisorNotes } = require('./advisor-notes.cjs');
 const { normalizeBtwRecord, formatBtwWithFiles } = require('./btw-state.cjs');
 const { extractTodoPhasesFromToolEnd } = require('./todo-state.cjs');
-const { projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } = require('./composer-commands.cjs');
+const { assistantCommandPage, projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } = require('./composer-commands.cjs');
 const { authoredSkill, skillTurn } = require('../sessions/authored-skill.cjs');
 const { readSessionBranch, inclusiveForkPrefix } = require('../sessions/session-branch.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
@@ -1409,7 +1409,7 @@ class RpcConnection {
 
   listChildren() { return this.subagents.list(); }
 
-  async readChild(token) {
+  async readChildPage(token, cursors = this.subagentCursors, historyMap = this.subagentHistory) {
     this.#assertOpen();
     if (!this.hasVerifiedProject() || !this.target?.identity) throw new Error('This background task is not in a verified chat.');
     const child = this.subagents.resolve(token), target = this.target, revision = this.revision;
@@ -1421,7 +1421,7 @@ class RpcConnection {
       const opened = await openChildTranscript(target, source);
       if (!opened) throw new Error('This child transcript cannot be verified.');
       try {
-        const fromByte = this.subagentCursors.get(source.id) ?? 0;
+        const fromByte = cursors.get(source.id) ?? 0;
         let response, entries, more = false;
         if (opened.stat.size - fromByte > DIRECT_LIMIT) {
           const page = await readTranscriptPage(opened, fromByte);
@@ -1437,16 +1437,20 @@ class RpcConnection {
         }
         if (!this.hasVerifiedProject() || target !== this.target || revision !== this.revision)
           throw new Error('The parent chat changed while loading a background task.');
-        let history = this.subagentHistory.get(source.id);
+        let history = historyMap.get(source.id);
         if (response?.reset === true || !history) history = new Map();
         for (const entry of entries) history.set(`${response?.nextByte ?? 0}:${history.size}`, entry);
         while (history.size > 64) history.delete(history.keys().next().value);
-        this.subagentHistory.set(source.id, history);
+        historyMap.set(source.id, history);
         if (Number.isSafeInteger(response?.nextByte) && response.nextByte >= 0)
-          this.subagentCursors.set(source.id, response.nextByte);
+          cursors.set(source.id, response.nextByte);
         return { entries: [...history.values()], reset: response?.reset === true, more };
       } finally { await opened.handle.close(); }
     });
+  }
+
+  readChild(token) {
+    return this.readChildPage(token, this.subagentCursors, this.subagentHistory);
   }
 
   async #childMutationReady(token, capability) {
@@ -1485,7 +1489,7 @@ class RpcConnection {
   }
 
 
-  async setChatOption(value) {
+  async setChatOption(value, admission = null) {
     this.#optionGate();
     const choice = optionChoice(value);
     const modelPick = Object.hasOwn(choice, 'id');
@@ -1504,6 +1508,7 @@ class RpcConnection {
         throw new Error('That choice is not offered by this OMP session. Refresh its model picker.');
       }
 
+      if (admission && !admission()) return { status: 'stale' };
       let refused, state;
       try {
         let ack;
@@ -1671,7 +1676,7 @@ class RpcConnection {
     });
   }
 
-  async composerExtendedContext(action) {
+  async composerExtendedContext(action, admission = null) {
     if (!supportsNativeDesktopFeatures(this.version) || !this.hasVerifiedProject()) return { status: 'unavailable' };
     if (action === 'read') {
       // Passive reads never send a prompt or lock the writer. Text-only mode
@@ -1705,6 +1710,7 @@ class RpcConnection {
           return output.confirm();
         } finally { this.extendedContextReply = undefined; }
       };
+      if (admission && !admission()) return {status:'stale'};
       this.contextPolicy = undefined;
       if (action !== 'status') await native(action);
       const enabled = await native('status');
@@ -1713,7 +1719,7 @@ class RpcConnection {
     });
   }
 
-  async setComposerAdvisor(enabled) {
+  async setComposerAdvisor(enabled, admission = null) {
     const output = advisorOutput(enabled);
     return this.#withComposerAction(async (verify, gate) => {
       await verify();
@@ -1722,6 +1728,7 @@ class RpcConnection {
       if (!Array.isArray(result?.commands) ||
           !result.commands.some(command => command?.source === 'builtin' && command.name === 'advisor'))
         throw new Error('OMP does not offer Advisor in this chat.');
+      if (admission && !admission()) return { status: 'stale' };
       this.composerAdvisorOutput = output.accept;
       try {
         const data = await this.#command('prompt', { message: enabled ? '/advisor on' : '/advisor off' },
@@ -1733,9 +1740,10 @@ class RpcConnection {
     });
   }
 
-  compactComposerContext() {
+  compactComposerContext(admission = null) {
     return this.#withComposerAction(async (verify, gate) => {
       await verify();
+      if (admission && !admission()) return {status:'stale'};
       const result = await this.#command('compact', {}, 'OMP could not compact this chat.', undefined, 120000);
       if (typeof result?.firstKeptEntryId !== 'string' || !result.firstKeptEntryId) throw this.#uncertainInput();
       gate();
@@ -1815,6 +1823,15 @@ class RpcConnection {
       gate();
       return result;
     });
+  }
+
+  async listAssistantCommands(page) {
+    this.#optionGate();
+    const target = this.target, revision = this.revision, epoch = this.optionEpoch;
+    const result = await this.#command('get_available_commands', {}, 'OMP command discovery is unavailable.');
+    this.#optionGate();
+    if (target !== this.target || revision !== this.revision || epoch !== this.optionEpoch) return { status: 'unavailable' };
+    return assistantCommandPage(result?.commands, page);
   }
 
   async listComposerSkills() {
