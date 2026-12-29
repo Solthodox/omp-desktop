@@ -18,11 +18,13 @@ const { expectedModel, historyPager } = require('../sessions/session-history.cjs
 const { advisorNotes } = require('./advisor-notes.cjs');
 const { normalizeBtwRecord, formatBtwWithFiles } = require('./btw-state.cjs');
 const { extractTodoPhasesFromToolEnd } = require('./todo-state.cjs');
-const { assistantCommandPage, projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } = require('./composer-commands.cjs');
+const { nativeChatTitle, assistantCommandPage, projectSkillCommands, SKILLS_UNAVAILABLE, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } = require('./composer-commands.cjs');
 const { authoredSkill, skillTurn } = require('../sessions/authored-skill.cjs');
+const { isInspection, offeredInspection, projectRpcInspection } = require('./assistant-native-inspection.cjs');
 const { readSessionBranch, inclusiveForkPrefix } = require('../sessions/session-branch.cjs');
 const { canonicalFailedAssistant, validFailedEntryId } = require('../sessions/session-failure.cjs');
 const { PICKER_LIMIT, pickerRead, modelOf, sameModel, effortOf, pickerQuery, pickerCatalog, pickerLevels, modelEfforts, optionChoice } = require('../models/chat-options.cjs');
+const { NATIVE_CONTROLS } = require('./assistant-native-control.cjs');
 const { projectUsageState, projectSessionStats, safeName, safeCounterName } = require('./session-info.cjs');
 const { VOICE_COMMANDS, VOICE_FAILURE_TEXT, mapVoiceFailure } = require('./voice-errors.cjs');
 
@@ -1719,6 +1721,48 @@ class RpcConnection {
     });
   }
 
+  controlAssistantCommand(name, request, admission = null) {
+    if (!NATIVE_CONTROLS.includes(name) || !['inspect','run'].includes(request?.action)) return {status:'unavailable'};
+    return this.#withComposerAction(async (verify, gate) => {
+      await verify();
+      const target = this.target;
+      if (!target.identity) return {status:'unfiled'};
+      if (!this.settingsEnabled || admission && !admission()) return {status:this.settingsEnabled?'stale':'unavailable'};
+      const result = await this.#requestBridge('assistantNativeControl',{cwd:this.cwd,sessionId:target.id,sessionFile:target.path},
+        {...request,name,deadline:Date.now()+10000});
+      gate();
+      const after = await readChosenJournal(target.path,this.version);
+      gate();
+      return after.status==='ready' && after.id===target.id && after.cwd===target.cwd && after.identity===target.identity ? result : {status:'unconfirmed'};
+    });
+  }
+  renameChat(value, admission = null) {
+    const title = nativeChatTitle(value);
+    if (!title) return { status: 'refused' };
+    return this.#withComposerAction(async (verify, gate) => {
+      await verify();
+      const target = this.target;
+      if (!target.identity) return { status: 'unfiled' };
+      const saved = await readChosenJournal(target.path, this.version);
+      gate();
+      if (saved.status !== 'ready' || saved.id !== target.id || saved.cwd !== target.cwd || saved.identity !== target.identity)
+        return { status: 'stale' };
+      // OMP may atomically replace a legacy journal to insert a title slot.
+      // Do not renegotiate a connected writer's inode on a metadata command.
+      if (!saved.hasTitleSlot) return { status: 'legacy' };
+      if (admission && !admission()) return { status: 'stale' };
+      const ack = await this.#command('set_session_name', { name: title }, 'OMP could not rename this chat.');
+      if (ack !== undefined) return { status: 'unconfirmed' };
+      const state = await this.#state(undefined, true);
+      await verify();
+      const after = await readChosenJournal(target.path, this.version);
+      gate();
+      return state.sessionId === target.id && state.sessionFile === target.path && state.usage?.name === title &&
+        after.status === 'ready' && after.id === target.id && after.cwd === target.cwd &&
+        after.identity === target.identity && after.savedTitle === title ? { status: 'changed', title } : { status: 'unconfirmed' };
+    });
+  }
+
   async setComposerAdvisor(enabled, admission = null) {
     const output = advisorOutput(enabled);
     return this.#withComposerAction(async (verify, gate) => {
@@ -1825,13 +1869,44 @@ class RpcConnection {
     });
   }
 
+  async inspectAssistantCommand(name) {
+    const unavailable = { status: 'unavailable' };
+    if (!isInspection(name) || !this.hasVerifiedProject()) return unavailable;
+    const target = this.target, revision = this.revision, epoch = this.optionEpoch;
+    const current = () => this.hasVerifiedProject() && !this.dialogWaiting &&
+      this.target === target && this.revision === revision && this.optionEpoch === epoch;
+    const sameFile = file => target.identity ? file === target.path : file == null || file === target.path;
+    try {
+      this.#optionGate();
+      const offered = await this.#command('get_available_commands', {}, 'OMP command discovery is unavailable.');
+      if (!current() || !offeredInspection(offered?.commands,name)) return unavailable;
+      const state = await this.#command('get_state', {}, 'OMP could not report its session state.', undefined, 4000);
+      if (!current() || state?.sessionId !== target.id || !sameFile(state.sessionFile)) return unavailable;
+      if (target.identity && (await this.#journal(state)).identity !== target.identity) return unavailable;
+      if (!current()) return unavailable;
+      return projectRpcInspection(name,state,offered.commands,this.listChildren());
+    } catch { return unavailable; }
+  }
+
   async listAssistantCommands(page) {
     this.#optionGate();
     const target = this.target, revision = this.revision, epoch = this.optionEpoch;
     const result = await this.#command('get_available_commands', {}, 'OMP command discovery is unavailable.');
     this.#optionGate();
     if (target !== this.target || revision !== this.revision || epoch !== this.optionEpoch) return { status: 'unavailable' };
-    return assistantCommandPage(result?.commands, page);
+    let commands=result?.commands;
+    const term=page.query||'';
+    if(Array.isArray(commands) && this.settingsEnabled && target?.identity && ['plan','goal','vibe'].some(name=>name.includes(term.toLowerCase()))) {
+      try {
+        const modes=await this.#requestBridge('listAssistantTuiModes',{cwd:this.cwd,sessionId:target.id,sessionFile:target.path},{});
+        this.#optionGate();
+        if(target!==this.target || revision!==this.revision || epoch!==this.optionEpoch) return {status:'unavailable'};
+        if(modes?.status==='ready' && Array.isArray(modes.commands)) commands=[...commands,...modes.commands.filter(c=>c?.source==='tui'&&['plan','goal','vibe'].includes(c.name))];
+      } catch {
+        if(target!==this.target || revision!==this.revision || epoch!==this.optionEpoch) return {status:'unavailable'};
+      }
+    }
+    return assistantCommandPage(commands, page);
   }
 
   async listComposerSkills() {

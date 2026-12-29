@@ -14,8 +14,11 @@ const { normalizeVibeWorkers, sanitizeWorkerMessage } = require('./vibe-state.cj
 const { normalizeTodoPhases } = require('../todo-state.cjs');
 const { normalizeBtwRecord, formatBtwWithFiles } = require('../btw-state.cjs');
 const { sanitizeTurnError } = require('../error-text.cjs');
-const { skillInvocation } = require('../composer-commands.cjs');
+const { skillInvocation, nativeChatTitle } = require('../composer-commands.cjs');
+const { NATIVE_CONTROLS } = require('../assistant-native-control.cjs');
 const { MAX_LINE, MAX_IMAGE_LINE, sidebandReader, isImageRequest, validatePromptInput } = require('./sideband-frames.cjs');
+const { isInspection, checkedInspection } = require('../assistant-native-inspection.cjs');
+const { MODE_NAMES, modeChoice, checkedModeResult, modeFingerprint } = require('../assistant-native-modes.cjs');
 
 const MAX_PENDING = 128;
 const BRIDGE = path.join(__dirname, 'bridge.mjs');
@@ -547,6 +550,30 @@ function createInteractiveOwner({
     if (record(result) && result.status === 'admitted') projectUserMessage(validated.text, { images: validated.images });
     return record(result) ? result : { status: 'uncertain', message: 'OMP did not confirm the message.' };
   }
+  async function sendAssistantPrompt(text, expectedMode, admission) {
+    if (!['tools','plan'].includes(expectedMode) || typeof admission !== 'function')
+      return { status:'refused', message:'This native mode is not remotely tracked.' };
+    let validated;
+    try { validated=validatePromptInput(text,[]); }
+    catch (error) { return {status:'refused',message:error.message}; }
+    if (/^[\/!$^]/u.test(validated.text.trimStart())) return {status:'refused',message:'Enter a plain message.'};
+    return withComposerAction(async (expected,verify)=>{
+      if (!admission()) return {status:'stale'};
+      const mentions=fileMentions(validated.text);
+      if (mentions.length) await validateMentionFiles(cwd,mentions);
+      await verify();
+      if (!admission() || expected.sessionId!==sessionId || expected.sessionFile!==sessionFile)
+        return {status:'stale'};
+      let result;
+      try {
+        result=await request('sendAssistantPrompt',{...expected,expectedMode,text:validated.text});
+      } catch {
+        return {status:'uncertain',message:'OMP did not confirm the message. Check the chat before retrying.'};
+      }
+      if(record(result) && result.status==='admitted') projectUserMessage(validated.text,{images:[]});
+      return record(result)?result:{status:'uncertain',message:'OMP did not confirm the message.'};
+    });
+  }
   async function steer(text, images = []) {
     await requireVerified();
     if (composerBusy) return { status: 'refused', message: 'Enter a message to steer this turn.' };
@@ -638,6 +665,42 @@ function createInteractiveOwner({
     await requireVerified();
     return sessionId === expected ? result : { status: 'unavailable', message: 'The chat changed. Reopen the picker.' };
   }
+  async function inspectAssistantMode(name) {
+    if(!MODE_NAMES.includes(name)) return {status:'unavailable'};
+    await requireVerified();
+    const expected={sessionId,sessionFile,cwd};
+    const result=await request('inspectAssistantMode',{...expected,name});
+    await requireVerified();
+    return sessionId===expected.sessionId&&sessionFile===expected.sessionFile?checkedModeResult(result):{status:'stale'};
+  }
+  function changeAssistantMode(name,choice,admission=null,prior=null) {
+    const selected=modeChoice(name,choice);
+    if(!selected) return {status:'refused'};
+    return withComposerAction(async(expected,verify)=>{
+      if(!identity?.identity) return {status:'unfiled'};
+      if(admission&&!admission()) return {status:'stale'};
+      const original=identity.identity;
+      const before=checkedModeResult(await request('inspectAssistantMode',{...expected,name}));
+      if(before.status!=='ready') return before;
+      const fingerprint=modeFingerprint(before);
+      if(prior && modeFingerprint(prior)!==fingerprint) return {status:'stale'};
+      await verify();
+      if(admission&&!admission()) return {status:'stale'};
+      const result=checkedModeResult(await request('changeAssistantMode',{...expected,name,choice:selected,expected:fingerprint}));
+      await verify();
+      return sessionId===expected.sessionId&&sessionFile===expected.sessionFile&&identity?.identity===original?
+        result:{status:'unconfirmed'};
+    });
+  }
+  async function inspectAssistantCommand(name) {
+    if (!isInspection(name)) return { status:'unavailable' };
+    await requireVerified();
+    const expected = {sessionId,sessionFile,cwd};
+    const result = await request('inspectAssistantCommand',{...expected,name});
+    await requireVerified();
+    return sessionId === expected.sessionId && sessionFile === expected.sessionFile ?
+      checkedInspection(name,result) : {status:'unavailable'};
+  }
   async function listAssistantCommands(page) {
     await requireVerified();
     const expected = { sessionId, sessionFile, cwd };
@@ -718,6 +781,40 @@ function createInteractiveOwner({
     if (action !== 'read') return withComposerAction(perform);
     await requireVerified();
     return perform({ sessionId, sessionFile, cwd });
+  }
+  function controlAssistantCommand(name, payload, admission = null) {
+    if (!NATIVE_CONTROLS.includes(name) || !['inspect','run'].includes(payload?.action)) return {status:'unavailable'};
+    return withComposerAction(async (expected, verify) => {
+      if (!identity?.identity) return {status:'unfiled'};
+      if (admission && !admission()) return {status:'stale'};
+      const original=identity.identity;
+      const result=await request('assistantNativeControl',{...expected,command:{...payload,name,deadline:Date.now()+10000}});
+      await verify();
+      return sessionId===expected.sessionId && sessionFile===expected.sessionFile && identity?.identity===original ? result : {status:'unconfirmed'};
+    });
+  }
+  function renameChat(value, admission = null) {
+    const title = nativeChatTitle(value);
+    if (!title) return { status: 'refused' };
+    return withComposerAction(async (expected, verify) => {
+      const original = identity?.identity;
+      if (!original) return { status: 'unfiled' };
+      const before = await readChosenJournal(expected.sessionFile, version);
+      await verify();
+      if (before.status !== 'ready' || before.id !== expected.sessionId || before.cwd !== expected.cwd ||
+          before.identity !== original || identity?.identity !== original) return { status: 'stale' };
+      if (!before.hasTitleSlot) return { status: 'legacy' };
+      if (admission && !admission()) return { status: 'stale' };
+      const result = await request('renameChat', { ...expected, title });
+      await verify();
+      const after = await readChosenJournal(expected.sessionFile, version);
+      await verify();
+      if (result?.status !== 'changed') return result?.status === 'refused' ? result : { status: 'unconfirmed' };
+      return result.title === title && sessionId === expected.sessionId && sessionFile === expected.sessionFile &&
+        identity?.identity === original && after.status === 'ready' && after.id === expected.sessionId &&
+        after.cwd === expected.cwd && after.identity === original && after.savedTitle === title ?
+        { status: 'changed', title } : { status: 'unconfirmed' };
+    });
   }
   async function setComposerAdvisor(enabled, admission = null) {
     if (typeof enabled !== 'boolean') throw new Error('Choose Advisor on or Advisor off.');
@@ -937,8 +1034,8 @@ function createInteractiveOwner({
       await requireVerified();
       return activeTurn || question ? request('abortTurn') : { status: 'idle' };
     },
-    start, send, steer, autoresearch, recoverQuestion, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
-    settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listAssistantCommands, listComposerSkills, invokeComposerSkill, setComposerAdvisor, composerExtendedContext,
+    start, send, sendAssistantPrompt, steer, autoresearch, recoverQuestion, enterPlan, setMode, startGuidedGoal, getChatOptions, setChatOption, pendingPlan, answerPlan, openPlanReview,
+    settingsRequest, listChildren, listVibeWorkers, readVibeWorker, sendVibeWorker, killVibeWorker, listAssistantCommands, inspectAssistantCommand, inspectAssistantMode, changeAssistantMode, listComposerSkills, invokeComposerSkill, controlAssistantCommand, renameChat, setComposerAdvisor, composerExtendedContext,
     compactComposerContext, listComposerMcp, listCodeReviewTargets, startCodeReview, btwAsk, btwCancel, btwHistory,
     get settingsEnabled() {
       return started && !closed && isOwner() && Boolean(identity) &&

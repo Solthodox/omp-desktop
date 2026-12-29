@@ -158,6 +158,7 @@ contextBridge.exposeInMainWorld('ompDesktop', Object.freeze({
   getMascotState: () => ipcRenderer.invoke('omp:get-mascot-state'),
   onMascotState: callback => ipcRenderer.on('omp:mascot-state', (_event, state) => callback(state)),
   onMascotFollowUp: callback => ipcRenderer.on('omp:mascot-follow-up', (_event, text) => callback(text)),
+  onChatMetadataChanged: callback => ipcRenderer.on('omp:chat-metadata-changed', () => callback()),
   onChatActivityState: callback => ipcRenderer.on('omp:chat-activity-state', (_event, state) => callback(state)),
   onPreviewContextReady: callback => ipcRenderer.on('omp:preview-context-ready', (_event, update) => callback(update)),
   openWorkspaceBrowser: lease => ipcRenderer.invoke('omp:workspace-browser-open', lease),

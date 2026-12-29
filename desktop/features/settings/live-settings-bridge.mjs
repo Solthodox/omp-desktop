@@ -9,6 +9,7 @@ import { getKnownRoleIds, roleCandidatePool } from '@oh-my-pi/pi-coding-agent/co
 import { formatModelString } from '@oh-my-pi/pi-coding-agent/config/model-resolver';
 import { formatModelRoleAlias } from '@oh-my-pi/pi-coding-agent/config/model-roles';
 import { composerMcpStatus } from '../chat/composer-mcp.mjs';
+import { runNativeControl } from '../chat/assistant-native-control.cjs';
 import { getOAuthCredentialProvider } from '@oh-my-pi/pi-ai/oauth';
 
 const MAX_FRAME = 1_048_576;
@@ -293,6 +294,24 @@ export default function liveSettingsBridge(api) {
             const enabled = lookup('extendedContext')?.get(settings);
             if (typeof enabled === 'boolean') result = { status: 'ready', enabled };
           }
+        } else if (request.operation === 'listAssistantTuiModes') {
+          const scope=request.scope, ctx=activeContext;
+          const current=()=>ctx===activeContext && ctx?.agent?.kind==='main' && ctx.cwd===scope?.cwd &&
+            ctx.sessionManager?.getSessionId?.()===scope.sessionId && ctx.sessionManager?.getSessionFile?.()===scope.sessionFile;
+          if(current()) {
+            const { BUILTIN_SLASH_COMMANDS_INTERNAL }=await import('@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry');
+            if(current()) result={status:'ready',commands:BUILTIN_SLASH_COMMANDS_INTERNAL
+              .filter(c=>!c.handle && c.handleTui && ['plan','goal','vibe'].includes(c.name))
+              .map(c=>({name:c.name,source:'tui',aliases:c.aliases,subcommands:c.subcommands}))};
+          }
+        } else if (request.operation === 'assistantNativeControl') {
+          const getRoot=()=>{
+            const session=api.pi.AgentRegistry?.global?.()?.get?.(api.pi.MAIN_AGENT_ID)?.session;
+            return typeof api.pi.AgentSession==='function' && session instanceof api.pi.AgentSession ? {ctx:activeContext,session} : null;
+          };
+          const root=getRoot();
+          if(root) result=await runNativeControl({...root,scope:request.scope,request:request.payload,getCurrent:getRoot,
+            readSkillful:settings=>lookup('skillful')?.get(settings)});
         } else if (request.operation === 'listComposerMcp') {
           result = composerMcpStatus(activeContext, request.scope || {});
         } else if (activeContext?.agent?.kind === 'main' && settings) {

@@ -55,6 +55,7 @@ let pendingPlanLabel = '';
 let cliReady = false;
 let catalogRevision = 0;
 let catalogBusy = false;
+let chatMetadataRefreshPending = false, chatMetadataRefreshQueued = false;
 let nextCursor;
 const identityStatus = document.getElementById('identity-status');
 const acceptContinuation = document.getElementById('accept-continuation');
@@ -747,6 +748,20 @@ const sessionNavigator = window.createSessionNavigator({
   }),
 });
 let latestBusyIds = new Set();
+function flushChatMetadataRefresh() {
+  if (!chatMetadataRefreshPending || chatMetadataRefreshQueued || !cliReady || !project || catalogBusy || busy) return;
+  chatMetadataRefreshQueued = true;
+  queueMicrotask(() => {
+    chatMetadataRefreshQueued = false;
+    if (!chatMetadataRefreshPending || !cliReady || !project || catalogBusy || busy) return;
+    chatMetadataRefreshPending = false;
+    void loadSessions(undefined, { background: true });
+  });
+}
+window.ompDesktop.onChatMetadataChanged?.(() => {
+  chatMetadataRefreshPending = true;
+  flushChatMetadataRefresh();
+});
 window.ompDesktop.onChatActivityState?.(state => {
   latestBusyIds = new Set(Array.isArray(state?.busyIds) ? state.busyIds : []);
   sessionNavigator.setActivityState(state);
@@ -2060,6 +2075,7 @@ function cliSupports(minVersion) {
 }
 
 function controls() {
+  flushChatMetadataRefresh();
   document.getElementById('code-review-nav').disabled = !canOpenCodeReview();
   inlineController?.contextChanged();
   rescan.disabled = locate.disabled = profileMode.disabled = profileName.disabled =
@@ -4620,7 +4636,11 @@ function applyTurn(update) {
   if (update.kind === 'assistant-command-changed') {
     if (['model', 'effort'].includes(update.name)) void modelOptions.refresh();
     else if (update.name === 'extended-context') refreshContextChip();
-    else if (update.name === 'compact') sessionInfo.refresh(true);
+    else if (['compact','skillful','sampling','fast','ultrafast','slow'].includes(update.name)) sessionInfo.refresh(true);
+    else if (update.name === 'rename' && typeof update.title === 'string' && selected?.id === document.getElementById('connection-session').textContent) {
+      selected = { ...selected, title: update.title };
+      showSummary();
+    }
     else if (update.name === 'advisor' && ['enabled', 'disabled', 'no-model'].includes(update.advisor)) {
       advisorOverriddenForChat = true;
       advisorState = { enabled: update.advisor !== 'disabled', noModel: update.advisor === 'no-model' };
@@ -6576,7 +6596,7 @@ window.ompDesktop.onAssistantPrepare?.(async req => {
       const gen = await startWriter(undefined, undefined, req.ticket);
       return reply(gen !== undefined && connected ? 'ready' : 'unavailable', connectionStatus.textContent);
     }
-    if (req.action === 'interactive') {
+    if (req.action === 'interactive' || req.action === 'mode-interactive') {
       if (hasConflict() || !connected || interactive) {
         return reply(interactive ? 'ready' : 'busy', 'Chat cannot hand off to interactive mode right now.');
       }

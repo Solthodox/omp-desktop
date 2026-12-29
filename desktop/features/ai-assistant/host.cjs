@@ -498,10 +498,10 @@ function createAssistantHost({
     const ended = () => mcpError('denied', active.endReason || 'OMP access ended while waiting.');
     const onAbort = () => ac.abort();
     if (signal?.aborted) return mcpError('cancelled', 'Request was aborted.');
-    // Preserve normal mutation receipts, but never launch compaction from a
-    // disconnected client's still-pending local confirmation.
-    const reviewingCompact = validated.name === 'omp_commands' && validated.params.action === 'run' && validated.params.name === 'compact';
-    if (!validated.mutating || reviewingCompact) signal?.addEventListener('abort', onAbort, { once: true });
+    // A disconnected request must never follow a still-pending cost/scope review.
+    const reviewingCommand = validated.name === 'omp_commands' && validated.params.action === 'run' &&
+      ['compact','extended-context','fast','ultrafast','slow'].includes(validated.params.name);
+    if (!validated.mutating || reviewingCommand) signal?.addEventListener('abort', onAbort, { once: true });
     activeWaits.add(ac);
 
     // Idempotency reservation before any await for mutating tools.

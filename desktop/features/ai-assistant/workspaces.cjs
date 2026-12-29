@@ -4,21 +4,25 @@ const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { SessionCatalog } = require('../sessions/session-catalog.cjs');
+const { setSessionPinned } = require('../sessions/session-pin.cjs');
 const { validateAskAnswers } = require('../tools/rpc-dialogs.cjs');
 const { eligible: eligibleReportedChanges } = require('../tools/reported-changes.js');
 const { scopeKey, revealWithinDeadline } = require('../workspace/profile-reveal.cjs');
 const { MAX_MCP_TEXT_BYTES } = require('./tools.cjs');
-const { runAssistantCommands } = require('./native-commands.cjs');
+const { runAssistantCommands, requestedMode } = require('./native-commands.cjs');
+const { MODE_NAMES } = require('../chat/assistant-native-modes.cjs');
+const { NATIVE_CONTROLS } = require('../chat/assistant-native-control.cjs');
 
 const PAGE_SIZE = 50;
 const PREPARE_TIMEOUT_MS = 30_000;
 const IDLE_RELEASE_MS = 10 * 60 * 1000;
 const MAX_CHANGES = 200;
 const MAX_PAGE_CURSORS = 64;
+const modeHandoffs = new WeakSet();
 
 function supportsAssistantTurns(writer) {
   return Boolean(writer && (writer.surface === 'interactive'
-    ? writer.activeMode === 'tools'
+    ? ['tools','plan','goal','vibe'].includes(writer.activeMode)
     : writer.mode === 'tools' && writer.validated && writer.decoder?.version === 2 && writer.dailyWire));
 }
 
@@ -107,6 +111,7 @@ function createAssistantWorkspaces({
   idleReleaseMs = IDLE_RELEASE_MS,
   prepareTimeoutMs = PREPARE_TIMEOUT_MS,
   catalogFactory = () => new SessionCatalog(),
+  pinHelper,
 } = {}) {
   const registeredViews = new Map(); // WebContentsView -> viewApi
   const inFlightOpens = new Map(); // identityKey -> Promise
@@ -218,9 +223,9 @@ function createAssistantWorkspaces({
   // Only known UI labels, never RPC arguments, prompts, or tool output, may enter the rail.
   function activityLabel(action) {
     if (typeof action !== 'string') return '';
-    if (/^(?:Opened|Attached|Sent prompt|Send failed|Answered question|Stopping turn|Git inspect|Changes inspect|Subagents list|Subagent (?:read|steer|stop review)|Side chat (?:history|ask|cancel)|Autoresearch (?:read|state|start|stop)|Switching to interactive|Terminal (?:open|write|interrupt|close|closed)|Audit (?:open|closed)|Reply completed|Identity error|Continuation proposed|Turn failed|Turn stopped|Waiting for answer|Review completed|Connection closed|Stopped by user|Stopped on access end)$/.test(action)) return action;
+    if (/^(?:Opened|Attached|Sent prompt|Send failed|Answered question|Stopping turn|Git inspect|Changes inspect|Subagents list|Subagent (?:read|steer|stop review)|Side chat (?:history|ask|cancel)|Autoresearch (?:read|state|start|stop)|Switching to interactive|Switching to native interactive|Terminal (?:open|write|interrupt|close|closed)|Audit (?:open|closed)|Reply completed|Identity error|Continuation proposed|Turn failed|Turn stopped|Waiting for answer|Review completed|Plan reviewed locally|Connection closed|Stopped by user|Stopped on access end)$/.test(action)) return action;
     if (/^Needs review \(/.test(action)) return 'Needs your review';
-    if (/^(?:Changed \/(?:model|effort|advisor|extended-context|compact)|Entered \/plan)$/.test(action)) return action;
+    if (/^(?:Changed \/(?:model|effort|advisor|extended-context|compact|rename|pin|unpin|skillful|sampling|fast|ultrafast|slow|plan|goal|vibe)|Entered \/plan)$/.test(action)) return action;
     if (/^Browser (?:· )?(?:snapshot|open|navigate|back|forward|reload|click|scroll|type|press|screenshot|wait|closed?)$/.test(action)) return action;
     if (/^Browser /.test(action)) return 'Browser activity';
     if (/^Files (?:list|preview)$/.test(action)) return action;
@@ -1188,6 +1193,7 @@ function createAssistantWorkspaces({
     if (!opened.ok) return opened;
     const { view, viewApi, writer, record, chatId } = opened;
     const generation = viewApi.getGeneration();
+    if(modeHandoffs.has(view)) return {status:'busy',error:'The native interactive handoff is in progress.'};
 
     if (record.activeTurn && !record.activeTurn.settled) {
       return { ok: false, status: 'busy', error: 'An assistant turn is already running on this chat. Call omp_wait or omp_stop first.' };
@@ -1199,6 +1205,14 @@ function createAssistantWorkspaces({
       return { ok: false, status: 'unavailable', error: 'Installed OMP writer does not support RPC v2 assistant turns.' };
     }
 
+    // Native Goal may submit continuations long after an ordinary turn
+    // settles. Until the entire lifetime is fenced by this connector, do not
+    // silently start a goal via an ordinary assistant prompt. Mode control is
+    // still available for the exact saved chat.
+    if(writer.surface==='interactive' && ['goal','vibe'].includes(writer.activeMode))
+      return {status:'local_only',error:writer.activeMode==='goal'
+        ? 'The bounded native Goal is available in this chat. Start its work locally; automatic goal continuation is not yet a remotely tracked turn.'
+        : 'Native Vibe is available in this chat. Start worker tasks locally; persistent Vibe worker lifetime is not yet remotely tracked.'};
     const turnId = opaqueId('trn');
     const turn = {
       turnId,
@@ -1206,6 +1220,7 @@ function createAssistantWorkspaces({
       view,
       writer,
       generation,
+      mode: writer.surface==='interactive'?writer.activeMode:'tools',
       providerId: g.providerId,
       status: 'running', // 'running' | 'waiting_question' | 'waiting_human' | 'completed' | 'failed' | 'cancelled' | 'uncertain'
       admitted: false,
@@ -1236,6 +1251,9 @@ function createAssistantWorkspaces({
       providerId: g.providerId,
       writer,
       generation,
+      expectedMode:turn.mode,
+      current:()=>isGrantCurrent() && grant===g && record.activeTurn===turn && !turn.settled && !turn.aborting &&
+        viewApi.getWriter?.()===writer && viewApi.getGeneration?.()===generation && viewApi.getScope?.()?.scopeKey===g.scopeKey,
     });
 
     if (admission?.status !== 'admitted' && admission?.status !== 'completed') {
@@ -1397,6 +1415,19 @@ function createAssistantWorkspaces({
       title: ref.title || `Chat ${shortHash(viewApi.getTarget?.()?.id || '')}`,
     });
     return { ok: true, view: ref.view, viewApi, writer, identity, record,
+      async pinChat(pinned, admitted, signal) {
+        if (!admitted() || signal?.aborted || !pinHelper) return {status:'stale'};
+        const target = viewApi.getTarget?.();
+        const snap = await refreshPrivateCatalog(g);
+        const row = snap.byPath.get(target?.path);
+        const current = () => admitted() && grant === g && !signal?.aborted && sameJournal(target,viewApi.getTarget?.()) &&
+          scopeKey(g.scope.executable,snap.scope) === g.scopeKey;
+        if (!current() || !sameJournal(target,row) || row.unavailableReason || !snap.pinsAvailable) return {status:'stale'};
+        if (pinned === undefined) return {status:'ready',pinned:Boolean(row.pinned)};
+        if (Boolean(row.pinned) === pinned) return {status:'done',pinned};
+        return setSessionPinned({handle:row.handle,pinned},{catalog:g.catalog,snapshot:snap,executable:g.scope.executable,
+          version:g.scope.version,signal:signal || new AbortController().signal,isCurrent:current,helper:pinHelper});
+      },
       bindingCurrent: () => {
         const bound = g.chatById.get(chatId);
         return grant === g && bound?.view === ref.view && bound.writer === writer &&
@@ -1661,6 +1692,47 @@ function createAssistantWorkspaces({
     return { status: res?.status || 'cancelled' };
   }
 
+  async function prepareNativeMode(g, params, current, signal) {
+    if(!requestedMode(params)) return {status:'refused',error:'Choose an exact native mode operation.'};
+    const ws=await requireOpenedWorkspace(g,params.chatId,{requireMaterialized:true});
+    if(!ws.ok) return ws;
+    if(params.name==='vibe' && params.operation==='exit') return {status:'local_only',message:'Exit Vibe locally, then reopen the saved chat. Native exit rewrites the journal and ends persistent workers.'};
+    if(ws.writer.surface==='interactive') return ws;
+    const {view,viewApi,writer,record}=ws;
+    if(!record.createdByAssistant || !chatWindows.isNeverPresented(view))
+      return {status:'requires_interactive',message:'This human-presented RPC chat needs a local transition to interactive mode; the Assistant can control its supported native modes after reopening it.'};
+    const target={...viewApi.getTarget?.()}, gen=viewApi.getGeneration();
+    const ref=g.chatById.get(params.chatId);
+    const valid=()=>current() && !signal?.aborted && grant===g && registeredViews.get(view)===viewApi &&
+      managedChats.get(view)===record && g.chatById.get(params.chatId)?.view===ref.view &&
+      sameJournal(ref,g.chatById.get(params.chatId));
+    // The local handoff temporarily clears its scope while switching. The
+    // grant/ticket remain bound to the original journal; independently verify
+    // the profile both before and after the successor is prepared.
+    const idle=()=>valid() && viewApi.getScope?.()?.scopeKey===g.scopeKey && viewApi.getWriter()===writer && viewApi.getGeneration()===gen &&
+      sameJournal(target,viewApi.getTarget?.()) && ws.bindingCurrent() && !writer.activeTurn && !writer.checking &&
+      !writer.dialogWaiting && !writer.pendingReview && !writer.proposed && !writer.stopping && !writer.closed &&
+      !record.pendingQuestion && !record.pendingHumanKind && (!record.activeTurn || record.activeTurn.settled) &&
+      viewApi.assistantModelChangeAllowed?.(writer)===true;
+    if(!idle() || modeHandoffs.has(view)) return {status:'busy',error:'Wait for this chat and its pending decisions to settle.'};
+    modeHandoffs.add(view);
+    try {
+      const offer=await writer.listAssistantCommands({query:params.name,exact:true});
+      const rows=offer?.status==='ready'&&offer.items?.filter(r=>r.name===params.name);
+      if(!idle()) return {status:'stale',error:'Chat or grant changed.'};
+      if(!rows || rows.length!==1 || !['builtin','tui'].includes(rows[0].source)) return {status:'not_offered'};
+      touchRecord(record,{action:'Switching to native interactive'});
+      const handoff=await viewApi.prepareAssistant('mode-interactive',prepareTimeoutMs,valid,signal);
+      const successor=viewApi.getWriter?.();
+      if(!valid() || handoff?.status!=='ready' || viewApi.getScope?.()?.scopeKey!==g.scopeKey || successor?.surface!=='interactive' ||
+         successor===writer || viewApi.getGeneration()===gen || !sameJournal(target,viewApi.getTarget?.()))
+        return {status:'unavailable',error:handoff?.status==='busy'?'The chat has active work or a pending local decision.':'The same saved chat could not hand off to native interactive mode. Reopen it before retrying.'};
+      const boundId=chatIdForView(g,view,{...target,title:record.title,projectId:ref.projectId});
+      if(boundId!==params.chatId) return {status:'stale',error:'The chat binding changed; reopen before retrying.'};
+      return requireOpenedWorkspace(g,params.chatId,{requireMaterialized:true});
+    } finally { modeHandoffs.delete(view); }
+  }
+
   async function handleAutoresearch(g, params, isGrantCurrent) {
     const ws = await requireOpenedWorkspace(g, params.chatId, { requireMaterialized: true });
     if (!ws.ok) return ws;
@@ -1901,7 +1973,27 @@ function createAssistantWorkspaces({
       case 'omp_wait': return handleWait(g, params, signal, isGrantCurrent);
       case 'omp_answer': return handleAnswer(g, params);
       case 'omp_stop': return handleStop(g, params);
-      case 'omp_commands': return runAssistantCommands({ params, signal, current: isGrantCurrent, resolve: () => requireOpenedWorkspace(g, params.chatId, { requireMaterialized: params.name === 'compact' && params.action === 'run' }), touch: touchRecord });
+      case 'omp_commands': {
+        const ref=g.chatById.get(params.chatId);
+        if(ref?.view && modeHandoffs.has(ref.view)) return {status:'busy',error:'The native interactive handoff is in progress.'};
+        const modeMutation=MODE_NAMES.includes(params.name)&&params.action==='run';
+        const prepared=modeMutation ? await prepareNativeMode(g,params,isGrantCurrent,signal) : null;
+        if(prepared && !prepared.ok) return prepared;
+        const result = await runAssistantCommands({ params, signal, current: isGrantCurrent,
+          resolve: () => prepared || requireOpenedWorkspace(g, params.chatId, { requireMaterialized: ['pin','unpin'].includes(params.name) || ['compact','rename',...NATIVE_CONTROLS,...MODE_NAMES].includes(params.name) && params.action === 'run' }), touch: touchRecord });
+        if (['rename','pin','unpin'].includes(params.name) && result?.status === 'changed' && isGrantCurrent()) {
+          const ref = g.chatById.get(params.chatId);
+          if (ref?.kind === 'view' && ref.writer === registeredViews.get(ref.view)?.getWriter?.()) {
+            if (params.name === 'rename') ref.title = result.title;
+            // A list already in flight may have read the former title. Await
+            // it, then refresh metadata without sending another mutation.
+            if (g.refreshing) await g.refreshing.catch(() => {});
+            if (isGrantCurrent()) await refreshPrivateCatalog(g).catch(() => {});
+            if (isGrantCurrent()) notifyChanged();
+          }
+        }
+        return result;
+      }
       case 'omp_files': return handleFiles(g, params);
       case 'omp_git': return handleGit(g, params);
       case 'omp_changes': return handleChanges(g, params);
@@ -1997,7 +2089,7 @@ function createAssistantWorkspaces({
         }
       }
       turn.needsIdentityRecheck = false;
-      if (turn.resultSeen && turn.resultStatus === 'completed') {
+      if (turn.resultSeen && turn.resultStatus === 'completed' && !writer.pendingReview && !record.pendingHumanKind) {
         finalizeCompletedTurn(record, turn);
       }
       return;
@@ -2005,7 +2097,7 @@ function createAssistantWorkspaces({
 
     if (update.kind === 'queue-ready') {
       turn.needsIdentityRecheck = false;
-      if (turn.resultSeen && turn.resultStatus === 'completed') {
+      if (turn.resultSeen && turn.resultStatus === 'completed' && !writer.pendingReview && !record.pendingHumanKind) {
         finalizeCompletedTurn(record, turn);
       }
       return;
@@ -2025,7 +2117,7 @@ function createAssistantWorkspaces({
         turn.fallbackReply = update.text;
       }
       const st = String(update.status || 'completed').toLowerCase();
-      if (st === 'aborted' || st === 'cancelled' || st === 'canceled' || st === 'stopped' || turn.aborting) {
+      if (st === 'interrupted' || st === 'aborted' || st === 'cancelled' || st === 'canceled' || st === 'stopped' || turn.aborting) {
         turn.status = 'cancelled';
         turn.reason = update.message || 'Turn was stopped.';
         turn.settled = true;
@@ -2043,7 +2135,8 @@ function createAssistantWorkspaces({
       }
       turn.resultSeen = true;
       turn.resultStatus = 'completed';
-      if (!turn.needsIdentityRecheck && !writer.checking) {
+      if (!turn.needsIdentityRecheck && !writer.checking && !writer.pendingReview &&
+          !record.pendingHumanKind && turn.mode!=='plan') {
         finalizeCompletedTurn(record, turn);
       }
     }
@@ -2115,7 +2208,16 @@ function createAssistantWorkspaces({
     const record = managedChats.get(view);
     const turn = record?.activeTurn;
     if (!record || !turn || turn.writer !== writer || turn.generation !== generation) return;
+    const planDecision=record.pendingHumanKind==='plan_review';
     record.pendingHumanKind = '';
+    if(planDecision) {
+      // A local Plan decision can continue in a new verified writer/session or
+      // launch human-owned implementation. Never attribute that work to Dot.
+      turn.status='human_resolved';turn.settled=true;
+      turn.reason='The local Plan review was resolved by the human; any subsequent execution belongs to that local action.';
+      touchRecord(record,{state:'completed',action:'Plan reviewed locally'});wakeWaiters(record);
+      return;
+    }
     if (turn.status === 'waiting_human') {
       turn.status = 'running';
       touchRecord(record, { state: 'working', action: 'Review completed' });

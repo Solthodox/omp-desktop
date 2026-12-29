@@ -29,7 +29,7 @@ const { createPtyTransport } = require('./features/chat/interactive/pty-transpor
 const { createPluginsHost } = require('./features/plugins/plugins-host.cjs');
 const { createSettingsHostAdapter, scopedSettingsRead } = require('./features/settings/settings-host.cjs');
 const { createProvidersHost } = require('./features/providers/providers-host.cjs');
-const { createSubscriptionUsageHost, unavailable: usageUnavailable, changed: usageSelectionChanged } = require('./features/providers/subscription-usage.cjs');
+const { createSubscriptionUsageHost, readUsage, unavailable: usageUnavailable, changed: usageSelectionChanged } = require('./features/providers/subscription-usage.cjs');
 const { profileArgs } = require('./features/workspace/workspace.cjs');
 const { openSecretEditor } = require('./features/settings/secret-editor.cjs');
 const { detect, probe } = require('./features/installation/discovery.cjs');
@@ -414,7 +414,7 @@ function createWorkspace(initialTarget) {
   }
   function isAssistantBrowserTurn(writer, owner) {
     return Boolean(writer && (assistantWorkspaces?.isAssistantTurnActive?.(view, writer, owner) ||
-      (assistantNativeTurn?.writer === writer && writer.activeTurn === assistantNativeTurn.native)));
+      (writer.surface!=='interactive' && assistantNativeTurn?.writer === writer && writer.activeTurn === assistantNativeTurn.native)));
   }
   function assistantBrowserBinding(getWriter, owner, readOnly) {
     const assistant = () => isAssistantBrowserTurn(getWriter(), owner);
@@ -1196,6 +1196,21 @@ function createWorkspace(initialTarget) {
       agentDir: resolved.agentConfig.root, profile: selectedProfile, effectiveProfile: resolved.profile, profileArgs: args,
       env, readEnv: env, configFiles, expectedConfigFiles, sessionId };
   }
+  async function resolveSelectedUsageScope(profile) {
+    const owner = generation, writer = connection;
+    const scope = await resolveSettingsScope('global', profile);
+    if (owner !== generation || connection !== writer || switching || setupProcess)
+      throw Object.assign(new Error('Selection changed.'), { selectionChanged: true });
+    return { executable: scope.executable, cwd: scope.cwd, args: scope.profileArgs, scopeKey: scope.token,
+      env: { ...process.env, PI_CODING_AGENT_DIR: scope.agentDir,
+        PI_CONFIG_FILES: scope.expectedConfigFiles.join(path.delimiter) } };
+  }
+  async function readSelectedSubscriptionUsage(profile, refresh = false) {
+    if (!subscriptionUsage) subscriptionUsage = createSubscriptionUsageHost({resolveScope:resolveSelectedUsageScope});
+    const owner = generation;
+    const snapshot = await subscriptionUsage.get(profile, refresh);
+    return owner === generation && !switching && !setupProcess ? snapshot : usageSelectionChanged();
+  }
   let settingsWriter;
   function settingsFor(profile) {
     if (settingsWriter !== connection) {
@@ -1382,6 +1397,8 @@ function createWorkspace(initialTarget) {
             contents.send('omp:subagents', { generation: owner, sessionId: update.sessionId, children: update.children });
           } else if (update.type === 'plan_review_failed' || update.type === 'plan_review_requested' || update.type === 'plan_review_resolved' ||
               update.type === 'plan_review_receipt') {
+            if(update.type==='plan_review_requested') assistantWorkspaces?.onWriterHumanDecision?.(view,candidate,owner,{kind:'plan_review'});
+            if(update.type==='plan_review_resolved' && update.choice!=='save' && !candidate.pendingReview) assistantWorkspaces?.onWriterHumanDecisionResolved?.(view,candidate,owner);
             contents.send('omp:plan-review', { ...update, generation: owner });
           } else if (update.type === 'mode') {
             candidate.activeMode = update.mode;
@@ -1538,6 +1555,7 @@ function createWorkspace(initialTarget) {
         getShellHost: () => workspaceShells,
         getBrowserHost: () => workspaceBrowsers,
         getLlamaManager: () => getLlamaManager(),
+        pinHelper: maintenanceHelper('omp-pin.mjs'),
         onChanged: () => broadcastAssistantChanged(assistantHost?.snapshot?.().revision ?? 0),
       });
       assistantHost = createAssistantHost({
@@ -1804,15 +1822,40 @@ function createWorkspace(initialTarget) {
       contents,
       getScope: currentScopeInfo,
       getWriter: () => connection,
+      inspectAssistantUsage: async (writer, current, signal) => {
+        const valid = () => writer === connection && current() && !signal?.aborted && !switching && !setupProcess && !releasingProfile;
+        if (!valid()) return usageUnavailable();
+        try {
+          const scope = await resolveSelectedUsageScope(writer.effectiveProfile);
+          if (!valid()) return usageSelectionChanged();
+          // This request has its own lifetime. Revocation/transport loss
+          // cancels only this native read, never the human's shared UI meter.
+          const result = await readUsage(scope, signal || new AbortController().signal);
+          return valid() ? result : usageSelectionChanged();
+        } catch { return valid() ? usageUnavailable() : usageSelectionChanged(); }
+      },
       assistantModelChangeAllowed: writer => !switching && !releasingProfile && writer === connection && !callHost?.owns(writer),
       assistantCommandChanged(writer, name, value) {
-        if (writer !== connection || switching || contents.isDestroyed() || !['model', 'effort', 'advisor', 'extended-context', 'compact'].includes(name)) return;
+        if (writer !== connection || switching || contents.isDestroyed() || !['model', 'effort', 'advisor', 'extended-context', 'compact', 'rename', 'pin', 'unpin', 'skillful', 'sampling', 'fast', 'ultrafast', 'slow'].includes(name)) return;
         contents.send('omp:turn-event', { generation, kind: 'assistant-command-changed', name,
-          ...(name === 'advisor' && ['enabled', 'disabled', 'no-model'].includes(value) ? { advisor: value } : {}) });
+          ...(name === 'advisor' && ['enabled', 'disabled', 'no-model'].includes(value) ? { advisor: value } : {}),
+          ...(name === 'rename' && typeof value === 'string' ? { title: value } : {}) });
+        if (['rename','pin','unpin'].includes(name)) {
+          // Notify existing trusted documents without exporting another chat's
+          // identity/title to a different profile. Each reads its own catalog.
+          for (const candidate of allWorkspaceViews) {
+            if (!candidate.webContents.isDestroyed() && candidate.webContents.mainFrame.url === pageUrl)
+              candidate.webContents.send('omp:chat-metadata-changed');
+          }
+          chatWindows.broadcastActivity();
+        }
       },
       async confirmAssistantCommand(name, enabled, current, review) {
         if (name === 'compact') return require('./features/ai-assistant/compact-review.cjs').confirmCompact({
           ...review, parent:mainWindow, current, show:(parent, options) => dialog.showMessageBox(parent, options),
+        });
+        if (['fast','ultrafast','slow'].includes(name)) return require('./features/ai-assistant/compact-review.cjs').confirmServiceTier({
+          ...review, name, enabled, parent:mainWindow, current, show:(parent,options)=>dialog.showMessageBox(parent,options),
         });
         if (chatWindows.active !== view || !current() || name !== 'extended-context') return 'open_chat';
         const { response } = await workspaceMessageBox({
@@ -1880,8 +1923,9 @@ function createWorkspace(initialTarget) {
           }
         });
       },
-      async sendAssistantPrompt(text, { turnId, providerId, writer, generation: expectedGen }) {
-        if (!writer || connection !== writer || expectedGen !== generation || switching || releasingProfile) {
+      async sendAssistantPrompt(text, { turnId, providerId, writer, generation: expectedGen, expectedMode, current }) {
+        const admitted=()=>current?.()===true && writer===connection && expectedGen===generation && !switching && !releasingProfile;
+        if (!writer || !admitted()) {
           return { status: 'unavailable', message: 'Chat writer changed before sending.' };
         }
         try {
@@ -1889,9 +1933,9 @@ function createWorkspace(initialTarget) {
             contents.send('omp:turn-event', { kind: 'assistant-origin', provider: providerId, generation: expectedGen });
           }
           assistantBrowserGrantEpoch = assistantHost?.getEpoch?.();
-          const admission = writer.surface === 'interactive' ? writer.send(text, []) : writer.prompt(text, []);
+          const admission = writer.surface === 'interactive' ? writer.sendAssistantPrompt(text,expectedMode,admitted) : writer.prompt(text, []);
           const native = writer.activeTurn;
-          assistantNativeTurn = native ? { id: turnId, native, writer } : null;
+          assistantNativeTurn = native || writer.surface==='interactive' ? { id: turnId, native, writer } : null;
           return await admission;
         } catch (err) {
           return { status: err?.uncertain ? 'uncertain' : 'error', message: err?.message || 'Could not send prompt.' };
@@ -1899,7 +1943,8 @@ function createWorkspace(initialTarget) {
       },
       abortAssistantTurn(turnId, expectedWriter, expectedGen) {
         if (!expectedWriter || connection !== expectedWriter || expectedGen !== generation ||
-            assistantNativeTurn?.id !== turnId || expectedWriter.activeTurn !== assistantNativeTurn.native) {
+            assistantNativeTurn?.id !== turnId || assistantNativeTurn.writer !== expectedWriter ||
+            (expectedWriter.surface==='interactive' ? !expectedWriter.activeTurn : expectedWriter.activeTurn !== assistantNativeTurn.native)) {
           return Promise.resolve({ status: 'idle' });
         }
         return abortWriterTurn(expectedWriter);
@@ -3157,20 +3202,7 @@ function createWorkspace(initialTarget) {
       if (request && Object.hasOwn(request, 'refresh')) keys.push('refresh');
       const input = providersRequest(request, keys);
       if (!input || (keys.length === 2 && typeof input.refresh !== 'boolean')) return usageUnavailable();
-      if (!subscriptionUsage) subscriptionUsage = createSubscriptionUsageHost({
-        resolveScope: async profile => {
-          const owner = generation, writer = connection;
-          const scope = await resolveSettingsScope('global', profile);
-          if (owner !== generation || connection !== writer || switching || setupProcess)
-            throw Object.assign(new Error('Selection changed.'), { selectionChanged: true });
-          return { executable: scope.executable, cwd: scope.cwd, args: scope.profileArgs, scopeKey: scope.token,
-            env: { ...process.env, PI_CODING_AGENT_DIR: scope.agentDir,
-              PI_CONFIG_FILES: scope.expectedConfigFiles.join(path.delimiter) } };
-        },
-      });
-      const owner = generation;
-      const snapshot = await subscriptionUsage.get(input.profile, input.refresh);
-      return owner === generation && !switching && !setupProcess ? snapshot : usageSelectionChanged();
+      return readSelectedSubscriptionUsage(input.profile, input.refresh);
     });
     const pluginsHost = createPluginsHost({
       resolveScope: async profile => {
@@ -3958,9 +3990,11 @@ function createWorkspace(initialTarget) {
     });
     ipcMain.handle('omp:switch-interactive', async (event, owner, assistantTicket) => {
       trusted(event);
+      const entry=pendingPrepareTickets.get(assistantTicket);
+      const modeHandoff=entry?.action==='mode-interactive';
       if (switching || !connection || connection.surface === 'interactive' || owner !== generation ||
           !supportsNativeDesktopFeatures(selectedVersion) || connection.mode !== 'tools' ||
-          !consumeAssistantTicket(assistantTicket, 'interactive')) {
+          !consumeAssistantTicket(assistantTicket, modeHandoff?'mode-interactive':'interactive')) {
         return { status: 'unavailable', message: 'This OMP writer cannot switch to interactive mode.' };
       }
       const writer = connection;
@@ -3969,10 +4003,16 @@ function createWorkspace(initialTarget) {
       const children = writer.listChildren?.() ?? [];
       if (children.some(child => !['completed', 'failed', 'error', 'cancelled', 'canceled', 'stopped'].includes(child.status)))
         return { status: 'unavailable', message: 'Wait for the active subagents before switching surfaces.' };
+      const target=writer.target;
+      const keys=['id','path','identity','cwd'];
+      const sameTarget=other=>keys.every(k=>target?.[k] && target[k]===other?.[k]);
       const handle = await writerHandle(writer);
       const canHandoff = () => assistantTicket === undefined ||
         (assistantOnly && pendingPrepareTickets.get(assistantTicket)?.current());
-      if (connection !== writer || owner !== generation || !canHandoff()) return stale();
+      if (connection !== writer || owner !== generation || !canHandoff() ||
+          (modeHandoff && (!sameTarget(writer.target) || writer.activeTurn || writer.checking || writer.dialogWaiting ||
+            writer.proposed || callHost?.owns(writer) || !await writer.handoffReady()))) return stale();
+      if(connection!==writer || owner!==generation || !canHandoff() || (modeHandoff&&!sameTarget(writer.target))) return stale();
       if (!handle) return { status: 'unavailable',
         reason: writer.newSession && !writer.firstWriteChecked &&
           await writer.handoffReady({ allowUnmaterialized: true }) ? 'unfiled' : undefined,
@@ -3985,8 +4025,13 @@ function createWorkspace(initialTarget) {
         if (connection === writer) connection = undefined;
         const checked = await prepareResume(catalog, handle, selectedExecutable, { version: selectedVersion });
         if (checked.status !== 'ready') return checked;
-        if (!canHandoff()) return stale();
-        return await startInteractive(event, successor, checked.resume);
+        if (!canHandoff() || (modeHandoff&&!sameTarget(checked.resume))) return stale();
+        const result=await startInteractive(event, successor, checked.resume);
+        if(modeHandoff && (!canHandoff() || (connection && !sameTarget(connection.target)))) {
+          if(connection?.surface==='interactive' && successor===generation) await stopOwner(connection);
+          return stale();
+        }
+        return result;
       } finally {
         switching = false;
         if (!connection) contents?.send('omp:connection-closed', { generation: owner,
