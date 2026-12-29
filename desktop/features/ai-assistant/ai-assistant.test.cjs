@@ -634,7 +634,12 @@ test('host freezes fixed endReason on grant invalidation/replacement, scopes sna
   assert.equal(host.snapshot('scope:a').access.lastEndReason, '');
 });
 
-test('omp_create enforces 25s startup budget per phase, cleans up fresh views, and returns timeout with no late effects', async t => {
+test('omp_create enforces 25s startup budget per phase, cleans up fresh views, and returns timeout with no late effects', { timeout: 10_000 }, async t => {
+  // Production deadlines are intentionally unref'ed. This fixture has no
+  // Electron loop or active child, so hold a bounded referenced handle while
+  // exercising real timeout paths (Node 22 otherwise cancels pending tests).
+  const fixtureKeepAlive = setTimeout(() => {}, 10_000);
+  t.after(() => clearTimeout(fixtureKeepAlive));
   const dir = await makeTempDir(t);
   const projectDir = path.join(dir, 'proj');
   await fs.promises.mkdir(projectDir, { recursive: true });
