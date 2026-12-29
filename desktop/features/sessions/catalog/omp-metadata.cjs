@@ -244,7 +244,7 @@ function decode(prefix, eof, stat, wantedId) {
   const savedTitle = singleLine(slot ? slot.title : header.title);
   const title = displayName(header, slot, prefix, start, eof, stat.mtime);
   if (title === INCOMPLETE) return INCOMPLETE;
-  return { id: header.id, cwd, title, savedTitle: savedTitle || undefined, mtimeNs: stat.mtimeNs, updatedAt: stat.mtime.toISOString(),
+  return { id: header.id, cwd, title, savedTitle: savedTitle || undefined, hasTitleSlot: Boolean(slot), mtimeNs: stat.mtimeNs, updatedAt: stat.mtime.toISOString(),
     identity: `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`,
     ...(typeof header.parentSession === 'string' && { parentSession: header.parentSession }),
     ...(typeof header.continuationOf === 'string' && { continuationOf: header.continuationOf }) };

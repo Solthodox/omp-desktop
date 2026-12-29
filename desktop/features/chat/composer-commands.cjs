@@ -1,5 +1,13 @@
 const SKILL_PREFIX = 'skill:';
 const COMPOSER_LIMIT = 10000;
+
+// Titles are literal metadata, never slash input. Keep the existing desktop
+// 120-character limit, match OMP's ASCII-space normalization, and reject
+// invisible formatting/line controls before trimming at all trust boundaries.
+function nativeChatTitle(value) {
+  if (typeof value !== 'string' || value.length > 120 || /[\p{Cc}\p{Cf}\p{Cs}\u2028\u2029]/u.test(value)) return null;
+  return value.trim().replace(/ +/g, ' ') || null;
+}
 const SKILLS_UNAVAILABLE = 'OMP could not list skills for this chat. Close and reopen the command picker to retry.';
 
 function validSkillName(name) {
@@ -103,4 +111,4 @@ function assistantCommandPage(commands, { query = '', offset = 0, exact = false 
   return { status: 'ready', items, total: matches.length, nextOffset: offset + items.length < matches.length ? offset + items.length : null };
 }
 
-module.exports = { assistantCommandPage, SKILL_PREFIX, SKILLS_UNAVAILABLE, validSkillName, projectSkillCommands, skillInvocation, advisorOutput, extendedContextOutput, compactError };
+module.exports = { nativeChatTitle, assistantCommandPage, SKILL_PREFIX, SKILLS_UNAVAILABLE, validSkillName, projectSkillCommands, skillInvocation, advisorOutput, extendedContextOutput, compactError };

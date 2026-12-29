@@ -8,14 +8,18 @@ import { projectBridgeEvent } from './event-projection.cjs';
 import chatOptions from '../../models/chat-options.cjs';
 import { installAskFormBridge } from './ask-form-bridge.mjs';
 import { handleLiveSettingsRequest } from '../../settings/live-settings-bridge.mjs';
-import { assistantCommandPage, projectSkillCommands, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } from '../composer-commands.cjs';
+import { nativeChatTitle, assistantCommandPage, projectSkillCommands, SKILL_PREFIX, skillInvocation, advisorOutput, extendedContextOutput, compactError } from '../composer-commands.cjs';
 import { composerMcpStatus } from '../composer-mcp.mjs';
+import { runNativeControl } from '../assistant-native-control.cjs';
+import { lookup as lookupNativeControl } from '@oh-my-pi/pi-coding-agent/config/registry';
 import { MAX_LINE, MAX_IMAGE_LINE, sidebandReader, isImageRequest, validatePromptInput } from './sideband-frames.cjs';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { asyncJobRows } = require('./async-jobs.cjs');
 const { normalizeVibeWorkers, projectWorkerTranscript, sanitizeWorkerMessage } = require('./vibe-state.cjs');
 const { normalizeTodoPhases, extractTodoPhasesFromToolEnd } = require('../todo-state.cjs');
+const { isInspection, offeredInspection, projectTools, projectTodo, projectJobs, projectSkills, projectDirs } = require('../assistant-native-inspection.cjs');
+const { MODE_NAMES, modeChoice, projectVibeWorkers, projectModeState, modeFingerprint, allowedTransition, matchesTransition, allowsAssistantPrompt } = require('../assistant-native-modes.cjs');
 const { sanitizeTurnError } = require('../error-text.cjs');
 
 function getMainSession() {
@@ -492,6 +496,140 @@ async function verifiedRootSession({ sessionId, sessionFile, cwd }) {
       ctx.sessionManager.getSessionFile() !== sessionFile) throw new Error('Root session changed.');
   return { ctx, session };
 }
+async function assistantCommandOffers(session) {
+  // Native slash catalog, including TUI-only builtins. Do not execute handlers.
+  const { buildAvailableSlashCommands } = await import('@oh-my-pi/pi-coding-agent/slash-commands/available-commands');
+  const { BUILTIN_SLASH_COMMANDS_INTERNAL } = await import('@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry');
+  const offers = await buildAvailableSlashCommands(session);
+  const tui = BUILTIN_SLASH_COMMANDS_INTERNAL.filter(c => !c.handle && c.handleTui).map(c => ({
+    name: c.name, aliases: c.aliases, source: 'tui', subcommands: c.subcommands,
+  }));
+  return [...offers,...tui];
+}
+async function inspectAssistantCommand(args) {
+  const unavailable = { status:'unavailable' };
+  const root = await verifiedRootSession(args);
+  if (!isInspection(args.name)) return unavailable;
+  const { session, ctx } = root;
+  const commands = await assistantCommandOffers(session);
+  if ((await verifiedRootSession(args)).session !== session || !offeredInspection(commands,args.name))
+    return unavailable;
+  let result;
+  switch (args.name) {
+    case 'tools':
+      result = projectTools(session.getActiveToolNames?.(),session.getAllToolNames?.());
+      break;
+    case 'todo':
+      result = projectTodo(session.getTodoPhases?.());
+      break;
+    case 'jobs': {
+      const snapshot = await ctx.getAsyncJobSnapshot?.();
+      result = Array.isArray(snapshot?.running) && Array.isArray(snapshot?.recent) ?
+        projectJobs([...snapshot.running,...snapshot.recent],'reported_root_jobs',{ownerId:ctx.agent?.id}) : unavailable;
+      break;
+    }
+    case 'skills':
+      result = projectSkills(commands);
+      break;
+    case 'dirs': {
+      const directories = session.sessionManager.getAdditionalDirectories?.();
+      result = Array.isArray(directories) ? projectDirs(path.basename(args.cwd) || '/',directories.length) : unavailable;
+      break;
+    }
+    default: result = unavailable;
+  }
+  return (await verifiedRootSession(args)).session === session ? result : unavailable;
+}
+async function assistantModeSnapshot(root,args) {
+  const {ctx,session}=root;
+  const state=await ctx.sessionModes?.getState?.();
+  let workers,readWorkers;
+  if(state?.vibe?.status==='active') {
+    // The native Vibe exit ends persistent worker sessions. Read exact
+    // parent-scoped states from the installed registry, not a cached UI row
+    // or an extension tool that might shadow vibe_list.
+    try {
+      const { VibeSessionRegistry } = await import('@oh-my-pi/pi-coding-agent/vibe/runtime');
+      if ((await verifiedRootSession(args)).session !== session) return {state,result:{status:'stale'}};
+      const registry = VibeSessionRegistry.global();
+      const scope = {
+        getAgentId:()=>session.getAgentId?.() || ctx.agent?.id,
+        getSessionId:()=>session.sessionManager.getSessionId(),
+        getSessionFile:()=>session.sessionManager.getSessionFile(),
+      };
+      readWorkers = () => { try { return projectVibeWorkers(registry.screens(scope)); } catch { return null; } };
+      workers = readWorkers();
+    } catch { /* The installed standalone build may omit this private module. */ }
+    if (!workers) {
+      // The standalone runtime exposes the built-in Vibe list through its
+      // active registry. Check native provenance and exact tool name before
+      // using its read-only roster API. Never execute a shadowing extension.
+      readWorkers=async()=>{
+        try {
+          if(session.hasBuiltInTool?.('vibe_list')!==true ||
+              !session.getActiveToolNames?.().includes('vibe_list')) return null;
+          const list=session.getToolByName?.('vibe_list');
+          if(list?.name!=='vibe_list'||typeof list.execute!=='function') return null;
+          const result=await list.execute('desktop-vibe-mode-inspect',{});
+          return result?.details?.op==='list'?projectVibeWorkers(result.details.screens):null;
+        } catch { return null; }
+      };
+      workers=await readWorkers();
+    }
+  }
+  if ((await verifiedRootSession(args)).session !== session) return {state,result:{status:'stale'}};
+  const reread=await ctx.sessionModes?.getState?.();
+  const result=projectModeState(reread,session.getGoalModeState?.()?.goal,workers);
+  // A mode change while reading the roster invalidates the snapshot.
+  if ((await verifiedRootSession(args)).session !== session ||
+      modeFingerprint(projectModeState(state,undefined,workers)) !== modeFingerprint(result))
+    return {state:reread,result:{status:'stale'}};
+  return {state:reread,result,readWorkers};
+}
+async function inspectAssistantMode(args, change=false) {
+  if (!MODE_NAMES.includes(args.name)) return {status:'unavailable'};
+  const root=await verifiedRootSession(args), {ctx,session}=root;
+  const offers=await assistantCommandOffers(session);
+  const rows=offers.filter(row=>row?.name===args.name);
+  if ((await verifiedRootSession(args)).session!==session || rows.length!==1 ||
+      !['builtin','tui'].includes(rows[0].source) || typeof ctx.sessionModes?.getState!=='function')
+    return {status:'unavailable'};
+  const before=await assistantModeSnapshot(root,args);
+  if(!change || before.result.status!=='ready') return before.result;
+  const choice=modeChoice(args.name,args.choice);
+  if(!choice) return {status:'refused'};
+  if(typeof args.expected!=='string' || args.expected!==modeFingerprint(before.result)) return {status:'stale'};
+  const denied=allowedTransition(before.result,args.name,choice);
+  if(denied) return denied;
+  if(typeof ctx.sessionModes.set!=='function' || typeof ctx.getPendingPlanReview!=='function' ||
+      !idleRoot(root) || session.wakeSources) return {status:'busy'};
+  const now=await verifiedRootSession(args);
+  if(now.session!==session || !idleRoot(now) || session.wakeSources) return {status:'stale'};
+  // Check again synchronously just before native admission: no new mode,
+  // goal, queued work or veto can be silently consumed by this transition.
+  const finalWorkers=await before.readWorkers?.();
+  // No await between the final state/identity checks and native admission.
+  if(rootContext!==ctx || session.sessionId!==args.sessionId || session.sessionFile!==args.sessionFile ||
+      ctx.cwd!==args.cwd || ctx.sessionManager.getSessionId()!==args.sessionId ||
+      ctx.sessionManager.getSessionFile()!==args.sessionFile) return {status:'stale'};
+  const final=projectModeState(ctx.sessionModes.getState(),session.getGoalModeState?.()?.goal,finalWorkers);
+  if(modeFingerprint(final)!==args.expected || !idleRoot(now) || session.wakeSources) return {status:'stale'};
+  const finalDenied=allowedTransition(final,args.name,choice);
+  if(finalDenied) return finalDenied;
+  const transition=await ctx.sessionModes.set({mode:args.name,action:choice.operation,
+    ...(args.name==='goal'&&choice.operation==='enter'?{objective:choice.objective,tokenBudget:choice.tokenBudget}:{})});
+  if(!transition?.ok) return {status:['busy','conflict','disabled'].includes(transition?.code)?transition.code:'refused'};
+  const after=await assistantModeSnapshot(root,args);
+  if (after.result.status!=='ready' || !matchesTransition(after.result,args.name,choice) ||
+      ctx.getPendingPlanReview?.() ||
+      Object.keys(before.result.modes).some(name=>name!==args.name&&before.result.modes[name]!==after.result.modes[name]) ||
+      (args.name==='goal'&&['pause','resume'].includes(choice.operation)&&
+        (before.result.goal?.objective!==after.result.goal?.objective || before.result.goal?.tokenBudget!==after.result.goal?.tokenBudget)))
+    return {status:'unconfirmed'};
+  publishMode(after.state);
+  if(args.name==='vibe') void publishVibeWorkers(ctx);
+  return {...after.result,status:'changed'};
+}
 function idleRoot({ ctx, session }) {
   return ctx.isIdle?.() === true && !ctx.getPendingPlanReview?.() && !session.isStreaming &&
     !session.isCompacting && !session.isBackgroundCompacting && !session.isSessionTransitioning &&
@@ -725,16 +863,20 @@ async function handle(message) {
       result = await changeChatOption(await rootContextOf(), args);
     } else if (method === 'listAssistantCommands') {
       const { session } = await verifiedRootSession(args);
-      // getCommands() on the extension API omits builtins. Use the installed
-      // catalog, not a hard-coded slash list, and add TUI-only builtins.
-      const { buildAvailableSlashCommands } = await import('@oh-my-pi/pi-coding-agent/slash-commands/available-commands');
-      const { BUILTIN_SLASH_COMMANDS_INTERNAL } = await import('@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry');
-      const offers = await buildAvailableSlashCommands(session);
-      const tui = BUILTIN_SLASH_COMMANDS_INTERNAL.filter(c => !c.handle && c.handleTui).map(c => ({
-        name: c.name, aliases: c.aliases, source: 'tui', subcommands: c.subcommands,
-      }));
-      await verifiedRootSession(args);
-      result = assistantCommandPage([...offers, ...tui], args.page);
+      const offers = await assistantCommandOffers(session);
+      if ((await verifiedRootSession(args)).session !== session) throw new Error('Root session changed.');
+      result = assistantCommandPage(offers,args.page);
+    } else if (method === 'inspectAssistantCommand') {
+      result = await inspectAssistantCommand(args);
+    } else if (method === 'inspectAssistantMode') {
+      result=await inspectAssistantMode(args);
+    } else if (method === 'changeAssistantMode') {
+      if(composerBusy) result={status:'busy'};
+      else {
+        composerBusy=true;
+        try { result=await inspectAssistantMode(args,true); }
+        finally { composerBusy=false; }
+      }
     } else if (method === 'listComposerSkills') {
       await verifiedRootSession(args);
       result = { status: 'ready', skills: projectSkillCommands(piRef.getCommands()) };
@@ -762,6 +904,29 @@ async function handle(message) {
         composerBusy = true;
         try { result = await composerExtendedContext(args); }
         finally { composerBusy = false; }
+      }
+    } else if (method === 'assistantNativeControl') {
+      const root=await verifiedRootSession(args);
+      if (composerBusy) result={status:'refused'};
+      else {
+        composerBusy=true;
+        try { result=await runNativeControl({...root,scope:args,request:args.command,
+          getCurrent:()=>({ctx:rootContext,session:getMainSession()}),readSkillful:settings=>lookupNativeControl('skillful')?.get(settings)}); }
+        finally { composerBusy=false; }
+      }
+    } else if (method === 'renameChat') {
+      const root = await verifiedRootSession(args);
+      const title = nativeChatTitle(args.title);
+      if (!title || !idleRoot(root) || composerBusy || typeof root.session.setSessionName !== 'function') {
+        result = { status: 'refused' };
+      } else {
+        composerBusy = true;
+        try {
+          const applied = await root.session.setSessionName(title, 'user');
+          const after = await verifiedRootSession(args);
+          result = applied === true && after.session === root.session && after.session.sessionManager.getSessionName() === title ?
+            { status: 'changed', title } : { status: 'unconfirmed' };
+        } finally { composerBusy = false; }
       }
     } else if (method === 'setComposerAdvisor') {
       const refused = { status: 'refused', message: 'OMP did not confirm the Advisor change. Check this chat before retrying.' };
@@ -791,6 +956,32 @@ async function handle(message) {
       let rows;
       try { rows = await readAsyncJobRows(); } catch {}
       result = rows ?? { status: 'unavailable', message: 'OMP does not expose a verified subagent snapshot for this chat.' };
+    } else if (method === 'sendAssistantPrompt') {
+      // This method is separate from the human composer. Serialize it with
+      // native mode changes and inspect the actual root mode synchronously
+      // immediately before sending, not the last mode event seen by Desktop.
+      if(composerBusy) throw new Error('Another native command is in progress.');
+      composerBusy=true;
+      try {
+        const {ctx,session}=await verifiedRootSession(args);
+        const validated=validatePromptInput(args.text,[]);
+        if (/^[\/!$^]/u.test(validated.text.trimStart()) ||
+            typeof ctx.getPendingPlanReview !== 'function' || !idleRoot({ctx,session}) || session.wakeSources ||
+            typeof piRef.sendUserMessage!=='function' || typeof ctx.sessionModes?.getState!=='function')
+          result={status:'refused',message:'Wait for the exact native chat to be idle.'};
+        else {
+          const state=ctx.sessionModes.getState();
+          if (!allowsAssistantPrompt(state,args.expectedMode) || rootContext!==ctx || getMainSession()!==session ||
+              session.sessionId!==args.sessionId || session.sessionFile!==args.sessionFile ||
+              ctx.cwd!==args.cwd || ctx.sessionManager.getSessionId()!==args.sessionId ||
+              ctx.sessionManager.getSessionFile()!==args.sessionFile || !idleRoot({ctx,session}) || session.wakeSources)
+            result={status:'refused',message:'The native chat mode changed or starts persistent work. Inspect it before retrying.'};
+          else {
+            acceptPrompt(id,promptContent(validated));
+            return;
+          }
+        }
+      } finally {composerBusy=false;}
     } else if (method === 'send') {
       let validated;
       try { validated = validatePromptInput(args.text, args.images); }
@@ -816,78 +1007,86 @@ async function handle(message) {
       Promise.resolve(pending).catch(() => {});
       return;
     } else if (method === 'enterPlan') {
-      let validated;
-      try { validated = validatePromptInput(args.text, args.images); }
-      catch (error) { send({ type: 'response', id, result: { status: 'refused', message: error.message } }); return; }
-      const ctx = await rootContextOf();
-      if (composerBusy || typeof ctx.sessionModes?.set !== 'function' ||
-          typeof ctx.sessionModes.getState !== 'function' || typeof piRef.sendUserMessage !== 'function' ||
-          ctx.getPendingPlanReview?.()) throw new Error();
-      const transition = await ctx.sessionModes.set({ mode: 'plan', action: 'enter' });
-      if (!transition?.ok) result = { status: 'refused' };
-      else {
-        const state = await ctx.sessionModes.getState();
-        if (state?.plan?.status !== 'active') result = { status: 'refused' };
+      if(composerBusy) throw new Error('Another native command is in progress.');
+      composerBusy=true;
+      try {
+        let validated;
+        try { validated = validatePromptInput(args.text, args.images); }
+        catch (error) { send({ type: 'response', id, result: { status: 'refused', message: error.message } }); return; }
+        const ctx = await rootContextOf();
+        if (typeof ctx.sessionModes?.set !== 'function' ||
+            typeof ctx.sessionModes.getState !== 'function' || typeof piRef.sendUserMessage !== 'function' ||
+            ctx.getPendingPlanReview?.()) throw new Error();
+        const transition = await ctx.sessionModes.set({ mode: 'plan', action: 'enter' });
+        if (!transition?.ok) result = { status: 'refused' };
         else {
-          acceptPrompt(id, promptContent(validated));
-          return;
-        }
-      }
-    } else if (method === 'setMode') {
-      const ctx = await rootContextOf();
-      const mode = args.mode;
-      const action = args.action;
-      const goalActions = ['enter', 'pause', 'resume', 'drop', 'edit'];
-      const needsObjective = mode === 'goal' && (action === 'enter' || action === 'edit');
-      const tokenBudget = Number.isSafeInteger(args.tokenBudget) && args.tokenBudget > 0 ? args.tokenBudget : undefined;
-      if (!['plan', 'goal', 'vibe'].includes(mode) ||
-          (mode === 'plan' || mode === 'vibe' ? !['enter', 'exit'].includes(action) : !goalActions.includes(action)) ||
-          (needsObjective && (typeof args.objective !== 'string' || !args.objective.trim())) ||
-          typeof ctx.sessionModes?.set !== 'function' || typeof ctx.sessionModes.getState !== 'function' ||
-          ((action === 'enter' || action === 'edit') && ctx.getPendingPlanReview?.())) throw new Error();
-      let transition;
-      if (mode === 'goal' && action === 'edit') {
-        const before = await ctx.sessionModes.getState();
-        const wasPaused = before?.goal?.status === 'paused';
-        const dropped = before?.goal?.status && before.goal.status !== 'inactive'
-          ? await ctx.sessionModes.set({ mode: 'goal', action: 'drop' })
-          : { ok: true };
-        if (!dropped?.ok) transition = dropped;
-        else {
-          transition = await ctx.sessionModes.set({
-            mode: 'goal', action: 'enter', objective: args.objective.trim(),
-            ...(tokenBudget !== undefined ? { tokenBudget } : {}),
-          });
-          if (transition?.ok && wasPaused) {
-            await ctx.sessionModes.set({ mode: 'goal', action: 'pause' });
+          const state = await ctx.sessionModes.getState();
+          if (state?.plan?.status !== 'active') result = { status: 'refused' };
+          else {
+            acceptPrompt(id, promptContent(validated));
+            return;
           }
         }
-      } else {
-        transition = await ctx.sessionModes.set({ mode, action,
-          ...(mode === 'goal' && action === 'enter' ? {
-            objective: args.objective.trim(),
-            ...(tokenBudget !== undefined ? { tokenBudget } : {}),
-          } : {}) });
-      }
-      if (!transition?.ok) result = { status: 'refused', ...(transition?.message ? { message: safeString(transition.message, 300) } : {}) };
-      else {
-        const state = await ctx.sessionModes.getState();
-        if ((action === 'enter' || action === 'edit') && ctx.getPendingPlanReview?.()) {
-          await ctx.sessionModes.set({ mode, action: mode === 'goal' ? 'drop' : 'exit' });
-          const afterRollback = await ctx.sessionModes.getState();
-          const resultingMode = ['plan', 'goal'].find(name => afterRollback?.[name]?.status === 'active') || 'tools';
-          result = { status: 'refused', message: 'A plan review became active before the mode change completed.' };
-          publishMode(afterRollback);
+      } finally {composerBusy=false;}
+    } else if (method === 'setMode') {
+      if(composerBusy) throw new Error('Another native command is in progress.');
+      composerBusy=true;
+      try {
+        const ctx = await rootContextOf();
+        const mode = args.mode;
+        const action = args.action;
+        const goalActions = ['enter', 'pause', 'resume', 'drop', 'edit'];
+        const needsObjective = mode === 'goal' && (action === 'enter' || action === 'edit');
+        const tokenBudget = Number.isSafeInteger(args.tokenBudget) && args.tokenBudget > 0 ? args.tokenBudget : undefined;
+        if (!['plan', 'goal', 'vibe'].includes(mode) ||
+            (mode === 'plan' || mode === 'vibe' ? !['enter', 'exit'].includes(action) : !goalActions.includes(action)) ||
+            (needsObjective && (typeof args.objective !== 'string' || !args.objective.trim())) ||
+            typeof ctx.sessionModes?.set !== 'function' || typeof ctx.sessionModes.getState !== 'function' ||
+            ((action === 'enter' || action === 'edit') && ctx.getPendingPlanReview?.())) throw new Error();
+        let transition;
+        if (mode === 'goal' && action === 'edit') {
+          const before = await ctx.sessionModes.getState();
+          const wasPaused = before?.goal?.status === 'paused';
+          const dropped = before?.goal?.status && before.goal.status !== 'inactive'
+            ? await ctx.sessionModes.set({ mode: 'goal', action: 'drop' })
+            : { ok: true };
+          if (!dropped?.ok) transition = dropped;
+          else {
+            transition = await ctx.sessionModes.set({
+              mode: 'goal', action: 'enter', objective: args.objective.trim(),
+              ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+            });
+            if (transition?.ok && wasPaused) {
+              await ctx.sessionModes.set({ mode: 'goal', action: 'pause' });
+            }
+          }
         } else {
-          const currentMode = state?.plan?.status === 'active' ? 'plan' :
-            state?.vibe?.status === 'active' ? 'vibe' :
-            (state?.goal?.status === 'active' || state?.goal?.status === 'paused') ? 'goal' : 'tools';
-          const goalPayload = goalFromModeState(state);
-          result = { status: 'changed', mode: currentMode, vibe: state?.vibe?.status === 'active', objective: goalPayload?.objective, goal: goalPayload };
-          publishMode(state);
-          if (mode === 'vibe') void publishVibeWorkers(ctx);
+          transition = await ctx.sessionModes.set({ mode, action,
+            ...(mode === 'goal' && action === 'enter' ? {
+              objective: args.objective.trim(),
+              ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+            } : {}) });
         }
-      }
+        if (!transition?.ok) result = { status: 'refused', ...(transition?.message ? { message: safeString(transition.message, 300) } : {}) };
+        else {
+          const state = await ctx.sessionModes.getState();
+          if ((action === 'enter' || action === 'edit') && ctx.getPendingPlanReview?.()) {
+            await ctx.sessionModes.set({ mode, action: mode === 'goal' ? 'drop' : 'exit' });
+            const afterRollback = await ctx.sessionModes.getState();
+            const resultingMode = ['plan', 'goal'].find(name => afterRollback?.[name]?.status === 'active') || 'tools';
+            result = { status: 'refused', message: 'A plan review became active before the mode change completed.' };
+            publishMode(afterRollback);
+          } else {
+            const currentMode = state?.plan?.status === 'active' ? 'plan' :
+              state?.vibe?.status === 'active' ? 'vibe' :
+              (state?.goal?.status === 'active' || state?.goal?.status === 'paused') ? 'goal' : 'tools';
+            const goalPayload = goalFromModeState(state);
+            result = { status: 'changed', mode: currentMode, vibe: state?.vibe?.status === 'active', objective: goalPayload?.objective, goal: goalPayload };
+            publishMode(state);
+            if (mode === 'vibe') void publishVibeWorkers(ctx);
+          }
+        }
+      } finally {composerBusy=false;}
     } else if (method === 'getMode') {
       const ctx = await rootContextOf();
       const state = await ctx.sessionModes?.getState?.();
@@ -919,7 +1118,9 @@ async function handle(message) {
         }
       }
     } else if (method === 'sendVibeWorker') {
+      if(composerBusy) throw new Error('Another native command is in progress.');
       const ctx = await rootContextOf();
+      if(composerBusy) throw new Error('Another native command is in progress.');
       const workerId = typeof args.workerId === 'string' ? args.workerId.trim() : '';
       const message = sanitizeWorkerMessage(args.message);
       if (!workerId || workerId.length > 128 || !message) {
@@ -939,7 +1140,9 @@ async function handle(message) {
         }
       }
     } else if (method === 'killVibeWorker') {
+      if(composerBusy) throw new Error('Another native command is in progress.');
       const ctx = await rootContextOf();
+      if(composerBusy) throw new Error('Another native command is in progress.');
       const workerId = typeof args.workerId === 'string' ? args.workerId.trim() : '';
       if (!workerId || workerId.length > 128) result = { status: 'refused', message: 'Worker unavailable.' };
       else {

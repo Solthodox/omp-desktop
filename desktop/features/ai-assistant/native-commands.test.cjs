@@ -104,18 +104,133 @@ test('profile policy and compaction require local approval on the original model
     if(decision==='approved') assert.equal((await f.call({action:'run',name:'compact',requestKey:'r'})).status,'completed');
   }
 });
-test('Plan only permits native interactive entry; no exit, execute or answering reviews',async()=>{
-  let entries=0;
-  const w={surface:'interactive',listAssistantCommands:async page=>assistantCommandPage([{name:'plan',source:'tui'}],page),
-    async setMode(mode,act,_o,_b,admit){assert.deepEqual([mode,act],['plan','enter']);assert.ok(admit());entries++;return {status:'changed',mode:'plan'};}};
+test('typed mode operations cannot approve reviews, bypass an existing mode or accept an unbounded goal',async()=>{
+  let entries=0,mode='tools';
+  const w={surface:'interactive',listAssistantCommands:async page=>assistantCommandPage([{name:'plan',source:'tui'},{name:'goal',source:'tui'}],page),
+    async changeAssistantMode(name,choice,admit){
+      assert.equal(name,'plan');assert.ok(admit());entries++;mode=choice.operation==='enter'?'plan':'tools';
+      return {status:'changed',mode,modes:{plan:mode==='plan'?'active':'inactive',vibe:'inactive',goal:'inactive',loop:'inactive'}};
+    }};
   const f=fixture(w), command={action:'run',name:'plan',requestKey:'p'};
   assert.equal((await f.call({...command,enabled:false})).ok,false);
-  assert.equal((await f.call({...command,choice:'execute'})).ok,false);
+  assert.equal((await f.call({...command,operation:'execute'})).ok,false);
   assert.equal((await f.call({...command,enabled:true})).status,'changed');
+  assert.equal((await f.call({...command,operation:'exit'})).status,'changed');
   w.pendingReview={};assert.equal((await f.call({...command,enabled:true})).status,'busy');
-  assert.equal(entries,1);
+  assert.equal((await f.call({...command,name:'goal',operation:'enter',objective:'Unbounded'})).ok,false);
+  assert.equal((await f.call({...command,name:'goal',operation:'enter',objective:'Unbounded',tokenBudget:0})).ok,false);
+  assert.equal(entries,2);
 });
+test('Vibe discovery advertises native entry only, including before RPC handoff',async()=>{
+  for(const surface of ['rpc','interactive']) {
+    const w={surface,listAssistantCommands:async page=>assistantCommandPage([{name:'vibe',source:'tui'}],page),
+      inspectAssistantMode:async()=>({status:'ready',mode:'tools',modes:{plan:'inactive',goal:'inactive',vibe:'inactive',loop:'inactive'}})};
+    const f=fixture(w);
+    const report=await f.call({action:'inspect',name:'vibe'});
+    assert.deepEqual(report.operations,['enter']);
+    assert.match(report.requiresLocal,/exit Vibe locally/);
+  }
+});
+test('service tiers review only higher-cost or global changes; refusal and stale recheck do not mutate',async()=>{
+  for(const [name,scope,desired,review,permit] of [
+    ['fast','session',false,false,true],['ultrafast','session',true,true,true],
+    ['slow','session',true,false,true],['slow','session',false,true,false],
+    ['slow','global',true,true,true],['fast','session',true,true,false],
+  ]) {
+    let count=0,reviews=0;
+    const w={listAssistantCommands:async p=>assistantCommandPage([{name,source:'builtin'}],p),
+      getChatOptions:async()=>({status:'ready',current:{provider:'p',id:'m'},effort:'low'}),
+      async controlAssistantCommand(n,r,admit){
+        assert.equal(n,name);assert.ok(admit());if(r.action==='inspect')return {status:'ready',scope,enabled:!desired,supported:true};
+        count++;assert.deepEqual(r.expect,{provider:'p',id:'m',scope});return {status:'changed',scope,enabled:r.choice.enabled};
+      }};
+    const f=fixture(w);
+    f.viewApi.confirmAssistantCommand=async(n,flag,admit,target)=>{
+      reviews++;assert.ok(admit());assert.equal(n,name);assert.equal(flag,desired);assert.equal(target.scope,scope);
+      return permit?'approved':'declined';
+    };
+    const r=await f.call({action:'run',name,enabled:desired,requestKey:'tier'});
+    assert.equal(r.status,permit?'changed':'declined',JSON.stringify(r));
+    assert.equal(reviews,Number(review));assert.equal(count,Number(permit));
+  }
+  let applied=0;
+  const w={listAssistantCommands:async p=>assistantCommandPage([{name:'fast',source:'builtin'}],p),
+    getChatOptions:async()=>({status:'ready',current:{provider:'p',id:'m'},effort:'low'}),
+    async controlAssistantCommand(_n,r){if(r.action==='inspect')return {status:'ready',scope:'session',enabled:false};applied++;}};
+  const f=fixture(w);f.viewApi.confirmAssistantCommand=async()=>{f.revoke();return 'approved';};
+  assert.equal((await f.call({action:'run',name:'fast',enabled:true,requestKey:'tier-revoke'})).status,'stale');assert.equal(applied,0);
+});
+test('pin is an explicit scoped desired state and usage is a redacted inspect-only report', async()=>{
+  const offers=[{name:'pin',source:'builtin'},{name:'unpin',source:'builtin'},{name:'usage',source:'builtin'}];
+  const w={listAssistantCommands:async p=>assistantCommandPage(offers,p)};
+  const f=fixture(w);
+  f.viewApi.inspectAssistantUsage=async()=>({status:'ready',accounts:[
+    {provider:'openai-codex',accountLabel:'PRIVATE',windows:[{kind:'5h',remainingPercent:42,resetsAt:123,secret:'PRIVATE'},
+      {kind:'weekly',remainingPercent:Infinity,model:'https://PRIVATE'}]},
+    {provider:'PRIVATE://password',windows:[]}],fetchedAt:123});
+  assert.deepEqual((await f.call({action:'list'})).items.map(x=>x.route),['native','native','inspect_only']);
+  assert.deepEqual(await f.call({action:'inspect',name:'usage'}),{status:'ready',accounts:[{provider:'openai-codex',fetchedAt:null,windows:[
+      {kind:'5h',remainingPercent:42,resetsAt:123},{kind:'weekly',remainingPercent:null,resetsAt:null}]}],fetchedAt:123,stale:false});
+  assert.equal((await f.call({action:'run',name:'usage',requestKey:'x'})).status,'inspect_only');
+  assert.equal((await f.call({action:'run',name:'pin',id:'other',requestKey:'x'})).ok,false);
+  let pinned=false;
+  async function change(name,action='run') {
+    return runAssistantCommands({params:{chatId:'cht_here',action,name},current:()=>true,
+      resolve:async()=>({ok:true,writer:w,record:{},viewApi:f.viewApi,bindingCurrent:()=>true,
+        async pinChat(desired,admit){assert.ok(admit());if(desired===undefined)return {status:'ready',pinned};
+          pinned=desired;return {status:'done',pinned};}}),touch:()=>{}});
+  }
+  assert.deepEqual(await change('pin','inspect'),{status:'ready',pinned:false});
+  assert.deepEqual(await change('pin'),{status:'changed',pinned:true});
+  assert.deepEqual(await change('pin'),{status:'changed',pinned:true});
+  assert.deepEqual(await change('unpin'),{status:'changed',pinned:false});
+});
+
+test('rename is a bounded literal native metadata action, not an arbitrary command or stale write', async()=>{
+  let writes=0, title='Old title';
+  const target={id:'j1',identity:'inode1',cwd:'/test',path:'/test/j1'};
+  const offers=[{name:'rename',source:'builtin'},{name:'mcp',source:'builtin'},
+    {name:'new',source:'tui'},{name:'resume',source:'tui'},{name:'hub',source:'tui'}];
+  const w={listAssistantCommands:async p=>assistantCommandPage(offers,p), getSessionInfo:async()=>({status:'ready',info:{name:title}}),
+    renameChat:async (next,admit)=>{assert.ok(admit());writes++;title=next;return {status:'changed',title};},
+    listComposerMcp:async()=>({status:'ready',servers:[{name:'fixture',status:'connected',url:'PRIVATE'},
+      {name:'https://private',status:'connected'},{name:'unsafe',status:'PRIVATE'}]})};
+  const record={};const f=fixture(w,record);f.viewApi.getTarget=()=>target;
+  assert.deepEqual((await f.call({action:'list'})).items.map(x=>x.route),['native','inspect_only','omp_create','omp_open','omp_subagents']);
+  assert.equal((await f.call({action:'inspect',name:'rename'})).title,title);
+  assert.deepEqual(await f.call({action:'inspect',name:'mcp'}),{status:'ready',servers:[{name:'fixture',status:'connected'}]});
+  assert.equal((await f.call({action:'run',name:'mcp',requestKey:'x'})).status,'inspect_only');
+  const command={action:'run',name:'rename',requestKey:'rename',title:'dot jobs'};
+  for(const bad of ['', '   ', '\nName', 'Name\r', 'a\u2028b', 'a\u202eb', 'a'.repeat(121), 5])
+    assert.equal((await f.call({...command,title:bad})).ok,false);
+  assert.equal((await f.call({...command,args:';;'})).ok,false);
+  assert.deepEqual(await f.call({...command,title:'  dot   jobs  '}),{status:'changed',title:'dot jobs'});
+  assert.equal(record.title,'dot jobs');assert.equal(writes,1);
+  // Re-check the immutable target after discovery before any side effect.
+  w.listAssistantCommands=async p=>{target.identity='replacement';return assistantCommandPage(offers,p);};
+  assert.equal((await f.call(command)).status,'stale');assert.equal(writes,1);
+  target.identity='inode1';w.listAssistantCommands=async p=>assistantCommandPage(offers,p);
+  w.pendingReview={};assert.equal((await f.call(command)).status,'busy');assert.equal(writes,1);delete w.pendingReview;
+  w.listAssistantCommands=async p=>assistantCommandPage([{name:'rename',source:'extension'}],p);
+  assert.equal((await f.call(command)).status,'local_only');assert.equal(writes,1);
+});
+
 const omp=process.env.OMP_DESKTOP_TEST_CLI;
+test('installed OMP RPC: choose model in an unmaterialized chat before the first prompt', {skip:!omp,timeout:60000},async t=>{
+  const {createResumeFixture}=require('../../test/helpers/resume-fixture.cjs');
+  const {RpcConnection}=require('../chat/rpc-connection.cjs');
+  const f=await createResumeFixture(omp,{reasoningModel:'test-reasoning'});
+  const cwd=f.project('assistant-fresh-model'), writer=new RpcConnection(omp,{cwd,profile:f.profile,mode:'tools'},
+    {env:f.env,newSession:true,version:f.version});
+  t.after(async()=>{try{await writer.stop();}finally{await f.close();}});
+  const started=await writer.start(), h=fixture(writer), calls=f.server.completionCalls;
+  assert.equal(writer.target.identity,undefined);
+  const choice={provider:'localfixture',id:'test-reasoning'};
+  assert.ok((await h.call({action:'inspect',name:'model',query:'localfixture'})).items.some(m=>m.id===choice.id));
+  const selected=await h.call({action:'run',name:'model',...choice,requestKey:'fresh-model'});
+  assert.deepEqual(selected.current,choice);assert.equal(writer.target.id,started.sessionId);assert.equal(writer.target.identity,undefined);
+  assert.equal(f.server.completionCalls,calls);
+});
 for(const backend of ['RPC','interactive']) test('installed OMP '+backend+': fresh native command catalog; selects model and effort in the exact writer without a provider prompt',{skip:!omp,timeout:120000},async t=>{
   const {createResumeFixture}=require('../../test/helpers/resume-fixture.cjs');
   const {RpcConnection}=require('../chat/rpc-connection.cjs');
@@ -125,18 +240,46 @@ for(const backend of ['RPC','interactive']) test('installed OMP '+backend+': fre
   const cwd=f.project('assistant-command-'+backend), selection={cwd,profile:f.profile,mode:'tools'};
   let writer;
   t.after(async()=>{try{if(backend==='RPC')await writer?.stop();else await writer?.close();}finally{await f.close();}});
-  if(backend==='RPC') writer=new RpcConnection(omp,selection,{env:f.env,newSession:true,version:f.version});
+  fs.appendFileSync(path.join(f.agent,'config.yml'),'setupVersion: 3\n');
+  const seed=await f.seedChat(cwd,{text:'seed north workspace',title:'Original name',expectedReply:'NORTH-SAVED-REPLY'});
+  const row=await readChosenJournal(seed.file,f.version);
+  const resume={id:seed.id,path:seed.file,identity:row.identity,cwd,profile:f.profile,version:f.version};
+  if(backend==='RPC') writer=new RpcConnection(omp,selection,{env:f.env,resume,version:f.version,settingsExtension:path.resolve(__dirname,'../settings/live-settings-bridge.mjs')});
   else {
-    fs.appendFileSync(path.join(f.agent,'config.yml'),'setupVersion: 3\n');
-    const seed=await f.seedChat(cwd,{text:'seed north workspace',expectedReply:'NORTH-SAVED-REPLY'});
-    const row=await readChosenJournal(seed.file,f.version);
-    const resume={id:seed.id,path:seed.file,identity:row.identity,cwd,profile:f.profile,version:f.version};
     writer=createInteractiveOwner({executable:omp,selection,resume,version:f.version,env:f.env,
       validateIdentity:async x=>x.id===resume.id&&x.path===resume.path&&(await readChosenJournal(seed.file,f.version)).identity===resume.identity,
       onTerminal:()=>true,onEvent:()=>{}});
     writer.surface='interactive'; // Desktop marks the adopted interactive candidate in main.cjs.
   }
   const start=await writer.start(), h=fixture(writer), calls=f.server.completionCalls;
+  h.viewApi.getTarget=()=>backend==='RPC'?writer.target:resume;
+  const titleRows=()=>fs.readFileSync(seed.file,'utf8').trim().split('\n').map(JSON.parse).filter(e=>e.type==='title_change');
+  const titleCount=titleRows().length;
+  const rename=await h.call({action:'run',name:'rename',title:'  dot   jobs  ',requestKey:'rename-1'});
+  assert.deepEqual(rename,{status:'changed',title:'dot jobs'});
+  const persisted=await readChosenJournal(seed.file,f.version);
+  assert.equal(persisted.identity,row.identity);assert.equal(persisted.id,seed.id);assert.equal(persisted.savedTitle,'dot jobs');
+  assert.equal(titleRows().length,titleCount+1);assert.equal(titleRows().at(-1).title,'dot jobs');assert.equal(titleRows().at(-1).source,'user');
+  assert.equal((await h.call({action:'inspect',name:'rename'})).title,'dot jobs');
+  assert.equal(calls,f.server.completionCalls);
+  const skillful=await h.call({action:'inspect',name:'skillful'});
+  assert.equal(skillful.status,'ready',JSON.stringify(skillful));
+  const skillChange=await h.call({action:'run',name:'skillful',enabled:!skillful.enabled,requestKey:'skillful'});
+  assert.equal(skillChange.status,'changed',JSON.stringify(skillChange));assert.equal(skillChange.enabled,!skillful.enabled);
+  assert.equal((await h.call({action:'inspect',name:'skillful'})).enabled,!skillful.enabled);
+  const sampling=await h.call({action:'inspect',name:'sampling'});
+  assert.equal(sampling.status,'ready',JSON.stringify(sampling));
+  const setSampling=await h.call({action:'run',name:'sampling',parameter:'temperature',value:0.37,requestKey:'sampling-on'});
+  assert.equal(setSampling.status,'changed',JSON.stringify(setSampling));assert.equal(setSampling.overrides.temperature,0.37);
+  const resetSampling=await h.call({action:'run',name:'sampling',parameter:'temperature',reset:true,requestKey:'sampling-off'});
+  assert.equal(resetSampling.status,'changed',JSON.stringify(resetSampling));assert.equal(resetSampling.overrides.temperature,null);
+  const slow=await h.call({action:'inspect',name:'slow'});assert.equal(slow.status,'ready',JSON.stringify(slow));assert.equal(slow.supported,false);
+  h.viewApi.confirmAssistantCommand=async()=> 'approved';
+  assert.equal((await h.call({action:'run',name:'slow',enabled:true,requestKey:'slow-offer'})).status,'unsupported');
+  const tools=await h.call({action:'inspect',name:'tools'});assert.equal(tools.status,'ready',JSON.stringify(tools));assert.ok(tools.tools.some(t=>t.name==='read'));
+  assert.equal((await h.call({action:'inspect',name:'todo'})).status,'ready');
+  assert.equal((await h.call({action:'inspect',name:'jobs'})).status,'ready');
+  assert.equal(calls,f.server.completionCalls);
   const l=await h.call({action:'list',query:'model'});assert.equal(l.status,'ready',JSON.stringify(l));
   assert.ok(l.items.some(r=>r.name==='model'&&r.route==='native'));
   const options=await h.call({action:'inspect',name:'model',query:'localfixture'});
@@ -156,8 +299,10 @@ for(const backend of ['RPC','interactive']) test('installed OMP '+backend+': fre
   if (backend === 'interactive') {
     assert.equal((await h.call({action:'run',name:'plan',enabled:true,requestKey:'plan'})).status,'changed');
   } else {
-    // RPC omits /plan because OMP exposes it on the interactive surface only.
-    assert.equal((await h.call({action:'run',name:'plan',enabled:true,requestKey:'plan'})).status,'not_offered');
+    // The verified RPC writer discovers native interactive-only mode names.
+    const plan=await h.call({action:'inspect',name:'plan'});
+    assert.equal(plan.status,'requires_interactive',JSON.stringify(plan));
+    assert.equal((await h.call({action:'run',name:'plan',enabled:true,requestKey:'plan'})).status,'requires_interactive');
   }
   assert.equal(f.server.completionCalls,calls);
 });
